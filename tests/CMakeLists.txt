@@ -226,6 +226,12 @@ target_compile_features(vice_simulation_tests PRIVATE cxx_std_23)
 vice_enable_warnings(vice_simulation_tests)
 add_test(NAME vice_simulation_tests COMMAND vice_simulation_tests)
 
+add_executable(vice_weapon_tests weapon_tests.cpp)
+target_link_libraries(vice_weapon_tests PRIVATE VICE::Runtime)
+target_compile_features(vice_weapon_tests PRIVATE cxx_std_23)
+vice_enable_warnings(vice_weapon_tests)
+add_test(NAME vice_weapon_tests COMMAND vice_weapon_tests)
+
 if(TARGET vice_rigid_body_world AND TARGET vice_world_cooker_lib)
   add_executable(vice_authored_simulation_tests authored_simulation_tests.cpp)
   target_link_libraries(vice_authored_simulation_tests PRIVATE VICE::RigidBodyWorld VICE::WorldCooker VICE::Jobs)
