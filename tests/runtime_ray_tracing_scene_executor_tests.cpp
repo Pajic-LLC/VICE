@@ -284,6 +284,7 @@ public:
 int main() {
     TestBuffer vertices{4096U, BufferUsage::vertex};
     TestBuffer indices{2048U, BufferUsage::index};
+    std::uint64_t bind_mesh_fingerprint = 0U;
     const RuntimeRayTracingGeometryResolver geometry = [&](const RuntimeRayTracingBlasKey&) {
         return std::optional<RuntimeRayTracingGeometryBinding>{RuntimeRayTracingGeometryBinding{
             .vertex_buffer = &vertices,
@@ -294,6 +295,7 @@ int main() {
             .index_offset = 0U,
             .index_format = IndexFormat::uint32,
             .opaque = true,
+            .bind_mesh_fingerprint = bind_mesh_fingerprint,
         }};
     };
 
@@ -484,6 +486,25 @@ int main() {
     assert(executor.telemetry().last_successful_execution == regenerated.counters);
     assert(executor.telemetry().blas_bytes == 4096U);
     assert(executor.telemetry().tlas_bytes == 8192U);
+
+    bind_mesh_fingerprint = 111U;
+    auto posed_plan = regenerated_plan;
+    ++posed_plan.blases[0].key.source_fingerprint;
+    assert(executor.execute(device, commands, posed_plan, geometry).counters.blas_rebuilds == 1U);
+    ++posed_plan.blases[0].key.source_fingerprint;
+    const auto posed = executor.execute(device, commands, posed_plan, geometry);
+    assert(posed);
+    assert(posed.counters.blas_refits == 1U && posed.counters.blas_rebuilds == 0U);
+    assert(posed.counters.tlas_builds == 1U);
+    assert(commands.builds[commands.builds.size() - 2U].update);
+    assert(executor.telemetry().cumulative.blas_refits == 1U);
+
+    ++bind_mesh_fingerprint;
+    ++posed_plan.blases[0].key.source_fingerprint;
+    const auto changed_bind_mesh = executor.execute(device, commands, posed_plan, geometry);
+    assert(changed_bind_mesh && changed_bind_mesh.counters.blas_rebuilds == 1U);
+    assert(changed_bind_mesh.counters.blas_refits == 0U);
+    assert(!commands.builds[commands.builds.size() - 2U].update);
 
     const RuntimeRayTracingScenePlan empty_plan{};
     const auto emptied = executor.execute(device, commands, empty_plan, geometry);

@@ -157,6 +157,7 @@ void append_execution_counters(
     output += "{\"blas_creates\":" + std::to_string(counters.blas_creates);
     output += ",\"blas_reuses\":" + std::to_string(counters.blas_reuses);
     output += ",\"blas_rebuilds\":" + std::to_string(counters.blas_rebuilds);
+    output += ",\"blas_refits\":" + std::to_string(counters.blas_refits);
     output += ",\"blas_evictions\":" + std::to_string(counters.blas_evictions);
     output += ",\"tlas_builds\":" + std::to_string(counters.tlas_builds);
     output += ",\"tlas_refits\":" + std::to_string(counters.tlas_refits);

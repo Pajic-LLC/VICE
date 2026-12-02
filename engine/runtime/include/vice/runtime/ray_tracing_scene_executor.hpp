@@ -24,6 +24,12 @@ struct RuntimeRayTracingGeometryBinding {
     std::uint64_t index_offset = 0U;
     render::IndexFormat index_format = render::IndexFormat::uint32;
     bool opaque = true;
+    // Nonzero only for vertex deformation of an identified immutable bind mesh.
+    std::uint64_t bind_mesh_fingerprint = 0U;
+
+    friend bool operator==(
+        const RuntimeRayTracingGeometryBinding&, const RuntimeRayTracingGeometryBinding&
+    ) = default;
 };
 
 using RuntimeRayTracingGeometryResolver = std::function<std::optional<RuntimeRayTracingGeometryBinding>(
@@ -76,6 +82,7 @@ public:
 private:
     struct CachedBlas {
         RuntimeRayTracingBlasKey key{};
+        RuntimeRayTracingGeometryBinding binding{};
         std::shared_ptr<render::AccelerationStructure> structure;
     };
 

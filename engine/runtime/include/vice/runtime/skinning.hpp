@@ -8,6 +8,7 @@ struct SkinningMeshView {
     std::span<const render::MeshVertex> previous;
     bool changed = false;
     math::Vec3 minimum{}, maximum{};
+    std::uint64_t bind_mesh_fingerprint = 0U;
 };
 // Derived rendering data only. No generated resource ID or vertex pose enters World/save truth.
 class RuntimeSkinningCache {

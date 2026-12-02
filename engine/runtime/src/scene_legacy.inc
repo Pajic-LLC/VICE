@@ -3206,6 +3206,7 @@ bool RuntimeSceneRenderer::render(
             if (found == state_->meshes.end() || !found->second.vertices || !found->second.indices) {
                 return std::nullopt;
             }
+            const auto skin = state_->skinning.find(key.mesh);
             return RuntimeRayTracingGeometryBinding{
                 .vertex_buffer = found->second.vertices.get(),
                 .vertex_offset = 0U,
@@ -3215,6 +3216,7 @@ bool RuntimeSceneRenderer::render(
                 .index_offset = 0U,
                 .index_format = render::IndexFormat::uint32,
                 .opaque = true,
+                .bind_mesh_fingerprint = skin ? skin->bind_mesh_fingerprint : 0U,
             };
         }
     );
