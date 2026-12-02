@@ -203,6 +203,24 @@ struct SupportSnapshot {
     Vector3 velocity{};
 };
 
+struct SolidRayQuery {
+    std::uint32_t size = sizeof(SolidRayQuery);
+    std::uint64_t region = 0;
+    double origin[3]{};
+    Vector3 direction{};
+    float max_distance = 0;
+    EntityId excluded{};
+};
+
+struct SolidRaySnapshot {
+    std::uint32_t size = sizeof(SolidRaySnapshot);
+    std::uint32_t hit = 0;
+    EntityId entity{};
+    double point[3]{};
+    Vector3 normal{};
+    float distance = 0;
+};
+
 struct DistanceLinkSnapshot {
     std::uint32_t size = sizeof(DistanceLinkSnapshot);
     std::uint32_t broken = 0;
@@ -682,6 +700,7 @@ struct HostApi {
     Result (*set_camera_lens)(void *, EntityId, const CameraLens *) noexcept = nullptr;
     // Updates a non-physical render mesh while preserving its authored scale and region.
     Result (*set_render_mesh_pose)(void *, EntityId, const RenderMeshPose *) noexcept = nullptr;
+    Result (*raycast_solid)(void *, const SolidRayQuery *, SolidRaySnapshot *) noexcept = nullptr;
 };
 
 inline constexpr std::size_t host_api_v1_size = offsetof(HostApi, read_entity);
@@ -808,6 +827,13 @@ public:
         if (!host_ || host_->size < offsetof(HostApi, set_render_mesh_pose) + sizeof(host_->set_render_mesh_pose) ||
             !host_->set_render_mesh_pose) return Result::unavailable;
         return host_->set_render_mesh_pose(host_->context, id, &pose);
+    }
+    // Query solid rigid bodies in one resident region. Positions use World coordinates.
+    // A valid query that misses returns success with output.hit unset.
+    [[nodiscard]] Result raycast_solid(const SolidRayQuery& query, SolidRaySnapshot& output) const noexcept {
+        if (!host_ || host_->size < offsetof(HostApi, raycast_solid) + sizeof(host_->raycast_solid) ||
+            !host_->raycast_solid) return Result::unavailable;
+        return host_->raycast_solid(host_->context, &query, &output);
     }
     [[nodiscard]] Result set_camera_pose(EntityId id,const CameraPose& pose) const noexcept {
         if(!host_ || host_->size<offsetof(HostApi,set_camera_pose)+sizeof(host_->set_camera_pose)||!host_->set_camera_pose)return Result::unavailable;

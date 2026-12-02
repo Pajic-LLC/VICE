@@ -34,6 +34,13 @@ struct BodySupport {
     math::Vec3 velocity{};
 };
 
+struct SolidRayHit {
+    world::PersistentId entity{};
+    world::GlobalPosition point{};
+    math::Vec3 normal{};
+    float distance = 0;
+};
+
 struct WheelObservation {
     bool grounded = false;
     world::PersistentId supporting_entity{};
@@ -100,6 +107,11 @@ public:
     [[nodiscard]] const WorldBridge& bridge() const noexcept;
     [[nodiscard]] std::optional<BodySupport> body_support(world::PersistentId owner,
         math::Vec3 up = {0, 1, 0}, float min_up_dot = 0.7F) const noexcept;
+    // An empty entity is a miss. An empty optional means the query could not run.
+    [[nodiscard]] std::optional<SolidRayHit> raycast_solid(
+        world::RegionId region, world::GlobalPosition origin, math::Vec3 direction,
+        float max_distance, world::PersistentId excluded = {}
+    ) const;
 
 private:
     struct State;

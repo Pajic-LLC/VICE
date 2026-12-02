@@ -69,6 +69,19 @@ int main() {
     std::string diagnostics;
     require(first.reset(a, jobs, &diagnostics) && second.reset(b, jobs, &diagnostics), "shared service initializes");
     require(first.body_count() == 3, "only authored bodies instantiated");
+    const world::GlobalPosition ray_origin{1000000000000.25, 8, 0};
+    const auto nearest = first.raycast_solid({7}, ray_origin, {0, -2, 0}, 10);
+    require(nearest && nearest->entity == id(falling_id) &&
+        std::abs(nearest->point.x - ray_origin.x) < 1e-6 &&
+        std::abs(nearest->point.y - 5.5) < 1e-5 && nearest->normal.y > 0.99F &&
+        std::abs(nearest->distance - 2.5F) < 1e-5F,
+        "closest solid ray result preserves large-world coordinates and world distance");
+    const auto excluded = first.raycast_solid({7}, ray_origin, {0, -1, 0}, 10, id(falling_id));
+    require(excluded && !excluded->entity.is_nil() && excluded->entity != id(falling_id) &&
+        std::abs(excluded->point.y) < 1e-5, "excluded collider reveals the floor");
+    const auto missed = first.raycast_solid({7}, ray_origin, {0, -1, 0}, 2);
+    require(missed && missed->entity.is_nil() &&
+        !first.raycast_solid({7}, ray_origin, {}, 10), "misses and invalid directions are distinct");
     for (int step = 0; step < 30; ++step) require(first.step(&diagnostics) && second.step(&diagnostics), "fixed step");
     require(height(a) < 4.9 && height(a) > 4, "dynamic body falls under gravity");
     require(std::abs(height(a) - height(b)) < 1e-5, "same service deterministic with same inputs");
@@ -132,6 +145,8 @@ int main() {
     require(inactive.restore(*parsed.snapshot) && inactive.set_region_fidelity(world::RegionId{7}, world::RegionFidelity::inactive), "inactive fixture");
     rigid_body::AuthoredSimulation sleeping;
     require(sleeping.reset(inactive, jobs, &diagnostics), "inactive authored domain initialized");
+    require(!sleeping.raycast_solid({7}, ray_origin, {0, -1, 0}, 10),
+        "ray query leaves inactive regions inactive");
     for (int step = 0; step < 30; ++step) require(sleeping.step(&diagnostics), "disabled domain stepping");
     require(height(inactive) == 5, "inactive fidelity does not simulate or force activation");
     require(inactive.set_region_fidelity(world::RegionId{7}, world::RegionFidelity::full) && sleeping.step(&diagnostics) &&

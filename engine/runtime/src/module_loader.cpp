@@ -438,6 +438,48 @@ module::Result host_set_body_velocity(void* value, module::EntityId id, module::
     return module::Result::unavailable;
 }
 
+module::Result host_raycast_solid(
+    void* value, const module::SolidRayQuery* request, module::SolidRaySnapshot* output
+) noexcept {
+    const auto* bridge = current_bridge(value);
+    if (!bridge || !bridge->context) return module::Result::wrong_phase;
+    if (!request || request->size < sizeof(module::SolidRayQuery) ||
+        !output || output->size < sizeof(module::SolidRaySnapshot)) return module::Result::invalid_argument;
+    const world::RegionId region{request->region};
+    const world::GlobalPosition origin{request->origin[0], request->origin[1], request->origin[2]};
+    const auto dir = request->direction;
+    const double length = std::hypot(static_cast<double>(dir.x), static_cast<double>(dir.y),
+                                     static_cast<double>(dir.z));
+    if (!region.valid() || !world::finite(origin) || !std::isfinite(length) || length == 0 ||
+        !std::isfinite(request->max_distance) || request->max_distance <= 0)
+        return module::Result::invalid_argument;
+    const auto descriptor = bridge->context->world.region(region);
+    if (!descriptor) return module::Result::not_found;
+    if (descriptor->fidelity == world::RegionFidelity::inactive) return module::Result::inactive_region;
+#if defined(VICE_RUNTIME_AUTHORED_PHYSICS)
+    if (!bridge->context->physics) return module::Result::unavailable;
+    try {
+        const auto hit = bridge->context->physics->raycast_solid(
+            region, origin, {dir.x, dir.y, dir.z}, request->max_distance, persistent_id(request->excluded));
+        if (!hit) return module::Result::reset_required;
+        module::SolidRaySnapshot result;
+        result.hit = hit->entity.is_nil() ? 0U : 1U;
+        for (std::size_t i = 0; i < 16; ++i) result.entity.bytes[i] = hit->entity.bytes()[i];
+        result.point[0] = hit->point.x;
+        result.point[1] = hit->point.y;
+        result.point[2] = hit->point.z;
+        result.normal = {hit->normal.x, hit->normal.y, hit->normal.z};
+        result.distance = hit->distance;
+        *output = result;
+        return module::Result::success;
+    } catch (...) {
+        return module::Result::unavailable;
+    }
+#else
+    return module::Result::unavailable;
+#endif
+}
+
 module::Result host_read_body_support(void* value, module::EntityId id, module::Vector3 up, float min_up_dot, module::SupportSnapshot* output) noexcept {
     const auto* bridge = current_bridge(value);
     if (!bridge || !bridge->context) return module::Result::wrong_phase;
@@ -1764,6 +1806,7 @@ public:
         host_.read_camera_lens = &host_read_camera_lens;
         host_.set_camera_lens = &host_set_camera_lens;
         host_.set_render_mesh_pose = &host_set_render_mesh_pose;
+        host_.raycast_solid = &host_raycast_solid;
         host_.emit_world_event = &host_emit_world_event;
         host_.read_world_event = &host_read_world_event;
         host_.read_signal_window = &host_read_signal_window;
