@@ -4,6 +4,7 @@
 
 #include <vice/math/math.hpp>
 
+#include <algorithm>
 #include <optional>
 #include <utility>
 
@@ -16,6 +17,16 @@ namespace {
 
 [[nodiscard]] math::Vec3 scaled(const math::Vec3 value, const float scale) noexcept {
     return {value.x * scale, value.y * scale, value.z * scale};
+}
+
+[[nodiscard]] double camera_distance_in_ranges_squared(
+    const RuntimeLight& light, const world::GlobalPosition camera
+) noexcept {
+    const double range = light.light.range;
+    const double x = (light.global_position.x - camera.x) / range;
+    const double y = (light.global_position.y - camera.y) / range;
+    const double z = (light.global_position.z - camera.z) / range;
+    return x*x + y*y + z*z;
 }
 
 [[nodiscard]] math::Vec3 rotate_vector(
@@ -72,6 +83,8 @@ RuntimeRenderResidentSceneBuildResult build_runtime_render_resident_scene(
         return result;
     }
     result.scene.residency = std::move(residency_build.plan);
+    const auto camera = world.primary_camera();
+    const auto camera_spatial = camera ? world.spatial_state(*camera) : std::nullopt;
 
     for (const auto& entity : result.scene.snapshot.entities) {
         if (!entity.spatial_state.has_value() ||
@@ -103,7 +116,7 @@ RuntimeRenderResidentSceneBuildResult build_runtime_render_resident_scene(
             supplied = owner && world.dependency_available(*owner);
         }
         if (entity.light.has_value() && entity.light->enabled && supplied &&
-            result.scene.lights.size() < max_runtime_lights) {
+            (camera_spatial || result.scene.lights.size() < max_runtime_lights)) {
             result.scene.lights.push_back(detail::build_runtime_light(
                 entity.persistent_id, *entity.light, entity.spatial_state->global_position,
                 entity.authored_transform.value_or(world::AuthoredTransform{}).rotation
@@ -131,6 +144,29 @@ RuntimeRenderResidentSceneBuildResult build_runtime_render_resident_scene(
         }
     }
 
+    auto& lights = result.scene.lights;
+    if (camera_spatial && lights.size() > max_runtime_lights) {
+        // Reserve directional light slots and rank local influence by the camera's
+        // distance relative to each light's range. Authoring order is irrelevant
+        // to which nearby fixtures receive the fixed shader slots.
+        const auto camera_position = camera_spatial->global_position;
+        std::partial_sort(lights.begin(), lights.begin() + max_runtime_lights, lights.end(),
+            [&](const RuntimeLight& left, const RuntimeLight& right) {
+                const bool left_directional = left.light.type == world::LightType::directional;
+                const bool right_directional = right.light.type == world::LightType::directional;
+                if (left_directional != right_directional) return left_directional;
+                if (!left_directional) {
+                    const auto a = camera_distance_in_ranges_squared(left, camera_position);
+                    const auto b = camera_distance_in_ranges_squared(right, camera_position);
+                    if (a != b) return a < b;
+                    if (left.light.intensity != right.light.intensity) {
+                        return left.light.intensity > right.light.intensity;
+                    }
+                }
+                return left.entity.bytes() < right.entity.bytes();
+            });
+        lights.resize(max_runtime_lights);
+    }
     return result;
 }
 

@@ -1,4 +1,5 @@
 #include <vice/runtime/directional_shadow.hpp>
+#include <vice/runtime/render_streaming.hpp>
 #include <vice/runtime/scene.hpp>
 #include <vice/world/world.hpp>
 
@@ -201,5 +202,28 @@ int main() {
     assert(lights.front().entity == id(1));
     assert(lights.back().entity == id(8));
     assert(!runtime::select_runtime_shadow_light(lights).has_value());
+
+    const auto late_sun_id = world::PersistentId::parse("61000000-0000-4000-8000-000000000020").value();
+    const auto camera_id = world::PersistentId::parse("61000000-0000-4000-8000-000000000021").value();
+    const auto late_sun = scene.create_entity(late_sun_id);
+    const auto camera = scene.create_entity(camera_id);
+    assert(late_sun && camera);
+    const auto place = [&](world::EntityId entity, world::GlobalPosition position) {
+        assert(scene.set_spatial_state(entity, {position, world::RegionId{1U}}));
+    };
+    place(*late_sun, {});
+    place(*camera, {10.0, 2.0, 3.0});
+    assert(scene.set_light(*late_sun, world::Light{.type = world::LightType::directional}));
+    assert(scene.set_camera(*camera, world::Camera{.primary = true}));
+    const auto near_end = runtime::build_runtime_render_resident_scene(scene);
+    assert(near_end && near_end.scene.lights.size() == runtime::max_runtime_lights);
+    assert(near_end.scene.lights[0].entity == late_sun_id);
+    assert(near_end.scene.lights[1].entity == id(9));
+
+    place(*camera, {17.0, 4.0, -2.0});
+    const auto near_moved_light = runtime::build_runtime_render_resident_scene(scene);
+    assert(near_moved_light && near_moved_light.scene.lights.size() == runtime::max_runtime_lights);
+    assert(near_moved_light.scene.lights[0].entity == late_sun_id);
+    assert(near_moved_light.scene.lights[1].entity == id(1));
     return 0;
 }
