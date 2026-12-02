@@ -136,7 +136,7 @@ component 20000000-0000-4000-8000-000000000001 3 "transform state"
 resource 30000000-0000-4000-8000-000000000001
 region 2 202 1000 0 0 1 0 0 reduced bounds 0 -10 -10 100 10 10
 region 1 101 0 0 0 0 0 0 full bounds 0 -10 -10 100 10 10
-entity 10000000-0000-4000-8000-000000000002 spatial 1010 2 3 2 transform 0 0 0.70710678 0.70710678 1.5 2 0.75 resource render_mesh 30000000-0000-4000-8000-000000000001
+entity 10000000-0000-4000-8000-000000000002 spatial 1010 2 3 2 transform 0 0 0.70710678 0.70710678 1.5 2 0.75 light spot 1 .95 .82 22 24 24 0 -.19 1 .42 enabled resource render_mesh 30000000-0000-4000-8000-000000000001
 entity 10000000-0000-4000-8000-000000000001 spatial 5 1 0 1 camera perspective 72 0.1 750 primary light directional 1 0.9 0.8 2.5 enabled
 relation 10000000-0000-4000-8000-000000000001 40000000-0000-4000-8000-000000000001 10000000-0000-4000-8000-000000000002
 )";
@@ -208,6 +208,15 @@ relation 10000000-0000-4000-8000-000000000001 40000000-0000-4000-8000-0000000000
     assert(restored.primary_camera() == player);
     assert(restored.light(*player).has_value());
     assert(restored.light(*player)->color.green == 0.9F);
+    const auto spot = restored.light(*cube);
+    assert(spot == parsed.snapshot->entities[1].light);
+    assert(spot->type == world::LightType::spot && spot->range == 24.0F);
+    assert(spot->spot_half_angle_degrees == 24.0F && spot->spot_axis_y == -0.19F && spot->spot_axis_z == 1.0F);
+    assert(spot->spot_origin_offset == 0.42F);
+    const auto reparsed = tools::world_cooker::parse_source_manifest(
+        tools::world_cooker::serialize_source_manifest(restored.snapshot())
+    );
+    assert(reparsed.snapshot.has_value() && reparsed.snapshot->entities[1].light == spot);
     assert(!restored.camera(*cube).has_value());
     assert(restored.resource_reference(*cube, world::ResourceRole::render_mesh) ==
         std::optional{world::ResourceId{*mesh_id}});
@@ -285,6 +294,13 @@ region 1 1 0 0 0 0 0 0 full none
 entity 10000000-0000-4000-8000-000000000001 spatial 0 0 0 1 light point 1 1 1 2 0 enabled
 )";
     assert(!tools::world_cooker::parse_source_manifest(invalid_light).snapshot.has_value());
+
+    constexpr std::string_view zero_spot_axis = R"(
+vice-world-source 1
+region 1 1 0 0 0 0 0 0 full none
+entity 10000000-0000-4000-8000-000000000001 spatial 0 0 0 1 light spot 1 1 1 2 10 25 0 0 0 0 enabled
+)";
+    assert(!tools::world_cooker::parse_source_manifest(zero_spot_axis).snapshot.has_value());
 
     constexpr std::string_view duplicate_light = R"(
 vice-world-source 1

@@ -92,6 +92,7 @@ inline void runtime_ray_diffuse_gi_publish_gpu_pbr(
 
 [[nodiscard]] bool runtime_ray_reflections_after_surface_guide(
     const RuntimeSceneRenderer* owner,
+    bool has_gpu_pbr_receivers,
     render::Device& device,
     render::CommandList& commands,
     render::Texture* current_depth,
@@ -120,6 +121,7 @@ inline void runtime_ray_diffuse_gi_publish_gpu_pbr(
 
 [[nodiscard]] bool runtime_ray_diffuse_gi_after_surface_guide(
     const RuntimeSceneRenderer* owner,
+    bool has_gpu_pbr_receivers,
     render::Device& device,
     render::CommandList& commands,
     render::Texture* current_depth,
@@ -269,16 +271,6 @@ inline void runtime_ray_diffuse_gi_publish_gpu_pbr(
 
 #if defined(render)
 
-#ifdef runtime_directional_shadow_requires_depth_prepass
-#undef runtime_directional_shadow_requires_depth_prepass
-#endif
-#define runtime_directional_shadow_requires_depth_prepass(path) \
-    (::vice::runtime::runtime_directional_shadow_requires_depth_prepass((path)) || \
-        ::vice::runtime::detail::runtime_ray_ambient_occlusion_needs_camera_depth_prepass() || \
-        ::vice::runtime::detail::runtime_reflection_surface_guide_needs_camera_depth_prepass( \
-            state_->device \
-        ))
-
 #ifdef encode_motion_vectors
 #undef encode_motion_vectors
 #endif
@@ -289,7 +281,8 @@ inline void runtime_ray_diffuse_gi_publish_gpu_pbr(
         ::vice::runtime::detail::runtime_ray_ambient_occlusion_after_motion_vectors( \
             *commands, state_->motion_vectors.get(), current_depth, previous_depth, temporal_frame \
         ) && \
-        ::vice::runtime::detail::runtime_reflection_surface_guide_after_motion_vectors( \
+        (!has_gpu_pbr_receivers || \
+         ::vice::runtime::detail::runtime_reflection_surface_guide_after_motion_vectors( \
             this, \
             *state_->device, \
             *commands, \
@@ -313,9 +306,10 @@ inline void runtime_ray_diffuse_gi_publish_gpu_pbr(
                 }; \
             }, \
             diagnostics \
-        ) && \
+        )) && \
         ::vice::runtime::detail::runtime_ray_reflections_after_surface_guide( \
             this, \
+            has_gpu_pbr_receivers, \
             *state_->device, \
             *commands, \
             current_depth, \
@@ -342,6 +336,7 @@ inline void runtime_ray_diffuse_gi_publish_gpu_pbr(
         ) && \
         ::vice::runtime::detail::runtime_ray_diffuse_gi_after_surface_guide( \
             this, \
+            has_gpu_pbr_receivers, \
             *state_->device, \
             *commands, \
             current_depth, \

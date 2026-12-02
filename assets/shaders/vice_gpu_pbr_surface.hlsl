@@ -389,12 +389,11 @@ float3 vice_box_project_direction(
     return normalize(vice_rotate_quaternion(normalize(local_hit), probe_rotation));
 }
 
-float4 directional_shadow_position(uint cascade_index, float3 world_position) {
-    const float4 position = float4(world_position, 1.0);
-    if (cascade_index == 0) return mul(shadow_view_projection, position);
-    if (cascade_index == 1) return mul(shadow_view_projection_1, position);
-    if (cascade_index == 2) return mul(shadow_view_projection_2, position);
-    return mul(shadow_view_projection_3, position);
+float4x4 directional_shadow_matrix(uint cascade_index) {
+    if (cascade_index == 0) return shadow_view_projection;
+    if (cascade_index == 1) return shadow_view_projection_1;
+    if (cascade_index == 2) return shadow_view_projection_2;
+    return shadow_view_projection_3;
 }
 
 float directional_shadow_depth(uint cascade_index, float2 uv) {
@@ -419,25 +418,39 @@ float directional_shadow_split(uint cascade_index) {
 }
 
 float directional_shadow_cascade_visibility(uint cascade_index, float3 world_position, float3 world_normal) {
-    const float4 shadow_position = directional_shadow_position(cascade_index, world_position);
+    const float4x4 shadow_matrix = directional_shadow_matrix(cascade_index);
+    const float4 shadow_position = mul(shadow_matrix, float4(world_position, 1.0));
     if (abs(shadow_position.w) < 0.000001) return 1.0;
     const float3 projected = shadow_position.xyz / shadow_position.w;
     if (projected.z < 0.0 || projected.z > 1.0) return 1.0;
     const float2 uv = float2(projected.x * 0.5 + 0.5, projected.y * -0.5 + 0.5);
     if (uv.x <= 0.0 || uv.x >= 1.0 || uv.y <= 0.0 || uv.y >= 1.0) return 1.0;
-    const uint shadow_light_index = (uint)shadow_metadata.y;
-    const float3 light_direction = normalize(-lights[shadow_light_index].position_or_direction.xyz);
-    const float normal_light = saturate(dot(normalize(world_normal), light_direction));
-    const float slope_bias = (1.0 - normal_light) * 1.25;
-    const float compare_depth = projected.z - shadow_metadata.w *
-        (1.0 + 0.35 * cascade_index + slope_bias);
-    const float texel = shadow_metadata.z * (1.0 + 0.25 * cascade_index);
+    // Compare each tap on the receiver plane. A fixed normalized bias across
+    // wide cascades can shift contact shadows by several tenths of a metre.
+    const float3 depth_axis = shadow_matrix[2].xyz;
+    const float depth_per_metre = length(depth_axis);
+    const float3 normal = normalize(world_normal);
+    const float n_depth = dot(normal, depth_axis / depth_per_metre);
+    const float safe_depth = n_depth < 0.0 ? min(n_depth, -.25) : max(n_depth, .25);
+    const float3 x_axis = shadow_matrix[0].xyz;
+    const float3 y_axis = shadow_matrix[1].xyz;
+    const float2 depth_per_uv = (-2.0 * depth_per_metre / safe_depth) *
+        float2(dot(normal, x_axis) / dot(x_axis, x_axis),
+              -dot(normal, y_axis) / dot(y_axis, y_axis));
+    const float texel = shadow_metadata.z * (1.0 + .25 * cascade_index);
+    const float texel_metres = 2.0 * shadow_metadata.z / length(x_axis);
+    const float bias = depth_per_metre * max(.006, .42 * texel_metres);
     float visibility = 0.0;
     [unroll]
     for (int y = -1; y <= 1; ++y) {
         [unroll]
         for (int x = -1; x <= 1; ++x) {
-            const float stored_depth = directional_shadow_depth(cascade_index, uv + float2((float)x, (float)y) * texel);
+            const float2 offset = float2((float)x, (float)y) * texel;
+            const float pixel_size = shadow_metadata.z;
+            const float2 tap = clamp((floor((uv + offset) / pixel_size) + .5) * pixel_size,
+                                     .5 * pixel_size, 1.0 - .5 * pixel_size);
+            const float stored_depth = directional_shadow_depth(cascade_index, tap);
+            const float compare_depth = projected.z + dot(depth_per_uv, tap - uv) - bias;
             visibility += compare_depth <= stored_depth ? 1.0 : 0.0;
         }
     }
@@ -558,6 +571,11 @@ float3 evaluate_light(
         const float range = max(light.parameters.x, 0.0001);
         const float smooth_range = saturate(1.0 - distance / range);
         attenuation = smooth_range * smooth_range;
+        if (light.position_or_direction.w > 2.0) {
+            const float outer = light.position_or_direction.w - 2.0;
+            const float inner = lerp(outer, 1.0, 0.55);
+            attenuation *= smoothstep(outer, inner, dot(-to_light, light.parameters.yzw));
+        }
     }
     const float normal_light = saturate(dot(normal, to_light));
     if (normal_light <= 0.0 || attenuation <= 0.0) return float3(0.0, 0.0, 0.0);
@@ -599,12 +617,23 @@ float3 vice_surface_normal(
     const float3 position_dx = ddx(input.world_position);
     const float3 position_dy = ddy(input.world_position);
     const float determinant = uv_dx.x * uv_dy.y - uv_dx.y * uv_dy.x;
-    if (abs(determinant) <= 0.000001) return geometric_normal;
-    const float inverse = 1.0 / determinant;
-    const float3 tangent = normalize((position_dx * uv_dy.y - position_dy * uv_dx.y) * inverse);
-    const float3 bitangent = normalize((-position_dx * uv_dy.x + position_dy * uv_dx.x) * inverse);
-    const float3 mapped = normalize(float3(sampled_normal.xy * material.normal_scale, sampled_normal.z));
-    return normalize(tangent * mapped.x + bitangent * mapped.y + geometric_normal * mapped.z);
+    // Test relative to UV scale so distant and densely sampled surfaces keep their normal maps.
+    if (determinant * determinant <= 1e-8 * dot(uv_dx, uv_dx) * dot(uv_dy, uv_dy))
+        return geometric_normal;
+
+    const float handedness = determinant < 0.0 ? -1.0 : 1.0;
+    const float3 tangent_direction = (position_dx * uv_dy.y - position_dy * uv_dx.y) * handedness;
+    const float3 bitangent_direction = (position_dy * uv_dx.x - position_dx * uv_dy.x) * handedness;
+    const float3 tangent_plane = tangent_direction - geometric_normal * dot(geometric_normal, tangent_direction);
+    const float tangent_length_sq = dot(tangent_plane, tangent_plane);
+    if (tangent_length_sq <= 0.0) return geometric_normal;
+
+    const float3 tangent = tangent_plane * rsqrt(tangent_length_sq);
+    const float3 perpendicular = cross(geometric_normal, tangent);
+    const float3 bitangent = dot(perpendicular, bitangent_direction) < 0.0 ? -perpendicular : perpendicular;
+    return normalize(tangent * sampled_normal.x * material.normal_scale +
+                     bitangent * sampled_normal.y * material.normal_scale +
+                     geometric_normal * sampled_normal.z);
 }
 
 float3 vice_runtime_reflection_specular(float2 pixel_position, float3 raster_specular) {
@@ -786,7 +815,7 @@ float4 vice_gpu_pbr_fs(VertexOut input) : SV_Target0 {
                     directional_shadow_map.Load(int3(int2(input.position.xy), 0))
                 );
             } else {
-                visibility = directional_shadow_visibility(input.world_position, normal);
+                visibility = directional_shadow_visibility(input.world_position, input.world_normal);
             }
         } else if (lights[index].position_or_direction.w >= 0.5) {
             if (point_shadow_metadata_0.x >= 0.5 && index == (uint)point_shadow_metadata_0.y) {

@@ -15,9 +15,10 @@ struct SkyConstants {
     float sun_color_intensity[4]{};
     float atmosphere_parameters[4]{};
     float ground_albedo[4]{};
+    float background_parameters[4]{};
 };
 
-static_assert(sizeof(SkyConstants) == 112U);
+static_assert(sizeof(SkyConstants) == 128U);
 
 inline constexpr render::ShaderBindingKey sky_constants_binding{
     .register_class = render::ShaderRegisterClass::constant_buffer,
@@ -36,6 +37,22 @@ inline constexpr std::array sky_fragment_resources{
     },
 };
 
+inline constexpr render::ShaderBindingKey sky_background_texture_binding{
+    .register_class = render::ShaderRegisterClass::shader_resource, .binding = 0,
+};
+inline constexpr render::ShaderBindingKey sky_background_sampler_binding{
+    .register_class = render::ShaderRegisterClass::sampler, .binding = 0,
+};
+inline constexpr std::array sky_background_fragment_resources{
+    sky_fragment_resources[0],
+    render::ShaderResourceBindingDesc{
+        .register_class = render::ShaderRegisterClass::shader_resource, .binding = 0, .count = 1,
+    },
+    render::ShaderResourceBindingDesc{
+        .register_class = render::ShaderRegisterClass::sampler, .binding = 0, .count = 1,
+    },
+};
+
 inline constexpr std::string_view sky_hlsl_source = R"(
 static const float VICE_PI = 3.14159265358979323846;
 
@@ -47,7 +64,10 @@ cbuffer SkyFrame : register(b0, space0) {
     float4 sun_color_intensity;
     float4 atmosphere_parameters;
     float4 ground_albedo;
+    float4 background_parameters;
 };
+Texture2D<float4> sky_panorama : register(t0, space0);
+SamplerState sky_sampler : register(s0, space0);
 
 struct SkyVertexOut {
     float4 position : SV_Position;
@@ -113,16 +133,27 @@ float3 vice_sky_radiance(float3 view_direction) {
     return max(lerp(ground, sky, sky_weight), 0.0);
 }
 
-float4 vice_runtime_sky_fs(SkyVertexOut input) : SV_Target0 {
+float3 vice_sky_view_direction(SkyVertexOut input) {
     const float2 centered = float2(input.uv.x * 2.0 - 1.0, 1.0 - input.uv.y * 2.0);
     const float tan_half_fov = camera_forward_tan_half_fov.w;
     const float aspect = camera_right_aspect.w;
-    const float3 view_direction = normalize(
+    return normalize(
         camera_forward_tan_half_fov.xyz +
         camera_right_aspect.xyz * (centered.x * aspect * tan_half_fov) +
         camera_up_rayleigh.xyz * (centered.y * tan_half_fov)
     );
-    return float4(vice_sky_radiance(view_direction), 1.0);
+}
+
+float4 vice_runtime_sky_fs(SkyVertexOut input) : SV_Target0 {
+    return float4(vice_sky_radiance(vice_sky_view_direction(input)), 1.0);
+}
+
+float4 vice_runtime_panorama_fs(SkyVertexOut input) : SV_Target0 {
+    const float3 direction = vice_sky_view_direction(input);
+    const float longitude = atan2(direction.z, direction.x) + background_parameters.x;
+    const float latitude = acos(clamp(direction.y, -1.0, 1.0));
+    const float2 uv = float2(frac(longitude / (2.0 * VICE_PI) + 0.5), latitude / VICE_PI);
+    return float4(sky_panorama.SampleLevel(sky_sampler, uv, 0.0).rgb * background_parameters.y, 1.0);
 }
 )";
 
@@ -140,6 +171,7 @@ struct SkyFrame {
     float4 sun_color_intensity;
     float4 atmosphere_parameters;
     float4 ground_albedo;
+    float4 background_parameters;
 };
 
 struct SkyVertexOut {
@@ -205,18 +237,33 @@ float3 vice_sky_radiance(float3 view_direction, constant SkyFrame& frame) {
     return max(mix(ground, sky, sky_weight), float3(0.0f));
 }
 
-fragment float4 vice_runtime_sky_fs(
-    SkyVertexOut input [[stage_in]],
-    constant SkyFrame& frame [[buffer(0)]]) {
+float3 vice_sky_view_direction(SkyVertexOut input, constant SkyFrame& frame) {
     const float2 centered = float2(input.uv.x * 2.0f - 1.0f, 1.0f - input.uv.y * 2.0f);
     const float tan_half_fov = frame.camera_forward_tan_half_fov.w;
     const float aspect = frame.camera_right_aspect.w;
-    const float3 view_direction = normalize(
+    return normalize(
         frame.camera_forward_tan_half_fov.xyz +
         frame.camera_right_aspect.xyz * (centered.x * aspect * tan_half_fov) +
         frame.camera_up_rayleigh.xyz * (centered.y * tan_half_fov)
     );
-    return float4(vice_sky_radiance(view_direction, frame), 1.0f);
+}
+
+fragment float4 vice_runtime_sky_fs(
+    SkyVertexOut input [[stage_in]],
+    constant SkyFrame& frame [[buffer(0)]]) {
+    return float4(vice_sky_radiance(vice_sky_view_direction(input, frame), frame), 1.0f);
+}
+
+fragment float4 vice_runtime_panorama_fs(
+    SkyVertexOut input [[stage_in]],
+    constant SkyFrame& frame [[buffer(0)]],
+    texture2d<float> sky_panorama [[texture(0)]],
+    sampler sky_sampler [[sampler(0)]]) {
+    const float3 direction = vice_sky_view_direction(input, frame);
+    const float longitude = atan2(direction.z, direction.x) + frame.background_parameters.x;
+    const float latitude = acos(clamp(direction.y, -1.0f, 1.0f));
+    const float2 uv = float2(fract(longitude / (2.0f * VICE_PI) + .5f), latitude / VICE_PI);
+    return float4(sky_panorama.sample(sky_sampler, uv, level(0.0f)).rgb * frame.background_parameters.y, 1.0f);
 }
 )";
 

@@ -92,6 +92,18 @@ Texture2D<float4> environment_specular_2 : register(t15, space0);
 Texture2D<float4> environment_brdf_2 : register(t16, space0);
 Texture2D<float> ray_ambient_occlusion_visibility_texture : register(t17, space0);
 SamplerState environment_sampler : register(s2, space0);
+Texture2D<float> point_shadow_map_0_0 : register(t18, space0);
+Texture2D<float> point_shadow_map_0_1 : register(t19, space0);
+Texture2D<float> point_shadow_map_0_2 : register(t20, space0);
+Texture2D<float> point_shadow_map_0_3 : register(t21, space0);
+Texture2D<float> point_shadow_map_0_4 : register(t22, space0);
+Texture2D<float> point_shadow_map_0_5 : register(t23, space0);
+Texture2D<float> point_shadow_map_1_0 : register(t24, space0);
+Texture2D<float> point_shadow_map_1_1 : register(t25, space0);
+Texture2D<float> point_shadow_map_1_2 : register(t26, space0);
+Texture2D<float> point_shadow_map_1_3 : register(t27, space0);
+Texture2D<float> point_shadow_map_1_4 : register(t28, space0);
+Texture2D<float> point_shadow_map_1_5 : register(t29, space0);
 
 struct VertexIn {
     float3 position : POSITION0;
@@ -207,12 +219,23 @@ float3 vice_surface_normal(VertexOut input) {
     const float2 uv_dx = ddx(input.uv);
     const float2 uv_dy = ddy(input.uv);
     const float determinant = uv_dx.x * uv_dy.y - uv_dx.y * uv_dy.x;
-    if (abs(determinant) <= 0.000001) return geometric_normal;
-    const float inverse = 1.0 / determinant;
-    const float3 tangent = normalize((position_dx * uv_dy.y - position_dy * uv_dx.y) * inverse);
-    const float3 bitangent = normalize((-position_dx * uv_dy.x + position_dy * uv_dx.x) * inverse);
-    const float3 mapped = normalize(float3(sampled_normal.xy * normal_scale, sampled_normal.z));
-    return normalize(tangent * mapped.x + bitangent * mapped.y + geometric_normal * mapped.z);
+    // Test relative to UV scale so distant and densely sampled surfaces keep their normal maps.
+    if (determinant * determinant <= 1e-8 * dot(uv_dx, uv_dx) * dot(uv_dy, uv_dy))
+        return geometric_normal;
+
+    const float handedness = determinant < 0.0 ? -1.0 : 1.0;
+    const float3 tangent_direction = (position_dx * uv_dy.y - position_dy * uv_dx.y) * handedness;
+    const float3 bitangent_direction = (position_dy * uv_dx.x - position_dx * uv_dy.x) * handedness;
+    const float3 tangent_plane = tangent_direction - geometric_normal * dot(geometric_normal, tangent_direction);
+    const float tangent_length_sq = dot(tangent_plane, tangent_plane);
+    if (tangent_length_sq <= 0.0) return geometric_normal;
+
+    const float3 tangent = tangent_plane * rsqrt(tangent_length_sq);
+    const float3 perpendicular = cross(geometric_normal, tangent);
+    const float3 bitangent = dot(perpendicular, bitangent_direction) < 0.0 ? -perpendicular : perpendicular;
+    return normalize(tangent * sampled_normal.x * normal_scale +
+                     bitangent * sampled_normal.y * normal_scale +
+                     geometric_normal * sampled_normal.z);
 }
 
 float3 vice_environment_source_0(
@@ -332,12 +355,11 @@ float3 fresnel_schlick(float cosine, float3 f0) {
     return f0 + (1.0 - f0) * pow(1.0 - saturate(cosine), 5.0);
 }
 
-float4 directional_shadow_position(uint cascade_index, float3 world_position) {
-    const float4 position = float4(world_position, 1.0);
-    if (cascade_index == 0) return mul(shadow_view_projection, position);
-    if (cascade_index == 1) return mul(shadow_view_projection_1, position);
-    if (cascade_index == 2) return mul(shadow_view_projection_2, position);
-    return mul(shadow_view_projection_3, position);
+float4x4 directional_shadow_matrix(uint cascade_index) {
+    if (cascade_index == 0) return shadow_view_projection;
+    if (cascade_index == 1) return shadow_view_projection_1;
+    if (cascade_index == 2) return shadow_view_projection_2;
+    return shadow_view_projection_3;
 }
 
 float directional_shadow_depth(uint cascade_index, float2 uv) {
@@ -372,7 +394,8 @@ float directional_shadow_cascade_visibility(
     float3 world_position,
     float3 world_normal
 ) {
-    const float4 shadow_position = directional_shadow_position(cascade_index, world_position);
+    const float4x4 shadow_matrix = directional_shadow_matrix(cascade_index);
+    const float4 shadow_position = mul(shadow_matrix, float4(world_position, 1.0));
     if (abs(shadow_position.w) < 0.000001) return 1.0;
 
     const float3 projected = shadow_position.xyz / shadow_position.w;
@@ -384,24 +407,32 @@ float directional_shadow_cascade_visibility(
     );
     if (uv.x <= 0.0 || uv.x >= 1.0 || uv.y <= 0.0 || uv.y >= 1.0) return 1.0;
 
-    const uint shadow_light_index = (uint)shadow_metadata.y;
-    const float3 light_direction = normalize(-lights[shadow_light_index].position_or_direction.xyz);
-    const float normal_light = saturate(dot(normalize(world_normal), light_direction));
-    const float slope_bias = (1.0 - normal_light) * 1.25;
-    const float compare_depth = projected.z - shadow_metadata.w *
-        (1.0 + 0.35 * cascade_index + slope_bias);
-    const float filter_radius = 1.0 + 0.25 * cascade_index;
-    const float texel = shadow_metadata.z * filter_radius;
-
+    // Compare each tap on the receiver plane. A fixed normalized bias across
+    // wide cascades can shift contact shadows by several tenths of a metre.
+    const float3 depth_axis = shadow_matrix[2].xyz;
+    const float depth_per_metre = length(depth_axis);
+    const float3 normal = normalize(world_normal);
+    const float n_depth = dot(normal, depth_axis / depth_per_metre);
+    const float safe_depth = n_depth < 0.0 ? min(n_depth, -.25) : max(n_depth, .25);
+    const float3 x_axis = shadow_matrix[0].xyz;
+    const float3 y_axis = shadow_matrix[1].xyz;
+    const float2 depth_per_uv = (-2.0 * depth_per_metre / safe_depth) *
+        float2(dot(normal, x_axis) / dot(x_axis, x_axis),
+              -dot(normal, y_axis) / dot(y_axis, y_axis));
+    const float texel = shadow_metadata.z * (1.0 + .25 * cascade_index);
+    const float texel_metres = 2.0 * shadow_metadata.z / length(x_axis);
+    const float bias = depth_per_metre * max(.006, .42 * texel_metres);
     float visibility = 0.0;
     [unroll]
     for (int y = -1; y <= 1; ++y) {
         [unroll]
         for (int x = -1; x <= 1; ++x) {
-            const float stored_depth = directional_shadow_depth(
-                cascade_index,
-                uv + float2((float)x, (float)y) * texel
-            );
+            const float2 offset = float2((float)x, (float)y) * texel;
+            const float pixel_size = shadow_metadata.z;
+            const float2 tap = clamp((floor((uv + offset) / pixel_size) + .5) * pixel_size,
+                                     .5 * pixel_size, 1.0 - .5 * pixel_size);
+            const float stored_depth = directional_shadow_depth(cascade_index, tap);
+            const float compare_depth = projected.z + dot(depth_per_uv, tap - uv) - bias;
             visibility += compare_depth <= stored_depth ? 1.0 : 0.0;
         }
     }
@@ -449,6 +480,81 @@ float directional_shadow_visibility(
     return lerp(primary_visibility, secondary_visibility, blend);
 }
 
+uint point_shadow_face(float3 relative_position) {
+    const float3 axis = abs(relative_position);
+    if (axis.x >= axis.y && axis.x >= axis.z) return relative_position.x >= 0.0 ? 0 : 1;
+    if (axis.y >= axis.z) return relative_position.y >= 0.0 ? 2 : 3;
+    return relative_position.z >= 0.0 ? 4 : 5;
+}
+
+float4 point_shadow_position(uint slot, uint face, float3 relative_position) {
+    const float4 position = float4(relative_position, 1.0);
+    if (slot == 0) {
+        if (face == 0) return mul(point_shadow_face_0_0, position);
+        if (face == 1) return mul(point_shadow_face_0_1, position);
+        if (face == 2) return mul(point_shadow_face_0_2, position);
+        if (face == 3) return mul(point_shadow_face_0_3, position);
+        if (face == 4) return mul(point_shadow_face_0_4, position);
+        return mul(point_shadow_face_0_5, position);
+    }
+    if (face == 0) return mul(point_shadow_face_1_0, position);
+    if (face == 1) return mul(point_shadow_face_1_1, position);
+    if (face == 2) return mul(point_shadow_face_1_2, position);
+    if (face == 3) return mul(point_shadow_face_1_3, position);
+    if (face == 4) return mul(point_shadow_face_1_4, position);
+    return mul(point_shadow_face_1_5, position);
+}
+
+float point_shadow_depth(uint slot, uint face, float2 uv) {
+    if (slot == 0) {
+        if (face == 0) return point_shadow_map_0_0.Sample(directional_shadow_sampler, uv);
+        if (face == 1) return point_shadow_map_0_1.Sample(directional_shadow_sampler, uv);
+        if (face == 2) return point_shadow_map_0_2.Sample(directional_shadow_sampler, uv);
+        if (face == 3) return point_shadow_map_0_3.Sample(directional_shadow_sampler, uv);
+        if (face == 4) return point_shadow_map_0_4.Sample(directional_shadow_sampler, uv);
+        return point_shadow_map_0_5.Sample(directional_shadow_sampler, uv);
+    }
+    if (face == 0) return point_shadow_map_1_0.Sample(directional_shadow_sampler, uv);
+    if (face == 1) return point_shadow_map_1_1.Sample(directional_shadow_sampler, uv);
+    if (face == 2) return point_shadow_map_1_2.Sample(directional_shadow_sampler, uv);
+    if (face == 3) return point_shadow_map_1_3.Sample(directional_shadow_sampler, uv);
+    if (face == 4) return point_shadow_map_1_4.Sample(directional_shadow_sampler, uv);
+    return point_shadow_map_1_5.Sample(directional_shadow_sampler, uv);
+}
+
+float4 point_shadow_metadata(uint slot) {
+    return slot == 0 ? point_shadow_metadata_0 : point_shadow_metadata_1;
+}
+
+float point_shadow_visibility(uint slot, float3 model_position) {
+    const float4 metadata = point_shadow_metadata(slot);
+    if (metadata.x < 0.5 || metadata.z <= 0.0) return 1.0;
+    const float4 position = float4(model_position, 1.0);
+    const float3 relative_position = slot == 0
+        ? mul(point_shadow_model_to_light_0, position).xyz
+        : mul(point_shadow_model_to_light_1, position).xyz;
+    const float distance_to_light = length(relative_position);
+    if (distance_to_light <= 0.0001 || distance_to_light >= metadata.z) return 1.0;
+    const uint face = point_shadow_face(relative_position);
+    const float4 shadow_position = point_shadow_position(slot, face, relative_position);
+    if (abs(shadow_position.w) < 0.000001) return 1.0;
+    const float3 projected = shadow_position.xyz / shadow_position.w;
+    if (projected.z < 0.0 || projected.z > 1.0) return 1.0;
+    const float2 uv = float2(projected.x * 0.5 + 0.5, projected.y * -0.5 + 0.5);
+    if (uv.x <= 0.0 || uv.x >= 1.0 || uv.y <= 0.0 || uv.y >= 1.0) return 1.0;
+    const float compare_depth = projected.z - (0.0015 + 0.0010 * saturate(distance_to_light / metadata.z));
+    float visibility = 0.0;
+    [unroll]
+    for (int y = -1; y <= 1; ++y) {
+        [unroll]
+        for (int x = -1; x <= 1; ++x) {
+            const float stored_depth = point_shadow_depth(slot, face, uv + float2((float)x, (float)y) * metadata.w);
+            visibility += compare_depth <= stored_depth ? 1.0 : 0.0;
+        }
+    }
+    return visibility / 9.0;
+}
+
 float3 evaluate_light(
     ViceLight light,
     float3 world_position,
@@ -456,7 +562,9 @@ float3 evaluate_light(
     float3 view_direction,
     float3 albedo,
     float metallic_value,
-    float roughness_value
+    float roughness_value,
+    float coat_weight,
+    float coat_roughness
 ) {
     float3 to_light;
     float attenuation = 1.0;
@@ -469,6 +577,11 @@ float3 evaluate_light(
         const float range = max(light.parameters.x, 0.0001);
         const float smooth_range = saturate(1.0 - distance / range);
         attenuation = smooth_range * smooth_range;
+        if (light.position_or_direction.w > 2.0) {
+            const float outer = light.position_or_direction.w - 2.0;
+            const float inner = lerp(outer, 1.0, 0.55);
+            attenuation *= smoothstep(outer, inner, dot(-to_light, light.parameters.yzw));
+        }
     }
 
     const float normal_light = saturate(dot(normal, to_light));
@@ -490,7 +603,21 @@ float3 evaluate_light(
     const float3 kd = (1.0 - fresnel) * (1.0 - saturate(metallic_value));
     const float3 diffuse = kd * albedo / 3.14159265;
     const float3 radiance = light.color_intensity.rgb * light.color_intensity.w * attenuation;
-    return (diffuse + specular) * radiance * normal_light;
+    float3 brdf = diffuse + specular;
+    if (coat_weight > 0.0) {
+        const float3 dielectric = float3(.04, .04, .04);
+        const float coat_alpha = coat_roughness * coat_roughness;
+        const float coat_k = (coat_roughness + 1.0) * (coat_roughness + 1.0) / 8.0;
+        const float coat_geometry = geometry_schlick_ggx(normal_view, coat_k) *
+                                    geometry_schlick_ggx(normal_light, coat_k);
+        const float3 coat_specular = distribution_ggx(normal, half_vector, coat_alpha) *
+            coat_geometry * fresnel_schlick(half_view, dielectric) /
+            max(4.0 * normal_view * normal_light, 0.0001);
+        const float coat_transmission = (1.0 - fresnel_schlick(normal_view, dielectric).x) *
+                                        (1.0 - fresnel_schlick(normal_light, dielectric).x);
+        brdf = brdf * lerp(1.0, coat_transmission, coat_weight) + coat_specular * coat_weight;
+    }
+    return brdf * radiance * normal_light;
 }
 
 float vice_ray_ambient_occlusion_visibility(float2 pixel_position) {
@@ -500,11 +627,13 @@ float vice_ray_ambient_occlusion_visibility(float2 pixel_position) {
     );
 }
 
-float4 vice_surface_fs(VertexOut input) : SV_Target0 {
-    const float4 base_sample = base_color_texture.Sample(material_sampler, input.uv) * base_color * float4(input.color,1);
-    const float4 orm = orm_texture.Sample(material_sampler, input.uv);
+float4 vice_sample_base_color(VertexOut input) {
+    return base_color_texture.Sample(material_sampler, input.uv) * base_color * float4(input.color, 1);
+}
+
+float4 vice_shade_coated_surface(VertexOut input, float4 base_sample, float4 orm, float3 normal,
+                                 float coat_weight, float coat_roughness) {
     const float3 emissive_sample = emissive_texture.Sample(material_sampler, input.uv).rgb;
-    const float3 normal = vice_surface_normal(input);
     const float3 view_direction = normalize(camera_position.xyz - input.world_position);
     const float normal_view = saturate(dot(normal, view_direction));
     const float roughness_value = saturate(roughness * orm.g);
@@ -523,13 +652,34 @@ float4 vice_surface_fs(VertexOut input) : SV_Target0 {
         input.model_position, normal, reflection_direction, f0, base_sample.rgb, metallic_value, normal_view, roughness_value, occlusion
     );
 
+    if (coat_weight > 0.0) {
+        const float3 dielectric = float3(.04, .04, .04);
+        const float transmission = (1.0 - fresnel_schlick(normal_view, dielectric).x) * .96;
+        const float3 coat = vice_environment_source_0(
+            input.model_position, normal, reflection_direction, dielectric, 0,
+            1.0, normal_view, coat_roughness, occlusion
+        ) + vice_environment_source_1(
+            input.model_position, normal, reflection_direction, dielectric, 0,
+            1.0, normal_view, coat_roughness, occlusion
+        ) + vice_environment_source_2(
+            input.model_position, normal, reflection_direction, dielectric, 0,
+            1.0, normal_view, coat_roughness, occlusion
+        );
+        environment = environment * lerp(1.0, transmission, coat_weight) + coat * coat_weight;
+    }
     const float3 emissive = emissive_sample * emissive_color.rgb * emissive_intensity;
     float3 direct = 0;
     for (uint i=0;i<min((uint)light_metadata.x,VICE_MAX_LIGHTS);++i) {
-        const float visibility = shadow_metadata.x>.5 && i==(uint)shadow_metadata.y
-            ? directional_shadow_visibility(input.position.xy,input.world_position,normal) : 1;
+        float visibility = 1.0;
+        if (shadow_metadata.x > .5 && i == (uint)shadow_metadata.y) {
+            visibility = directional_shadow_visibility(input.position.xy, input.world_position, input.world_normal);
+        } else if (point_shadow_metadata_0.x > .5 && i == (uint)point_shadow_metadata_0.y) {
+            visibility = point_shadow_visibility(0, input.model_position);
+        } else if (point_shadow_metadata_1.x > .5 && i == (uint)point_shadow_metadata_1.y) {
+            visibility = point_shadow_visibility(1, input.model_position);
+        }
         direct += visibility * evaluate_light(lights[i],input.world_position,normal,view_direction,
-                                               base_sample.rgb,metallic_value,roughness_value);
+                                               base_sample.rgb,metallic_value,roughness_value,coat_weight,coat_roughness);
     }
     environment *= vice_ray_ambient_occlusion_visibility(input.position.xy);
     float3 surface = environment + direct + emissive;
@@ -549,4 +699,13 @@ float4 vice_surface_fs(VertexOut input) : SV_Target0 {
         }
     }
     return float4(surface, base_sample.a);
+}
+
+float4 vice_shade_surface(VertexOut input, float4 base_sample, float4 orm, float3 normal) {
+    return vice_shade_coated_surface(input, base_sample, orm, normal, 0.0, .12);
+}
+
+float4 vice_surface_fs(VertexOut input) : SV_Target0 {
+    return vice_shade_surface(input, vice_sample_base_color(input),
+        orm_texture.Sample(material_sampler, input.uv), vice_surface_normal(input));
 }

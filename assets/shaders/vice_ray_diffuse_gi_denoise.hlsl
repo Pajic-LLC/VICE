@@ -105,8 +105,13 @@ void vice_ray_diffuse_gi_denoise_cs(uint3 dispatch_id : SV_DispatchThreadID) {
                 (float)(x * x + y * y)
             );
             if (weight <= 0.0) continue;
-            weighted_radiance += max(neighbor_radiance.rgb, 0.0) * weight;
-            weight_sum += weight;
+            // Isolated HDR hits should not spread over an entire diffuse neighborhood.
+            // Normalized weights preserve the radiance of a consistently bright surface.
+            const float3 radiance = max(neighbor_radiance.rgb, 0.0);
+            const float luminance = dot(radiance, float3(0.2126, 0.7152, 0.0722));
+            const float robust_weight = weight / (1.0 + luminance);
+            weighted_radiance += radiance * robust_weight;
+            weight_sum += robust_weight;
         }
     }
 

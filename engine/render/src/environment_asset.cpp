@@ -24,6 +24,7 @@ constexpr std::size_t header_size_v1 = environment_asset_magic_size + sizeof(std
     environment_stable_id_size + sizeof(std::uint64_t) * 2U + sizeof(float) * 2U +
     sizeof(std::uint32_t) * 6U;
 constexpr std::size_t header_size_v2 = header_size_v1 + sizeof(std::uint8_t);
+constexpr std::size_t header_size_v3 = header_size_v2 + sizeof(float);
 constexpr std::uint32_t max_dimension = 16'384U;
 constexpr std::uint32_t max_mip_levels = 16U;
 constexpr std::uint64_t max_payload_bytes = 1024ULL * 1024ULL * 1024ULL;
@@ -152,10 +153,14 @@ EnvironmentAssetEncodeResult encode_environment_asset(const EnvironmentAsset& as
     std::uint64_t irradiance_bytes = 0U;
     std::uint64_t specular_bytes = 0U;
     std::uint64_t brdf_bytes = 0U;
-    if (asset.version != environment_asset_format_version || !valid_environment_id(asset.stable_id) ||
+    if ((asset.version != environment_asset_format_version_v2 && asset.version != environment_asset_format_version_v3) ||
+        !valid_environment_id(asset.stable_id) ||
         !valid(asset.scope) || asset.source_fingerprint == 0U ||
         !std::isfinite(asset.intensity) || asset.intensity < 0.0F ||
         !std::isfinite(asset.rotation_radians) ||
+        !std::isfinite(asset.background_intensity) || asset.background_intensity < 0.0F ||
+        (asset.background_intensity != 0.0F &&
+            (asset.scope != EnvironmentScope::global || asset.version < environment_asset_format_version_v3)) ||
         !expected_sizes(asset, irradiance_bytes, specular_bytes, brdf_bytes) ||
         asset.irradiance_rgba16f.size() != irradiance_bytes ||
         asset.specular_rgba16f.size() != specular_bytes ||
@@ -170,7 +175,8 @@ EnvironmentAssetEncodeResult encode_environment_asset(const EnvironmentAsset& as
     payload.insert(payload.end(), asset.specular_rgba16f.begin(), asset.specular_rgba16f.end());
     payload.insert(payload.end(), asset.brdf_lut_rgba16f.begin(), asset.brdf_lut_rgba16f.end());
 
-    result.bytes.reserve(header_size_v2 + payload.size());
+    result.bytes.reserve((asset.version == environment_asset_format_version_v3 ? header_size_v3 : header_size_v2) +
+        payload.size());
     result.bytes.insert(result.bytes.end(), environment_magic.begin(), environment_magic.end());
     append_u32(result.bytes, asset.version);
     for (const std::uint8_t value : asset.stable_id) append_u8(result.bytes, value);
@@ -185,6 +191,9 @@ EnvironmentAssetEncodeResult encode_environment_asset(const EnvironmentAsset& as
     append_u32(result.bytes, asset.specular_mip_levels);
     append_u32(result.bytes, asset.brdf_lut_size);
     append_u8(result.bytes, static_cast<std::uint8_t>(asset.scope));
+    if (asset.version >= environment_asset_format_version_v3) {
+        append_f32(result.bytes, asset.background_intensity);
+    }
     result.bytes.insert(result.bytes.end(), payload.begin(), payload.end());
     return result;
 }
@@ -231,12 +240,18 @@ EnvironmentAssetDecodeResult decode_environment_asset(const std::span<const std:
     } else {
         asset.scope = EnvironmentScope::global;
     }
+    if (asset.version >= environment_asset_format_version_v3 && !reader.read_f32(asset.background_intensity)) {
+        result.diagnostics = "Environment asset background intensity is incomplete.";
+        return result;
+    }
 
     std::uint64_t irradiance_bytes = 0U;
     std::uint64_t specular_bytes = 0U;
     std::uint64_t brdf_bytes = 0U;
     if (!valid_environment_id(asset.stable_id) || !valid(asset.scope) || asset.source_fingerprint == 0U ||
         !std::isfinite(asset.intensity) || asset.intensity < 0.0F || !std::isfinite(asset.rotation_radians) ||
+        !std::isfinite(asset.background_intensity) || asset.background_intensity < 0.0F ||
+        (asset.background_intensity != 0.0F && asset.scope != EnvironmentScope::global) ||
         !expected_sizes(asset, irradiance_bytes, specular_bytes, brdf_bytes)) {
         result.diagnostics = "Environment asset metadata is invalid or unsupported.";
         return result;

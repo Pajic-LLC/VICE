@@ -42,15 +42,17 @@ vice::world::PersistentId required_id(const char* text) {
 }
 
 [[nodiscard]] vice::render::TextureAsset make_virtual_texture_asset(
-    const vice::world::PersistentId id
+    const vice::world::PersistentId id,
+    std::uint32_t base_width = 256U,
+    std::uint32_t base_height = 128U
 ) {
     using namespace vice;
     render::TextureAsset asset;
     asset.version = render::texture_asset_format_version_v2;
     asset.stable_id = id.bytes();
     asset.source_fingerprint = 99U;
-    asset.width = 256U;
-    asset.height = 128U;
+    asset.width = base_width;
+    asset.height = base_height;
     asset.color_space = render::TextureColorSpace::srgb;
 
     std::uint32_t width = asset.width;
@@ -380,6 +382,19 @@ int main() {
 
     if (!write_bytes(root / "duplicate.vtexc", encoded.bytes)) return 1;
     if (catalog.load(root) || catalog.diagnostics().find(id.to_string()) == std::string::npos) return 1;
+
+    const auto npot_root = root / "npot";
+    std::filesystem::create_directories(npot_root, error);
+    if (error) return 1;
+    const auto npot_asset = make_virtual_texture_asset(id, 224U, 7U);
+    const auto npot_encoded = render::encode_texture_asset(npot_asset);
+    if (!npot_encoded || npot_asset.mip_levels.size() != 9U ||
+        !write_bytes(npot_root / "trim.vtexc", npot_encoded.bytes)) return 1;
+    runtime::detail::RuntimeTextureLibrary npot_library;
+    if (!npot_library.initialize(*device, npot_root, &diagnostics, true) || !diagnostics.empty()) return 1;
+    const auto* npot = npot_library.find(resource);
+    if (!npot || npot->width() != 224U || npot->height() != 7U || npot->mip_levels() != 8U) return 1;
+    if (!device->wait_idle()) return 1;
 
     std::filesystem::remove_all(root, error);
     return error ? 1 : 0;

@@ -1,5 +1,7 @@
 #include <vice/runtime/render_streaming.hpp>
 
+#include "runtime_light_transform.hpp"
+
 #include <vice/math/math.hpp>
 
 #include <optional>
@@ -33,6 +35,31 @@ namespace {
 }
 
 } // namespace
+
+RuntimeLight detail::build_runtime_light(
+    const world::PersistentId entity,
+    const world::Light& light,
+    world::GlobalPosition position,
+    const world::AuthoredRotation rotation
+) noexcept {
+    math::Vec3 direction{};
+    if (light.type == world::LightType::directional) {
+        direction = math::normalize(rotate_vector(rotation, {0.0F, 0.0F, -1.0F}));
+    } else if (light.type == world::LightType::spot) {
+        const auto local_axis = math::normalize({light.spot_axis_x, light.spot_axis_y, light.spot_axis_z});
+        direction = math::normalize(rotate_vector(rotation, local_axis));
+        position.x += direction.x * light.spot_origin_offset;
+        position.y += direction.y * light.spot_origin_offset;
+        position.z += direction.z * light.spot_origin_offset;
+    }
+    return RuntimeLight{
+        .entity = entity,
+        .light = light,
+        .position = {static_cast<float>(position.x), static_cast<float>(position.y), static_cast<float>(position.z)},
+        .global_position = position,
+        .direction = direction,
+    };
+}
 
 RuntimeRenderResidentSceneBuildResult build_runtime_render_resident_scene(
     const world::World& world
@@ -77,23 +104,10 @@ RuntimeRenderResidentSceneBuildResult build_runtime_render_resident_scene(
         }
         if (entity.light.has_value() && entity.light->enabled && supplied &&
             result.scene.lights.size() < max_runtime_lights) {
-            const auto authored = entity.authored_transform.value_or(world::AuthoredTransform{});
-            RuntimeLight light{
-                .entity = entity.persistent_id,
-                .light = *entity.light,
-                .position = {
-                    static_cast<float>(entity.spatial_state->global_position.x),
-                    static_cast<float>(entity.spatial_state->global_position.y),
-                    static_cast<float>(entity.spatial_state->global_position.z),
-                },
-                .global_position = entity.spatial_state->global_position,
-            };
-            if (light.light.type == world::LightType::directional) {
-                light.direction = math::normalize(
-                    rotate_vector(authored.rotation, {0.0F, 0.0F, -1.0F})
-                );
-            }
-            result.scene.lights.push_back(light);
+            result.scene.lights.push_back(detail::build_runtime_light(
+                entity.persistent_id, *entity.light, entity.spatial_state->global_position,
+                entity.authored_transform.value_or(world::AuthoredTransform{}).rotation
+            ));
         }
 
         if (entity.reflection_probe.has_value() && entity.reflection_probe->enabled) {

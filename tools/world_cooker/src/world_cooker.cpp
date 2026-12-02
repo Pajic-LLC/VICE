@@ -396,8 +396,16 @@ ParseResult parse_source_manifest(const std::string_view source) {
                             fail("point light range is missing.");
                             return result;
                         }
+                    } else if (type_text == "spot") {
+                        light.type = world::LightType::spot;
+                        if (!(values >> light.range >> light.spot_half_angle_degrees >>
+                                light.spot_axis_x >> light.spot_axis_y >> light.spot_axis_z >>
+                                light.spot_origin_offset)) {
+                            fail("spot light requires a range, half-angle in degrees, local axis and origin offset.");
+                            return result;
+                        }
                     } else {
-                        fail("light type must be `directional` or `point`.");
+                        fail("light type must be `directional`, `point` or `spot`.");
                         return result;
                     }
                     if (!(values >> enabled_text)) {

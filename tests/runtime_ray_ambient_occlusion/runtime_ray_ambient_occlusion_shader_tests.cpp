@@ -78,7 +78,10 @@ int main() {
     CHECK(source.find("cross(tangent_y, tangent_x)") != std::string::npos);
     CHECK(source.find("vice_ao_hemisphere_direction(normal, pixel)") != std::string::npos);
     CHECK(source.find("ray.TMax = radius") != std::string::npos);
-    CHECK(source.find("COMMITTED_TRIANGLE_HIT ? 0.0 : 1.0") != std::string::npos);
+    CHECK(source.find("query.CommittedStatus() == COMMITTED_TRIANGLE_HIT") != std::string::npos);
+    CHECK(source.find("1.0 - query.CommittedRayT() / radius") != std::string::npos);
+    CHECK(source.find("AmbientOcclusionVisibility[pixel] = 1.0 - occlusion") != std::string::npos);
+    CHECK(source.find("asuint(target_size_jitter.z)") != std::string::npos);
 #endif
 
 #ifdef VICE_GPU_PBR_SURFACE_SOURCE

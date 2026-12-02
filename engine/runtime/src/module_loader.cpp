@@ -822,6 +822,66 @@ module::Result host_set_camera_pose(void* value,module::EntityId id,const module
     return module::Result::success;
 }
 
+module::Result host_set_render_mesh_pose(
+    void* value, module::EntityId id, const module::RenderMeshPose* pose
+) noexcept {
+    const auto* bridge = current_bridge(value);
+    if (!bridge || !bridge->context || !bridge->writable) return module::Result::wrong_phase;
+    if (!pose || pose->size < sizeof(module::RenderMeshPose) || persistent_id(id).is_nil())
+        return module::Result::invalid_argument;
+    auto& world = bridge->context->world;
+    const auto entity = world.find(persistent_id(id));
+    if (!entity) return module::Result::not_found;
+    const auto spatial = world.spatial_state(*entity);
+    if (!spatial || !world.resource_reference(*entity, world::ResourceRole::render_mesh) ||
+        world.rigid_box(*entity) || world.character(*entity) || world.camera(*entity))
+        return module::Result::invalid_argument;
+
+    auto transform = world.authored_transform(*entity).value_or(world::AuthoredTransform{});
+    transform.rotation = {pose->rotation[0], pose->rotation[1], pose->rotation[2], pose->rotation[3]};
+    const world::GlobalPosition position{pose->position[0], pose->position[1], pose->position[2]};
+    if (!world::finite(position) || !world::valid(transform)) return module::Result::invalid_argument;
+    // Preserve the entity's region and authored scale, and validate both records before changing either.
+    if (!world.set_authored_transform(*entity, transform) ||
+        !world.set_spatial_state(*entity, {position, spatial->region}))
+        return module::Result::invalid_argument;
+    return module::Result::success;
+}
+
+module::Result host_read_camera_lens(void* value, module::EntityId id, module::CameraLens* output) noexcept {
+    const auto* bridge = current_bridge(value);
+    if (!bridge || !bridge->context) return module::Result::wrong_phase;
+    if (!output || output->size < sizeof(module::CameraLens) || persistent_id(id).is_nil())
+        return module::Result::invalid_argument;
+    const auto& world = bridge->context->world;
+    const auto entity = world.find(persistent_id(id));
+    if (!entity) return module::Result::not_found;
+    const auto camera = world.camera(*entity);
+    if (!camera) return module::Result::no_camera;
+    *output = module::CameraLens{
+        .vertical_fov_radians = camera->vertical_fov_radians,
+        .near_plane = camera->near_plane,
+        .far_plane = camera->far_plane,
+    };
+    return module::Result::success;
+}
+
+module::Result host_set_camera_lens(void* value, module::EntityId id, const module::CameraLens* lens) noexcept {
+    const auto* bridge = current_bridge(value);
+    if (!bridge || !bridge->context || !bridge->writable) return module::Result::wrong_phase;
+    if (!lens || lens->size < sizeof(module::CameraLens) || persistent_id(id).is_nil())
+        return module::Result::invalid_argument;
+    auto& world = bridge->context->world;
+    const auto entity = world.find(persistent_id(id));
+    if (!entity) return module::Result::not_found;
+    auto camera = world.camera(*entity);
+    if (!camera) return module::Result::no_camera;
+    camera->vertical_fov_radians = lens->vertical_fov_radians;
+    camera->near_plane = lens->near_plane;
+    camera->far_plane = lens->far_plane;
+    return world.set_camera(*entity, *camera) ? module::Result::success : module::Result::invalid_argument;
+}
+
 module::Result host_read_vehicle(void* value,module::EntityId id,module::VehicleSnapshot* output) noexcept {
     const auto* bridge=current_bridge(value);
     if(!bridge || !bridge->context)return module::Result::wrong_phase;
@@ -1701,6 +1761,9 @@ public:
         host_.read_character_attachment=&host_read_character_attachment;
         host_.attach_character=&host_attach_character;host_.detach_character=&host_detach_character;
         host_.read_camera_pose=&host_read_camera_pose;host_.set_camera_pose=&host_set_camera_pose;
+        host_.read_camera_lens = &host_read_camera_lens;
+        host_.set_camera_lens = &host_set_camera_lens;
+        host_.set_render_mesh_pose = &host_set_render_mesh_pose;
         host_.emit_world_event = &host_emit_world_event;
         host_.read_world_event = &host_read_world_event;
         host_.read_signal_window = &host_read_signal_window;

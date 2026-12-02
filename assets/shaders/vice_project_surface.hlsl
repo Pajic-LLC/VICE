@@ -346,6 +346,11 @@ float3 evaluate_light(
         const float range = max(light.parameters.x, 0.0001);
         const float smooth_range = saturate(1.0 - distance / range);
         attenuation = smooth_range * smooth_range;
+        if (light.position_or_direction.w > 2.0) {
+            const float outer = light.position_or_direction.w - 2.0;
+            const float inner = lerp(outer, 1.0, 0.55);
+            attenuation *= smoothstep(outer, inner, dot(-to_light, light.parameters.yzw));
+        }
     }
 
     const float normal_light = saturate(dot(normal, to_light));

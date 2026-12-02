@@ -158,11 +158,9 @@ ParseResult parse_source_manifest(const std::string_view source_text) {
         if (!header_seen) {
             std::uint32_t version = 0U;
             if (keyword != "vice-render-material" || !(values >> version) ||
-                (version != render_material_source_format_version_v1 &&
-                    version != render_material_source_format_version_v2 &&
-                    version != render_material_source_format_version_v3 &&
-                    version != render_material_source_format_version_v4)) {
-                fail("expected `vice-render-material 1`, `vice-render-material 2`, `vice-render-material 3`, or `vice-render-material 4`.");
+                (version < render_material_source_format_version_v1 ||
+                    version > render_material_source_format_version)) {
+                fail("expected `vice-render-material` with version 1 through 5.");
                 return result;
             }
             std::string trailing;
@@ -424,10 +422,8 @@ CookResult cook(
     std::string fragment_shader_manifest
 ) {
     CookResult result;
-    if ((source.version != render_material_source_format_version_v1 &&
-            source.version != render_material_source_format_version_v2 &&
-            source.version != render_material_source_format_version_v3 &&
-            source.version != render_material_source_format_version_v4) ||
+    if ((source.version < render_material_source_format_version_v1 ||
+         source.version > render_material_source_format_version) ||
         !render::valid_render_material_id(source.stable_id) || source.source_fingerprint == 0U ||
         !safe_shader_source_path(source.shader_source) || !valid_entry_point(source.vertex_entry) ||
         !valid_entry_point(source.fragment_entry) || !valid_color(source.base_color) ||

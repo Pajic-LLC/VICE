@@ -35,6 +35,10 @@ int main() {
     desc.usage = TextureUsage::sampled | TextureUsage::copy_destination;
     desc.debug_name = "VICE mip upload test";
 
+    auto invalid_mips = desc;
+    invalid_mips.mip_levels = 5U;
+    assert(!device->create_texture(invalid_mips));
+
     auto texture = device->create_texture(desc);
     assert(texture != nullptr);
     assert(texture->mip_levels() == 4U);

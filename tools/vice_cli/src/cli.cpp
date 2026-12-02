@@ -548,6 +548,18 @@ void append_entities(std::string& data, const world::WorldSnapshot& snapshot) {
         data += value.authored_transform.has_value() ? "true" : "false";
         data += ",\"camera\":";
         data += value.camera.has_value() ? "true" : "false";
+        data += ",\"camera_lens\":";
+        if (value.camera) {
+            data += "{\"vertical_fov_radians\":";
+            append_double(data, value.camera->vertical_fov_radians);
+            data += ",\"near_plane\":";
+            append_double(data, value.camera->near_plane);
+            data += ",\"far_plane\":";
+            append_double(data, value.camera->far_plane);
+            data += '}';
+        } else {
+            data += "null";
+        }
         data += ",\"light\":";
         data += value.light.has_value() ? "true" : "false";
         data += ",\"reflection_probe\":";

@@ -284,6 +284,13 @@ WorldSnapshotEncodeResult encode_world_snapshot(const WorldSnapshot& snapshot_da
             append_f32(payload, entity.light->intensity);
             append_f32(payload, entity.light->range);
             append_u8(payload, entity.light->enabled ? 1U : 0U);
+            if (entity.light->type == LightType::spot) {
+                append_f32(payload, entity.light->spot_half_angle_degrees);
+                append_f32(payload, entity.light->spot_axis_x);
+                append_f32(payload, entity.light->spot_axis_y);
+                append_f32(payload, entity.light->spot_axis_z);
+                append_f32(payload, entity.light->spot_origin_offset);
+            }
         }
         append_u8(payload, entity.reflection_probe.has_value() ? 1U : 0U);
         if (entity.reflection_probe.has_value()) {
@@ -667,6 +674,15 @@ WorldSnapshotDecodeResult decode_world_snapshot(const std::span<const std::byte>
                 }
                 light.type = static_cast<LightType>(type);
                 light.enabled = enabled != 0U;
+                if (light.type == LightType::spot && (version < 27U ||
+                        !reader.read_f32(light.spot_half_angle_degrees) ||
+                        !reader.read_f32(light.spot_axis_x) ||
+                        !reader.read_f32(light.spot_axis_y) ||
+                        !reader.read_f32(light.spot_axis_z) ||
+                        !reader.read_f32(light.spot_origin_offset))) {
+                    result.diagnostics = "World snapshot contains invalid spot light metadata.";
+                    return result;
+                }
                 if (enabled > 1U || !valid(light)) {
                     result.diagnostics = "World snapshot contains an invalid entity light record.";
                     return result;

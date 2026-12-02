@@ -170,6 +170,26 @@ int main() {
         "sampler linear linear linear repeat repeat repeat 1\n";
     assert(!tools::render_material_cooker::parse_source_manifest(incompatible_v4).source.has_value());
 
+    auto transparent_source = incompatible_v4;
+    transparent_source.replace(0U, std::string{"vice-render-material 4"}.size(), "vice-render-material 5");
+    transparent_source.replace(transparent_source.find("base_color 1 1 1 1"),
+                               std::string{"base_color 1 1 1 1"}.size(), "base_color 1 1 1 0.25");
+    const auto parsed_transparent = tools::render_material_cooker::parse_source_manifest(transparent_source);
+    assert(parsed_transparent.source.has_value());
+    const auto cooked_transparent = tools::render_material_cooker::cook(
+        *parsed_transparent.source,
+        "glass.shaders/vertex/shader.vice.json",
+        "glass.shaders/fragment/shader.vice.json"
+    );
+    assert(cooked_transparent.success);
+    const auto decoded_transparent = render::decode_render_material_asset(cooked_transparent.bytes);
+    assert(decoded_transparent.asset.has_value());
+    assert(render::render_material_uses_alpha_blending(decoded_transparent.asset->version));
+    assert(!render::render_material_uses_gpu_scene_pbr(decoded_transparent.asset->version));
+    assert(!render::render_material_uses_alpha_blending(decoded_v4.asset->version));
+    assert(nearly_equal(decoded_transparent.asset->base_color.alpha, 0.25F));
+
+
     const std::string incomplete_v3 =
         "vice-render-material 3\n"
         "id 70000000-0000-4000-8000-000000000005\n"

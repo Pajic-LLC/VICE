@@ -71,6 +71,7 @@ struct RenderMeshInstance {
     std::optional<world::ResourceId> material;
     world::SpatialState spatial{};
     world::AuthoredTransform authored{};
+    // Mesh-local node identity for a selected geometry piece, including after materialization.
     std::uint32_t geometry_node_index = render::virtual_geometry_invalid_node;
 };
 

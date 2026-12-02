@@ -194,11 +194,35 @@ float4 vice_runtime_taa_fs(TaaVertexOut input) : SV_Target0 {
         }
     }
 
-    float4 history = history_color.SampleLevel(linear_sampler, history_uv, 0.0);
-    history.rgb = clamp(history.rgb, neighborhood_min, neighborhood_max);
+    // Reconstruct reprojected history with cubic weights so repeated
+    // fractional-pixel reprojection does not progressively blur the image.
+    const float2 center = floor(history_uv / texel - 0.5) + 0.5;
+    const float2 f = history_uv / texel - center;
+    const float2 w0 = f * (-0.5 + f * (1.0 - 0.5 * f));
+    const float2 w1 = 1.0 + f * f * (-2.5 + 1.5 * f);
+    const float2 w2 = f * (0.5 + f * (2.0 - 1.5 * f));
+    const float2 w3 = f * f * (-0.5 + 0.5 * f);
+    const float2 middle = w1 + w2;
+    const float2 uv_middle = (center + w2 / middle) * texel;
+    const float2 uv_low = (center - 1.0) * texel;
+    const float2 uv_high = (center + 2.0) * texel;
+    const float weight_center = middle.x * middle.y;
+    const float weight_left = w0.x * middle.y;
+    const float weight_right = w3.x * middle.y;
+    const float weight_top = middle.x * w0.y;
+    const float weight_bottom = middle.x * w3.y;
+    const float weight_sum = weight_center + weight_left + weight_right + weight_top + weight_bottom;
+    const float3 history_color_filtered = (
+        history_color.SampleLevel(linear_sampler, uv_middle, 0.0).rgb * weight_center +
+        history_color.SampleLevel(linear_sampler, float2(uv_low.x, uv_middle.y), 0.0).rgb * weight_left +
+        history_color.SampleLevel(linear_sampler, float2(uv_high.x, uv_middle.y), 0.0).rgb * weight_right +
+        history_color.SampleLevel(linear_sampler, float2(uv_middle.x, uv_low.y), 0.0).rgb * weight_top +
+        history_color.SampleLevel(linear_sampler, float2(uv_middle.x, uv_high.y), 0.0).rgb * weight_bottom
+    ) / weight_sum;
+    const float3 history = clamp(history_color_filtered, neighborhood_min, neighborhood_max);
     const float motion_factor = saturate(1.0 - length(velocity) * motion_rejection);
     const float history_weight = base_history_weight * motion_factor;
-    return float4(lerp(current.rgb, history.rgb, history_weight), current.a);
+    return float4(lerp(current.rgb, history, history_weight), current.a);
 }
 )";
 
@@ -278,11 +302,35 @@ fragment float4 vice_runtime_taa_fs(
         }
     }
 
-    float4 history = history_color.sample(linear_sampler, history_uv);
-    history.rgb = clamp(history.rgb, neighborhood_min, neighborhood_max);
+    // Reconstruct reprojected history with cubic weights so repeated
+    // fractional-pixel reprojection does not progressively blur the image.
+    const float2 center = floor(history_uv / texel - 0.5) + 0.5;
+    const float2 f = history_uv / texel - center;
+    const float2 w0 = f * (-0.5 + f * (1.0 - 0.5 * f));
+    const float2 w1 = 1.0 + f * f * (-2.5 + 1.5 * f);
+    const float2 w2 = f * (0.5 + f * (2.0 - 1.5 * f));
+    const float2 w3 = f * f * (-0.5 + 0.5 * f);
+    const float2 middle = w1 + w2;
+    const float2 uv_middle = (center + w2 / middle) * texel;
+    const float2 uv_low = (center - 1.0) * texel;
+    const float2 uv_high = (center + 2.0) * texel;
+    const float weight_center = middle.x * middle.y;
+    const float weight_left = w0.x * middle.y;
+    const float weight_right = w3.x * middle.y;
+    const float weight_top = middle.x * w0.y;
+    const float weight_bottom = middle.x * w3.y;
+    const float weight_sum = weight_center + weight_left + weight_right + weight_top + weight_bottom;
+    const float3 history_color_filtered = (
+        history_color.sample(linear_sampler, uv_middle).rgb * weight_center +
+        history_color.sample(linear_sampler, float2(uv_low.x, uv_middle.y)).rgb * weight_left +
+        history_color.sample(linear_sampler, float2(uv_high.x, uv_middle.y)).rgb * weight_right +
+        history_color.sample(linear_sampler, float2(uv_middle.x, uv_low.y)).rgb * weight_top +
+        history_color.sample(linear_sampler, float2(uv_middle.x, uv_high.y)).rgb * weight_bottom
+    ) / weight_sum;
+    const float3 history = clamp(history_color_filtered, neighborhood_min, neighborhood_max);
     const float motion_factor = saturate(1.0 - length(velocity) * motion_rejection);
     const float history_weight = base_history_weight * motion_factor;
-    return float4(mix(current.rgb, history.rgb, history_weight), current.a);
+    return float4(mix(current.rgb, history, history_weight), current.a);
 }
 )";
 

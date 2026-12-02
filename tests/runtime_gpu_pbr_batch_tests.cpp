@@ -306,6 +306,11 @@ void validate_environment_shader_contract() {
     require(direct_shader.find("register(t17, space0)") != std::string::npos &&
             direct_shader.find("environment *= vice_ray_ambient_occlusion_visibility(input.position.xy)") != std::string::npos,
         "direct PBR must consume the runtime AO visibility binding");
+    require(direct_shader.find("point_shadow_map_0_0 : register(t18, space0)") != std::string::npos &&
+            direct_shader.find("point_shadow_map_1_5 : register(t29, space0)") != std::string::npos &&
+            direct_shader.find("point_shadow_visibility(0, input.model_position)") != std::string::npos &&
+            direct_shader.find("point_shadow_visibility(1, input.model_position)") != std::string::npos,
+        "direct PBR must use both point shadow face sets with light-relative transforms");
 
     const auto source_0 = source_block(
         shader,

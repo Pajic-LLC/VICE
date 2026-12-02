@@ -242,7 +242,7 @@ RuntimeVirtualGeometrySubmissionResult build_runtime_virtual_geometry_submission
 
             auto draw_instance = source_instance;
             draw_instance.mesh = resource;
-            draw_instance.geometry_node_index = render::virtual_geometry_invalid_node;
+            draw_instance.geometry_node_index = local_node_index;
             result.instances.push_back(std::move(draw_instance));
             ++local_cursor;
         }

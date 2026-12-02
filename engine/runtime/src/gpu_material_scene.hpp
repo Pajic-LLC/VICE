@@ -108,9 +108,6 @@ private:
 #define set_graphics_buffer(binding, ...) \
     set_graphics_buffer(binding, __VA_ARGS__) && \
     ::vice::runtime::detail::runtime_gpu_material_buffer_binding_hook(*commands, (binding))
-#define end_render_pass(...) \
-    end_render_pass(__VA_ARGS__) && \
-    ::vice::runtime::detail::runtime_gpu_material_end_render_pass_hook(*commands)
 #define wait_for_submission(submission) \
     wait_for_submission(submission) && \
     ::vice::runtime::detail::runtime_gpu_material_submission_hook((submission))

@@ -63,6 +63,7 @@ struct RuntimeEnvironment::State {
         std::unique_ptr<render::Texture> specular;
         std::unique_ptr<render::Texture> brdf_lut;
         float intensity = 0.0F;
+        float background_intensity = 0.0F;
         float rotation_radians = 0.0F;
         float max_specular_lod = 0.0F;
     };
@@ -80,6 +81,7 @@ struct RuntimeEnvironment::State {
             .brdf_lut = environment.brdf_lut.get(),
             .sampler = sampler.get(),
             .intensity = environment.intensity,
+            .background_intensity = environment.background_intensity,
             .rotation_radians = environment.rotation_radians,
             .max_specular_lod = environment.max_specular_lod,
             .available = true,
@@ -194,6 +196,7 @@ bool RuntimeEnvironment::initialize(
             return fail("Runtime environment specular mip payload has trailing data.");
         }
         gpu.intensity = asset.intensity;
+        gpu.background_intensity = asset.background_intensity;
         gpu.rotation_radians = asset.rotation_radians;
         gpu.max_specular_lod = static_cast<float>(asset.specular_mip_levels - 1U);
         if (gpu.scope == render::EnvironmentScope::global) state_->global_index = state_->environments.size();

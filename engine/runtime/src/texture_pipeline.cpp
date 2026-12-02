@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cstddef>
 #include <filesystem>
 #include <memory>
@@ -89,6 +90,42 @@ const std::string& CookedTextureCatalog::diagnostics() const noexcept {
 namespace detail {
 namespace {
 
+[[nodiscard]] std::vector<std::byte> resample_native_mip(
+    std::span<const std::byte> source,
+    std::uint32_t source_width,
+    std::uint32_t source_height,
+    std::uint32_t width,
+    std::uint32_t height
+) {
+    std::vector<std::byte> pixels(static_cast<std::size_t>(width) * height * 4U);
+    const std::uint64_t weight = static_cast<std::uint64_t>(source_width) * source_height;
+    for (std::uint32_t y = 0U; y < height; ++y) {
+        const auto top = static_cast<std::uint64_t>(y) * source_height;
+        const auto bottom = top + source_height;
+        for (std::uint32_t x = 0U; x < width; ++x) {
+            const auto left = static_cast<std::uint64_t>(x) * source_width;
+            const auto right = left + source_width;
+            std::array<std::uint64_t, 4U> sum{};
+            for (auto sy = top / height; sy <= (bottom - 1U) / height; ++sy) {
+                const auto overlap_y = std::min(bottom, (sy + 1U) * height) - std::max(top, sy * height);
+                for (auto sx = left / width; sx <= (right - 1U) / width; ++sx) {
+                    const auto overlap_x = std::min(right, (sx + 1U) * width) - std::max(left, sx * width);
+                    const auto source_offset = (sy * source_width + sx) * 4U;
+                    for (std::size_t channel = 0U; channel < sum.size(); ++channel) {
+                        sum[channel] += std::to_integer<std::uint64_t>(source[source_offset + channel]) *
+                            overlap_x * overlap_y;
+                    }
+                }
+            }
+            const auto offset = (static_cast<std::size_t>(y) * width + x) * 4U;
+            for (std::size_t channel = 0U; channel < sum.size(); ++channel) {
+                pixels[offset + channel] = static_cast<std::byte>((sum[channel] + weight / 2U) / weight);
+            }
+        }
+    }
+    return pixels;
+}
+
 [[nodiscard]] std::unique_ptr<render::Texture> create_texture(
     render::Device& device,
     const CookedTextureRecord& record
@@ -101,7 +138,9 @@ namespace {
     desc.width = record.asset.width;
     desc.height = record.asset.height;
     desc.depth = 1U;
-    desc.mip_levels = mip_count;
+    // Virtual texture tiles keep round-up extents. Hardware images use round-down extents.
+    const auto native_mips = static_cast<std::uint32_t>(std::bit_width(std::max(desc.width, desc.height)));
+    desc.mip_levels = std::min(mip_count, native_mips);
     desc.array_layers = 1U;
     desc.sample_count = 1U;
     desc.format = record.asset.color_space == render::TextureColorSpace::srgb
@@ -112,17 +151,25 @@ namespace {
     auto texture = device.create_texture(desc);
     if (!texture) return nullptr;
 
-    for (std::uint32_t mip_level = 0U; mip_level < mip_count; ++mip_level) {
-        const auto pixels = render::texture_mip_rgba8(record.asset, mip_level);
-        const std::uint32_t width = record.asset.version == render::texture_asset_format_version_v2
+    for (std::uint32_t mip_level = 0U; mip_level < desc.mip_levels; ++mip_level) {
+        auto pixels = render::texture_mip_rgba8(record.asset, mip_level);
+        const std::uint32_t cooked_width = record.asset.version == render::texture_asset_format_version_v2
             ? record.asset.mip_levels[mip_level].width
             : record.asset.width;
-        const std::uint32_t height = record.asset.version == render::texture_asset_format_version_v2
+        const std::uint32_t cooked_height = record.asset.version == render::texture_asset_format_version_v2
             ? record.asset.mip_levels[mip_level].height
             : record.asset.height;
-        const std::uint64_t expected_size = static_cast<std::uint64_t>(width) * height * 4U;
-        if (pixels.empty() || pixels.size() != expected_size ||
-            !texture->write_2d(pixels, static_cast<std::uint64_t>(width) * 4U, mip_level)) {
+        const std::uint64_t expected_size = static_cast<std::uint64_t>(cooked_width) * cooked_height * 4U;
+        if (pixels.empty() || pixels.size() != expected_size) return nullptr;
+
+        const auto width = std::max(1U, desc.width >> mip_level);
+        const auto height = std::max(1U, desc.height >> mip_level);
+        std::vector<std::byte> native_pixels;
+        if (cooked_width != width || cooked_height != height) {
+            native_pixels = resample_native_mip(pixels, cooked_width, cooked_height, width, height);
+            pixels = native_pixels;
+        }
+        if (!texture->write_2d(pixels, static_cast<std::uint64_t>(width) * 4U, mip_level)) {
             return nullptr;
         }
     }

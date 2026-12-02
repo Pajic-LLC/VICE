@@ -1177,25 +1177,35 @@ std::vector<RuntimeLight> collect_runtime_lights(const world::World& world) {
             const auto owner = world.find(entity.persistent_id);
             if (!owner || !world.dependency_available(*owner)) continue;
         }
-        const auto authored = entity.authored_transform.value_or(world::AuthoredTransform{});
-        RuntimeLight light{
-            .entity = entity.persistent_id,
-            .light = *entity.light,
-            .position = {
-                static_cast<float>(entity.spatial_state->global_position.x),
-                static_cast<float>(entity.spatial_state->global_position.y),
-                static_cast<float>(entity.spatial_state->global_position.z),
-            },
-            .global_position = entity.spatial_state->global_position,
-        };
-        if (light.light.type == world::LightType::directional) {
-            light.direction = math::normalize(
-                rotate_vector(authored.rotation, {0.0F, 0.0F, -1.0F})
-            );
-        }
-        lights.push_back(light);
+        lights.push_back(detail::build_runtime_light(
+            entity.persistent_id, *entity.light, entity.spatial_state->global_position,
+            entity.authored_transform.value_or(world::AuthoredTransform{}).rotation
+        ));
     }
     return lights;
+}
+
+SceneLightConstants pack_scene_light(const RuntimeLight& source) noexcept {
+    const bool directional = source.light.type == world::LightType::directional;
+    const auto position_or_direction = directional ? source.direction : source.position;
+    SceneLightConstants result{
+        .position_or_direction = {position_or_direction.x, position_or_direction.y,
+                                  position_or_direction.z, directional ? 0.0F : 1.0F},
+        .color_intensity = {source.light.color.red, source.light.color.green,
+                            source.light.color.blue, source.light.intensity},
+        .parameters = {source.light.range},
+    };
+    if (source.light.type == world::LightType::spot) {
+        constexpr float degrees_to_radians = 0.01745329252F;
+        // Preserve the existing constant layout. The fourth position lane is
+        // 0 for directional, 1 for point, and 2 + cos(outer angle) for spot.
+        result.position_or_direction[3] = 2.0F +
+            std::cos(source.light.spot_half_angle_degrees * degrees_to_radians);
+        result.parameters[1] = source.direction.x;
+        result.parameters[2] = source.direction.y;
+        result.parameters[3] = source.direction.z;
+    }
+    return result;
 }
 
 
@@ -1730,7 +1740,7 @@ runtime_point_shadow_views(
     std::vector<Candidate> candidates;
     for (std::size_t index = 0U; index < lights.size(); ++index) {
         const auto& light = lights[index];
-        if (!light.light.enabled || light.light.type != world::LightType::point ||
+        if (!light.light.enabled || light.light.type == world::LightType::directional ||
             !std::isfinite(light.light.range) || light.light.range <= 0.02F) continue;
         const double dx = light.global_position.x - camera_position.x;
         const double dy = light.global_position.y - camera_position.y;
@@ -1827,24 +1837,7 @@ math::Mat4 runtime_model_matrix(const RenderMeshInstance& instance) noexcept {
     };
     constants.light_metadata[0] = static_cast<float>(runtime_lights.size());
     for (std::size_t light_index = 0U; light_index < runtime_lights.size(); ++light_index) {
-        const auto& source = runtime_lights[light_index];
-        auto& destination = constants.lights[light_index];
-        if (source.light.type == world::LightType::directional) {
-            destination.position_or_direction[0] = source.direction.x;
-            destination.position_or_direction[1] = source.direction.y;
-            destination.position_or_direction[2] = source.direction.z;
-            destination.position_or_direction[3] = 0.0F;
-        } else {
-            destination.position_or_direction[0] = source.position.x;
-            destination.position_or_direction[1] = source.position.y;
-            destination.position_or_direction[2] = source.position.z;
-            destination.position_or_direction[3] = 1.0F;
-        }
-        destination.color_intensity[0] = source.light.color.red;
-        destination.color_intensity[1] = source.light.color.green;
-        destination.color_intensity[2] = source.light.color.blue;
-        destination.color_intensity[3] = source.light.intensity;
-        destination.parameters[0] = source.light.range;
+        constants.lights[light_index] = pack_scene_light(runtime_lights[light_index]);
     }
 
     if (shadow_view.has_value()) {
@@ -2056,6 +2049,7 @@ struct RuntimeSceneRenderer::State {
     std::uint32_t bloom_width = 0;
     std::uint32_t bloom_height = 0;
     RuntimeTemporalHistory temporal_history;
+    std::optional<world::Camera> previous_camera_lens;
     detail::RuntimeHiZHistory hiz_history;
     RuntimePostProcessPlan post_process_plan = default_runtime_post_process_plan();
     RuntimeRenderResourceBudgets resource_budgets{};
@@ -2294,8 +2288,13 @@ bool RuntimeSceneRenderer::initialize(
     sky_fragment_desc.stage = render::ShaderStage::fragment;
     sky_fragment_desc.language = vertex_desc.language;
     sky_fragment_desc.source = sky_vertex_desc.source;
-    sky_fragment_desc.resources = detail::sky_fragment_resources;
-    sky_fragment_desc.entry_point = "vice_runtime_sky_fs";
+    if (state_->environment.binding().background_intensity > 0.0F) {
+        sky_fragment_desc.resources = detail::sky_background_fragment_resources;
+        sky_fragment_desc.entry_point = "vice_runtime_panorama_fs";
+    } else {
+        sky_fragment_desc.resources = detail::sky_fragment_resources;
+        sky_fragment_desc.entry_point = "vice_runtime_sky_fs";
+    }
     sky_fragment_desc.debug_name = "VICE Runtime sky fragment";
 
     state_->sky_vertex_shader = device.create_shader_module(sky_vertex_desc);
@@ -3031,7 +3030,7 @@ bool RuntimeSceneRenderer::render(
         }
     }
 
-    const auto instances = filter_runtime_resident_geometry(
+    auto instances = filter_runtime_resident_geometry(
         resident_scene.meshes,
         resource_residency.geometry
     );
@@ -3092,6 +3091,15 @@ bool RuntimeSceneRenderer::render(
             camera_global_position = spatial->global_position;
         }
     }
+    if (state_->previous_camera_lens) {
+        const auto& previous = *state_->previous_camera_lens;
+        const auto& current = runtime_camera.camera;
+        if (previous.near_plane != current.near_plane || previous.far_plane != current.far_plane ||
+            std::abs(previous.vertical_fov_radians - current.vertical_fov_radians) > 0.12F) {
+            state_->temporal_history.reset();
+        }
+    }
+    state_->previous_camera_lens = runtime_camera.camera;
     const auto temporal_frame = state_->temporal_history.begin_frame(
         runtime_camera.entity,
         unjittered_view_projection,
@@ -3119,8 +3127,10 @@ bool RuntimeSceneRenderer::render(
         RuntimeDirectionalShadowMode::automatic,
         state_->device->capabilities().ray_tracing
     );
-    const bool use_camera_depth_prepass = shadow_view.has_value() &&
-        runtime_directional_shadow_requires_depth_prepass(directional_shadow_path);
+    const bool use_camera_depth_prepass =
+        (shadow_view.has_value() && runtime_directional_shadow_requires_depth_prepass(directional_shadow_path)) ||
+        detail::runtime_ray_ambient_occlusion_needs_camera_depth_prepass() ||
+        detail::runtime_reflection_surface_guide_needs_camera_depth_prepass(state_->device);
     auto runtime_lights = authored_lights;
     if (runtime_lights.empty()) {
         runtime_lights.push_back(RuntimeLight{
@@ -3157,8 +3167,28 @@ bool RuntimeSceneRenderer::render(
         return false;
     }
 
+    // Render alpha-blended surfaces after opaque surfaces. They share the opaque
+    // depth buffer and are excluded from the opaque shadow, ray and motion passes.
+    const auto transparent = std::stable_partition(
+        instances.begin(), instances.end(), [&](const RenderMeshInstance& instance) {
+            if (!instance.material) return true;
+            const auto* material = state_->materials.catalog().find(*instance.material);
+            return !render::render_material_uses_alpha_blending(material->asset.version);
+        });
+    const auto sort_depth = [&](const RenderMeshInstance& instance) {
+        const auto& position = instance.spatial.global_position;
+        return (position.x - camera_global_position.x) * runtime_camera.forward.x +
+               (position.y - camera_global_position.y) * runtime_camera.forward.y +
+               (position.z - camera_global_position.z) * runtime_camera.forward.z;
+    };
+    std::stable_sort(transparent, instances.end(), [&](const auto& left, const auto& right) {
+        return sort_depth(left) > sort_depth(right);
+    });
+    const auto opaque_instances = std::span{instances}.first(
+        static_cast<std::size_t>(transparent - instances.begin()));
+
     const auto ray_tracing_plan = build_runtime_ray_tracing_scene_plan(
-        instances,
+        opaque_instances,
         state_->catalog.records(),
         camera_global_position
     );
@@ -3394,14 +3424,17 @@ bool RuntimeSceneRenderer::render(
             gpu_pbr_plan.instance_batches[instance_index] = runtime_gpu_draw_batch_unassigned;
         }
     }
-    const auto gpu_shadow_build = detail::build_runtime_gpu_shadow_batch_plan(
-        instances,
+    const bool has_gpu_pbr_receivers =
+        !gpu_pbr_plan.batches.empty() || !gpu_cluster_pbr_plan.batches.empty();
+    auto gpu_shadow_build = detail::build_runtime_gpu_shadow_batch_plan(
+        opaque_instances,
         state_->catalog.records()
     );
     if (!gpu_shadow_build) {
         set_diagnostics(diagnostics, gpu_shadow_build.diagnostics);
         return false;
     }
+    gpu_shadow_build.plan.instance_batches.resize(instances.size(), runtime_gpu_draw_batch_unassigned);
     const auto& gpu_shadow_plan = gpu_shadow_build.plan;
 
     RuntimeGpuDrawBatchResult gpu_default_batch_result{};
@@ -4010,7 +4043,7 @@ bool RuntimeSceneRenderer::render(
             }
         }
         // Direct project materials use their own vertex program for both depth and color.
-        for(const auto &instance:instances) {
+        for(const auto &instance:opaque_instances) {
             if(!instance.material) continue;
             const auto *record=state_->materials.catalog().find(*instance.material);
             if(!record || render::render_material_uses_gpu_scene_pbr(record->asset.version)) continue;
@@ -4035,6 +4068,11 @@ bool RuntimeSceneRenderer::render(
         }
         if (!commands->end_render_pass()) {
             set_diagnostics(diagnostics, "VICE Runtime could not finish the camera depth prepass.");
+            return false;
+        }
+        // Ray visibility consumes this depth before motion filtering or forward shading.
+        if (!detail::runtime_directional_ray_shadow_after_end_render_pass(*commands) ||
+            !detail::runtime_ray_ambient_occlusion_after_end_render_pass(*commands)) {
             return false;
         }
         // Current depth is authoritative here, so Stage E temporal consumers can use the
@@ -4093,6 +4131,8 @@ bool RuntimeSceneRenderer::render(
     sky_constants.ground_albedo[1] = atmosphere.settings.ground_albedo.y;
     sky_constants.ground_albedo[2] = atmosphere.settings.ground_albedo.z;
     sky_constants.ground_albedo[3] = 1.0F;
+    sky_constants.background_parameters[0] = global_environment.rotation_radians;
+    sky_constants.background_parameters[1] = global_environment.background_intensity;
     if (!state_->sky_constants->write(0U, std::as_bytes(std::span{&sky_constants, 1}))) {
         set_diagnostics(diagnostics, "VICE Runtime could not update sky/atmosphere constants.");
         return false;
@@ -4116,6 +4156,10 @@ bool RuntimeSceneRenderer::render(
             0U,
             sizeof(detail::SkyConstants)
         ) ||
+        (global_environment.background_intensity > 0.0F &&
+            (global_environment.specular == nullptr || global_environment.sampler == nullptr ||
+             !commands->set_graphics_texture(detail::sky_background_texture_binding, *global_environment.specular) ||
+             !commands->set_graphics_sampler(detail::sky_background_sampler_binding, *global_environment.sampler))) ||
         !commands->draw(3U) || !commands->end_render_pass()) {
         set_diagnostics(diagnostics, "VICE Runtime could not execute the HDR sky/atmosphere pass.");
         return false;
@@ -4584,24 +4628,7 @@ bool RuntimeSceneRenderer::render(
         };
         constants.light_metadata[0] = static_cast<float>(runtime_lights.size());
         for (std::size_t light_index = 0; light_index < runtime_lights.size(); ++light_index) {
-            const auto& source = runtime_lights[light_index];
-            auto& destination = constants.lights[light_index];
-            if (source.light.type == world::LightType::directional) {
-                destination.position_or_direction[0] = source.direction.x;
-                destination.position_or_direction[1] = source.direction.y;
-                destination.position_or_direction[2] = source.direction.z;
-                destination.position_or_direction[3] = 0.0F;
-            } else {
-                destination.position_or_direction[0] = source.position.x;
-                destination.position_or_direction[1] = source.position.y;
-                destination.position_or_direction[2] = source.position.z;
-                destination.position_or_direction[3] = 1.0F;
-            }
-            destination.color_intensity[0] = source.light.color.red;
-            destination.color_intensity[1] = source.light.color.green;
-            destination.color_intensity[2] = source.light.color.blue;
-            destination.color_intensity[3] = source.light.intensity;
-            destination.parameters[0] = source.light.range;
+            constants.lights[light_index] = pack_scene_light(runtime_lights[light_index]);
         }
         if (shadow_view.has_value()) {
             constants.shadow_view_projection = shadow_view->cascades[0].view_projection;
@@ -4829,7 +4856,8 @@ bool RuntimeSceneRenderer::render(
         }
     }
 
-    if (!commands->end_render_pass()) {
+    if (!commands->end_render_pass() ||
+        !detail::runtime_gpu_material_end_render_pass_hook(*commands)) {
         set_diagnostics(diagnostics, "VICE Runtime could not finish the HDR scene render pass.");
         return false;
     }
@@ -4869,7 +4897,7 @@ bool RuntimeSceneRenderer::render(
                     1.0F / static_cast<float>(metrics.drawable_width),
                     1.0F / static_cast<float>(metrics.drawable_height),
                 },
-                .history_weight = 0.9F,
+                .history_weight = 0.84F,
                 .depth_threshold = 0.0025F,
                 .history_valid = temporal_frame.history_valid ? 1.0F : 0.0F,
                 .motion_rejection = 32.0F,

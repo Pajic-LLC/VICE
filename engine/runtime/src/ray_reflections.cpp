@@ -564,6 +564,7 @@ thread_local RuntimeRayReflectionsSceneState ray_reflections_scene_state;
 
 bool runtime_ray_reflections_after_surface_guide(
     const RuntimeSceneRenderer* const owner,
+    const bool has_gpu_pbr_receivers,
     render::Device& device,
     render::CommandList& commands,
     render::Texture* const current_depth,
@@ -579,7 +580,8 @@ bool runtime_ray_reflections_after_surface_guide(
     auto& scene_state = ray_reflections_scene_state;
     if (scene_state.owner == owner) scene_state.valid = false;
 
-    if (!device.capabilities().ray_tracing || owner == nullptr || current_depth == nullptr ||
+    if (!has_gpu_pbr_receivers || !device.capabilities().ray_tracing ||
+        owner == nullptr || current_depth == nullptr ||
         surface_guide == nullptr || ray_scene == nullptr || !environment.available ||
         environment.specular == nullptr || environment.sampler == nullptr ||
         metrics.drawable_width == 0U || metrics.drawable_height == 0U) {

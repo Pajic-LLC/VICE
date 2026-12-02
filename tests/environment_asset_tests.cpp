@@ -1,6 +1,7 @@
 #include <vice/render/environment_asset.hpp>
 #include <vice/tools/environment_cooker.hpp>
 
+#include <algorithm>
 #include <cassert>
 #include <cstddef>
 #include <span>
@@ -62,6 +63,82 @@ int main() {
     assert(legacy_decoded.asset.has_value());
     assert(legacy_decoded.asset->version == render::environment_asset_format_version_v1);
     assert(legacy_decoded.asset->scope == render::EnvironmentScope::global);
+    assert(legacy_decoded.asset->background_intensity == 0.0F);
+    assert(decoded.asset->background_intensity == 0.0F);
+
+    auto global_manifest = manifest;
+    global_manifest.replace(global_manifest.find("scope local"), std::string{"scope local"}.size(), "scope global");
+    global_manifest += "background_intensity 0.65\n";
+    const auto panorama_source = tools::environment_cooker::parse_source_manifest(global_manifest);
+    assert(panorama_source.source.has_value());
+    const auto panorama = tools::environment_cooker::cook(*panorama_source.source, image_bytes);
+    assert(panorama.success);
+    const auto panorama_asset = render::decode_environment_asset(panorama.bytes);
+    assert(panorama_asset.asset.has_value());
+    assert(panorama_asset.asset->version == render::environment_asset_format_version_v3);
+    assert(panorama_asset.asset->background_intensity == 0.65F);
+    assert(panorama_asset.asset->intensity == decoded.asset->intensity);
+    assert(panorama_asset.asset->specular_rgba16f == decoded.asset->specular_rgba16f);
+    assert(!tools::environment_cooker::parse_source_manifest(manifest + "background_intensity 1\n").source.has_value());
+    assert(!tools::environment_cooker::parse_source_manifest(global_manifest + "background_intensity 1\n").source.has_value());
+
+    // A sun-sized HDR source retains its sharp background texel. Its rough
+    // reflection spreads that energy over a wider area without overflowing half floats.
+    auto hdr_source = *panorama_source.source;
+    hdr_source.image_source = "sky.hdr";
+    hdr_source.color_space = render::TextureColorSpace::linear;
+    hdr_source.specular_width = 64U;
+    hdr_source.specular_height = 32U;
+    std::string hdr = "#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y 32 +X 64\n";
+    const char ambient[] = {char(128), char(128), char(128), char(129)};
+    const char sun[] = {char(128), char(128), char(128), char(146)};
+    constexpr std::size_t sun_texel = 15U * 64U + 40U;
+    for (std::size_t texel = 0U; texel < 64U * 32U; ++texel) {
+        hdr.append(texel == sun_texel ? sun : ambient, sizeof(sun));
+    }
+    const auto hdr_cooked = tools::environment_cooker::cook(
+        hdr_source, std::as_bytes(std::span<const char>{hdr.data(), hdr.size()})
+    );
+    assert(hdr_cooked.success);
+    const auto hdr_decoded = render::decode_environment_asset(hdr_cooked.bytes);
+    assert(hdr_decoded.asset.has_value());
+    const auto& specular = hdr_decoded.asset->specular_rgba16f;
+    const auto red_bits = [&](const std::size_t texel) {
+        return std::to_integer<unsigned>(specular[texel * 8U]) |
+            (std::to_integer<unsigned>(specular[texel * 8U + 1U]) << 8U);
+    };
+    assert(red_bits(sun_texel) == 0x7bffU); // Maximum finite binary16.
+    for (std::size_t texel = 64U * 32U; texel < specular.size() / 8U; ++texel) {
+        assert(red_bits(texel) >= 0x3c00U && red_bits(texel) < 0x7400U); // [1, 16384).
+    }
+
+    std::string sun_manifest = global_manifest;
+    sun_manifest.replace(sun_manifest.find("textures/environment.ppm"),
+                         std::string{"textures/environment.ppm"}.size(), "sky.hdr");
+    sun_manifest.replace(sun_manifest.find("srgb"), 4U, "linear");
+    const auto disk_manifest = sun_manifest + "lighting_sun_disk .6328125 .484375 8\n";
+    assert(tools::environment_cooker::parse_source_manifest(disk_manifest).source.has_value());
+    assert(!tools::environment_cooker::parse_source_manifest(
+        disk_manifest + "lighting_sun_disk .5 .5 3\n").source.has_value());
+    assert(!tools::environment_cooker::parse_source_manifest(
+        sun_manifest + "lighting_sun_disk 2 .5 3\n").source.has_value());
+    assert(!tools::environment_cooker::parse_source_manifest(
+        global_manifest + "lighting_sun_disk .5 .5 3\n").source.has_value());
+
+    hdr_source.lighting_sun_disk = tools::environment_cooker::EnvironmentSunDisk{
+        .u = 40.5F / 64.0F, .v = 15.5F / 32.0F, .radius_degrees = 8.0F,
+    };
+    const auto separated = tools::environment_cooker::cook(
+        hdr_source, std::as_bytes(std::span<const char>{hdr.data(), hdr.size()})
+    );
+    assert(separated.success);
+    const auto separated_asset = render::decode_environment_asset(separated.bytes);
+    assert(separated_asset.asset.has_value());
+    constexpr std::size_t background_size = 64U * 32U * 8U;
+    const auto& separated_specular = separated_asset.asset->specular_rgba16f;
+    assert(std::equal(specular.begin(), specular.begin() + background_size, separated_specular.begin()));
+    assert(!std::equal(specular.begin() + background_size, specular.end(),
+                       separated_specular.begin() + background_size));
 
     const auto cooked_again = tools::environment_cooker::cook(*parsed.source, image_bytes);
     assert(cooked_again.success);

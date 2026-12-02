@@ -10,6 +10,8 @@
 #include <vice/runtime/ray_ambient_occlusion_temporal.hpp>
 #include <vice/runtime/ray_tracing_scene_executor.hpp>
 #include <vice/runtime/render_streaming.hpp>
+
+#include "runtime_light_transform.hpp"
 #include <vice/runtime/scene.hpp>
 #include <vice/runtime/skinning.hpp>
 #include <vice/runtime/virtual_geometry.hpp>
@@ -161,12 +163,6 @@ extern thread_local RuntimeRayAmbientOcclusionRenderContext*
 #define set_index_buffer(...) set_index_buffer_resolved(__VA_ARGS__)
 #define resolve_runtime_directional_shadow_path(requested_mode, ray_tracing_supported) \
     detail::runtime_resolve_directional_shadow_path((requested_mode), (ray_tracing_supported))
-// Intentionally unparenthesized. The legacy expression is
-// `shadow_view.has_value() && runtime_directional_shadow_requires_depth_prepass(path)`;
-// `&&` binds before this `||`, so RTAO can request current depth even without a shadow view.
-#define runtime_directional_shadow_requires_depth_prepass(path) \
-    ::vice::runtime::runtime_directional_shadow_requires_depth_prepass((path)) || \
-        detail::runtime_ray_ambient_occlusion_needs_camera_depth_prepass()
 #define begin_depth_render_pass(...) \
     begin_depth_render_pass(__VA_ARGS__) || \
         !detail::runtime_directional_ray_shadow_after_begin_depth( \
@@ -191,10 +187,6 @@ extern thread_local RuntimeRayAmbientOcclusionRenderContext*
             jitter.y_ndc, \
             metrics \
         )
-#define end_render_pass(...) \
-    end_render_pass(__VA_ARGS__) || \
-        !detail::runtime_directional_ray_shadow_after_end_render_pass(*commands) || \
-        !detail::runtime_ray_ambient_occlusion_after_end_render_pass(*commands)
 #define encode_motion_vectors(...) \
     (encode_motion_vectors(__VA_ARGS__) && \
         detail::runtime_ray_ambient_occlusion_after_motion_vectors( \
@@ -228,9 +220,7 @@ extern thread_local RuntimeRayAmbientOcclusionRenderContext*
 #undef set_graphics_texture
 #undef set_graphics_constant_buffer
 #undef encode_motion_vectors
-#undef end_render_pass
 #undef begin_depth_render_pass
-#undef runtime_directional_shadow_requires_depth_prepass
 #undef resolve_runtime_directional_shadow_path
 #undef set_index_buffer
 #undef set_vertex_buffer
@@ -1120,7 +1110,6 @@ thread_local RuntimeRayAmbientOcclusionTemporalSceneState ray_ambient_occlusion_
         }
 
         instance.mesh = variant_id;
-        instance.geometry_node_index = render::virtual_geometry_invalid_node;
     }
     result.scene.meshes = std::move(selected_instances);
     return true;
