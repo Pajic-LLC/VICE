@@ -114,6 +114,9 @@ int main() {
             "per-instance derived geometry");
     require(world::encode_world_snapshot(w.snapshot()).bytes == before && w.resource_count() == 2,
             "no generated IDs/vertices in persistent World truth");
+    const auto first_pose_fingerprint = catalog.find(first[0].mesh)->asset.source_fingerprint;
+    require(first_pose_fingerprint == catalog.find(first[1].mesh)->asset.source_fingerprint,
+            "identical deformations of the same bind mesh share a content fingerprint");
     runtime::RuntimeRenderResidentScene scene;
     scene.meshes = first;
     scene.residency.regions.push_back({{1}, {1}, world::RegionFidelity::full});
@@ -136,6 +139,10 @@ int main() {
     require(a && b && near(a->asset->vertices[0].position[1], 1) &&
                 near(b->asset->vertices[0].position[1], 0) && near(a->previous[0].position[1], 0),
             "independent clocks and previous deformation history");
+    const auto changed_pose_fingerprint = a->asset->source_fingerprint;
+    require(changed_pose_fingerprint != first_pose_fingerprint &&
+                b->asset->source_fingerprint == first_pose_fingerprint,
+            "a changed pose updates only that instance's content fingerprint");
     require(near(catalog.find({id(11)})->asset.vertices[0].position[1], 0) &&
                 cache.info().instances == 2 && cache.info().evaluated_vertices == 3,
             "source immutable and only dirty pose evaluated");
@@ -155,6 +162,8 @@ int main() {
                 near(fresh.find(resumed[0].mesh)->asset->vertices[0].position[1], 1) &&
                 near(fresh.find(resumed[0].mesh)->previous[0].position[1], 1),
             "restore reconstructs pose and resets temporal deformation history");
+    require(fresh.find(resumed[0].mesh)->asset->source_fingerprint == changed_pose_fingerprint,
+            "restore reproduces the content fingerprint from the same bind mesh and pose");
     auto live_restore = instances();
     require(cache.apply(restored, catalog, live_restore) &&
                 near(cache.find(live_restore[0].mesh)->previous[0].position[1], 1),

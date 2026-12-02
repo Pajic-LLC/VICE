@@ -90,13 +90,6 @@ RuntimeRayTracingScenePlan build_plan(
         if (instance.entity.is_nil() || !instance.mesh.valid()) {
             result.diagnostics = "Runtime ray tracing scene contains an invalid entity or mesh identity."; return result;
         }
-        const auto* mesh = find_mesh(meshes, instance.mesh);
-        if (mesh == nullptr) {
-            result.diagnostics = "Runtime ray tracing scene could not resolve mesh `" + instance.mesh.value.to_string() + "`."; return result;
-        }
-        if (!valid_mesh_for_ray_tracing(*mesh)) {
-            result.diagnostics = "Runtime ray tracing scene rejected malformed mesh `" + instance.mesh.value.to_string() + "`."; return result;
-        }
         ordered_instances.push_back(&instance);
     }
 
@@ -125,10 +118,19 @@ RuntimeRayTracingScenePlan build_plan(
     std::sort(resources.begin(), resources.end(), resource_less);
 
     result.blases.reserve(resources.size());
+    // A BLAS is shared by every instance of its mesh. Validate the index stream
+    // once per distinct mesh, before any instance refers to the plan.
     for (const auto resource : resources) {
         const auto* mesh = find_mesh(meshes, resource);
-        if (mesh == nullptr || !valid_mesh_for_ray_tracing(*mesh)) {
-            result.diagnostics = "Runtime ray tracing BLAS planning lost an authoritative mesh record."; result.blases.clear(); return result;
+        if (mesh == nullptr) {
+            result.diagnostics = "Runtime ray tracing scene could not resolve mesh `" + resource.value.to_string() + "`.";
+            result.blases.clear();
+            return result;
+        }
+        if (!valid_mesh_for_ray_tracing(*mesh)) {
+            result.diagnostics = "Runtime ray tracing scene rejected malformed mesh `" + resource.value.to_string() + "`.";
+            result.blases.clear();
+            return result;
         }
         result.blases.push_back(RuntimeRayTracingBlasPlan{.key = blas_key(*mesh)});
     }
