@@ -203,6 +203,24 @@ struct SupportSnapshot {
     Vector3 velocity{};
 };
 
+struct SolidRayQuery {
+    std::uint32_t size = sizeof(SolidRayQuery);
+    std::uint64_t region = 0;
+    double origin[3]{};
+    Vector3 direction{};
+    float max_distance = 0;
+    EntityId excluded{};
+};
+
+struct SolidRaySnapshot {
+    std::uint32_t size = sizeof(SolidRaySnapshot);
+    std::uint32_t hit = 0;
+    EntityId entity{};
+    double point[3]{};
+    Vector3 normal{};
+    float distance = 0;
+};
+
 struct DistanceLinkSnapshot {
     std::uint32_t size = sizeof(DistanceLinkSnapshot);
     std::uint32_t broken = 0;
@@ -299,6 +317,17 @@ struct CameraPose {
     std::uint32_t size=sizeof(CameraPose);
     double position[3]{};
     float rotation[4]{0,0,0,1};
+};
+struct RenderMeshPose {
+    std::uint32_t size = sizeof(RenderMeshPose);
+    double position[3]{};
+    float rotation[4]{0, 0, 0, 1};
+};
+struct CameraLens {
+    std::uint32_t size = sizeof(CameraLens);
+    float vertical_fov_radians = 1.0471975512F;
+    float near_plane = 0.05F;
+    float far_plane = 1000.0F;
 };
 enum class JointDriveMode : std::uint32_t { off, velocity, position, position_and_velocity };
 struct JointDrive {
@@ -667,6 +696,11 @@ struct HostApi {
     Result (*read_physical_rig)(void *, EntityId, PhysicalRigSnapshot *) noexcept = nullptr;
     Result (*control_animation_mix)(void *, EntityId, std::uint32_t, std::uint32_t, float, float) noexcept = nullptr;
     Result (*read_rig_node)(void *, EntityId, std::uint32_t, std::uint32_t, RigNodeSnapshot *) noexcept = nullptr;
+    Result (*read_camera_lens)(void *, EntityId, CameraLens *) noexcept = nullptr;
+    Result (*set_camera_lens)(void *, EntityId, const CameraLens *) noexcept = nullptr;
+    // Updates a non-physical render mesh while preserving its authored scale and region.
+    Result (*set_render_mesh_pose)(void *, EntityId, const RenderMeshPose *) noexcept = nullptr;
+    Result (*raycast_solid)(void *, const SolidRayQuery *, SolidRaySnapshot *) noexcept = nullptr;
 };
 
 inline constexpr std::size_t host_api_v1_size = offsetof(HostApi, read_entity);
@@ -789,9 +823,31 @@ public:
         if(!host_ || host_->size<offsetof(HostApi,read_camera_pose)+sizeof(host_->read_camera_pose)||!host_->read_camera_pose)return Result::unavailable;
         return host_->read_camera_pose(host_->context,id,&output);
     }
+    [[nodiscard]] Result set_render_mesh_pose(EntityId id, const RenderMeshPose& pose) const noexcept {
+        if (!host_ || host_->size < offsetof(HostApi, set_render_mesh_pose) + sizeof(host_->set_render_mesh_pose) ||
+            !host_->set_render_mesh_pose) return Result::unavailable;
+        return host_->set_render_mesh_pose(host_->context, id, &pose);
+    }
+    // Query solid rigid bodies in one resident region. Positions use World coordinates.
+    // A valid query that misses returns success with output.hit unset.
+    [[nodiscard]] Result raycast_solid(const SolidRayQuery& query, SolidRaySnapshot& output) const noexcept {
+        if (!host_ || host_->size < offsetof(HostApi, raycast_solid) + sizeof(host_->raycast_solid) ||
+            !host_->raycast_solid) return Result::unavailable;
+        return host_->raycast_solid(host_->context, &query, &output);
+    }
     [[nodiscard]] Result set_camera_pose(EntityId id,const CameraPose& pose) const noexcept {
         if(!host_ || host_->size<offsetof(HostApi,set_camera_pose)+sizeof(host_->set_camera_pose)||!host_->set_camera_pose)return Result::unavailable;
         return host_->set_camera_pose(host_->context,id,&pose);
+    }
+    [[nodiscard]] Result read_camera_lens(EntityId id, CameraLens& output) const noexcept {
+        if (!host_ || host_->size < offsetof(HostApi, read_camera_lens) + sizeof(host_->read_camera_lens) ||
+            !host_->read_camera_lens) return Result::unavailable;
+        return host_->read_camera_lens(host_->context, id, &output);
+    }
+    [[nodiscard]] Result set_camera_lens(EntityId id, const CameraLens& lens) const noexcept {
+        if (!host_ || host_->size < offsetof(HostApi, set_camera_lens) + sizeof(host_->set_camera_lens) ||
+            !host_->set_camera_lens) return Result::unavailable;
+        return host_->set_camera_lens(host_->context, id, &lens);
     }
     [[nodiscard]] Result read_physical_rig(EntityId id, PhysicalRigSnapshot &out) const noexcept {
         if (!host_ ||

@@ -18,7 +18,9 @@ inline constexpr std::uint32_t render_material_asset_format_version_v1 = 1U;
 inline constexpr std::uint32_t render_material_asset_format_version_v2 = 2U;
 inline constexpr std::uint32_t render_material_asset_format_version_v3 = 3U;
 inline constexpr std::uint32_t render_material_asset_format_version_v4 = 4U;
-inline constexpr std::uint32_t render_material_asset_format_version = render_material_asset_format_version_v4;
+// V5 uses the direct PBR bindings with straight-alpha color and read-only depth.
+inline constexpr std::uint32_t render_material_asset_format_version_v5 = 5U;
+inline constexpr std::uint32_t render_material_asset_format_version = render_material_asset_format_version_v5;
 inline constexpr std::uint32_t render_material_asset_min_supported_version =
     render_material_asset_format_version_v1;
 inline constexpr std::size_t render_material_asset_magic_size = 8U;
@@ -37,6 +39,12 @@ using RenderMaterialStableId = std::array<std::uint8_t, render_material_stable_i
     const std::uint32_t version
 ) noexcept {
     return version == render_material_asset_format_version_v4;
+}
+
+[[nodiscard]] constexpr bool render_material_uses_alpha_blending(
+    const std::uint32_t version
+) noexcept {
+    return version == render_material_asset_format_version_v5;
 }
 
 struct RenderMaterialAsset {

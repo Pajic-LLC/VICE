@@ -131,8 +131,8 @@ namespace {
     const shader_cooker::ShaderReflection& reflection,
     const std::uint32_t material_texture_count,
     const std::uint32_t shadow_texture_base,
-    const bool allow_environment = false,
-    const bool allow_point_shadows = false
+    const bool allow_environment,
+    const std::uint32_t point_shadow_base
 ) noexcept {
     if (!reflection.valid) return false;
     std::array<bool, 4U> shadows{};
@@ -149,8 +149,9 @@ namespace {
             if (resource.binding >= shadow_texture_base &&
                 resource.binding < shadow_texture_base + static_cast<std::uint32_t>(shadows.size())) {
                 shadows[resource.binding - shadow_texture_base] = true;
-            } else if (allow_point_shadows && resource.binding >= 5U && resource.binding <= 16U) {
-                point_shadows[resource.binding - 5U] = true;
+            } else if (resource.binding >= point_shadow_base &&
+                       resource.binding - point_shadow_base < point_shadows.size()) {
+                point_shadows[resource.binding - point_shadow_base] = true;
             } else if (allow_environment && resource.binding >= 8U && resource.binding <= 16U) {
                 environment[resource.binding - 8U] = true;
             } else {
@@ -201,13 +202,13 @@ namespace {
 [[nodiscard]] bool supported_v2_fragment_reflection(
     const shader_cooker::ShaderReflection& reflection
 ) noexcept {
-    return supported_textured_fragment_reflection(reflection, 1U, 1U, false, true);
+    return supported_textured_fragment_reflection(reflection, 1U, 1U, false, 5U);
 }
 
 [[nodiscard]] bool supported_v3_fragment_reflection(
     const shader_cooker::ShaderReflection& reflection
 ) noexcept {
-    return supported_textured_fragment_reflection(reflection, 4U, 4U, true, false);
+    return supported_textured_fragment_reflection(reflection, 4U, 4U, true, 18U);
 }
 
 [[nodiscard]] bool supported_v4_vertex_reflection(
@@ -477,7 +478,8 @@ ProjectRenderMaterialCookResult cook_project_render_materials(
                 result.diagnostics = extended_pbr
                     ? "Render material v3 fragment shader `" + path_text(shader_source) +
                         "` must use b1 material constants, t0-t3 PBR textures, and s0 sampler in space0; "
-                        "optional IBL must provide the complete t8-t10/s2 set."
+                        "optional IBL must provide the complete t8-t10/s2 set and optional point shadows "
+                        "must provide t18-t29/s1."
                     : textured
                         ? "Render material v2 fragment shader `" + path_text(shader_source) +
                             "` must use b1 material constants, t0 base-color texture, and s0 sampler in space0; "

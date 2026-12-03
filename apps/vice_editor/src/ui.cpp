@@ -614,9 +614,11 @@ void EditorUi::draw(
                     label += entry.camera->primary ? "   Primary Camera" : "   Camera";
                 }
                 if (entry.light.has_value()) {
-                    label += entry.light->type == world::LightType::directional
-                        ? "   Directional Light"
-                        : "   Point Light";
+                    switch (entry.light->type) {
+                        case world::LightType::directional: label += "   Directional Light"; break;
+                        case world::LightType::point: label += "   Point Light"; break;
+                        case world::LightType::spot: label += "   Spot Light"; break;
+                    }
                 }
                 label += "###" + full_id;
 
@@ -1141,14 +1143,13 @@ void EditorUi::draw(
                     auto current_light = world.light(*inspector->entity);
                     if (current_light.has_value()) {
                         const auto before_type = capture_entity_light(world, inspector->persistent_id);
-                        int type = current_light->type == world::LightType::directional ? 0 : 1;
-                        const char* type_names[] = {"Directional", "Point"};
-                        if (ImGui::Combo("Type", &type, type_names, 2)) {
+                        int type = static_cast<int>(current_light->type) - 1;
+                        const char* type_names[] = {"Directional", "Point", "Spot"};
+                        if (ImGui::Combo("Type", &type, type_names, 3)) {
                             auto changed = *current_light;
-                            changed.type = type == 0 ? world::LightType::directional : world::LightType::point;
-                            changed.range = changed.type == world::LightType::point
-                                ? std::max(changed.range, 10.0F)
-                                : 0.0F;
+                            changed.type = static_cast<world::LightType>(type + 1);
+                            if (changed.type == world::LightType::directional) changed.range = 0.0F;
+                            else if (changed.range == 0.0F) changed.range = 10.0F;
                             if (before_type.has_value() && apply_light(changed, "VICE Editor could not change light type.")) {
                                 const auto after = capture_entity_light(world, inspector->persistent_id);
                                 if (after.has_value()) {
@@ -1214,7 +1215,7 @@ void EditorUi::draw(
                         finish_light_transaction();
 
                         current_light = world.light(*inspector->entity);
-                        if (current_light->type == world::LightType::point) {
+                        if (current_light->type != world::LightType::directional) {
                             float range = current_light->range;
                             const bool range_changed = ImGui::DragFloat(
                                 "Range",
@@ -1234,6 +1235,34 @@ void EditorUi::draw(
                             finish_light_transaction();
                         } else {
                             ImGui::TextDisabled("Direction follows the entity rotation (-Z forward).");
+                        }
+                        if (current_light->type == world::LightType::spot) {
+                            float angle = current_light->spot_half_angle_degrees;
+                            const bool angle_changed = ImGui::DragFloat(
+                                "Beam Half Angle", &angle, 0.5F, 1.0F, 89.0F,
+                                "%.1f deg", ImGuiSliderFlags_AlwaysClamp
+                            );
+                            begin_light_transaction("Edit Spot Light Angle");
+                            if (angle_changed) {
+                                auto changed = *current_light;
+                                changed.spot_half_angle_degrees = angle;
+                                (void)apply_light(changed, "VICE Editor could not apply beam angle edit.");
+                            }
+                            finish_light_transaction();
+
+                            current_light = world.light(*inspector->entity);
+                            float offset = current_light->spot_origin_offset;
+                            const bool offset_changed = ImGui::DragFloat(
+                                "Emitter Offset", &offset, 0.01F, 0.0F, 1000.0F,
+                                "%.2f m", ImGuiSliderFlags_AlwaysClamp
+                            );
+                            begin_light_transaction("Edit Spot Light Origin");
+                            if (offset_changed) {
+                                auto changed = *current_light;
+                                changed.spot_origin_offset = offset;
+                                (void)apply_light(changed, "VICE Editor could not apply emitter offset.");
+                            }
+                            finish_light_transaction();
                         }
                     }
                 }

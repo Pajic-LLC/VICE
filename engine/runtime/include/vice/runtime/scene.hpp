@@ -8,6 +8,7 @@
 #include <vice/runtime/directional_shadow.hpp>
 #include <vice/runtime/ray_diffuse_gi_settings.hpp>
 #include <vice/runtime/ray_tracing_telemetry.hpp>
+#include <vice/runtime/visibility.hpp>
 #include <vice/world/world.hpp>
 
 #include <array>
@@ -71,6 +72,7 @@ struct RenderMeshInstance {
     std::optional<world::ResourceId> material;
     world::SpatialState spatial{};
     world::AuthoredTransform authored{};
+    // Mesh-local node identity for a selected geometry piece, including after materialization.
     std::uint32_t geometry_node_index = render::virtual_geometry_invalid_node;
 };
 
@@ -233,6 +235,11 @@ struct RuntimePointShadowView {
 [[nodiscard]] RuntimePointShadowFace runtime_point_shadow_face(math::Vec3 light_to_point) noexcept;
 
 [[nodiscard]] math::Mat4 runtime_point_shadow_face_view_projection(
+    RuntimePointShadowFace face,
+    float range
+) noexcept;
+
+[[nodiscard]] RuntimeVisibilityFrustum runtime_point_shadow_face_frustum(
     RuntimePointShadowFace face,
     float range
 ) noexcept;

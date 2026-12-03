@@ -34,6 +34,11 @@ quaternion; lens/primary settings remain authored through existing Camera data.
 The methods are phase/thread guarded. Camera movement works without a rigid-body
 backend. Following, orbit and collision policy are game/rig concerns.
 
+Use `read_camera_lens` and `set_camera_lens` to inspect or change a camera's
+vertical field of view and clip planes. Lens values are part of the World camera
+and survive a checkpoint. Clip-plane changes and large field-of-view changes
+discard stale temporal history in the renderer.
+
 Open `examples/interaction-playground/interaction.viceproj`. Its automatic tour
 walks to the primitive car, enters, drives ten meters, brakes and exits. Arrows walk
 or drive, E enters/exits, Space jumps/brakes, and mouse movement orbits the following

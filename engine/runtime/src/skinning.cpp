@@ -32,6 +32,11 @@ std::uint64_t fingerprint(const render::MeshAsset &m) {
     }
     return h;
 }
+
+void mix_pose_component(std::uint64_t& hash, float component) noexcept {
+    hash ^= std::bit_cast<std::uint32_t>(component);
+    hash *= 1099511628211ULL;
+}
 } // namespace
 struct RuntimeSkinningCache::Impl {
     std::map<std::array<std::uint8_t, 16>, presentation::Rig> rigs;
@@ -42,7 +47,7 @@ struct RuntimeSkinningCache::Impl {
         double time = -1, blend_time = -1;
         std::uint32_t blend_clip = 0;
         float blend_weight = -1;
-        std::uint64_t source_fingerprint = 0, presentation_revision = 0;
+        std::uint64_t source_fingerprint = 0, bind_signature = 0, presentation_revision = 0;
         render::MeshAsset asset;
         std::vector<render::MeshVertex> previous;
         std::vector<math::Mat4> palette;
@@ -163,6 +168,7 @@ bool RuntimeSkinningCache::evaluate(const world::World &w, world::PersistentId i
         e.source = *source;
         e.node = part->node;
         e.source_fingerprint = bind.source_fingerprint;
+        e.bind_signature = bind.source_fingerprint != 0U ? bind.source_fingerprint : fingerprint(bind);
         e.slot = static_cast<unsigned>(slot - impl_->slots.begin());
         e.resource = generated(e.slot + 1);
         e.asset.vertices = bind.vertices;
@@ -205,7 +211,8 @@ bool RuntimeSkinningCache::evaluate(const world::World &w, world::PersistentId i
                 entry.settled = true;
             }
             out = {entry.resource, &entry.asset,  entry.previous,
-                   false,          entry.minimum, entry.maximum};
+                   false,          entry.minimum, entry.maximum, entry.bind_signature,
+                   entry.previous_fingerprint};
             if (d)
                 d->clear();
             return true;
@@ -232,6 +239,9 @@ bool RuntimeSkinningCache::evaluate(const world::World &w, world::PersistentId i
                              std::max(entry.maximum.y, v.position.y),
                              std::max(entry.maximum.z, v.position.z)};
         }
+        // Indices, UVs and other bind data are immutable for this entry. Mix only
+        // the deformed positions and normals into the bind signature as we write them.
+        std::uint64_t pose_fingerprint = entry.bind_signature;
         for (std::size_t i = 0; i < result.size(); ++i) {
             auto &v = entry.asset.vertices[i];
             const auto &s = result[i];
@@ -241,11 +251,17 @@ bool RuntimeSkinningCache::evaluate(const world::World &w, world::PersistentId i
             v.normal[0] = s.normal.x;
             v.normal[1] = s.normal.y;
             v.normal[2] = s.normal.z;
+            mix_pose_component(pose_fingerprint, s.position.x);
+            mix_pose_component(pose_fingerprint, s.position.y);
+            mix_pose_component(pose_fingerprint, s.position.z);
+            mix_pose_component(pose_fingerprint, s.normal.x);
+            mix_pose_component(pose_fingerprint, s.normal.y);
+            mix_pose_component(pose_fingerprint, s.normal.z);
         }
         if (fresh || restored)
             entry.previous = entry.asset.vertices;
         entry.presentation_revision = w.presentation_revision();
-        entry.asset.source_fingerprint = fingerprint(entry.asset);
+        entry.asset.source_fingerprint = pose_fingerprint;
         if (fresh || restored)
             entry.previous_fingerprint = entry.asset.source_fingerprint;
         entry.reduced = region && region->fidelity == world::RegionFidelity::reduced;
@@ -263,7 +279,8 @@ bool RuntimeSkinningCache::evaluate(const world::World &w, world::PersistentId i
         entry.settled = true;
     }
     out = {entry.resource, &entry.asset,  entry.previous,
-           entry.changed,  entry.minimum, entry.maximum};
+           entry.changed,  entry.minimum, entry.maximum, entry.bind_signature,
+           entry.previous_fingerprint};
     if (d)
         d->clear();
     return true;
@@ -273,7 +290,8 @@ std::optional<SkinningMeshView> RuntimeSkinningCache::find(world::ResourceId res
         (void)id;
         if (e.resource == resource)
             return SkinningMeshView{e.resource, &e.asset,  e.previous,
-                                    e.changed,  e.minimum, e.maximum};
+                                    e.changed,  e.minimum, e.maximum, e.bind_signature,
+                                    e.previous_fingerprint};
     }
     return {};
 }

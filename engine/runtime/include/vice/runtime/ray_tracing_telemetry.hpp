@@ -9,6 +9,7 @@ struct RuntimeRayTracingExecutionCounters {
     std::uint32_t blas_creates = 0U;
     std::uint32_t blas_reuses = 0U;
     std::uint32_t blas_rebuilds = 0U;
+    std::uint32_t blas_refits = 0U;
     std::uint32_t blas_evictions = 0U;
     std::uint32_t tlas_builds = 0U;
     std::uint32_t tlas_refits = 0U;

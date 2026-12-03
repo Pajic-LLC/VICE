@@ -16,13 +16,21 @@ namespace vice::tools::environment_cooker {
 
 inline constexpr std::uint32_t environment_source_format_version = 1U;
 
+struct EnvironmentSunDisk {
+    float u = 0.0F;
+    float v = 0.0F;
+    float radius_degrees = 0.0F;
+};
+
 struct EnvironmentSource {
     render::EnvironmentStableId stable_id{};
     std::filesystem::path image_source;
     render::TextureColorSpace color_space = render::TextureColorSpace::srgb;
     render::EnvironmentScope scope = render::EnvironmentScope::global;
     float intensity = 1.0F;
+    float background_intensity = 0.0F;
     float rotation_degrees = 0.0F;
+    std::optional<EnvironmentSunDisk> lighting_sun_disk;
     std::uint32_t irradiance_width = 32U;
     std::uint32_t irradiance_height = 16U;
     std::uint32_t specular_width = 128U;

@@ -62,6 +62,25 @@ int main() {
     const std::array duplicate_entities{instance(6U,1U), instance(6U,2U)};
     const auto duplicate = runtime::build_runtime_ray_tracing_scene_plan(duplicate_entities, meshes); assert(!duplicate); assert(!duplicate.diagnostics.empty());
 
+    auto mesh_pieces = duplicate_entities;
+    mesh_pieces[0].geometry_node_index = 3U;
+    mesh_pieces[1].geometry_node_index = 2U;
+    const auto split = runtime::build_runtime_ray_tracing_scene_plan(mesh_pieces, meshes);
+    assert(split);
+    assert(split.instances.size() == 2U);
+    assert(split.instances[0].instance_id != split.instances[1].instance_id);
+    assert(split.scene_instance_index(0U) == 1U);
+    assert(split.scene_instance_index(1U) == 0U);
+    std::reverse(mesh_pieces.begin(), mesh_pieces.end());
+    const auto reordered_pieces = runtime::build_runtime_ray_tracing_scene_plan(mesh_pieces, meshes);
+    assert(reordered_pieces);
+    assert(reordered_pieces.instances == split.instances);
+    assert(reordered_pieces.scene_instance_indices != split.scene_instance_indices);
+    mesh_pieces[1].geometry_node_index = mesh_pieces[0].geometry_node_index;
+    assert(!runtime::build_runtime_ray_tracing_scene_plan(mesh_pieces, meshes));
+    mesh_pieces[1].geometry_node_index = render::virtual_geometry_invalid_node;
+    assert(!runtime::build_runtime_ray_tracing_scene_plan(mesh_pieces, meshes));
+
     runtime::RuntimeResourceResidencyPlan only_mesh_one; only_mesh_one.resources = {resource_id(1U)};
     const auto resident_mesh_one = runtime::filter_runtime_resident_geometry(instances, only_mesh_one); assert(resident_mesh_one.size() == 2U);
     const auto resident_plan = runtime::build_runtime_ray_tracing_scene_plan(resident_mesh_one, meshes);

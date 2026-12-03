@@ -1,3 +1,4 @@
+#include <vice/runtime/render_streaming.hpp>
 #include <vice/runtime/scene.hpp>
 #include <vice/tools/mesh_cooker.hpp>
 
@@ -165,6 +166,30 @@ int main() {
     require(instances.size() == 1U, "render instance remains after movement");
     model = runtime::runtime_model_matrix(instances.front());
     require(model(0, 3) == 8.0F && model(1, 3) == 9.0F && model(2, 3) == 10.0F, "current World position drives model");
+
+    world::World spot_world;
+    require(spot_world.register_region(region), "spot light region registers");
+    const auto spot_entity = spot_world.create_entity(*entity_id);
+    require(spot_entity.has_value(), "spot light entity creates");
+    require(spot_world.set_spatial_state(*spot_entity, {{8.0, 9.0, 10.0}, region.id}), "spot light position");
+    require(spot_world.set_authored_transform(*spot_entity, {.rotation = {0.0F, 0.70710678F, 0.0F, 0.70710678F}}),
+            "spot light rotation");
+    require(spot_world.set_light(*spot_entity, {
+        .type = world::LightType::spot,
+        .range = 20.0F,
+        .spot_axis_z = 1.0F,
+        .spot_origin_offset = 0.42F,
+    }), "spot light authors successfully");
+    const auto spot_scene = runtime::build_runtime_render_resident_scene(spot_world);
+    require(spot_scene && spot_scene.scene.lights.size() == 1U, "resident scene includes the spot light");
+    const auto& spot = spot_scene.scene.lights.front();
+    require(spot.direction.x > 0.999F && std::abs(spot.direction.z) < 0.001F,
+            "resident spot direction follows the current rotation");
+    require(std::abs(spot.global_position.x - 8.42) < 0.001 && std::abs(spot.global_position.z - 10.0) < 0.001,
+            "resident spot origin uses the rotated beam offset");
+    const auto direct_lights = runtime::collect_runtime_lights(spot_world);
+    require(direct_lights.size() == 1U && direct_lights.front().global_position == spot.global_position,
+            "direct light collection and resident presentation share the spot transform");
 
     require(!runtime::primary_camera_view(world_state, 16.0F / 9.0F).has_value(), "legacy World has no authored camera view");
 

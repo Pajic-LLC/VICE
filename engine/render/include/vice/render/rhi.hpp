@@ -5,6 +5,8 @@
 #include <vice/render/compute.hpp>
 #include <vice/render/mesh_input.hpp>
 
+#include <algorithm>
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
@@ -200,6 +202,10 @@ struct SamplerDesc {
     if (desc.width == 0 || desc.height == 0 || desc.depth == 0 ||
         desc.mip_levels == 0 || desc.array_layers == 0 ||
         desc.format == TextureFormat::undefined || desc.usage == TextureUsage::none) {
+        return false;
+    }
+    if (desc.mip_levels >
+        static_cast<std::uint32_t>(std::bit_width(std::max({desc.width, desc.height, desc.depth})))) {
         return false;
     }
 

@@ -76,7 +76,8 @@ int main() {
     CHECK(pbr_source.find("shadow_camera_forward.w > 0.5") != std::string::npos);
     CHECK(pbr_source.find("directional_shadow_map.Load(int3(int2(input.position.xy), 0))") !=
         std::string::npos);
-    CHECK(pbr_source.find("directional_shadow_visibility(input.world_position, normal)") !=
+    // Normal maps affect surface lighting, while receiver bias follows the mesh.
+    CHECK(pbr_source.find("directional_shadow_visibility(input.world_position, input.world_normal)") !=
         std::string::npos);
 #endif
 

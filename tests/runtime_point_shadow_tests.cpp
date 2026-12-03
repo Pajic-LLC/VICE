@@ -62,6 +62,23 @@ int main() {
         assert(finite_matrix(matrix));
     }
 
+    const auto positive_x = runtime::runtime_point_shadow_face_frustum(
+        runtime::RuntimePointShadowFace::positive_x, 10.0F
+    );
+    const auto positive_z = runtime::runtime_point_shadow_face_frustum(
+        runtime::RuntimePointShadowFace::positive_z, 10.0F
+    );
+    const runtime::RuntimeVisibilitySphere seam{{4.0F, 0.0F, 4.0F}, 0.25F};
+    assert(runtime::runtime_visibility_intersects(positive_x, seam));
+    assert(runtime::runtime_visibility_intersects(positive_z, seam));
+    assert(runtime::runtime_visibility_intersects(positive_x, {{10.25F, 0.0F, 0.0F}, 0.5F}));
+    assert(!runtime::runtime_visibility_intersects(positive_x, {{12.0F, 0.0F, 0.0F}, 0.5F}));
+    assert(!runtime::runtime_visibility_intersects(positive_x, {{-3.0F, 0.0F, 0.0F}, 0.5F}));
+    const auto short_range = runtime::runtime_point_shadow_face_frustum(
+        runtime::RuntimePointShadowFace::positive_x, 0.04F
+    );
+    assert(runtime::runtime_visibility_intersects(short_range, {{0.035F, 0, 0}, 0.001F}));
+
     const world::GlobalPosition camera{
         1'000'000'000.0,
         -2'000'000'000.0,

@@ -42,9 +42,16 @@ namespace {
         .index_count = static_cast<std::uint32_t>(mesh.asset.indices.size())};
 }
 
-[[nodiscard]] std::uint32_t persistent_id_hash24(const world::PersistentId& id) noexcept {
+[[nodiscard]] std::uint32_t instance_hash24(const RenderMeshInstance& instance) noexcept {
     std::uint32_t hash = 2166136261U;
-    for (const auto byte : id.bytes()) { hash ^= static_cast<std::uint32_t>(byte); hash *= 16777619U; }
+    for (const auto byte : instance.entity.bytes()) {
+        hash ^= static_cast<std::uint32_t>(byte);
+        hash *= 16777619U;
+    }
+    if (instance.geometry_node_index != render::virtual_geometry_invalid_node) {
+        hash ^= instance.geometry_node_index;
+        hash *= 16777619U;
+    }
     hash ^= hash >> 16U;
     return hash & render::acceleration_structure_instance_id_max;
 }
@@ -83,22 +90,23 @@ RuntimeRayTracingScenePlan build_plan(
         if (instance.entity.is_nil() || !instance.mesh.valid()) {
             result.diagnostics = "Runtime ray tracing scene contains an invalid entity or mesh identity."; return result;
         }
-        const auto* mesh = find_mesh(meshes, instance.mesh);
-        if (mesh == nullptr) {
-            result.diagnostics = "Runtime ray tracing scene could not resolve mesh `" + instance.mesh.value.to_string() + "`."; return result;
-        }
-        if (!valid_mesh_for_ray_tracing(*mesh)) {
-            result.diagnostics = "Runtime ray tracing scene rejected malformed mesh `" + instance.mesh.value.to_string() + "`."; return result;
-        }
         ordered_instances.push_back(&instance);
     }
 
     std::sort(ordered_instances.begin(), ordered_instances.end(), [](const auto* left, const auto* right) {
-        return persistent_less(left->entity, right->entity);
+        if (left->entity != right->entity) return persistent_less(left->entity, right->entity);
+        return left->geometry_node_index < right->geometry_node_index;
     });
     for (std::size_t index = 1U; index < ordered_instances.size(); ++index) {
-        if (ordered_instances[index - 1U]->entity == ordered_instances[index]->entity) {
-            result.diagnostics = "Runtime ray tracing scene contains a duplicate persistent entity ID."; return result;
+        const auto& previous = *ordered_instances[index - 1U];
+        const auto& current = *ordered_instances[index];
+        if (previous.entity != current.entity) continue;
+        // One authored entity can submit multiple pieces selected from its mesh hierarchy.
+        // Unsplit entities and repeated pieces still indicate an invalid scene.
+        if (previous.geometry_node_index == current.geometry_node_index ||
+            current.geometry_node_index == render::virtual_geometry_invalid_node) {
+            result.diagnostics = "Runtime ray tracing scene contains a duplicate entity or geometry piece.";
+            return result;
         }
     }
 
@@ -110,10 +118,19 @@ RuntimeRayTracingScenePlan build_plan(
     std::sort(resources.begin(), resources.end(), resource_less);
 
     result.blases.reserve(resources.size());
+    // A BLAS is shared by every instance of its mesh. Validate the index stream
+    // once per distinct mesh, before any instance refers to the plan.
     for (const auto resource : resources) {
         const auto* mesh = find_mesh(meshes, resource);
-        if (mesh == nullptr || !valid_mesh_for_ray_tracing(*mesh)) {
-            result.diagnostics = "Runtime ray tracing BLAS planning lost an authoritative mesh record."; result.blases.clear(); return result;
+        if (mesh == nullptr) {
+            result.diagnostics = "Runtime ray tracing scene could not resolve mesh `" + resource.value.to_string() + "`.";
+            result.blases.clear();
+            return result;
+        }
+        if (!valid_mesh_for_ray_tracing(*mesh)) {
+            result.diagnostics = "Runtime ray tracing scene rejected malformed mesh `" + resource.value.to_string() + "`.";
+            result.blases.clear();
+            return result;
         }
         result.blases.push_back(RuntimeRayTracingBlasPlan{.key = blas_key(*mesh)});
     }
@@ -131,7 +148,7 @@ RuntimeRayTracingScenePlan build_plan(
             result.blases.clear(); result.instances.clear(); result.scene_instance_indices.clear(); return result;
         }
 
-        std::uint32_t instance_id = persistent_id_hash24(instance->entity);
+        std::uint32_t instance_id = instance_hash24(*instance);
         while (std::find(used_ids.begin(), used_ids.end(), instance_id) != used_ids.end()) {
             instance_id = instance_id == render::acceleration_structure_instance_id_max ? 0U : instance_id + 1U;
         }

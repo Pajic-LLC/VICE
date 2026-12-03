@@ -1871,6 +1871,11 @@ public:
         if (!recorded && !diagnostics.empty()) {
             core::log(core::LogLevel::error, diagnostics);
         }
+        if (recorded && update) {
+            // Recording an update does not retain its source on Direct3D 12.
+            // Scene residency can replace the previous structure before submit.
+            retained_acceleration_sources_.push_back(source_native->resources().result);
+        }
         return recorded;
     }
 
@@ -2599,6 +2604,7 @@ private:
     std::vector<PendingBinding> pending_bindings_;
     std::vector<PendingBinding> pending_compute_bindings_;
     std::vector<ComPtr<ID3D12DescriptorHeap>> retained_heaps_;
+    std::vector<ComPtr<ID3D12Resource>> retained_acceleration_sources_;
     ComPtr<ID3D12DescriptorHeap> active_resource_heap_;
     ComPtr<ID3D12DescriptorHeap> active_sampler_heap_;
     ComPtr<ID3D12DescriptorHeap> active_compute_resource_heap_;

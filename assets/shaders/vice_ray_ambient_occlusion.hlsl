@@ -118,7 +118,10 @@ bool vice_ao_preferred_neighbor(
 }
 
 float3 vice_ao_hemisphere_direction(float3 normal, uint2 pixel) {
-    const uint sample_seed = uint(ao_parameters.z) & VICE_RANDOM_MASK;
+    // Rotate the pixel samples with the camera jitter so the temporal filter
+    // integrates new visibility samples instead of reusing the same ray.
+    const uint jitter_seed = asuint(target_size_jitter.z) ^ (asuint(target_size_jitter.w) * 0x9e3779b9u);
+    const uint sample_seed = vice_ao_hash((uint(ao_parameters.z) & VICE_RANDOM_MASK) ^ jitter_seed);
     const uint seed = sample_seed ^
         (pixel.x * 0x9e3779b9u) ^ (pixel.y * 0x85ebca6bu);
     const float u1 = vice_ao_random(seed ^ 0xa511e9b3u);
@@ -209,11 +212,15 @@ void vice_ray_ambient_occlusion_cs(uint3 dispatch_thread_id : SV_DispatchThreadI
     ray.TMin = surface_bias;
     ray.TMax = radius;
 
-    RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> query;
+    RayQuery<RAY_FLAG_NONE> query;
     query.TraceRayInline(SceneTlas, RAY_FLAG_NONE, 0xFF, ray);
     while (query.Proceed()) {
     }
 
-    AmbientOcclusionVisibility[pixel] =
-        query.CommittedStatus() == COMMITTED_TRIANGLE_HIT ? 0.0 : 1.0;
+    float occlusion = 0.0;
+    if (query.CommittedStatus() == COMMITTED_TRIANGLE_HIT) {
+        const float distance_weight = saturate(1.0 - query.CommittedRayT() / radius);
+        occlusion = distance_weight * distance_weight;
+    }
+    AmbientOcclusionVisibility[pixel] = 1.0 - occlusion;
 }

@@ -631,6 +631,49 @@ const simulation::Coordinator& AuthoredSimulation::coordinator() const noexcept 
 std::size_t AuthoredSimulation::body_count() const noexcept { return state_->bodies.size(); }
 const WorldBridge& AuthoredSimulation::bridge() const noexcept { return state_->bridge; }
 
+std::optional<SolidRayHit> AuthoredSimulation::raycast_solid(
+    const world::RegionId region_id, const world::GlobalPosition origin,
+    const math::Vec3 direction, const float max_distance, const world::PersistentId excluded
+) const {
+    if (!state_->world || state_->unpublished_step ||
+        state_->world->material_revision() != state_->material_revision) return std::nullopt;
+    const auto region = state_->world->region(region_id);
+    const auto* domain = state_->domain(region_id);
+    if (!region || !domain || region->fidelity == world::RegionFidelity::inactive)
+        return std::nullopt;
+    const auto start = world::to_local_position(origin, region->origin);
+    const double length = std::hypot(static_cast<double>(direction.x),
+                                     static_cast<double>(direction.y),
+                                     static_cast<double>(direction.z));
+    if (!start || !std::isfinite(length) || length == 0 ||
+        !std::isfinite(max_distance) || max_distance <= 0)
+        return std::nullopt;
+    const math::Vec3 unit{static_cast<float>(direction.x / length),
+                          static_cast<float>(direction.y / length),
+                          static_cast<float>(direction.z / length)};
+    const world::GlobalPosition end{
+        origin.x + static_cast<double>(unit.x) * max_distance,
+        origin.y + static_cast<double>(unit.y) * max_distance,
+        origin.z + static_cast<double>(unit.z) * max_distance,
+    };
+    if (!world::to_local_position(end, region->origin)) return std::nullopt;
+
+    QueryFilter filter;
+    filter.include_triggers = false;
+    if (const auto found = state_->body_lookup.find(excluded); found != state_->body_lookup.end())
+        filter.exclude_participant = state_->bodies[found->second].desc.participant;
+    const auto hit = domain->raycast({{start->x, start->y, start->z}, unit, max_distance}, filter);
+    if (!hit) return SolidRayHit{};
+    const auto found = state_->participant_bodies.find(hit->participant.value);
+    if (found == state_->participant_bodies.end()) return std::nullopt;
+    const auto& body = state_->bodies[found->second];
+    if (!state_->matches(body) || body.expected_spatial.region != region_id) return std::nullopt;
+    const auto point = world::to_global_position(
+        {hit->point.x, hit->point.y, hit->point.z}, region->origin);
+    if (!point) return std::nullopt;
+    return SolidRayHit{body.owner, *point, hit->normal, hit->distance};
+}
+
 std::optional<BodyDebugSnapshot> AuthoredSimulation::body(const world::PersistentId owner) const noexcept {
     if (!state_->world || state_->unpublished_step) return std::nullopt;
     const auto record = state_->body_lookup.find(owner);

@@ -1,7 +1,13 @@
 #include <vice/runtime/render_streaming.hpp>
+#include <vice/runtime/visibility.hpp>
+
+#include "runtime_light_transform.hpp"
 
 #include <vice/math/math.hpp>
 
+#include <algorithm>
+#include <cmath>
+#include <numbers>
 #include <optional>
 #include <utility>
 
@@ -14,6 +20,47 @@ namespace {
 
 [[nodiscard]] math::Vec3 scaled(const math::Vec3 value, const float scale) noexcept {
     return {value.x * scale, value.y * scale, value.z * scale};
+}
+
+[[nodiscard]] double camera_distance_in_ranges_squared(
+    const RuntimeLight& light, const world::GlobalPosition camera
+) noexcept {
+    const double range = light.light.range;
+    const double x = (light.global_position.x - camera.x) / range;
+    const double y = (light.global_position.y - camera.y) / range;
+    const double z = (light.global_position.z - camera.z) / range;
+    return x*x + y*y + z*z;
+}
+
+[[nodiscard]] bool light_reaches_frustum(
+    const RuntimeLight& light,
+    const RuntimeVisibilityFrustum& frustum,
+    const world::GlobalPosition camera
+) noexcept {
+    if (light.light.type == world::LightType::directional) return true;
+
+    const double x = light.global_position.x - camera.x;
+    const double y = light.global_position.y - camera.y;
+    const double z = light.global_position.z - camera.z;
+    const bool spot = light.light.type == world::LightType::spot;
+    const double angle = spot ? light.light.spot_half_angle_degrees * std::numbers::pi / 180.0 : 0.0;
+    const double outer_cosine = std::cos(angle);
+    const double outer_sine = std::sin(angle);
+    for (const auto& plane : frustum.planes) {
+        double reach = light.light.range;
+        if (spot) {
+            // Support of the range-limited cone, including the apex. The
+            // emitter itself can be outside the view while its beam enters it.
+            const double axis_alignment = std::clamp<double>(math::dot(plane.normal, light.direction), -1.0, 1.0);
+            if (axis_alignment < outer_cosine) {
+                const double lateral = std::sqrt(1.0 - axis_alignment * axis_alignment);
+                reach *= std::max(0.0, axis_alignment * outer_cosine + lateral * outer_sine);
+            }
+        }
+        const double distance = plane.normal.x*x + plane.normal.y*y + plane.normal.z*z + plane.distance;
+        if (distance < -reach) return false;
+    }
+    return true;
 }
 
 [[nodiscard]] math::Vec3 rotate_vector(
@@ -34,8 +81,40 @@ namespace {
 
 } // namespace
 
+RuntimeLight detail::build_runtime_light(
+    const world::PersistentId entity,
+    const world::Light& light,
+    world::GlobalPosition position,
+    const world::AuthoredRotation rotation
+) noexcept {
+    math::Vec3 direction{};
+    if (light.type == world::LightType::directional) {
+        direction = math::normalize(rotate_vector(rotation, {0.0F, 0.0F, -1.0F}));
+    } else if (light.type == world::LightType::spot) {
+        const auto local_axis = math::normalize({light.spot_axis_x, light.spot_axis_y, light.spot_axis_z});
+        direction = math::normalize(rotate_vector(rotation, local_axis));
+        position.x += direction.x * light.spot_origin_offset;
+        position.y += direction.y * light.spot_origin_offset;
+        position.z += direction.z * light.spot_origin_offset;
+    }
+    return RuntimeLight{
+        .entity = entity,
+        .light = light,
+        .position = {static_cast<float>(position.x), static_cast<float>(position.y), static_cast<float>(position.z)},
+        .global_position = position,
+        .direction = direction,
+    };
+}
+
 RuntimeRenderResidentSceneBuildResult build_runtime_render_resident_scene(
     const world::World& world
+) {
+    return build_runtime_render_resident_scene(world, 0.0F);
+}
+
+RuntimeRenderResidentSceneBuildResult build_runtime_render_resident_scene(
+    const world::World& world,
+    const float aspect_ratio
 ) {
     RuntimeRenderResidentSceneBuildResult result;
     result.scene.snapshot = world.snapshot(world::ComponentPayloadSnapshot::render);
@@ -45,6 +124,8 @@ RuntimeRenderResidentSceneBuildResult build_runtime_render_resident_scene(
         return result;
     }
     result.scene.residency = std::move(residency_build.plan);
+    const auto camera = world.primary_camera();
+    const auto camera_spatial = camera ? world.spatial_state(*camera) : std::nullopt;
 
     for (const auto& entity : result.scene.snapshot.entities) {
         if (!entity.spatial_state.has_value() ||
@@ -76,24 +157,11 @@ RuntimeRenderResidentSceneBuildResult build_runtime_render_resident_scene(
             supplied = owner && world.dependency_available(*owner);
         }
         if (entity.light.has_value() && entity.light->enabled && supplied &&
-            result.scene.lights.size() < max_runtime_lights) {
-            const auto authored = entity.authored_transform.value_or(world::AuthoredTransform{});
-            RuntimeLight light{
-                .entity = entity.persistent_id,
-                .light = *entity.light,
-                .position = {
-                    static_cast<float>(entity.spatial_state->global_position.x),
-                    static_cast<float>(entity.spatial_state->global_position.y),
-                    static_cast<float>(entity.spatial_state->global_position.z),
-                },
-                .global_position = entity.spatial_state->global_position,
-            };
-            if (light.light.type == world::LightType::directional) {
-                light.direction = math::normalize(
-                    rotate_vector(authored.rotation, {0.0F, 0.0F, -1.0F})
-                );
-            }
-            result.scene.lights.push_back(light);
+            (camera_spatial || result.scene.lights.size() < max_runtime_lights)) {
+            result.scene.lights.push_back(detail::build_runtime_light(
+                entity.persistent_id, *entity.light, entity.spatial_state->global_position,
+                entity.authored_transform.value_or(world::AuthoredTransform{}).rotation
+            ));
         }
 
         if (entity.reflection_probe.has_value() && entity.reflection_probe->enabled) {
@@ -117,6 +185,42 @@ RuntimeRenderResidentSceneBuildResult build_runtime_render_resident_scene(
         }
     }
 
+    auto& lights = result.scene.lights;
+    if (camera_spatial && lights.size() > max_runtime_lights) {
+        // Keep directionals and prefer light volumes that can reach the view.
+        // Keep distance ranking within each group and as a fallback without a lens.
+        const auto camera_position = camera_spatial->global_position;
+        auto visible_end = lights.end();
+        if (const auto view = primary_camera_view(world, aspect_ratio)) {
+            const auto frustum = runtime_visibility_frustum(view->forward, view->up,
+                view->camera.vertical_fov_radians, aspect_ratio, view->camera.near_plane, view->camera.far_plane);
+            if (valid(frustum)) {
+                visible_end = std::partition(lights.begin(), lights.end(), [&](const RuntimeLight& light) {
+                    return light_reaches_frustum(light, frustum, camera_position);
+                });
+            }
+        }
+        const auto closer = [&](const RuntimeLight& left, const RuntimeLight& right) {
+            const bool left_directional = left.light.type == world::LightType::directional;
+            const bool right_directional = right.light.type == world::LightType::directional;
+            if (left_directional != right_directional) return left_directional;
+            if (!left_directional) {
+                const auto a = camera_distance_in_ranges_squared(left, camera_position);
+                const auto b = camera_distance_in_ranges_squared(right, camera_position);
+                if (a != b) return a < b;
+                if (left.light.intensity != right.light.intensity) {
+                    return left.light.intensity > right.light.intensity;
+                }
+            }
+            return left.entity.bytes() < right.entity.bytes();
+        };
+        const auto limit = lights.begin() + max_runtime_lights;
+        std::partial_sort(lights.begin(), std::min(visible_end, limit), visible_end, closer);
+        if (visible_end < limit) {
+            std::partial_sort(visible_end, limit, lights.end(), closer);
+        }
+        lights.resize(max_runtime_lights);
+    }
     return result;
 }
 

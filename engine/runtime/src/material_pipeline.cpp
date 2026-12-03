@@ -142,6 +142,8 @@ struct FragmentResourceContract {
     std::array<bool, 4U> material_textures{};
     bool material_sampler = false;
     std::array<bool, runtime_shadow_cascade_count> shadow_textures{};
+    constexpr std::uint32_t point_shadow_base = 18U;
+    std::array<bool, runtime_point_shadow_light_count * runtime_point_shadow_face_count> point_shadow_textures{};
     bool shadow_sampler = false;
     std::array<bool, 9U> environment_textures{};
     bool environment_sampler = false;
@@ -161,6 +163,9 @@ struct FragmentResourceContract {
                 environment_textures[resource.binding - 8U] = true;
             } else if (resource.binding == 17U) {
                 // Optional direct-material ambient-occlusion visibility.
+            } else if (resource.binding >= point_shadow_base &&
+                       resource.binding - point_shadow_base < point_shadow_textures.size()) {
+                point_shadow_textures[resource.binding - point_shadow_base] = true;
             } else {
                 return {};
             }
@@ -185,13 +190,19 @@ struct FragmentResourceContract {
     const bool all_shadow_textures = std::all_of(
         shadow_textures.begin(), shadow_textures.end(), [](const bool value) { return value; }
     );
-    const bool legacy_shadow_set = shadow_textures[0] && shadow_sampler &&
+    const bool legacy_shadow_set = shadow_textures[0] &&
         std::none_of(
             shadow_textures.begin() + 1, shadow_textures.end(), [](const bool value) { return value; }
         );
-    const bool cascaded_shadow_set = all_shadow_textures && shadow_sampler;
-    const bool no_shadow_set = !any_shadow_texture && !shadow_sampler;
-    const bool shadow_set_valid = no_shadow_set || legacy_shadow_set || cascaded_shadow_set;
+    const bool any_point_shadow_texture = std::any_of(
+        point_shadow_textures.begin(), point_shadow_textures.end(), [](const bool value) { return value; }
+    );
+    const bool all_point_shadow_textures = std::all_of(
+        point_shadow_textures.begin(), point_shadow_textures.end(), [](const bool value) { return value; }
+    );
+    const bool shadow_set_valid = (!any_shadow_texture || legacy_shadow_set || all_shadow_textures) &&
+        (!any_point_shadow_texture || all_point_shadow_textures) &&
+        shadow_sampler == (any_shadow_texture || any_point_shadow_texture);
 
     const bool any_environment_texture = std::any_of(
         environment_textures.begin(), environment_textures.end(), [](const bool value) { return value; }
@@ -215,10 +226,13 @@ struct FragmentResourceContract {
     return FragmentResourceContract{
         .valid = material_constants && all_material_textures && material_sampler && shadow_set_valid &&
             (no_environment_set || legacy_environment_set || probe_environment_set),
-        .directional_shadow_cascade_count = cascaded_shadow_set
+        .directional_shadow_cascade_count = all_shadow_textures
             ? static_cast<std::uint32_t>(runtime_shadow_cascade_count)
             : legacy_shadow_set ? 1U : 0U,
         .shadow_texture_binding_base = 4U,
+        .point_shadow_light_capacity = all_point_shadow_textures
+            ? static_cast<std::uint32_t>(runtime_point_shadow_light_count) : 0U,
+        .point_shadow_texture_binding_base = point_shadow_base,
         .environment_source_count = probe_environment_set ? 3U : legacy_environment_set ? 1U : 0U,
     };
 }
@@ -458,6 +472,8 @@ bool RuntimeMaterialLibrary::initialize(
             resources_valid = valid_v2_vertex_resources(*vertex.module) && fragment_contract.valid;
             directional_shadow_cascade_count = fragment_contract.directional_shadow_cascade_count;
             shadow_texture_binding_base = fragment_contract.shadow_texture_binding_base;
+            point_shadow_light_capacity = fragment_contract.point_shadow_light_capacity;
+            point_shadow_texture_binding_base = fragment_contract.point_shadow_texture_binding_base;
             environment_source_count = fragment_contract.environment_source_count;
         } else if (textured) {
             const auto fragment_contract = v2_fragment_resource_contract(*fragment.module);
@@ -520,7 +536,9 @@ bool RuntimeMaterialLibrary::initialize(
         pipeline_desc.cull_mode = render::CullMode::none;
         pipeline_desc.depth.format = render::TextureFormat::depth32_float;
         pipeline_desc.depth.test_enabled = true;
-        pipeline_desc.depth.write_enabled = true;
+        const bool blended = render::render_material_uses_alpha_blending(record.asset.version);
+        pipeline_desc.blend = blended ? render::BlendMode::alpha : render::BlendMode::opaque;
+        pipeline_desc.depth.write_enabled = !blended;
         pipeline_desc.depth.compare = render::CompareOp::less_equal;
         pipeline_desc.vertex_buffers = vertex_layouts;
         pipeline_desc.debug_name = "VICE Runtime project material pipeline";
@@ -530,14 +548,19 @@ bool RuntimeMaterialLibrary::initialize(
                 record.resource_id.value.to_string() + "`.");
             return false;
         }
-        // Share the exact cooked vertex program with the camera depth pass. Native and
-        // converted shaders can round positions differently even with equivalent source.
-        auto depth_desc=pipeline_desc;
-        depth_desc.fragment_shader=nullptr;
-        depth_desc.color_format=render::TextureFormat::undefined;
-        depth_desc.debug_name="VICE Runtime project material camera depth pipeline";
-        auto depth_pipeline=device.create_graphics_pipeline(depth_desc);
-        if(!depth_pipeline) {set_diagnostics(diagnostics,"Could not create material camera depth pipeline.");return false;}
+        std::unique_ptr<render::GraphicsPipeline> depth_pipeline;
+        if (!blended) {
+            // Match the color vertex program exactly in the depth prepass.
+            auto depth_desc = pipeline_desc;
+            depth_desc.fragment_shader = nullptr;
+            depth_desc.color_format = render::TextureFormat::undefined;
+            depth_desc.debug_name = "VICE Runtime project material camera depth pipeline";
+            depth_pipeline = device.create_graphics_pipeline(depth_desc);
+            if (!depth_pipeline) {
+                set_diagnostics(diagnostics, "Could not create material camera depth pipeline.");
+                return false;
+            }
+        }
         auto constants = create_material_constants(device, record.asset);
         if (!constants) {
             set_diagnostics(diagnostics, "Could not create constants for render material `" +

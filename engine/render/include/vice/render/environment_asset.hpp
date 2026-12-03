@@ -13,7 +13,8 @@ namespace vice::render {
 
 inline constexpr std::uint32_t environment_asset_format_version_v1 = 1U;
 inline constexpr std::uint32_t environment_asset_format_version_v2 = 2U;
-inline constexpr std::uint32_t environment_asset_format_version = environment_asset_format_version_v2;
+inline constexpr std::uint32_t environment_asset_format_version_v3 = 3U;
+inline constexpr std::uint32_t environment_asset_format_version = environment_asset_format_version_v3;
 inline constexpr std::uint32_t environment_asset_min_supported_version = environment_asset_format_version_v1;
 inline constexpr std::size_t environment_asset_magic_size = 8U;
 inline constexpr std::size_t environment_stable_id_size = 16U;
@@ -37,7 +38,7 @@ enum class EnvironmentScope : std::uint8_t {
 }
 
 struct EnvironmentAsset {
-    std::uint32_t version = environment_asset_format_version;
+    std::uint32_t version = environment_asset_format_version_v2;
     EnvironmentStableId stable_id{};
     std::uint64_t source_fingerprint = 0U;
     float intensity = 1.0F;
@@ -49,6 +50,7 @@ struct EnvironmentAsset {
     std::uint32_t specular_mip_levels = 0U;
     std::uint32_t brdf_lut_size = 0U;
     EnvironmentScope scope = EnvironmentScope::global;
+    float background_intensity = 0.0F;
     std::vector<std::byte> irradiance_rgba16f;
     std::vector<std::byte> specular_rgba16f;
     std::vector<std::byte> brdf_lut_rgba16f;

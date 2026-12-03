@@ -2,6 +2,7 @@
 
 #include <cmath>
 #include <cstdint>
+#include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <iterator>
@@ -24,7 +25,7 @@ namespace {
     return std::abs(left - right) <= epsilon;
 }
 
-[[nodiscard]] std::string read_text_file(const char* const path) {
+[[nodiscard]] std::string read_text_file(const std::filesystem::path& path) {
     std::ifstream input{path, std::ios::binary};
     if (!input.good()) return {};
     return std::string{
@@ -160,11 +161,14 @@ int main() {
     CHECK(!scene_source.empty());
     CHECK(scene_source.find("runtime_ray_ambient_occlusion_needs_camera_depth_prepass()") != std::string::npos);
     CHECK(scene_source.find("runtime_ray_ambient_occlusion_after_begin_depth(") != std::string::npos);
-    CHECK(scene_source.find("runtime_directional_ray_shadow_after_end_render_pass(*commands)") != std::string::npos);
-    CHECK(scene_source.find("runtime_ray_ambient_occlusion_after_end_render_pass(*commands)") != std::string::npos);
-    const auto shadow_dispatch = scene_source.find("runtime_directional_ray_shadow_after_end_render_pass(*commands)");
-    const auto ao_dispatch = scene_source.find("runtime_ray_ambient_occlusion_after_end_render_pass(*commands)");
-    CHECK(shadow_dispatch < ao_dispatch);
+    const auto scene_directory = std::filesystem::path{VICE_RUNTIME_SCENE_SOURCE}.parent_path();
+    const auto render_source = read_text_file(scene_directory / "scene_legacy.inc");
+    const auto depth_finished = render_source.find("could not finish the camera depth prepass");
+    const auto shadow_dispatch = render_source.find("runtime_directional_ray_shadow_after_end_render_pass(*commands)");
+    const auto ao_dispatch = render_source.find("runtime_ray_ambient_occlusion_after_end_render_pass(*commands)");
+    const auto motion_dispatch = render_source.find("if (!encode_motion_vectors()) return false;", ao_dispatch);
+    CHECK(motion_dispatch != std::string::npos);
+    CHECK(depth_finished < shadow_dispatch && shadow_dispatch < ao_dispatch && ao_dispatch < motion_dispatch);
     CHECK(scene_source.find("context->denoise_pass->dispatch(") != std::string::npos);
     const auto raw_visibility_ready = scene_source.find("context->visibility_ready = true;");
     const auto denoise_dispatch = scene_source.find("context->denoise_pass->dispatch(");

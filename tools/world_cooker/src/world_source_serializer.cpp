@@ -145,11 +145,17 @@ std::string serialize_source_manifest(
 
         if (entity.light.has_value()) {
             const auto& light = *entity.light;
-            output << " light "
-                << (light.type == world::LightType::directional ? "directional" : "point") << ' '
+            const char* type = "directional";
+            if (light.type == world::LightType::point) type = "point";
+            if (light.type == world::LightType::spot) type = "spot";
+            output << " light " << type << ' '
                 << light.color.red << ' ' << light.color.green << ' ' << light.color.blue << ' '
                 << light.intensity;
-            if (light.type == world::LightType::point) output << ' ' << light.range;
+            if (light.type != world::LightType::directional) output << ' ' << light.range;
+            if (light.type == world::LightType::spot) {
+                output << ' ' << light.spot_half_angle_degrees << ' ' << light.spot_axis_x
+                    << ' ' << light.spot_axis_y << ' ' << light.spot_axis_z << ' ' << light.spot_origin_offset;
+            }
             output << ' ' << enabled_name(light.enabled);
         }
 

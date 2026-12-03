@@ -161,6 +161,7 @@ void accumulate_counters(
     total.blas_creates = saturating_add(total.blas_creates, delta.blas_creates);
     total.blas_reuses = saturating_add(total.blas_reuses, delta.blas_reuses);
     total.blas_rebuilds = saturating_add(total.blas_rebuilds, delta.blas_rebuilds);
+    total.blas_refits = saturating_add(total.blas_refits, delta.blas_refits);
     total.blas_evictions = saturating_add(total.blas_evictions, delta.blas_evictions);
     total.tlas_builds = saturating_add(total.tlas_builds, delta.tlas_builds);
     total.tlas_refits = saturating_add(total.tlas_refits, delta.tlas_refits);
@@ -232,7 +233,7 @@ RuntimeRayTracingExecutionResult RuntimeRayTracingSceneExecutor::execute(
             continue;
         }
 
-        const bool replaces_mesh_generation = std::any_of(
+        const auto previous = std::find_if(
             blases_.begin(),
             blases_.end(),
             [&](const CachedBlas& cached) {
@@ -245,6 +246,12 @@ RuntimeRayTracingExecutionResult RuntimeRayTracingSceneExecutor::execute(
             result.diagnostics = "Runtime ray tracing could not resolve resident geometry for a BLAS plan.";
             return result;
         }
+        const bool replaces_mesh_generation = previous != blases_.end();
+        const bool can_refit = replaces_mesh_generation && previous->structure != nullptr &&
+            binding->bind_mesh_fingerprint != 0U && previous->binding == *binding &&
+            previous->key.stable_id == planned_blas.key.stable_id &&
+            previous->key.vertex_count == planned_blas.key.vertex_count &&
+            previous->key.index_count == planned_blas.key.index_count;
 
         const render::AccelerationStructureTriangleGeometryDesc geometry{
             .vertex_buffer = binding->vertex_buffer,
@@ -281,17 +288,23 @@ RuntimeRayTracingExecutionResult RuntimeRayTracingSceneExecutor::execute(
             result.diagnostics = "Runtime ray tracing could not allocate a BLAS.";
             return result;
         }
-        if (!render::build_acceleration_structure(commands, *native, build_desc)) {
-            result.diagnostics = "Runtime ray tracing could not record a BLAS build.";
+        auto* const source = can_refit ? previous->structure.get() : nullptr;
+        if (!render::build_acceleration_structure(commands, *native, build_desc, source)) {
+            result.diagnostics = can_refit
+                ? "Runtime ray tracing could not record a BLAS refit."
+                : "Runtime ray tracing could not record a BLAS build.";
             return result;
         }
 
         std::shared_ptr<render::AccelerationStructure> structure{std::move(native)};
         next_blases.push_back(CachedBlas{
             .key = planned_blas.key,
+            .binding = *binding,
             .structure = std::move(structure),
         });
-        if (replaces_mesh_generation) {
+        if (can_refit) {
+            ++result.counters.blas_refits;
+        } else if (replaces_mesh_generation) {
             ++result.counters.blas_rebuilds;
         } else {
             ++result.counters.blas_creates;

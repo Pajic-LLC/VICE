@@ -88,6 +88,7 @@ RuntimeRayDiffuseGiTelemetry runtime_ray_diffuse_gi_telemetry_snapshot(
 
 bool runtime_ray_diffuse_gi_after_surface_guide(
     const RuntimeSceneRenderer* const owner,
+    const bool has_gpu_pbr_receivers,
     render::Device& device,
     render::CommandList& commands,
     render::Texture* const current_depth,
@@ -112,6 +113,8 @@ bool runtime_ray_diffuse_gi_after_surface_guide(
     prepare_runtime_ray_diffuse_gi_scene_state(owner, device);
     auto& state = runtime_ray_diffuse_gi_scene_state;
     const RuntimeRayDiffuseGiSettings settings = owner->ray_diffuse_gi_settings();
+    const bool contiguous_history = temporal.history_valid && state.telemetry.active &&
+        temporal.frame_index > 0U && state.telemetry.frame_index == temporal.frame_index - 1U;
     state.telemetry = RuntimeRayDiffuseGiTelemetry{
         .settings = settings,
         .fallback_reason = RuntimeRayDiffuseGiFallbackReason::not_rendered,
@@ -119,7 +122,7 @@ bool runtime_ray_diffuse_gi_after_surface_guide(
         .ray_tracing_supported = device.capabilities().ray_tracing,
         .pipeline_available = state.pipeline != nullptr && state.pipeline->available(),
         .scene_available = false,
-        .history_valid = temporal.history_valid,
+        .history_valid = contiguous_history,
         .active = false,
     };
 
@@ -130,6 +133,11 @@ bool runtime_ray_diffuse_gi_after_surface_guide(
     }
     if (!settings.enabled) {
         state.telemetry.fallback_reason = RuntimeRayDiffuseGiFallbackReason::disabled;
+        clear_diagnostics(diagnostics);
+        return true;
+    }
+    if (!has_gpu_pbr_receivers) {
+        state.telemetry.fallback_reason = RuntimeRayDiffuseGiFallbackReason::no_material_receivers;
         clear_diagnostics(diagnostics);
         return true;
     }
@@ -193,6 +201,8 @@ bool runtime_ray_diffuse_gi_after_surface_guide(
         .jitter_x_ndc = jitter_x_ndc,
         .jitter_y_ndc = jitter_y_ndc,
     };
+    auto gi_temporal = temporal;
+    gi_temporal.history_valid = contiguous_history;
     const RuntimeRayDiffuseGiPipelineInput input{
         .commands = &commands,
         .current_depth = current_depth,
@@ -206,7 +216,7 @@ bool runtime_ray_diffuse_gi_after_surface_guide(
         .environment_specular = environment.specular,
         .environment_sampler = environment.sampler,
         .camera = ray_camera,
-        .temporal = temporal,
+        .temporal = gi_temporal,
         .settings = settings,
         .environment_intensity = environment.intensity,
         .environment_rotation_radians = environment.rotation_radians,

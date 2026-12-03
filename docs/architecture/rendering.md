@@ -1,6 +1,45 @@
 # Rendering
 
+## Spotlights
+
+An authored world spotlight uses `light spot R G B intensity range half_angle axis_x axis_y axis_z origin_offset enabled`. The half-angle is in degrees, and the origin offset is in world meters along the normalized beam axis. The axis follows the entity rotation, including simulation updates for rigged fixtures. A spot fades across its outer cone and uses the local-light shadow budget.
+
+Point lights and spotlights draw shadow casters separately for each cube face.
+The renderer tests current mesh bounds in light-relative coordinates and
+keeps casters that touch a face boundary. Empty faces still clear their depth
+maps, so lighting never samples a previous occupant of the shadow slot.
+
 VICE owns its rendering hardware interface. The first backends are Metal on macOS and Direct3D 12 on Windows.
+
+## Environment backgrounds
+
+A global `.venv` can set `background_intensity` to a positive linear scale to display its HDR panorama. The background uses mip zero of the environment's specular map, so `specular_size` also sets its resolution. The background and reflections share `rotation_degrees`, while `intensity` controls the environment lighting separately. A missing or zero `background_intensity` selects the procedural atmosphere.
+
+For rough reflections, the cooker filters the input panorama over the solid angle represented by each sample. This lets bright sources such as the sun contribute to soft highlights while preserving the sharp background in mip zero.
+
+## Directional ray shadows
+
+The native ray path samples one direction on the solar disc per pixel. Each
+2×2 pixel group covers the four solar quadrants. Projection jitter cycles
+through two radial bands over the temporal antialiasing history so a blocker
+can cast a wider penumbra farther from the receiver. With zero projection
+jitter, the ray points at the disc center for stable single-frame visibility.
+
+Very short back-facing hits can come from a ray exiting a curved receiver
+at the shadow terminator. A hit within 15 mm triggers a retry that ignores
+short back-facing hits on the original hit instance. The retry accepts
+front-facing hits, any hit on another instance, and farther hits on the
+original instance. The ray origin and minimum distance stay the same.
+
+## Alpha-blended project materials
+
+Author `vice-render-material 5` for surfaces such as windows. Version 5 uses
+the direct PBR bindings and the same surface fields as version 3. Its fragment
+shader writes straight alpha. The runtime draws these instances back to front
+after the opaque draws, using their mesh-part origins as sort points. Give
+independently layered panes their own meshes and center those origins on the
+panes. Blended draws test the opaque depth buffer. Shadow, ray intersection and
+motion passes use the underlying opaque geometry.
 
 ## Current RHI
 
@@ -133,3 +172,17 @@ depth shaders, renders through the depth prepass, and reads HDR pixels through
 compute. It covers directional orientation, inverse-transpose normals, sun
 occlusion, point-light range and surviving interior pixels. It runs on the
 host's native RHI; a local Metal pass is not evidence of Windows execution.
+
+## Thin foliage materials
+
+For modeled leaf blades, pair `vice_surface_vs` with
+`vice_thin_foliage_fs` from `vice_surface_v3.hlsl`. Use front and back faces
+with opposite normals. The linear packed map stores occlusion in red,
+roughness in green, and normalized optical thickness in blue. Give veins a
+higher thickness and retain a separate opaque material for bark and stems.
+
+The fragment uses the base color as pigment and adds attenuated diffuse
+transmission for lights on the opposite side of the blade. Light range,
+spot cones and shadow visibility apply to both sides. The leaf still writes
+opaque depth and casts the usual geometry shadow. Transmitted light is
+evaluated at the leaf surface.

@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <bitset>
 #include <cmath>
 #include <unordered_set>
 #include <vice/presentation/assets.hpp>
@@ -11,20 +12,32 @@ bool affine(const math::Mat4 &m) {
            std::abs(m(3, 0)) < 1e-6F && std::abs(m(3, 1)) < 1e-6F && std::abs(m(3, 2)) < 1e-6F &&
            std::abs(m(3, 3) - 1) < 1e-6F;
 }
-bool weights_valid(const Skin &skin, const SkinWeights &v) {
+constexpr std::size_t joint_limit = 128;
+bool weights_valid(const Skin &skin, const SkinWeights &v, std::size_t *unit_joint = nullptr) {
     double total = 0;
+    std::bitset<joint_limit> used;
+    std::size_t full_weight_joint = joint_limit;
     for (std::size_t i = 0; i < max_skin_influences; ++i) {
-        if (v.joints[i] >= skin.joints.size() || !std::isfinite(v.weights[i]) || v.weights[i] < 0 ||
-            v.weights[i] > 1)
+        const auto joint = v.joints[i];
+        const auto weight = v.weights[i];
+        if (joint >= skin.joints.size() || !std::isfinite(weight) || weight < 0 || weight > 1)
             return false;
-        total += v.weights[i];
-        for (std::size_t j = 0; j < i; ++j)
-            if (v.weights[i] > 0 && v.weights[j] > 0 && v.joints[i] == v.joints[j])
-                return false;
+        if (weight == 0) continue;
+        if (used[joint]) return false;
+        used[joint] = true;
+        total += weight;
+        if (weight == 1) full_weight_joint = joint;
     }
+    if (unit_joint)
+        *unit_joint = full_weight_joint != joint_limit && used.count() == 1
+            ? full_weight_joint : joint_limit;
     return std::abs(total - 1) < 1e-5;
 }
-bool normal_transform(const math::Mat4 &m, math::Vec3 n, math::Vec3 &out) {
+struct NormalBasis {
+    math::Vec3 x{}, y{}, z{};
+    double determinant = 0;
+};
+NormalBasis normal_basis(const math::Mat4 &m) {
     // Cofactor matrix / determinant is the inverse transpose of the affine linear part.
     const math::Vec3 a{m(0, 0), m(1, 0), m(2, 0)}, b{m(0, 1), m(1, 1), m(2, 1)},
         c{m(0, 2), m(1, 2), m(2, 2)};
@@ -33,7 +46,12 @@ bool normal_transform(const math::Mat4 &m, math::Vec3 n, math::Vec3 &out) {
     const double scale =
         std::sqrt(static_cast<double>(math::dot(a, a)) * math::dot(b, b) * math::dot(c, c));
     if (!std::isfinite(det) || !std::isfinite(scale) || scale == 0 || std::abs(det) < 1e-8 * scale)
-        return false;
+        return {};
+    return {x, y, z, det};
+}
+bool normal_transform(const NormalBasis &basis, math::Vec3 n, math::Vec3 &out) {
+    const auto &[x, y, z, det] = basis;
+    if (det == 0) return false;
     out = {static_cast<float>((x.x * n.x + y.x * n.y + z.x * n.z) / det),
            static_cast<float>((x.y * n.x + y.y * n.y + z.y * n.z) / det),
            static_cast<float>((x.z * n.x + y.z * n.y + z.z * n.z) / det)};
@@ -52,13 +70,13 @@ bool valid_skin(const Rig &r, const Skin &s, std::string *d) {
         return false;
     };
     if (s.node >= r.nodes.size() || !r.nodes[s.node].mesh.valid() || s.joints.empty() ||
-        s.joints.size() > 128 || s.vertices.empty() || s.vertices.size() > max_skin_vertices)
+        s.joints.size() > joint_limit || s.vertices.empty() || s.vertices.size() > max_skin_vertices)
         return fail("Invalid skin node, joint or vertex counts.");
     std::unordered_set<std::uint32_t> joints;
     for (const auto &j : s.joints) {
         math::Vec3 n;
         if (j.node >= r.nodes.size() || !joints.insert(j.node).second || !affine(j.inverse_bind) ||
-            !normal_transform(j.inverse_bind, {0, 1, 0}, n))
+            !normal_transform(normal_basis(j.inverse_bind), {0, 1, 0}, n))
             return fail("Invalid/duplicate skin joint or inverse-bind matrix.");
     }
     for (const auto &v : s.vertices)
@@ -67,7 +85,7 @@ bool valid_skin(const Rig &r, const Skin &s, std::string *d) {
     return true;
 }
 bool skin_palette(const Skin &skin, std::span<const Pose> pose, std::vector<math::Mat4> &out) {
-    if (skin.joints.empty() || skin.joints.size() > 128)
+    if (skin.joints.empty() || skin.joints.size() > joint_limit)
         return false;
     std::vector<math::Mat4> result;
     result.reserve(skin.joints.size());
@@ -98,40 +116,47 @@ bool skin_palette(const Skin &skin, std::span<const Pose> pose, std::vector<math
 bool deform_skin(const Skin &skin, std::span<const math::Mat4> palette,
                  std::span<const SkinVertex> bind, std::vector<SkinVertex> &out) {
     if (bind.empty() || bind.size() != skin.vertices.size() || bind.size() > max_skin_vertices ||
-        palette.size() != skin.joints.size() || palette.empty() || palette.size() > 128)
+        palette.size() != skin.joints.size() || palette.empty() || palette.size() > joint_limit)
         return false;
-    for (const auto &m : palette)
-        if (!affine(m))
+    std::array<NormalBasis, joint_limit> joint_normals;
+    for (std::size_t j = 0; j < palette.size(); ++j) {
+        if (!affine(palette[j]))
             return false;
+        joint_normals[j] = normal_basis(palette[j]);
+    }
     std::vector<SkinVertex> result;
     result.reserve(bind.size());
     for (std::size_t i = 0; i < bind.size(); ++i) {
-        if (!weights_valid(skin, skin.vertices[i]) || !finite(bind[i].position) ||
+        std::size_t unit_joint;
+        if (!weights_valid(skin, skin.vertices[i], &unit_joint) || !finite(bind[i].position) ||
             !finite(bind[i].normal))
             return false;
         math::Mat4 blended;
-        for (std::size_t k = 0; k < max_skin_influences; ++k) {
-            const auto w = skin.vertices[i].weights[k];
-            if (w == 0)
-                continue;
-            const auto &m = palette[skin.vertices[i].joints[k]];
-            for (unsigned c = 0; c < 16; ++c)
-                blended.values[c] += w * m.values[c];
+        if (unit_joint == joint_limit) {
+            for (std::size_t k = 0; k < max_skin_influences; ++k) {
+                const auto w = skin.vertices[i].weights[k];
+                if (w == 0) continue;
+                const auto &m = palette[skin.vertices[i].joints[k]];
+                for (unsigned c = 0; c < 16; ++c)
+                    blended.values[c] += w * m.values[c];
+            }
         }
+        const auto &matrix = unit_joint == joint_limit ? blended : palette[unit_joint];
         const auto p = bind[i].position;
         SkinVertex v;
         v.position = {
-            blended(0, 0) * p.x + blended(0, 1) * p.y + blended(0, 2) * p.z + blended(0, 3),
-            blended(1, 0) * p.x + blended(1, 1) * p.y + blended(1, 2) * p.z + blended(1, 3),
-            blended(2, 0) * p.x + blended(2, 1) * p.y + blended(2, 2) * p.z + blended(2, 3)};
-        if (!normal_transform(blended, bind[i].normal, v.normal)) {
+            matrix(0, 0) * p.x + matrix(0, 1) * p.y + matrix(0, 2) * p.z + matrix(0, 3),
+            matrix(1, 0) * p.x + matrix(1, 1) * p.y + matrix(1, 2) * p.z + matrix(1, 3),
+            matrix(2, 0) * p.x + matrix(2, 1) * p.y + matrix(2, 2) * p.z + matrix(2, 3)};
+        const auto basis = unit_joint == joint_limit ? normal_basis(blended) : joint_normals[unit_joint];
+        if (!normal_transform(basis, bind[i].normal, v.normal)) {
             // LBS may collapse at opposing rotations. Use weighted joint normals at that
             // singularity.
             v.normal = {};
             for (std::size_t k = 0; k < max_skin_influences; ++k)
                 if (skin.vertices[i].weights[k] > 0) {
                     math::Vec3 n;
-                    if (!normal_transform(palette[skin.vertices[i].joints[k]], bind[i].normal, n))
+                    if (!normal_transform(joint_normals[skin.vertices[i].joints[k]], bind[i].normal, n))
                         return false;
                     const auto w = skin.vertices[i].weights[k];
                     v.normal.x += w * n.x;
@@ -144,7 +169,7 @@ bool deform_skin(const Skin &skin, std::span<const math::Mat4> palette,
                 std::max_element(skin.vertices[i].weights.begin(), skin.vertices[i].weights.end());
             const auto slot =
                 static_cast<std::size_t>(strongest - skin.vertices[i].weights.begin());
-            if (!normal_transform(palette[skin.vertices[i].joints[slot]], bind[i].normal, v.normal))
+            if (!normal_transform(joint_normals[skin.vertices[i].joints[slot]], bind[i].normal, v.normal))
                 return false;
         }
         const auto length = math::dot(v.normal, v.normal);

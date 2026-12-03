@@ -33,6 +33,7 @@ enum class RuntimeRayDiffuseGiFallbackReason : std::uint8_t {
     pipeline_unavailable,
     invalid_settings,
     pipeline_failure,
+    no_material_receivers,
 };
 
 struct RuntimeRayDiffuseGiTelemetry final {

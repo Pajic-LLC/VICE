@@ -142,10 +142,17 @@ Vec3& operator+=(Vec3& left, const Vec3 right) noexcept {
 
 [[nodiscard]] bool valid_source(const EnvironmentSource& source) noexcept {
     const bool hdr_source = source.image_source.extension() == ".hdr";
-    return render::valid_environment_id(source.stable_id) && source.manifest_fingerprint != 0U &&
+    const auto disk = source.lighting_sun_disk;
+    const bool valid_disk = !disk || (hdr_source && std::isfinite(disk->u) &&
+        std::isfinite(disk->v) && std::isfinite(disk->radius_degrees) &&
+        disk->u >= 0.0F && disk->u <= 1.0F && disk->v >= 0.0F && disk->v <= 1.0F &&
+        disk->radius_degrees >= 0.1F && disk->radius_degrees <= 15.0F);
+    return valid_disk && render::valid_environment_id(source.stable_id) && source.manifest_fingerprint != 0U &&
         safe_image_path(source.image_source) && render::valid(source.scope) &&
         (!hdr_source || source.color_space == render::TextureColorSpace::linear) &&
         std::isfinite(source.intensity) && source.intensity >= 0.0F &&
+        std::isfinite(source.background_intensity) && source.background_intensity >= 0.0F &&
+        (source.background_intensity == 0.0F || source.scope == render::EnvironmentScope::global) &&
         std::isfinite(source.rotation_degrees) && source.irradiance_width > 0U &&
         source.irradiance_height > 0U && source.irradiance_width <= max_irradiance_dimension &&
         source.irradiance_height <= max_irradiance_dimension && source.specular_width > 0U &&
@@ -210,12 +217,7 @@ Vec3& operator+=(Vec3& left, const Vec3 right) noexcept {
     });
 }
 
-[[nodiscard]] Vec3 sample_environment(const FloatImage& image, const Vec3 direction) noexcept {
-    const Vec3 n = normalize(direction);
-    float u = std::atan2(n.z, n.x) / (2.0F * pi) + 0.5F;
-    u -= std::floor(u);
-    const float v = std::acos(std::clamp(n.y, -1.0F, 1.0F)) / pi;
-
+[[nodiscard]] Vec3 sample_environment_uv(const FloatImage& image, const float u, const float v) noexcept {
     const float x = u * static_cast<float>(image.width) - 0.5F;
     const float y = v * static_cast<float>(image.height) - 0.5F;
     const int x0_raw = static_cast<int>(std::floor(x));
@@ -242,6 +244,64 @@ Vec3& operator+=(Vec3& left, const Vec3 right) noexcept {
     const Vec3 bottom = pixel(x0_raw, y0_raw + 1) * (1.0F - tx) +
         pixel(x0_raw + 1, y0_raw + 1) * tx;
     return top * (1.0F - ty) + bottom * ty;
+}
+
+[[nodiscard]] std::array<float, 2U> environment_uv(const Vec3 direction) noexcept {
+    const Vec3 n = normalize(direction);
+    const float longitude = std::atan2(n.z, n.x) / (2.0F * pi) + 0.5F;
+    return {longitude - std::floor(longitude), std::acos(std::clamp(n.y, -1.0F, 1.0F)) / pi};
+}
+
+[[nodiscard]] Vec3 sample_environment(const FloatImage& image, const Vec3 direction) noexcept {
+    const auto [u, v] = environment_uv(direction);
+    return sample_environment_uv(image, u, v);
+}
+
+// Filter the input panorama by area before sampling rough reflections. At the
+// poles each equirectangular row covers less solid angle than at the equator.
+[[nodiscard]] std::vector<FloatImage> build_environment_mips(const FloatImage& source) {
+    std::vector<FloatImage> mips;
+    const FloatImage* previous = &source;
+    while (previous->width > 1U || previous->height > 1U) {
+        FloatImage next{
+            .width = std::max(1U, previous->width / 2U),
+            .height = std::max(1U, previous->height / 2U),
+            .pixels = {},
+        };
+        next.pixels.reserve(static_cast<std::size_t>(next.width) * next.height);
+        const auto width_ratio = static_cast<float>(previous->width) / static_cast<float>(next.width);
+        const auto height_ratio = static_cast<float>(previous->height) / static_cast<float>(next.height);
+        const auto row_angle = pi / static_cast<float>(previous->height);
+        for (std::uint32_t y = 0U; y < next.height; ++y) {
+            const float top = static_cast<float>(y) * height_ratio;
+            const float bottom = std::min(static_cast<float>(y + 1U) * height_ratio,
+                                          static_cast<float>(previous->height));
+            for (std::uint32_t x = 0U; x < next.width; ++x) {
+                const float left = static_cast<float>(x) * width_ratio;
+                const float right = std::min(static_cast<float>(x + 1U) * width_ratio,
+                                             static_cast<float>(previous->width));
+                Vec3 sum{};
+                float weight = 0.0F;
+                for (auto sy = static_cast<std::uint32_t>(top); static_cast<float>(sy) < bottom; ++sy) {
+                    const float row_top = std::max(top, static_cast<float>(sy));
+                    const float row_bottom = std::min(bottom, static_cast<float>(sy + 1U));
+                    const float row_weight = 2.0F * std::sin((row_top + row_bottom) * row_angle * 0.5F) *
+                        std::sin((row_bottom - row_top) * row_angle * 0.5F);
+                    for (auto sx = static_cast<std::uint32_t>(left); static_cast<float>(sx) < right; ++sx) {
+                        const float column_width = std::min(right, static_cast<float>(sx + 1U)) -
+                                                   std::max(left, static_cast<float>(sx));
+                        const float coverage = row_weight * column_width;
+                        sum += previous->pixels[static_cast<std::size_t>(sy) * previous->width + sx] * coverage;
+                        weight += coverage;
+                    }
+                }
+                next.pixels.push_back(weight > 0.0F ? sum * (1.0F / weight) : Vec3{});
+            }
+        }
+        mips.push_back(std::move(next));
+        previous = &mips.back();
+    }
+    return mips;
 }
 
 [[nodiscard]] float radical_inverse_vdc(std::uint32_t bits) noexcept {
@@ -360,7 +420,7 @@ struct Basis {
 }
 
 void append_half(std::vector<std::byte>& bytes, const float value) {
-    const std::uint16_t half = float_to_half(value);
+    const std::uint16_t half = float_to_half(std::min(value, 65'504.0F));
     bytes.push_back(static_cast<std::byte>(half & 0xFFU));
     bytes.push_back(static_cast<std::byte>((half >> 8U) & 0xFFU));
 }
@@ -376,6 +436,47 @@ void append_rgba16f(
     append_half(bytes, green);
     append_half(bytes, blue);
     append_half(bytes, alpha);
+}
+
+// When a project supplies a matching directional sun, reconstruct just the
+// sky under the photographic solar disk for the indirect lighting bake.
+[[nodiscard]] FloatImage lighting_without_sun(
+    const FloatImage& image, const EnvironmentSunDisk disk
+) {
+    const Vec3 sun = direction_from_uv(disk.u, disk.v);
+    const Vec3 side = normalize(cross(
+        std::abs(sun.y) < 0.9F ? Vec3{0.0F, 1.0F, 0.0F} : Vec3{1.0F, 0.0F, 0.0F}, sun
+    ));
+    const Vec3 up = cross(sun, side);
+    const float radius = disk.radius_degrees * pi / 180.0F;
+    constexpr std::uint32_t samples = 32U;
+    Vec3 sky{};
+    const float ring = radius * 1.4F;
+    for (std::uint32_t index = 0U; index < samples; ++index) {
+        const float angle = 2.0F * pi * static_cast<float>(index) / static_cast<float>(samples);
+        const Vec3 tangent = side * std::cos(angle) + up * std::sin(angle);
+        sky += sample_environment(image, sun * std::cos(ring) + tangent * std::sin(ring));
+    }
+    sky = sky * (1.0F / static_cast<float>(samples));
+
+    FloatImage result = image;
+    const float edge = std::cos(radius);
+    const float inner = std::cos(radius * 0.78F);
+    for (std::uint32_t y = 0U; y < image.height; ++y) {
+        for (std::uint32_t x = 0U; x < image.width; ++x) {
+            const Vec3 direction = direction_from_uv(
+                (static_cast<float>(x) + 0.5F) / static_cast<float>(image.width),
+                (static_cast<float>(y) + 0.5F) / static_cast<float>(image.height)
+            );
+            const float cosine = dot(direction, sun);
+            if (cosine <= edge) continue;
+            const float t = std::clamp((cosine - edge) / (inner - edge), 0.0F, 1.0F);
+            const float blend = t * t * (3.0F - 2.0F * t);
+            const std::size_t index = static_cast<std::size_t>(y) * image.width + x;
+            result.pixels[index] = image.pixels[index] * (1.0F - blend) + sky * blend;
+        }
+    }
+    return result;
 }
 
 [[nodiscard]] std::vector<std::byte> build_irradiance(
@@ -404,15 +505,22 @@ void append_rgba16f(
 
 [[nodiscard]] std::vector<std::byte> build_specular(
     const FloatImage& source,
+    const FloatImage& filtered_source,
     const EnvironmentSource& settings
 ) {
     std::vector<std::byte> result;
+    const auto source_mips = settings.specular_mip_levels > 1U
+        ? build_environment_mips(filtered_source) : std::vector<FloatImage>{};
+    const float equatorial_texel_solid_angle =
+        (2.0F * pi * pi) / (static_cast<float>(source.width) * static_cast<float>(source.height));
     for (std::uint32_t mip = 0U; mip < settings.specular_mip_levels; ++mip) {
         const std::uint32_t width = mip_extent(settings.specular_width, mip);
         const std::uint32_t height = mip_extent(settings.specular_height, mip);
         const float roughness = settings.specular_mip_levels > 1U
             ? static_cast<float>(mip) / static_cast<float>(settings.specular_mip_levels - 1U)
             : 0.0F;
+        const float alpha = std::max(0.001F, roughness * roughness);
+        const float alpha_squared = alpha * alpha;
         for (std::uint32_t y = 0U; y < height; ++y) {
             for (std::uint32_t x = 0U; x < width; ++x) {
                 const Vec3 normal = direction_from_uv(
@@ -434,10 +542,31 @@ void append_rgba16f(
                         roughness,
                         normal
                     );
-                    const Vec3 light = normalize(half_vector * (2.0F * dot(view, half_vector)) - view);
+                    const float ndoth = std::max(dot(view, half_vector), 0.0F);
+                    const Vec3 light = normalize(half_vector * (2.0F * ndoth) - view);
                     const float ndotl = std::max(dot(normal, light), 0.0F);
                     if (ndotl <= 0.0F) continue;
-                    accumulated += sample_environment(source, light) * ndotl;
+                    // N = V during prefiltering, so the reflected GGX PDF is D / 4.
+                    const float denominator = std::max(0.0F, 1.0F - ndoth * ndoth) + ndoth * ndoth * alpha_squared;
+                    const float sample_solid_angle = (4.0F * pi * denominator * denominator) /
+                        (alpha_squared * static_cast<float>(settings.sample_count));
+                    const float latitude_scale = std::max(
+                        std::sqrt(std::max(0.0F, 1.0F - light.y * light.y)),
+                        1.0F / static_cast<float>(source.height)
+                    );
+                    const float lod = std::clamp(
+                        0.5F * std::log2(sample_solid_angle / (equatorial_texel_solid_angle * latitude_scale)),
+                        0.0F, static_cast<float>(source_mips.size())
+                    );
+                    const auto low = static_cast<std::size_t>(lod);
+                    const auto high = std::min(low + 1U, source_mips.size());
+                    const float blend = lod - static_cast<float>(low);
+                    const auto [u, v] = environment_uv(light);
+                    const auto& low_image = low == 0U ? source : source_mips[low - 1U];
+                    const auto& high_image = high == 0U ? source : source_mips[high - 1U];
+                    const Vec3 filtered = sample_environment_uv(low_image, u, v) * (1.0F - blend) +
+                                          sample_environment_uv(high_image, u, v) * blend;
+                    accumulated += filtered * ndotl;
                     weight += ndotl;
                 }
                 const Vec3 radiance = weight > 0.0F ? accumulated * (1.0F / weight) : Vec3{};
@@ -514,6 +643,7 @@ ParseResult parse_source_manifest(const std::string_view source_text) {
     bool color_space_seen = false;
     bool scope_seen = false;
     bool intensity_seen = false;
+    bool background_intensity_seen = false;
     bool rotation_seen = false;
     bool irradiance_seen = false;
     bool specular_seen = false;
@@ -611,12 +741,26 @@ ParseResult parse_source_manifest(const std::string_view source_text) {
                 return result;
             }
             intensity_seen = true;
+        } else if (keyword == "background_intensity") {
+            if (background_intensity_seen || !(values >> parsed.background_intensity)) {
+                fail(background_intensity_seen ? "background intensity is duplicated." :
+                    "background intensity is invalid.");
+                return result;
+            }
+            background_intensity_seen = true;
         } else if (keyword == "rotation_degrees") {
             if (rotation_seen || !(values >> parsed.rotation_degrees)) {
                 fail(rotation_seen ? "rotation is duplicated." : "rotation is invalid.");
                 return result;
             }
             rotation_seen = true;
+        } else if (keyword == "lighting_sun_disk") {
+            EnvironmentSunDisk disk;
+            if (parsed.lighting_sun_disk || !(values >> disk.u >> disk.v >> disk.radius_degrees)) {
+                fail("lighting_sun_disk expects one panorama UV and angular radius in degrees.");
+                return result;
+            }
+            parsed.lighting_sun_disk = disk;
         } else if (keyword == "irradiance_size") {
             if (irradiance_seen || !(values >> parsed.irradiance_width >> parsed.irradiance_height)) {
                 fail(irradiance_seen ? "irradiance size is duplicated." : "irradiance size is invalid.");
@@ -707,6 +851,8 @@ CookResult cook(
     asset.stable_id = source.stable_id;
     asset.source_fingerprint = hash_bytes(source.manifest_fingerprint, image_bytes);
     asset.intensity = source.intensity;
+    asset.background_intensity = source.background_intensity;
+    if (asset.background_intensity > 0.0F) asset.version = render::environment_asset_format_version_v3;
     asset.rotation_radians = source.rotation_degrees * pi / 180.0F;
     asset.scope = source.scope;
     asset.irradiance_width = source.irradiance_width;
@@ -715,8 +861,12 @@ CookResult cook(
     asset.specular_height = source.specular_height;
     asset.specular_mip_levels = source.specular_mip_levels;
     asset.brdf_lut_size = source.brdf_lut_size;
-    asset.irradiance_rgba16f = build_irradiance(source_image, source);
-    asset.specular_rgba16f = build_specular(source_image, source);
+    std::optional<FloatImage> indirect_image;
+    if (source.lighting_sun_disk)
+        indirect_image = lighting_without_sun(source_image, *source.lighting_sun_disk);
+    const auto& filtered_image = indirect_image ? *indirect_image : source_image;
+    asset.irradiance_rgba16f = build_irradiance(filtered_image, source);
+    asset.specular_rgba16f = build_specular(source_image, filtered_image, source);
     asset.brdf_lut_rgba16f = build_brdf_lut(source);
 
     const auto encoded = render::encode_environment_asset(asset);

@@ -18,6 +18,7 @@ struct RuntimeEnvironmentBinding {
     render::Texture* brdf_lut = nullptr;
     render::Sampler* sampler = nullptr;
     float intensity = 0.0F;
+    float background_intensity = 0.0F;
     float rotation_radians = 0.0F;
     float max_specular_lod = 0.0F;
     bool available = false;
