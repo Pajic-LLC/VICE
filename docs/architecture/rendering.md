@@ -167,3 +167,17 @@ depth shaders, renders through the depth prepass, and reads HDR pixels through
 compute. It covers directional orientation, inverse-transpose normals, sun
 occlusion, point-light range and surviving interior pixels. It runs on the
 host's native RHI; a local Metal pass is not evidence of Windows execution.
+
+## Thin foliage materials
+
+For modeled leaf blades, pair `vice_surface_vs` with
+`vice_thin_foliage_fs` from `vice_surface_v3.hlsl`. Use front and back faces
+with opposite normals. The linear packed map stores occlusion in red,
+roughness in green, and normalized optical thickness in blue. Give veins a
+higher thickness and retain a separate opaque material for bark and stems.
+
+The fragment uses the base color as pigment and adds attenuated diffuse
+transmission for lights on the opposite side of the blade. Light range,
+spot cones and shadow visibility apply to both sides. The leaf still writes
+opaque depth and casts the usual geometry shadow. Transmitted light is
+evaluated at the leaf surface.
