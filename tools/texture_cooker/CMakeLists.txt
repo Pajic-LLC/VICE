@@ -1,3 +1,12 @@
+include(FetchContent)
+FetchContent_Declare(
+  stb
+  GIT_REPOSITORY https://github.com/nothings/stb.git
+  GIT_TAG 6b5799bae8a1fe3792691ef4b72ae26434c3e799
+  SOURCE_SUBDIR vice-no-subproject
+)
+FetchContent_MakeAvailable(stb)
+
 add_library(
   vice_texture_cooker_lib STATIC
   src/texture_cooker.cpp
@@ -10,6 +19,7 @@ target_include_directories(
   PUBLIC
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
 )
+target_include_directories(vice_texture_cooker_lib SYSTEM PRIVATE ${stb_SOURCE_DIR})
 target_link_libraries(
   vice_texture_cooker_lib
   PUBLIC

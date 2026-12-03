@@ -2,6 +2,13 @@
 
 #include <vice/world/persistent_id.hpp>
 
+#define STB_IMAGE_STATIC
+#define STB_IMAGE_IMPLEMENTATION
+#define STBI_ONLY_PNG
+#define STBI_NO_STDIO
+#define STBI_MAX_DIMENSIONS 16384
+#include <stb_image.h>
+
 #include <algorithm>
 #include <cctype>
 #include <charconv>
@@ -10,6 +17,7 @@
 #include <fstream>
 #include <iomanip>
 #include <limits>
+#include <memory>
 #include <sstream>
 #include <string>
 #include <string_view>
@@ -52,14 +60,36 @@ constexpr std::uint32_t max_dimension = 16'384U;
 }
 
 [[nodiscard]] bool safe_image_path(const std::filesystem::path& path) {
+    const auto extension = path.extension();
     if (path.empty() || path.is_absolute() || path.has_root_name() || path.has_root_directory() ||
-        path.extension() != ".ppm") {
+        (extension != ".ppm" && extension != ".png")) {
         return false;
     }
     for (const auto& part : path) {
         if (part == "." || part == "..") return false;
     }
     return true;
+}
+
+[[nodiscard]] ImageDecodeResult decode_png(const std::span<const std::byte> bytes) {
+    if (bytes.size() > static_cast<std::size_t>(std::numeric_limits<int>::max())) {
+        return {std::nullopt, "PNG source exceeds the decoder input limit."};
+    }
+
+    int width = 0;
+    int height = 0;
+    const std::unique_ptr<stbi_uc, decltype(&stbi_image_free)> rgba{
+        stbi_load_from_memory(reinterpret_cast<const stbi_uc*>(bytes.data()),
+                              static_cast<int>(bytes.size()), &width, &height, nullptr, STBI_rgb_alpha),
+        stbi_image_free,
+    };
+    if (!rgba) return {std::nullopt, "PNG source could not be decoded."};
+
+    const auto pixels = std::as_bytes(std::span{
+        rgba.get(), static_cast<std::size_t>(width) * static_cast<std::size_t>(height) * 4U,
+    });
+    return {ImageData{static_cast<std::uint32_t>(width), static_cast<std::uint32_t>(height),
+                      {pixels.begin(), pixels.end()}}, {}};
 }
 
 class PpmTokenizer final {
@@ -312,7 +342,7 @@ ParseResult parse_source_manifest(const std::string_view source_text) {
             }
             parsed.image_source = std::filesystem::path{image}.lexically_normal();
             if (!safe_image_path(parsed.image_source)) {
-                fail("image must be a project-relative .ppm path without traversal.");
+                fail("image must be a project-relative .ppm or .png path without traversal.");
                 return result;
             }
             image_seen = true;
@@ -430,7 +460,7 @@ CookResult cook(
         result.diagnostics = "Texture source is invalid.";
         return result;
     }
-    const auto decoded = decode_ppm(image_bytes);
+    const auto decoded = source.image_source.extension() == ".png" ? decode_png(image_bytes) : decode_ppm(image_bytes);
     if (!decoded.image.has_value()) {
         result.diagnostics = decoded.diagnostics;
         return result;
