@@ -1713,7 +1713,23 @@ private:
     }
 
     void upsert_bound(MetalBoundResource resource) {
-        encoded_graphics_arguments_.fill(false);
+        // The other stage's argument buffer is still installed on this encoder.
+        // A vertex-only instance range can change for every indirect draw.
+        const auto& layout = active_pipeline_->layout().resources;
+        const auto logical = std::find_if(layout.begin(), layout.end(), [&](const auto& binding) {
+            return binding.register_class == resource.key.register_class &&
+                binding.binding == resource.key.binding && binding.space == resource.key.space;
+        });
+        if (logical == layout.end()) {
+            encoded_graphics_arguments_.fill(false);
+        } else {
+            if (has_stage(logical->stages, stage_mask(ShaderStage::vertex))) {
+                encoded_graphics_arguments_[0] = false;
+            }
+            if (has_stage(logical->stages, stage_mask(ShaderStage::fragment))) {
+                encoded_graphics_arguments_[1] = false;
+            }
+        }
         std::erase_if(graphics_descriptor_tables_, [&](const auto& table) {
             return table.register_class == resource.key.register_class &&
                 table.binding == resource.key.binding && table.space == resource.key.space;
