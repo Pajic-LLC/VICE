@@ -29,4 +29,9 @@ struct RuntimeRenderResidentSceneBuildResult {
     const world::World& world
 );
 
+[[nodiscard]] RuntimeRenderResidentSceneBuildResult build_runtime_render_resident_scene(
+    const world::World& world,
+    float aspect_ratio
+);
+
 } // namespace vice::runtime

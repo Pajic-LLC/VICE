@@ -1,10 +1,13 @@
 #include <vice/runtime/render_streaming.hpp>
+#include <vice/runtime/visibility.hpp>
 
 #include "runtime_light_transform.hpp"
 
 #include <vice/math/math.hpp>
 
 #include <algorithm>
+#include <cmath>
+#include <numbers>
 #include <optional>
 #include <utility>
 
@@ -27,6 +30,37 @@ namespace {
     const double y = (light.global_position.y - camera.y) / range;
     const double z = (light.global_position.z - camera.z) / range;
     return x*x + y*y + z*z;
+}
+
+[[nodiscard]] bool light_reaches_frustum(
+    const RuntimeLight& light,
+    const RuntimeVisibilityFrustum& frustum,
+    const world::GlobalPosition camera
+) noexcept {
+    if (light.light.type == world::LightType::directional) return true;
+
+    const double x = light.global_position.x - camera.x;
+    const double y = light.global_position.y - camera.y;
+    const double z = light.global_position.z - camera.z;
+    const bool spot = light.light.type == world::LightType::spot;
+    const double angle = spot ? light.light.spot_half_angle_degrees * std::numbers::pi / 180.0 : 0.0;
+    const double outer_cosine = std::cos(angle);
+    const double outer_sine = std::sin(angle);
+    for (const auto& plane : frustum.planes) {
+        double reach = light.light.range;
+        if (spot) {
+            // Support of the range-limited cone, including the apex. The
+            // emitter itself can be outside the view while its beam enters it.
+            const double axis_alignment = std::clamp<double>(math::dot(plane.normal, light.direction), -1.0, 1.0);
+            if (axis_alignment < outer_cosine) {
+                const double lateral = std::sqrt(1.0 - axis_alignment * axis_alignment);
+                reach *= std::max(0.0, axis_alignment * outer_cosine + lateral * outer_sine);
+            }
+        }
+        const double distance = plane.normal.x*x + plane.normal.y*y + plane.normal.z*z + plane.distance;
+        if (distance < -reach) return false;
+    }
+    return true;
 }
 
 [[nodiscard]] math::Vec3 rotate_vector(
@@ -74,6 +108,13 @@ RuntimeLight detail::build_runtime_light(
 
 RuntimeRenderResidentSceneBuildResult build_runtime_render_resident_scene(
     const world::World& world
+) {
+    return build_runtime_render_resident_scene(world, 0.0F);
+}
+
+RuntimeRenderResidentSceneBuildResult build_runtime_render_resident_scene(
+    const world::World& world,
+    const float aspect_ratio
 ) {
     RuntimeRenderResidentSceneBuildResult result;
     result.scene.snapshot = world.snapshot(world::ComponentPayloadSnapshot::render);
@@ -146,25 +187,38 @@ RuntimeRenderResidentSceneBuildResult build_runtime_render_resident_scene(
 
     auto& lights = result.scene.lights;
     if (camera_spatial && lights.size() > max_runtime_lights) {
-        // Reserve directional light slots and rank local influence by the camera's
-        // distance relative to each light's range. Authoring order is irrelevant
-        // to which nearby fixtures receive the fixed shader slots.
+        // Keep directionals and prefer light volumes that can reach the view.
+        // Keep distance ranking within each group and as a fallback without a lens.
         const auto camera_position = camera_spatial->global_position;
-        std::partial_sort(lights.begin(), lights.begin() + max_runtime_lights, lights.end(),
-            [&](const RuntimeLight& left, const RuntimeLight& right) {
-                const bool left_directional = left.light.type == world::LightType::directional;
-                const bool right_directional = right.light.type == world::LightType::directional;
-                if (left_directional != right_directional) return left_directional;
-                if (!left_directional) {
-                    const auto a = camera_distance_in_ranges_squared(left, camera_position);
-                    const auto b = camera_distance_in_ranges_squared(right, camera_position);
-                    if (a != b) return a < b;
-                    if (left.light.intensity != right.light.intensity) {
-                        return left.light.intensity > right.light.intensity;
-                    }
+        auto visible_end = lights.end();
+        if (const auto view = primary_camera_view(world, aspect_ratio)) {
+            const auto frustum = runtime_visibility_frustum(view->forward, view->up,
+                view->camera.vertical_fov_radians, aspect_ratio, view->camera.near_plane, view->camera.far_plane);
+            if (valid(frustum)) {
+                visible_end = std::partition(lights.begin(), lights.end(), [&](const RuntimeLight& light) {
+                    return light_reaches_frustum(light, frustum, camera_position);
+                });
+            }
+        }
+        const auto closer = [&](const RuntimeLight& left, const RuntimeLight& right) {
+            const bool left_directional = left.light.type == world::LightType::directional;
+            const bool right_directional = right.light.type == world::LightType::directional;
+            if (left_directional != right_directional) return left_directional;
+            if (!left_directional) {
+                const auto a = camera_distance_in_ranges_squared(left, camera_position);
+                const auto b = camera_distance_in_ranges_squared(right, camera_position);
+                if (a != b) return a < b;
+                if (left.light.intensity != right.light.intensity) {
+                    return left.light.intensity > right.light.intensity;
                 }
-                return left.entity.bytes() < right.entity.bytes();
-            });
+            }
+            return left.entity.bytes() < right.entity.bytes();
+        };
+        const auto limit = lights.begin() + max_runtime_lights;
+        std::partial_sort(lights.begin(), std::min(visible_end, limit), visible_end, closer);
+        if (visible_end < limit) {
+            std::partial_sort(visible_end, limit, lights.end(), closer);
+        }
         lights.resize(max_runtime_lights);
     }
     return result;

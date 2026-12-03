@@ -32,7 +32,7 @@
 
 namespace vice::runtime::detail {
 [[nodiscard]] RuntimeRenderResidentSceneBuildResult
-build_runtime_render_resident_scene_with_virtual_geometry(const world::World& world);
+build_runtime_render_resident_scene_with_virtual_geometry(const world::World& world, float aspect);
 
 struct RuntimeDirectionalRayShadowRenderContext {
     RuntimeDirectionalRayShadowPass* pass = nullptr;
@@ -1220,9 +1220,10 @@ bool CookedMeshCatalog::upsert_runtime_record(
 namespace detail {
 
 RuntimeRenderResidentSceneBuildResult build_runtime_render_resident_scene_with_virtual_geometry(
-    const world::World& world
+    const world::World& world,
+    const float aspect
 ) {
-    auto result = ::vice::runtime::build_runtime_render_resident_scene(world);
+    auto result = ::vice::runtime::build_runtime_render_resident_scene(world, aspect);
     if (result && active_virtual_geometry_context && active_virtual_geometry_context->skinning) {
         auto &context = *active_virtual_geometry_context;
         if (!context.skinning->apply(world, *context.catalog, result.scene.meshes,
@@ -1250,8 +1251,6 @@ RuntimeRenderResidentSceneBuildResult build_runtime_render_resident_scene_with_v
     auto& gpu_meshlet_plan = *active_virtual_geometry_context->gpu_meshlet_plan;
     auto& device = *active_virtual_geometry_context->device;
     const auto metrics = active_virtual_geometry_context->metrics;
-    const float aspect = static_cast<float>(metrics.drawable_width) /
-        static_cast<float>(std::max(1U, metrics.drawable_height));
     const auto authored_camera = primary_camera_view(world, aspect);
     const RuntimeCameraView camera = authored_camera.has_value()
         ? *authored_camera

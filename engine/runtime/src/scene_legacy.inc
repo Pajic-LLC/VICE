@@ -2923,7 +2923,9 @@ bool RuntimeSceneRenderer::render(
         return false;
     }
 
-    auto resident_scene_build = build_runtime_render_resident_scene(world);
+    const float aspect = static_cast<float>(metrics.drawable_width) /
+        static_cast<float>(metrics.drawable_height);
+    auto resident_scene_build = build_runtime_render_resident_scene(world, aspect);
     if (!resident_scene_build) {
         set_diagnostics(diagnostics, resident_scene_build.diagnostics);
         return false;
@@ -3064,8 +3066,6 @@ bool RuntimeSceneRenderer::render(
         }
     }
 
-    const float aspect = static_cast<float>(metrics.drawable_width) /
-        static_cast<float>(std::max(1U, metrics.drawable_height));
     const auto authored_camera = primary_camera_view(world, aspect);
     const RuntimeCameraView runtime_camera = authored_camera.has_value()
         ? *authored_camera
