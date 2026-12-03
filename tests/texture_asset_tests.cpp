@@ -224,6 +224,39 @@ color_space srgb
 )";
     assert(!tools::texture_cooker::parse_source_manifest(traversal).source.has_value());
 
+    constexpr std::string_view png_manifest = R"(
+vice-texture-source 1
+id 71000000-0000-4000-8000-000000000002
+image "textures/packed.png"
+color_space linear
+)";
+    // Two RGBA pixels with different channel values, including partial alpha.
+    constexpr std::uint8_t png[]{
+        0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d,
+        0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x01,
+        0x08, 0x06, 0x00, 0x00, 0x00, 0xf4, 0x22, 0x7f, 0x8a, 0x00, 0x00, 0x00,
+        0x11, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9c, 0x63, 0xe0, 0xd5, 0x98, 0x66,
+        0x5e, 0x75, 0x42, 0xfa, 0x3f, 0x00, 0x0b, 0x95, 0x03, 0x5f, 0x6b, 0x2b,
+        0xde, 0x83, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42,
+        0x60, 0x82,
+    };
+    constexpr std::uint8_t expected_pixels[]{13, 40, 150, 55, 122, 200, 27, 255};
+    const auto png_source = tools::texture_cooker::parse_source_manifest(png_manifest);
+    assert(png_source.source.has_value());
+    const auto png_bytes = std::as_bytes(std::span{png});
+    const auto png_cook = tools::texture_cooker::cook(*png_source.source, png_bytes);
+    assert(png_cook.success);
+    assert(tools::texture_cooker::cook(*png_source.source, png_bytes).bytes == png_cook.bytes);
+    const auto png_asset = render::decode_texture_asset(png_cook.bytes);
+    assert(png_asset.asset.has_value());
+    assert(png_asset.asset->width == 2U && png_asset.asset->height == 1U);
+    assert(png_asset.asset->color_space == render::TextureColorSpace::linear);
+    assert(render::texture_mip_count(*png_asset.asset) == 2U);
+    assert(std::ranges::equal(render::texture_mip_rgba8(*png_asset.asset, 0U),
+                              std::as_bytes(std::span{expected_pixels})));
+    assert(!tools::texture_cooker::cook(*png_source.source, png_bytes.first(40)).success);
+    assert(!tools::texture_cooker::cook(*png_source.source, bytes(ppm_p3)).success);
+
     assert(!tools::texture_cooker::decode_ppm(bytes("P6\n2 2\n255\nabc")).image.has_value());
     assert(!tools::texture_cooker::decode_ppm(bytes("P3\n1 1\n100\n1 2 3\n")).image.has_value());
     assert(!tools::texture_cooker::decode_ppm(bytes("P3\n1 1\n255\n1 2 3 4\n")).image.has_value());

@@ -11,6 +11,14 @@ maps, so lighting never samples a previous occupant of the shadow slot.
 
 VICE owns its rendering hardware interface. The first backends are Metal on macOS and Direct3D 12 on Windows.
 
+## Project texture sources
+
+Project texture manifests accept PNG and PPM sources. Set `color_space srgb` for
+sRGB albedo and `color_space linear` for data maps such as normal and packed
+occlusion, roughness, and metalness. PNG import preserves alpha, and the current
+runtime texture payload stores eight bits per channel. Preserve higher-precision
+artwork in source control or the project's asset store.
+
 ## Environment backgrounds
 
 A global `.venv` can set `background_intensity` to a positive linear scale to display its HDR panorama. The background uses mip zero of the environment's specular map, so `specular_size` also sets its resolution. The background and reflections share `rotation_degrees`, while `intensity` controls the environment lighting separately. A missing or zero `background_intensity` selects the procedural atmosphere.
