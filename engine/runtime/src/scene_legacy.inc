@@ -424,6 +424,11 @@ struct ScenePointShadowConstants {
     std::array<math::Mat4, runtime_point_shadow_face_count> face_view_projections{};
 };
 
+struct PointShadowDrawRange {
+    std::uint64_t offset = 0U;
+    std::uint32_t count = 0U;
+};
+
 struct GpuDefaultFrame {
     math::Mat4 view_projection{};
 };
@@ -1702,11 +1707,13 @@ RuntimePointShadowFace runtime_point_shadow_face(const math::Vec3 light_to_point
         ? RuntimePointShadowFace::positive_z : RuntimePointShadowFace::negative_z;
 }
 
-math::Mat4 runtime_point_shadow_face_view_projection(
-    const RuntimePointShadowFace face,
-    const float range
+namespace {
+
+constexpr float point_shadow_face_fov = 1.57079632679489661923F;
+
+std::pair<math::Vec3, math::Vec3> point_shadow_face_basis(
+    const RuntimePointShadowFace face
 ) noexcept {
-    if (!std::isfinite(range) || range <= 0.02F) return math::identity();
     math::Vec3 direction{};
     math::Vec3 up{0.0F, -1.0F, 0.0F};
     switch (face) {
@@ -1719,11 +1726,35 @@ math::Mat4 runtime_point_shadow_face_view_projection(
     case RuntimePointShadowFace::positive_z: direction = {0.0F, 0.0F, 1.0F}; break;
     case RuntimePointShadowFace::negative_z: direction = {0.0F, 0.0F, -1.0F}; break;
     }
-    const float near_plane = std::clamp(range * 0.002F, 0.02F, range * 0.25F);
-    constexpr float half_pi = 1.57079632679489661923F;
+    return {direction, up};
+}
+
+float point_shadow_near_plane(const float range) noexcept {
+    return std::min(std::max(range * 0.002F, 0.02F), range * 0.25F);
+}
+
+} // namespace
+
+math::Mat4 runtime_point_shadow_face_view_projection(
+    const RuntimePointShadowFace face,
+    const float range
+) noexcept {
+    if (!std::isfinite(range) || range <= 0.02F) return math::identity();
+    const auto [direction, up] = point_shadow_face_basis(face);
     return math::multiply(
-        math::perspective_rh_zo(half_pi, 1.0F, near_plane, range),
+        math::perspective_rh_zo(point_shadow_face_fov, 1.0F, point_shadow_near_plane(range), range),
         math::look_at_rh({}, direction, up)
+    );
+}
+
+RuntimeVisibilityFrustum runtime_point_shadow_face_frustum(
+    const RuntimePointShadowFace face,
+    const float range
+) noexcept {
+    if (!std::isfinite(range) || range <= 0.02F) return {};
+    const auto [direction, up] = point_shadow_face_basis(face);
+    return runtime_visibility_frustum(
+        direction, up, point_shadow_face_fov, 1.0F, point_shadow_near_plane(range), range
     );
 }
 
@@ -1985,6 +2016,8 @@ struct RuntimeSceneRenderer::State {
     RuntimeRayTracingSceneExecutor ray_tracing_scene;
     RuntimeRayTracingExecutionCounters ray_tracing_counters{};
     std::array<RuntimeGpuInstanceTable, runtime_point_shadow_light_count> gpu_point_shadow_instances;
+    std::unique_ptr<render::Buffer> point_shadow_caster_upload;
+    std::unique_ptr<render::Buffer> point_shadow_caster_indices;
     detail::RuntimeGpuMaterialSceneResources gpu_material_scene;
     std::unique_ptr<render::Buffer> gpu_default_frame;
     std::unique_ptr<render::Buffer> gpu_pbr_frame;
@@ -2085,6 +2118,8 @@ bool RuntimeSceneRenderer::initialize(
     if(!std::filesystem::is_directory(state_->builtin_shader_root,shader_path_error)) state_->builtin_shader_root.clear();
     detail::packaged_shader_root=state_->builtin_shader_root;
     state_->device = &device;
+    state_->point_shadow_caster_upload.reset();
+    state_->point_shadow_caster_indices.reset();
     if (!state_->catalog.load(content_root)) {
         set_diagnostics(diagnostics, state_->catalog.diagnostics());
         return false;
@@ -3615,12 +3650,7 @@ bool RuntimeSceneRenderer::render(
         }
         gpu_cluster_pbr_batch_result = state_->gpu_cluster_pbr_draw_batches.result();
     }
-    const bool has_point_shadows = std::any_of(
-        point_shadow_views.begin(),
-        point_shadow_views.end(),
-        [](const auto& view) { return view.has_value(); }
-    );
-    if ((shadow_view.has_value() || has_point_shadows) && !gpu_shadow_plan.batches.empty()) {
+    if (shadow_view.has_value() && !gpu_shadow_plan.batches.empty()) {
         if (!state_->gpu_shadow_visibility.prepare(
                 *commands,
                 static_cast<std::uint32_t>(instances.size()),
@@ -3649,23 +3679,73 @@ bool RuntimeSceneRenderer::render(
             }
         }
     }
-    if (has_point_shadows && !gpu_shadow_plan.batches.empty()) {
+    std::array<
+        std::array<std::vector<PointShadowDrawRange>, runtime_point_shadow_face_count>,
+        runtime_point_shadow_light_count
+    > point_shadow_ranges;
+    std::vector<std::uint32_t> point_shadow_indices;
+    if (!gpu_shadow_plan.batches.empty()) {
         for (std::size_t light_slot = 0U; light_slot < point_shadow_views.size(); ++light_slot) {
             if (!point_shadow_views[light_slot].has_value()) continue;
             const auto& point_view = *point_shadow_views[light_slot];
             std::vector<math::Mat4> point_models;
+            std::vector<RuntimeVisibilitySphere> point_spheres;
             point_models.reserve(instances.size());
-            for (const auto& instance : instances) {
-                point_models.push_back(
-                    runtime_model_matrix_relative_to(instance, point_view.global_position)
+            point_spheres.reserve(opaque_instances.size());
+            for (std::size_t index = 0; index < instances.size(); ++index) {
+                const auto& instance = instances[index];
+                point_models.push_back(runtime_model_matrix_relative_to(instance, point_view.global_position));
+                if (gpu_shadow_plan.instance_batches[index] == runtime_gpu_draw_batch_unassigned) {
+                    continue;
+                }
+                const auto sphere = runtime_transform_bounding_sphere(
+                    state_->meshes.at(instance.mesh).bounds, point_models.back()
                 );
+                point_spheres.push_back({
+                    .center = sphere.center,
+                    .radius = sphere.radius,
+                    .instance_index = static_cast<std::uint32_t>(index),
+                });
             }
             if (!state_->gpu_point_shadow_instances[light_slot].upload(
                     *commands, point_models, diagnostics
                 )) {
                 return false;
             }
+            std::vector<std::uint32_t> visible_casters;
+            visible_casters.reserve(point_spheres.size());
             for (std::size_t face_index = 0U; face_index < runtime_point_shadow_face_count; ++face_index) {
+                const auto frustum = runtime_point_shadow_face_frustum(
+                    static_cast<RuntimePointShadowFace>(face_index), point_view.range
+                );
+                auto& ranges = point_shadow_ranges[light_slot][face_index];
+                ranges.resize(gpu_shadow_plan.batches.size());
+                visible_casters.clear();
+                for (auto sphere : point_spheres) {
+                    // Keep seam and clip-plane contacts when the projection rounds differently.
+                    sphere.radius += 0.00001F * (point_view.range + sphere.radius);
+                    if (runtime_visibility_intersects(frustum, sphere)) {
+                        visible_casters.push_back(sphere.instance_index);
+                        ++ranges[gpu_shadow_plan.instance_batches[sphere.instance_index]].count;
+                    }
+                }
+                if (visible_casters.empty()) {
+                    ranges.clear();
+                    continue;
+                }
+
+                std::uint64_t offset = point_shadow_indices.size();
+                for (auto& range : ranges) {
+                    range.offset = offset;
+                    offset += range.count;
+                    range.count = 0;
+                }
+                point_shadow_indices.resize(offset);
+                for (const auto index : visible_casters) {
+                    auto& range = ranges[gpu_shadow_plan.instance_batches[index]];
+                    point_shadow_indices[range.offset + range.count++] = index;
+                }
+
                 const GpuDefaultFrame point_frame{
                     .view_projection = point_view.face_view_projections[face_index],
                 };
@@ -3676,6 +3756,36 @@ bool RuntimeSceneRenderer::render(
                     return false;
                 }
             }
+        }
+    }
+    if (!point_shadow_indices.empty()) {
+        const auto bytes = std::as_bytes(std::span{point_shadow_indices});
+        auto& upload = state_->point_shadow_caster_upload;
+        auto& buffer = state_->point_shadow_caster_indices;
+        if (!buffer || buffer->size() < bytes.size()) {
+            auto next_upload = state_->device->create_buffer(render::BufferDesc{
+                .size = bytes.size(),
+                .usage = render::BufferUsage::copy_source,
+                .memory = render::MemoryLocation::cpu_to_gpu,
+                .debug_name = "VICE Runtime point shadow caster upload",
+            });
+            auto next_buffer = state_->device->create_buffer(render::BufferDesc{
+                .size = bytes.size(),
+                .usage = render::BufferUsage::storage | render::BufferUsage::copy_destination,
+                .memory = render::MemoryLocation::gpu_only,
+                .debug_name = "VICE Runtime point shadow caster indices",
+            });
+            if (!next_upload || !next_buffer) {
+                set_diagnostics(diagnostics, "VICE Runtime could not allocate point shadow caster buffers.");
+                return false;
+            }
+            upload = std::move(next_upload);
+            buffer = std::move(next_buffer);
+        }
+        if (!upload->write(0U, bytes) ||
+            !commands->copy_buffer(*upload, 0U, *buffer, 0U, bytes.size())) {
+            set_diagnostics(diagnostics, "VICE Runtime could not upload point shadow caster indices.");
+            return false;
         }
     }
 
@@ -3767,22 +3877,10 @@ bool RuntimeSceneRenderer::render(
     for (std::size_t light_slot = 0U; light_slot < point_shadow_views.size(); ++light_slot) {
         if (!point_shadow_views[light_slot].has_value()) continue;
         const auto point_instance_table = state_->gpu_point_shadow_instances[light_slot].result();
-        if (!gpu_shadow_plan.batches.empty() &&
-            (point_instance_table.models == nullptr ||
-             gpu_shadow_batch_result.compacted_instance_indices == nullptr ||
-             gpu_shadow_batch_result.indirect_arguments == nullptr)) {
-            set_diagnostics(diagnostics, "VICE Runtime GPU point-shadow batch resources are unavailable.");
-            return false;
-        }
         const render::BufferViewDesc point_model_view{
             .offset = 0U,
             .size = static_cast<std::uint64_t>(instances.size()) * sizeof(math::Mat4),
             .structure_stride = sizeof(math::Mat4),
-        };
-        const render::BufferViewDesc point_compacted_view{
-            .offset = 0U,
-            .size = static_cast<std::uint64_t>(instances.size()) * sizeof(std::uint32_t),
-            .structure_stride = sizeof(std::uint32_t),
         };
         for (std::size_t face_index = 0U; face_index < runtime_point_shadow_face_count; ++face_index) {
             if (!commands->begin_depth_render_pass(
@@ -3797,7 +3895,8 @@ bool RuntimeSceneRenderer::render(
                 set_diagnostics(diagnostics, "VICE Runtime could not begin a point-light shadow face.");
                 return false;
             }
-            if (!gpu_shadow_plan.batches.empty()) {
+            const auto& ranges = point_shadow_ranges[light_slot][face_index];
+            if (!ranges.empty()) {
                 if (!commands->set_graphics_pipeline(*state_->gpu_shadow_pipeline) ||
                     !commands->set_graphics_constant_buffer(
                         frame_binding,
@@ -3808,33 +3907,28 @@ bool RuntimeSceneRenderer::render(
                         gpu_model_table_binding,
                         *point_instance_table.models,
                         point_model_view
-                    ) || !commands->set_graphics_buffer(
-                        gpu_compacted_instance_binding,
-                        *gpu_shadow_batch_result.compacted_instance_indices,
-                        point_compacted_view
                     )) {
                     set_diagnostics(diagnostics, "VICE Runtime could not bind GPU point-shadow resources.");
                     return false;
                 }
                 for (std::size_t batch_index = 0U; batch_index < gpu_shadow_plan.batches.size(); ++batch_index) {
                     auto& mesh = state_->meshes.at(gpu_shadow_plan.batch_meshes[batch_index]);
-                    const std::uint64_t argument_offset = static_cast<std::uint64_t>(batch_index) *
-                        sizeof(render::IndexedIndirectDrawArguments);
-                    const auto range = gpu_shadow_batch_result.ranges[batch_index];
-                    if (range.capacity == 0U) continue;
+                    const auto& batch = gpu_shadow_plan.batches[batch_index];
+                    const auto& range = ranges[batch_index];
+                    if (range.count == 0U) continue;
                     const render::BufferViewDesc batch_view{
-                        .offset = static_cast<std::uint64_t>(range.offset) * sizeof(std::uint32_t),
-                        .size = static_cast<std::uint64_t>(range.capacity) * sizeof(std::uint32_t),
+                        .offset = range.offset * sizeof(std::uint32_t),
+                        .size = static_cast<std::uint64_t>(range.count) * sizeof(std::uint32_t),
                         .structure_stride = sizeof(std::uint32_t),
                     };
-                    if (!commands->set_graphics_buffer(gpu_compacted_instance_binding, *gpu_shadow_batch_result.compacted_instance_indices, batch_view) ||
-                        !commands->set_vertex_buffer(0U, *mesh.vertices) ||
+                    if (!commands->set_graphics_buffer(
+                            gpu_compacted_instance_binding, *state_->point_shadow_caster_indices, batch_view
+                        ) || !commands->set_vertex_buffer(0U, *mesh.vertices) ||
                         !commands->set_index_buffer(*mesh.indices, render::IndexFormat::uint32) ||
-                        !commands->draw_indexed_indirect(
-                            *gpu_shadow_batch_result.indirect_arguments,
-                            argument_offset
+                        !commands->draw_indexed(
+                            batch.index_count, range.count, batch.first_index, batch.vertex_offset
                         )) {
-                        set_diagnostics(diagnostics, "VICE Runtime could not encode a GPU-driven point-shadow batch.");
+                        set_diagnostics(diagnostics, "VICE Runtime could not encode a point-shadow caster batch.");
                         return false;
                     }
                 }

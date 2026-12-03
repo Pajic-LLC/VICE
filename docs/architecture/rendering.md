@@ -4,6 +4,11 @@
 
 An authored world spotlight uses `light spot R G B intensity range half_angle axis_x axis_y axis_z origin_offset enabled`. The half-angle is in degrees, and the origin offset is in world meters along the normalized beam axis. The axis follows the entity rotation, including simulation updates for rigged fixtures. A spot fades across its outer cone and uses the local-light shadow budget.
 
+Point lights and spotlights draw shadow casters separately for each cube face.
+The renderer tests current mesh bounds in light-relative coordinates and
+keeps casters that touch a face boundary. Empty faces still clear their depth
+maps, so lighting never samples a previous occupant of the shadow slot.
+
 VICE owns its rendering hardware interface. The first backends are Metal on macOS and Direct3D 12 on Windows.
 
 ## Environment backgrounds

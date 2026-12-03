@@ -8,6 +8,7 @@
 #include <vice/runtime/directional_shadow.hpp>
 #include <vice/runtime/ray_diffuse_gi_settings.hpp>
 #include <vice/runtime/ray_tracing_telemetry.hpp>
+#include <vice/runtime/visibility.hpp>
 #include <vice/world/world.hpp>
 
 #include <array>
@@ -234,6 +235,11 @@ struct RuntimePointShadowView {
 [[nodiscard]] RuntimePointShadowFace runtime_point_shadow_face(math::Vec3 light_to_point) noexcept;
 
 [[nodiscard]] math::Mat4 runtime_point_shadow_face_view_projection(
+    RuntimePointShadowFace face,
+    float range
+) noexcept;
+
+[[nodiscard]] RuntimeVisibilityFrustum runtime_point_shadow_face_frustum(
     RuntimePointShadowFace face,
     float range
 ) noexcept;
