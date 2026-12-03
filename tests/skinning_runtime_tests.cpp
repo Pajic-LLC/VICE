@@ -143,6 +143,8 @@ int main() {
     require(changed_pose_fingerprint != first_pose_fingerprint &&
                 b->asset->source_fingerprint == first_pose_fingerprint,
             "a changed pose updates only that instance's content fingerprint");
+    require(a->previous_fingerprint == first_pose_fingerprint && a->bind_mesh_fingerprint == 123,
+            "motion history and bind topology have independent fingerprints");
     require(near(catalog.find({id(11)})->asset.vertices[0].position[1], 0) &&
                 cache.info().instances == 2 && cache.info().evaluated_vertices == 3,
             "source immutable and only dirty pose evaluated");
@@ -151,6 +153,9 @@ int main() {
     require(cache.apply(w, catalog, next) && cache.info().evaluated_vertices == 0 &&
                 near(cache.find(alias)->previous[0].position[1], 1),
             "unchanged pose settles previous vertices without resampling");
+    require(cache.find(alias)->previous_fingerprint == changed_pose_fingerprint &&
+                cache.find(alias)->bind_mesh_fingerprint == 123,
+            "settled history points at the current pose without changing bind topology");
     const auto saved = world::encode_world_snapshot(w.snapshot());
     world::World restored;
     require(saved && restored.restore(*world::decode_world_snapshot(saved.bytes).snapshot),

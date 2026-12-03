@@ -1955,6 +1955,8 @@ struct RuntimeSceneRenderer::State {
         std::uint32_t index_count = 0;
         RuntimeBoundingSphere bounds{};
         std::uint64_t source_fingerprint = 0;
+        std::uint64_t bind_mesh_fingerprint = 0;
+        std::uint64_t previous_fingerprint = 0;
     };
 
     render::Device* device = nullptr;
@@ -2969,20 +2971,34 @@ bool RuntimeSceneRenderer::render(
         if (state_->meshes.contains(resource)) {
             if (const auto view = state_->skinning.find(resource)) {
                 auto &gpu = state_->meshes.at(resource);
-                if (gpu.vertices->size() != view->asset->vertices.size()*sizeof(render::MeshVertex) || gpu.indices->size() != view->asset->indices.size()*sizeof(std::uint32_t)) {
+                if (!gpu.previous_vertices ||
+                    gpu.vertices->size() != view->asset->vertices.size() * sizeof(render::MeshVertex) ||
+                    gpu.indices->size() != view->asset->indices.size() * sizeof(std::uint32_t)) {
                     gpu.vertices = create_buffer_with_data(*state_->device, render::BufferUsage::vertex, std::as_bytes(std::span{view->asset->vertices}), "VICE Runtime resized skin vertices");
                     gpu.indices = create_buffer_with_data(*state_->device, render::BufferUsage::index, std::as_bytes(std::span{view->asset->indices}), "VICE Runtime resized skin indices");
                     gpu.previous_vertices = create_buffer_with_data(*state_->device, render::BufferUsage::vertex, std::as_bytes(view->previous), "VICE Runtime resized previous skin vertices");
                     gpu.index_count = static_cast<std::uint32_t>(view->asset->indices.size());
                     if (!gpu.vertices || !gpu.indices || !gpu.previous_vertices) { set_diagnostics(diagnostics, "Could not resize skinned geometry streams."); return false; }
+                    gpu.bounds = runtime_mesh_bounding_sphere(view->asset->vertices);
+                    gpu.source_fingerprint = view->asset->source_fingerprint;
+                    gpu.bind_mesh_fingerprint = view->bind_mesh_fingerprint;
+                    gpu.previous_fingerprint = view->previous_fingerprint;
+                    continue;
                 }
-                if (gpu.source_fingerprint != view->asset->source_fingerprint) {
+                const bool rebound = gpu.bind_mesh_fingerprint != view->bind_mesh_fingerprint;
+                if (rebound) {
                     if (!gpu.indices->write(0, std::as_bytes(std::span{view->asset->indices}))) { set_diagnostics(diagnostics, "Could not update skin topology."); return false; }
+                }
+                if (rebound || gpu.source_fingerprint != view->asset->source_fingerprint) {
                     if (!gpu.vertices->write(0, std::as_bytes(std::span{view->asset->vertices}))) { set_diagnostics(diagnostics, "Could not update skinned vertex stream."); return false; }
                     gpu.source_fingerprint = view->asset->source_fingerprint;
                     gpu.bounds = runtime_mesh_bounding_sphere(view->asset->vertices);
                 }
-                if (!gpu.previous_vertices || !gpu.previous_vertices->write(0, std::as_bytes(view->previous))) { set_diagnostics(diagnostics, "Could not update previous skinned vertex stream."); return false; }
+                if (rebound || gpu.previous_fingerprint != view->previous_fingerprint) {
+                    if (!gpu.previous_vertices->write(0, std::as_bytes(view->previous))) { set_diagnostics(diagnostics, "Could not update previous skinned vertex stream."); return false; }
+                    gpu.previous_fingerprint = view->previous_fingerprint;
+                }
+                gpu.bind_mesh_fingerprint = view->bind_mesh_fingerprint;
             }
             continue;
         }
@@ -3029,6 +3045,8 @@ bool RuntimeSceneRenderer::render(
             auto &gpu = state_->meshes.at(resource);
             gpu.previous_vertices = create_buffer_with_data(*state_->device, render::BufferUsage::vertex, std::as_bytes(view->previous), "VICE Runtime previous skin vertices");
             if (!gpu.previous_vertices) { set_diagnostics(diagnostics, "Could not create previous skin vertex stream."); return false; }
+            gpu.bind_mesh_fingerprint = view->bind_mesh_fingerprint;
+            gpu.previous_fingerprint = view->previous_fingerprint;
         }
     }
 

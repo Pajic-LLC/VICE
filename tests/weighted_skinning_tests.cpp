@@ -70,6 +70,23 @@ int main() {
     require(presentation::deform_skin(r.skins[0], palette, input, out) &&
                 near(out[0].normal.x, 0.4472136F) && near(out[0].normal.y, 0.8944272F),
             "inverse transpose normals under nonuniform affine skin matrix");
+    auto rigid = r.skins[0];
+    rigid.vertices[0].weights.fill(0);
+    rigid.vertices[0].weights[7] = 1;
+    palette[7](0, 0) = -2;
+    palette[7](0, 3) = 3;
+    require(presentation::deform_skin(rigid, palette, input, out) &&
+                near(out[0].position.x, -1) && near(out[0].normal.x, -0.4472136F) &&
+                near(out[0].normal.y, 0.8944272F),
+            "unit-weight joint outside slot zero preserves reflected nonuniform normals");
+    palette[7](0, 0) = 0;
+    require(!presentation::deform_skin(rigid, palette, input, out) && near(out[0].position.x, -1),
+            "singular unit-weight joint leaves the previous output intact");
+    palette.assign(8, math::identity());
+    palette[6](0, 3) = 1000000;
+    rigid.vertices[0].weights[6] = 0.0000005F;
+    require(presentation::deform_skin(rigid, palette, input, out) && near(out[0].position.x, 2.5F),
+            "a second positive weight within normalization tolerance still participates");
     const auto preserved = out;
     auto malformed = r.skins[0];
     malformed.vertices[0].weights[0] = -1;

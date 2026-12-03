@@ -211,7 +211,8 @@ bool RuntimeSkinningCache::evaluate(const world::World &w, world::PersistentId i
                 entry.settled = true;
             }
             out = {entry.resource, &entry.asset,  entry.previous,
-                   false,          entry.minimum, entry.maximum, entry.source_fingerprint};
+                   false,          entry.minimum, entry.maximum, entry.bind_signature,
+                   entry.previous_fingerprint};
             if (d)
                 d->clear();
             return true;
@@ -278,7 +279,8 @@ bool RuntimeSkinningCache::evaluate(const world::World &w, world::PersistentId i
         entry.settled = true;
     }
     out = {entry.resource, &entry.asset,  entry.previous,
-           entry.changed,  entry.minimum, entry.maximum, entry.source_fingerprint};
+           entry.changed,  entry.minimum, entry.maximum, entry.bind_signature,
+           entry.previous_fingerprint};
     if (d)
         d->clear();
     return true;
@@ -288,7 +290,8 @@ std::optional<SkinningMeshView> RuntimeSkinningCache::find(world::ResourceId res
         (void)id;
         if (e.resource == resource)
             return SkinningMeshView{e.resource, &e.asset,  e.previous,
-                                    e.changed,  e.minimum, e.maximum, e.source_fingerprint};
+                                    e.changed,  e.minimum, e.maximum, e.bind_signature,
+                                    e.previous_fingerprint};
     }
     return {};
 }

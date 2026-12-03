@@ -10,4 +10,9 @@ World owns stable identities and playback intent. Renderer and Editor derive pos
 
 Runtime entity inspection includes `animation_state` skin counts and `skin_render` cache decisions, sample time, geometry fingerprints and upload confirmation. The Editor renders the same weighted pose and picks using displayed bounds. Color, depth, shadows, motion and ray geometry use the same deformed mesh. Motion has a previous-position stream; bind-pose meshlets and simplified geometry are excluded until animation-aware equivalents exist.
 
+CPU deformation reuses the palette's inverse-transpose basis for vertices with
+an exact unit weight on one joint. Blended vertices evaluate the inverse transpose
+of the blended matrix. The renderer tracks bind topology, current vertices and
+previous vertices independently so a pose change only uploads the affected streams.
+
 CPU linear blend skinning is the current reference and live implementation. Full regions sample normally, reduced regions at 15 Hz, static palettes reuse geometry, and inactive/nonresident caches are evicted. CPU throughput, memory and upload costs must be profiled before population scaling. This is the first weighted foundation; blending, IK, retargeting and GPU skinning remain future work. See [ADR 0032](../adr/0032-weighted-skeletal-presentation.md) for contracts, limits, alternatives and persistence semantics.
