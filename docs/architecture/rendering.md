@@ -27,6 +27,11 @@ For rough reflections, the cooker filters the input panorama over the solid angl
 
 The environment cooker stores diffuse irradiance integrated over the hemisphere. Raster PBR divides those samples by π for the Lambert BRDF. The cosine-weighted ray path samples incoming radiance directly, which already gives the normalized factor. An opaque ray hit keeps a valid zero contribution until history can supply the radiance of the hit surface.
 
+Diffuse GI and reflection ray buffers use scene-linear radiance. The trace
+scales environment samples by the authored intensity. Reprojection recovers
+already-lit scene color, so it preserves the intensity of direct lights,
+emission, and previous bounces when the sky intensity changes.
+
 ## Directional ray shadows
 
 The native ray path samples one direction on the solar disc per pixel. Each

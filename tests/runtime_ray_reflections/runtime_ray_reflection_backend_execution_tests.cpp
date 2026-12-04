@@ -291,7 +291,7 @@ int main() {
         camera,
         1U,
         1U,
-        1.0F,
+        0.5F,
         0.0F,
         0.0F,
         9.0F,
@@ -464,9 +464,9 @@ int main() {
         0U,
         std::as_writable_bytes(std::span{reflected_radiance})
     ));
-    CHECK(near(reflected_radiance[0], 0.25F));
-    CHECK(near(reflected_radiance[1], 0.5F));
-    CHECK(near(reflected_radiance[2], 1.0F));
+    CHECK(near(reflected_radiance[0], 0.125F));
+    CHECK(near(reflected_radiance[1], 0.25F));
+    CHECK(near(reflected_radiance[2], 0.5F));
     CHECK(near(reflected_radiance[3], 1.0F));
     CHECK(device->wait_idle());
 

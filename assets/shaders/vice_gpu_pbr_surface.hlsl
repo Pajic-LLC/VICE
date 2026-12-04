@@ -673,14 +673,14 @@ float3 vice_environment_source_0(
     );
     const float3 raster_diffuse_irradiance = environment_irradiance_0.Sample(
         environment_sampler, vice_environment_uv(normal, metadata.y)
-    ).rgb / VICE_PI;
+    ).rgb * (metadata.x / VICE_PI);
     const float3 diffuse_irradiance = vice_runtime_diffuse_gi(
         pixel_position, raster_diffuse_irradiance
     );
     const float3 raster_specular = environment_specular_0.SampleLevel(
         environment_sampler, vice_environment_uv(projected, metadata.y),
         saturate(roughness_value) * metadata.z
-    ).rgb;
+    ).rgb * metadata.x;
     const float3 specular = vice_runtime_reflection_specular(pixel_position, raster_specular);
     const float2 brdf = environment_brdf_0.Sample(
         environment_sampler, float2(saturate(normal_view), saturate(roughness_value))
@@ -688,7 +688,9 @@ float3 vice_environment_source_0(
     const float3 fresnel = f0 * brdf.x + brdf.y;
     const float3 kd = (1.0 - f0) * (1.0 - saturate(metallic_value));
     const float3 diffuse = diffuse_irradiance * kd * albedo * occlusion;
-    return (diffuse + specular * fresnel) * metadata.x * metadata.w;
+    // The ray buffers are scene-linear radiance. Reconstructed hits already
+    // include the lights and environment that illuminated the previous frame.
+    return (diffuse + specular * fresnel) * metadata.w;
 }
 
 float3 vice_environment_source_1(
