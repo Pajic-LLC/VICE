@@ -12,6 +12,7 @@ target_compile_definitions(
   vice_runtime_reflection_surface_guide_tests
   PRIVATE
     VICE_REFLECTION_SURFACE_GUIDE_SHADER_SOURCE="${CMAKE_SOURCE_DIR}/assets/shaders/vice_reflection_surface_guide.hlsl"
+    VICE_INDEXED_PBR_SHADER_SOURCE="${CMAKE_SOURCE_DIR}/assets/shaders/vice_gpu_pbr_surface.hlsl"
     VICE_REFLECTION_SURFACE_GUIDE_CPP_SOURCE="${CMAKE_SOURCE_DIR}/engine/runtime/src/reflection_surface_guide.cpp"
     VICE_REFLECTION_SURFACE_GUIDE_BRIDGE_SOURCE="${CMAKE_SOURCE_DIR}/engine/runtime/src/reflection_surface_guide_bridge.hpp"
     VICE_RUNTIME_SCENE_LEGACY_SOURCE="${CMAKE_SOURCE_DIR}/engine/runtime/src/scene_legacy.inc"

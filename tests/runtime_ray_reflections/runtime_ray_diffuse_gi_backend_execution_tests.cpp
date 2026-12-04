@@ -352,7 +352,7 @@ int main([[maybe_unused]] const int argc, [[maybe_unused]] char** argv) {
         camera,
         1U,
         1U,
-        1.0F,
+        0.5F,
         0.0F,
         frame_index,
         expect_hit ? 9.0F : target_distance * 0.5F,
@@ -536,7 +536,7 @@ int main([[maybe_unused]] const int argc, [[maybe_unused]] char** argv) {
         CHECK(diffuse_radiance[channel] >= 0.0F);
     }
     const std::array expected_sky = expect_hit ? std::array{0.0F, 0.0F, 0.0F}
-                                              : std::array{0.25F, 0.5F, 1.0F};
+                                              : std::array{0.125F, 0.25F, 0.5F};
     for (std::size_t channel = 0U; channel < expected_sky.size(); ++channel) {
         CHECK(near(diffuse_radiance[channel], expected_sky[channel]));
     }

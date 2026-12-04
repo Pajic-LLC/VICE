@@ -75,7 +75,7 @@ float3 vice_environment_fallback(float3 reflection_direction, float roughness) {
             saturate(roughness) * environment_parameters.z
         ).rgb,
         0.0
-    );
+    ) * environment_parameters.x;
 }
 
 [numthreads(8, 8, 1)]

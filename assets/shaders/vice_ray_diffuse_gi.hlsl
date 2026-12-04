@@ -88,7 +88,7 @@ float3 vice_environment_radiance(float3 direction) {
             0.0
         ).rgb,
         0.0
-    );
+    ) * environment_parameters.x;
 }
 
 float3 vice_cosine_hemisphere_direction(float3 normal, uint2 pixel) {

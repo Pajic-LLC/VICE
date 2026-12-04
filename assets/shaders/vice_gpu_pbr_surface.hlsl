@@ -602,9 +602,13 @@ float3 vice_surface_normal(
     VertexOut input,
     ViceGpuMaterialRecord material,
     float2 uv_dx,
-    float2 uv_dy
+    float2 uv_dy,
+    bool front_face
 ) {
-    const float3 geometric_normal = normalize(input.world_normal);
+    // Orient the geometric normal before building the tangent frame so
+    // either winding of a two-sided surface uses the visible side.
+    const float3 geometric_normal = normalize(input.world_normal) *
+        (front_face ? 1.0 : -1.0);
     const float3 sampled_normal = vice_sample_material_texture(
         material.normal_texture,
         material.sampler_index,
@@ -664,6 +668,7 @@ float3 vice_environment_source_0(
     float normal_view,
     float roughness_value,
     float occlusion,
+    float ray_ambient_occlusion,
     float2 pixel_position
 ) {
     const float4 metadata = environment_metadata;
@@ -673,14 +678,16 @@ float3 vice_environment_source_0(
     );
     const float3 raster_diffuse_irradiance = environment_irradiance_0.Sample(
         environment_sampler, vice_environment_uv(normal, metadata.y)
-    ).rgb / VICE_PI;
+    ).rgb * (metadata.x / VICE_PI);
+    // Scene rays already test visibility. Ambient occlusion supplies missing
+    // scene visibility only when falling back to the diffuse panorama.
     const float3 diffuse_irradiance = vice_runtime_diffuse_gi(
-        pixel_position, raster_diffuse_irradiance
+        pixel_position, raster_diffuse_irradiance * ray_ambient_occlusion
     );
     const float3 raster_specular = environment_specular_0.SampleLevel(
         environment_sampler, vice_environment_uv(projected, metadata.y),
         saturate(roughness_value) * metadata.z
-    ).rgb;
+    ).rgb * metadata.x;
     const float3 specular = vice_runtime_reflection_specular(pixel_position, raster_specular);
     const float2 brdf = environment_brdf_0.Sample(
         environment_sampler, float2(saturate(normal_view), saturate(roughness_value))
@@ -688,7 +695,9 @@ float3 vice_environment_source_0(
     const float3 fresnel = f0 * brdf.x + brdf.y;
     const float3 kd = (1.0 - f0) * (1.0 - saturate(metallic_value));
     const float3 diffuse = diffuse_irradiance * kd * albedo * occlusion;
-    return (diffuse + specular * fresnel) * metadata.x * metadata.w;
+    // The ray buffers are scene-linear radiance. Reconstructed hits already
+    // include the lights and environment that illuminated the previous frame.
+    return (diffuse + specular * fresnel * ray_ambient_occlusion) * metadata.w;
 }
 
 float3 vice_environment_source_1(
@@ -764,7 +773,7 @@ float vice_ray_ambient_occlusion_visibility(float2 pixel_position) {
     );
 }
 
-float4 vice_gpu_pbr_fs(VertexOut input) : SV_Target0 {
+float4 vice_gpu_pbr_fs(VertexOut input, bool front_face : SV_IsFrontFace) : SV_Target0 {
     const uint material_index = instance_materials[input.scene_instance_index].x;
     const ViceGpuMaterialRecord material = material_records[material_index];
     const float2 uv_dx = ddx(input.uv);
@@ -787,7 +796,7 @@ float4 vice_gpu_pbr_fs(VertexOut input) : SV_Target0 {
         uv_dx,
         uv_dy
     );
-    const float3 normal = vice_surface_normal(input, material, uv_dx, uv_dy);
+    const float3 normal = vice_surface_normal(input, material, uv_dx, uv_dy, front_face);
     const float3 view_direction = normalize(camera_position.xyz - input.world_position);
     const float normal_view = saturate(dot(normal, view_direction));
     const float roughness_value = saturate(material.roughness * orm.g);
@@ -801,6 +810,12 @@ float4 vice_gpu_pbr_fs(VertexOut input) : SV_Target0 {
     const uint light_count = min((uint)light_metadata.x, VICE_MAX_LIGHTS);
     const uint shadow_light_index = (uint)shadow_metadata.y;
     for (uint index = 0; index < light_count; ++index) {
+        const float3 direct_sample = evaluate_light(
+            lights[index], input.world_position, normal, view_direction, base_sample.rgb,
+            metallic_value, roughness_value
+        );
+        // A shadow lookup cannot change a light with no direct contribution.
+        [branch] if (all(direct_sample == 0.0)) continue;
         float visibility = 1.0;
         if (shadow_metadata.x >= 0.5 && index == shadow_light_index &&
             lights[index].position_or_direction.w < 0.5) {
@@ -818,25 +833,21 @@ float4 vice_gpu_pbr_fs(VertexOut input) : SV_Target0 {
                 visibility = point_shadow_visibility(1, input.world_position);
             }
         }
-        direct += visibility * evaluate_light(
-            lights[index], input.world_position, normal, view_direction, base_sample.rgb,
-            metallic_value, roughness_value
-        );
+        direct += visibility * direct_sample;
     }
 
-    float3 environment = vice_environment_source_0(
+    const float3 global_environment = vice_environment_source_0(
         input.model_position, normal, reflection_direction, f0, base_sample.rgb, metallic_value,
-        normal_view, roughness_value, occlusion, input.position.xy
+        normal_view, roughness_value, occlusion, ray_ambient_occlusion, input.position.xy
     );
-    environment += vice_environment_source_1(
+    const float3 local_environment = vice_environment_source_1(
+        input.model_position, normal, reflection_direction, f0, base_sample.rgb, metallic_value,
+        normal_view, roughness_value, occlusion
+    ) + vice_environment_source_2(
         input.model_position, normal, reflection_direction, f0, base_sample.rgb, metallic_value,
         normal_view, roughness_value, occlusion
     );
-    environment += vice_environment_source_2(
-        input.model_position, normal, reflection_direction, f0, base_sample.rgb, metallic_value,
-        normal_view, roughness_value, occlusion
-    );
-    environment *= ray_ambient_occlusion;
+    const float3 environment = global_environment + local_environment * ray_ambient_occlusion;
 
     float3 emissive = 0.0;
     [branch] if (material.emissive_intensity > 0.0) {

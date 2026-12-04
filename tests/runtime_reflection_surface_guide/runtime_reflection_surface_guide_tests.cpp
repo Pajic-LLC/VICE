@@ -102,6 +102,14 @@ void test_shader_material_parity_contract() {
     require(shader.find("material.normal_texture") != std::string::npos &&
             shader.find("material.normal_scale") != std::string::npos,
         "guide normal must use the production normal-map material fields");
+    const auto indexed_pbr = read_text(VICE_INDEXED_PBR_SHADER_SOURCE);
+    for (const auto* material_shader : {&shader, &indexed_pbr}) {
+        require(material_shader->find("bool front_face : SV_IsFrontFace") != std::string::npos &&
+                material_shader->find("vice_surface_normal(input, material, uv_dx, uv_dy, front_face)") !=
+                    std::string::npos &&
+                material_shader->find("(front_face ? 1.0 : -1.0)") != std::string::npos,
+            "guide and indexed PBR must orient the surface normal for the visible face");
+    }
     require(shader.find("material.roughness * orm.g") != std::string::npos,
         "guide roughness must match GPU PBR ORM semantics");
     require(shader.find("material.metallic * orm.b") != std::string::npos,

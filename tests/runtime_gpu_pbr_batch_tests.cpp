@@ -282,8 +282,8 @@ void validate_environment_shader_contract() {
         "global environment and both local probes must apply albedo exactly once in diffuse IBL"
     );
     require(
-        count_occurrences(shader, composition_contract) == 3U,
-        "all environment sources must compose diffuse and specular before source weighting"
+        count_occurrences(shader, composition_contract) == 2U,
+        "local probes must compose diffuse and specular before intensity and source weighting"
     );
     require(
         shader.find("environment * base_sample.rgb") == std::string_view::npos &&
@@ -333,10 +333,27 @@ void validate_environment_shader_contract() {
         "RT reflection replacement must remain on the global environment specular source"
     );
     require(
+        source_0.find(".rgb * (metadata.x / VICE_PI)") != std::string_view::npos &&
+            source_0.find(".rgb * metadata.x") != std::string_view::npos &&
+            source_0.find("return (diffuse + specular * fresnel * ray_ambient_occlusion) * metadata.w;") !=
+                std::string_view::npos,
+        "global sky intensity must scale raster fallbacks while reconstructed radiance receives only spatial weight"
+    );
+    require(
         source_1.find("vice_runtime_reflection_specular") == std::string_view::npos &&
             source_2.find("vice_runtime_reflection_specular") == std::string_view::npos,
         "RT reflection replacement must not replace local-probe specular sources"
     );
+    const auto direct = source_block(shader, "for (uint index = 0; index < light_count; ++index) {",
+                                     "const float3 global_environment");
+    const auto skip_shadow = direct.find("if (all(direct_sample == 0.0)) continue;");
+    const auto directional_shadow = direct.find("directional_shadow_map.Load");
+    const auto local_shadow = direct.find("point_shadow_visibility(");
+    require(skip_shadow != std::string_view::npos && directional_shadow != std::string_view::npos &&
+                local_shadow != std::string_view::npos && skip_shadow < directional_shadow &&
+                skip_shadow < local_shadow &&
+                direct.find("direct += visibility * direct_sample;") != std::string_view::npos,
+            "indexed PBR must skip shadow reads only for lights with no direct contribution");
 }
 
 } // namespace

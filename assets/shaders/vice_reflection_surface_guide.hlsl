@@ -211,9 +211,13 @@ float3 vice_surface_normal(
     VertexOut input,
     ViceGpuMaterialRecord material,
     float2 uv_dx,
-    float2 uv_dy
+    float2 uv_dy,
+    bool front_face
 ) {
-    const float3 geometric_normal = normalize(input.world_normal);
+    // Orient the geometric normal before building the tangent frame so
+    // either winding of a two-sided surface uses the visible side.
+    const float3 geometric_normal = normalize(input.world_normal) *
+        (front_face ? 1.0 : -1.0);
     const float3 sampled_normal = vice_sample_material_texture(
         material.normal_texture,
         material.sampler_index,
@@ -248,7 +252,7 @@ float2 vice_oct_encode(float3 normal) {
     return encoded * 0.5 + 0.5;
 }
 
-float4 vice_reflection_surface_guide_fs(VertexOut input) : SV_Target0 {
+float4 vice_reflection_surface_guide_fs(VertexOut input, bool front_face : SV_IsFrontFace) : SV_Target0 {
     const uint material_index = instance_materials[input.scene_instance_index].x;
     const ViceGpuMaterialRecord material = material_records[material_index];
     const float2 uv_dx = ddx(input.uv);
@@ -262,7 +266,7 @@ float4 vice_reflection_surface_guide_fs(VertexOut input) : SV_Target0 {
         uv_dx,
         uv_dy
     );
-    const float3 normal = vice_surface_normal(input, material, uv_dx, uv_dy);
+    const float3 normal = vice_surface_normal(input, material, uv_dx, uv_dy, front_face);
     const float roughness = saturate(material.roughness * orm.g);
     const float metallic = saturate(material.metallic * orm.b);
     return float4(vice_oct_encode(normal), roughness, metallic);
