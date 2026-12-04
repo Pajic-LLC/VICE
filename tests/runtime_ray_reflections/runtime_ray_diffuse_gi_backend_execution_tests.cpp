@@ -413,6 +413,12 @@ int main([[maybe_unused]] const int argc, [[maybe_unused]] char** argv) {
     ));
     CHECK(build_acceleration_structure(*commands, *blas, blas_desc));
     CHECK(build_acceleration_structure(*commands, *tlas, tlas_desc));
+    // A settled frame queries acceleration structures built by an earlier submission.
+    const auto build_submission = device->submit(std::move(commands));
+    CHECK(build_submission != invalid_submission);
+    CHECK(device->wait_for_submission(build_submission));
+    commands = device->create_command_list();
+    CHECK(commands != nullptr);
     CHECK(commands->set_compute_pipeline(*pipeline));
     CHECK(commands->set_compute_constant_buffer(
         binding(ShaderRegisterClass::constant_buffer, 0U),
