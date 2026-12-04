@@ -4814,6 +4814,10 @@ bool RuntimeSceneRenderer::render(
         constants.atmosphere_secondary[0] = atmosphere.settings.sun_angular_radius;
         constants.atmosphere_secondary[1] = atmosphere.settings.horizon_falloff;
         constants.atmosphere_secondary[2] = 1.0F;
+        constexpr std::uint64_t surface_animation_period = 64U * world::world_ticks_per_second;
+        constants.atmosphere_secondary[3] = static_cast<float>(
+            static_cast<double>(world.world_clock().ticks % surface_animation_period) /
+            static_cast<double>(surface_animation_period));
         constants.atmosphere_ground_albedo[0] = atmosphere.settings.ground_albedo.x;
         constants.atmosphere_ground_albedo[1] = atmosphere.settings.ground_albedo.y;
         constants.atmosphere_ground_albedo[2] = atmosphere.settings.ground_albedo.z;

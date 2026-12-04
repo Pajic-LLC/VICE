@@ -211,9 +211,8 @@ float3 vice_box_project_direction(
     return normalize(vice_rotate_quaternion(normalize(local_hit), probe_rotation));
 }
 
-float3 vice_surface_normal(VertexOut input) {
+float3 vice_tangent_space_normal(VertexOut input, float3 sampled_normal) {
     const float3 geometric_normal = normalize(input.world_normal);
-    const float3 sampled_normal = normal_texture.Sample(material_sampler, input.uv).xyz * 2.0 - 1.0;
     const float3 position_dx = ddx(input.world_position);
     const float3 position_dy = ddy(input.world_position);
     const float2 uv_dx = ddx(input.uv);
@@ -236,6 +235,10 @@ float3 vice_surface_normal(VertexOut input) {
     return normalize(tangent * sampled_normal.x * normal_scale +
                      bitangent * sampled_normal.y * normal_scale +
                      geometric_normal * sampled_normal.z);
+}
+
+float3 vice_surface_normal(VertexOut input) {
+    return vice_tangent_space_normal(input, normal_texture.Sample(material_sampler, input.uv).xyz * 2.0 - 1.0);
 }
 
 // The cooker stores irradiance. The diffuse BRDF contributes the reciprocal of PI.
@@ -726,4 +729,62 @@ float4 vice_thin_foliage_fs(VertexOut input) : SV_Target0 {
     const float4 orm = orm_texture.Sample(material_sampler, input.uv);
     return vice_shade_coated_surface(input, vice_sample_base_color(input), orm,
         vice_surface_normal(input), 0.0, .12, true);
+}
+
+// A material instance supplies a continuous depth field in vertex red, wave
+// slopes in its normal map, and the medium color and extinction in base_color.
+static const float VICE_WATER_IOR = 1.333;
+
+float vice_water_fresnel(float incident, float transmitted) {
+    const float s = (incident - VICE_WATER_IOR * transmitted) /
+                    (incident + VICE_WATER_IOR * transmitted);
+    const float p = (VICE_WATER_IOR * incident - transmitted) /
+                    (VICE_WATER_IOR * incident + transmitted);
+    return 0.5 * (s * s + p * p);
+}
+
+float3 vice_water_normal(VertexOut input) {
+    const float phase = atmosphere_secondary.w;
+    const float2 uv = input.uv;
+    const float2 crossed = float2(-uv.y, uv.x);
+    const float2 broad = normal_texture.Sample(material_sampler, uv + phase * float2(3.0, 1.0)).xy * 2.0 - 1.0;
+    const float2 fine = normal_texture.Sample(material_sampler, crossed * 2.17 + phase * float2(-2.0, 5.0)).xy * 2.0 - 1.0;
+    const float2 capillary = normal_texture.Sample(material_sampler, uv * 5.41 + phase * float2(7.0, -3.0)).xy * 2.0 - 1.0;
+    const float2 slope = 0.55 * broad + 0.33 * float2(fine.y, -fine.x) + 0.12 * capillary;
+    return vice_tangent_space_normal(input, float3(slope, 1.0));
+}
+
+float4 vice_water_surface_fs(VertexOut input) : SV_Target0 {
+    const float3 geometric_normal = normalize(input.world_normal);
+    const float3 view = normalize(camera_position.xyz - input.world_position);
+    const float3 normal = vice_water_normal(input);
+    const float incident = saturate(dot(normal, view));
+    const float transmitted = sqrt(1.0 - (1.0 - incident * incident) / (VICE_WATER_IOR * VICE_WATER_IOR));
+    const float reflectance = vice_water_fresnel(incident, transmitted);
+    const float depth_metres = 4.0 * saturate(input.color.r);
+    const float4 medium = base_color_texture.Sample(material_sampler, input.uv) * base_color;
+    const float extinction_per_metre = 4.0 * saturate(medium.a);
+    const float transmittance = exp(-extinction_per_metre * depth_metres / transmitted);
+    const float surface_transmission = (1.0 - reflectance) * transmittance;
+    const float opacity = 1.0 - surface_transmission;
+    const float3 reflection = reflect(-view, normal);
+    // Fine slopes at grazing incidence can point into the water. Keep those
+    // reflected rays in the upper hemisphere of the mean water surface.
+    const float3 sky_ray = normalize(reflection + geometric_normal * max(0.002 - dot(reflection, geometric_normal), 0.0));
+    const float3 scattering = (1.0 - reflectance) * (1.0 - transmittance) * max(medium.rgb, 0.0);
+    const float f0_scalar = (VICE_WATER_IOR - 1.0) / (VICE_WATER_IOR + 1.0);
+    const float3 f0 = (f0_scalar * f0_scalar).xxx;
+    const float3 scatter_albedo = scattering / (1.0 - f0);
+    const float wave_roughness = saturate(roughness * orm_texture.Sample(material_sampler, input.uv).g);
+    const float3 environment =
+        vice_environment_source_0(input.model_position, normal, sky_ray, f0, scatter_albedo,
+                                  0.0, incident, wave_roughness, 1.0) +
+        vice_environment_source_1(input.model_position, normal, sky_ray, f0, scatter_albedo,
+                                  0.0, incident, wave_roughness, 1.0) +
+        vice_environment_source_2(input.model_position, normal, sky_ray, f0, scatter_albedo,
+                                  0.0, incident, wave_roughness, 1.0);
+    const float3 emission = emissive_texture.Sample(material_sampler, input.uv).rgb *
+                            emissive_color.rgb * emissive_intensity * opacity;
+    // The v5 material path uses straight alpha and preserves opaque depth.
+    return float4((environment + emission) / max(opacity, 1e-5), opacity);
 }

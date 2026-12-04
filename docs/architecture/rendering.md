@@ -70,6 +70,26 @@ independently layered panes their own meshes and center those origins on the
 panes. Blended draws test the opaque depth buffer. Shadow, ray intersection and
 motion passes use the underlying opaque geometry.
 
+## Water surfaces
+
+Use a version 5 material with `vice_surface_vs` and `vice_water_surface_fs` from
+`assets/shaders/vice_surface_v3.hlsl`. Assign the material to the water surface,
+with opaque submerged meshes underneath and an HDR environment in the scene.
+The surface takes water depth in vertex red, where one corresponds to four metres.
+Keep the value continuous across each shoreline and across coincident tile edges.
+The normal map holds wave slopes, roughness controls the reflection lobe, and
+base-color RGB describes the medium's scatter color. Base-color alpha sets an
+extinction coefficient from 0 to 4 per metre. The base color map can vary the
+medium across the surface.
+
+The shader uses a water index of refraction of 1.333, Fresnel reflection from the
+environment probes, and Beer–Lambert attenuation of the opaque color visible
+through the surface. Animation uses the existing World clock. The direct
+material frame's `atmosphere_secondary.w` supplies a repeating phase with a
+64-second period, so pausing and restoring World time also sets the wave phase.
+Version 5 preserves opaque depth for composition. Refracted image displacement
+and reflections of local geometry need additional passes.
+
 ## Current RHI
 
 The RHI now covers the first usable resource and draw paths:
