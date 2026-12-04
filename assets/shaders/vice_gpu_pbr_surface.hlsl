@@ -653,6 +653,7 @@ float3 vice_runtime_diffuse_gi(float2 pixel_position, float3 raster_diffuse_irra
     return max(diffuse_gi.rgb, 0.0);
 }
 
+// The cooker stores irradiance. The diffuse BRDF contributes the reciprocal of PI.
 float3 vice_environment_source_0(
     float3 model_position,
     float3 normal,
@@ -672,7 +673,7 @@ float3 vice_environment_source_0(
     );
     const float3 raster_diffuse_irradiance = environment_irradiance_0.Sample(
         environment_sampler, vice_environment_uv(normal, metadata.y)
-    ).rgb;
+    ).rgb / VICE_PI;
     const float3 diffuse_irradiance = vice_runtime_diffuse_gi(
         pixel_position, raster_diffuse_irradiance
     );
@@ -702,13 +703,14 @@ float3 vice_environment_source_1(
     float occlusion
 ) {
     const float4 metadata = environment_secondary_metadata;
+    [branch] if (metadata.x == 0.0 || metadata.w == 0.0) return 0.0;
     const float3 projected = vice_box_project_direction(
         model_position, reflection_direction, environment_probe_from_model_1,
         environment_probe_half_extents_1, environment_probe_rotation_1
     );
     const float3 diffuse_irradiance = environment_irradiance_1.Sample(
         environment_sampler, vice_environment_uv(normal, metadata.y)
-    ).rgb;
+    ).rgb / VICE_PI;
     const float3 specular = environment_specular_1.SampleLevel(
         environment_sampler, vice_environment_uv(projected, metadata.y),
         saturate(roughness_value) * metadata.z
@@ -734,13 +736,14 @@ float3 vice_environment_source_2(
     float occlusion
 ) {
     const float4 metadata = environment_tertiary_metadata;
+    [branch] if (metadata.x == 0.0 || metadata.w == 0.0) return 0.0;
     const float3 projected = vice_box_project_direction(
         model_position, reflection_direction, environment_probe_from_model_2,
         environment_probe_half_extents_2, environment_probe_rotation_2
     );
     const float3 diffuse_irradiance = environment_irradiance_2.Sample(
         environment_sampler, vice_environment_uv(normal, metadata.y)
-    ).rgb;
+    ).rgb / VICE_PI;
     const float3 specular = environment_specular_2.SampleLevel(
         environment_sampler, vice_environment_uv(projected, metadata.y),
         saturate(roughness_value) * metadata.z
@@ -784,15 +787,6 @@ float4 vice_gpu_pbr_fs(VertexOut input) : SV_Target0 {
         uv_dx,
         uv_dy
     );
-    const float3 emissive_sample = vice_sample_material_texture(
-        material.emissive_texture,
-        material.sampler_index,
-        material.reserved.x,
-        material.reserved.y,
-        input.uv,
-        uv_dx,
-        uv_dy
-    ).rgb;
     const float3 normal = vice_surface_normal(input, material, uv_dx, uv_dy);
     const float3 view_direction = normalize(camera_position.xyz - input.world_position);
     const float normal_view = saturate(dot(normal, view_direction));
@@ -844,7 +838,19 @@ float4 vice_gpu_pbr_fs(VertexOut input) : SV_Target0 {
     );
     environment *= ray_ambient_occlusion;
 
-    const float3 emissive = emissive_sample * material.emissive_color.rgb * material.emissive_intensity;
+    float3 emissive = 0.0;
+    [branch] if (material.emissive_intensity > 0.0) {
+        const float3 emissive_sample = vice_sample_material_texture(
+            material.emissive_texture,
+            material.sampler_index,
+            material.reserved.x,
+            material.reserved.y,
+            input.uv,
+            uv_dx,
+            uv_dy
+        ).rgb;
+        emissive = emissive_sample * material.emissive_color.rgb * material.emissive_intensity;
+    }
     const float3 ambient = base_sample.rgb * 0.035 * occlusion * ray_ambient_occlusion;
     float3 surface = ambient + direct + environment + emissive;
 

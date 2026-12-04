@@ -238,6 +238,7 @@ float3 vice_surface_normal(VertexOut input) {
                      geometric_normal * sampled_normal.z);
 }
 
+// The cooker stores irradiance. The diffuse BRDF contributes the reciprocal of PI.
 float3 vice_environment_source_0(
     float3 model_position,
     float3 normal,
@@ -260,7 +261,7 @@ float3 vice_environment_source_0(
     const float3 diffuse_irradiance = environment_irradiance_0.Sample(
         environment_sampler,
         vice_environment_uv(normal, metadata.y)
-    ).rgb;
+    ).rgb / VICE_PI;
     const float3 specular = environment_specular_0.SampleLevel(
         environment_sampler,
         vice_environment_uv(projected, metadata.y),
@@ -295,7 +296,7 @@ float3 vice_environment_source_1(
         environment_probe_half_extents_1,
         environment_probe_rotation_1
     );
-    const float3 diffuse_irradiance = environment_irradiance_1.Sample(environment_sampler, vice_environment_uv(normal, metadata.y)).rgb;
+    const float3 diffuse_irradiance = environment_irradiance_1.Sample(environment_sampler, vice_environment_uv(normal, metadata.y)).rgb / VICE_PI;
     const float3 specular = environment_specular_1.SampleLevel(
         environment_sampler,
         vice_environment_uv(projected, metadata.y),
@@ -327,7 +328,7 @@ float3 vice_environment_source_2(
         environment_probe_half_extents_2,
         environment_probe_rotation_2
     );
-    const float3 diffuse_irradiance = environment_irradiance_2.Sample(environment_sampler, vice_environment_uv(normal, metadata.y)).rgb;
+    const float3 diffuse_irradiance = environment_irradiance_2.Sample(environment_sampler, vice_environment_uv(normal, metadata.y)).rgb / VICE_PI;
     const float3 specular = environment_specular_2.SampleLevel(
         environment_sampler,
         vice_environment_uv(projected, metadata.y),

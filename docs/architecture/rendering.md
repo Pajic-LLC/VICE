@@ -25,6 +25,8 @@ A global `.venv` can set `background_intensity` to a positive linear scale to di
 
 For rough reflections, the cooker filters the input panorama over the solid angle represented by each sample. This lets bright sources such as the sun contribute to soft highlights while preserving the sharp background in mip zero.
 
+The environment cooker stores diffuse irradiance integrated over the hemisphere. Raster PBR divides those samples by π for the Lambert BRDF. The cosine-weighted ray path samples incoming radiance directly, which already gives the normalized factor. An opaque ray hit keeps a valid zero contribution until history can supply the radiance of the hit surface.
+
 ## Directional ray shadows
 
 The native ray path samples one direction on the solar disc per pixel. Each
