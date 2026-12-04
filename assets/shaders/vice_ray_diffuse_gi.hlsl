@@ -137,10 +137,6 @@ void vice_ray_diffuse_gi_cs(uint3 dispatch_thread_id : SV_DispatchThreadID) {
     const float3 ray_direction = vice_cosine_hemisphere_direction(normal, pixel);
     if (dot(ray_direction, normal) <= 0.0) return;
 
-    // A cosine-weighted diffuse sample has p(w) = cos(theta) / PI, so the
-    // diffuse irradiance divided by PI is estimated directly by incoming radiance.
-    DiffuseGiRadiance[pixel] = float4(vice_environment_radiance(ray_direction), 1.0);
-
     RayDesc ray;
     ray.Origin = world_position + normal * trace_parameters.y;
     ray.Direction = ray_direction;
@@ -152,7 +148,15 @@ void vice_ray_diffuse_gi_cs(uint3 dispatch_thread_id : SV_DispatchThreadID) {
     while (query.Proceed()) {
     }
 
-    if (query.CommittedStatus() != COMMITTED_TRIANGLE_HIT) return;
+    if (query.CommittedStatus() != COMMITTED_TRIANGLE_HIT) {
+        // Cosine-weighted sampling estimates irradiance divided by PI directly.
+        DiffuseGiRadiance[pixel] = float4(vice_environment_radiance(ray_direction), 1.0);
+        return;
+    }
+
+    // An opaque hit blocks the sky even when its previous-frame radiance cannot
+    // be resolved. Keep the sample valid so it cannot fall back to open-sky IBL.
+    DiffuseGiRadiance[pixel] = float4(0.0, 0.0, 0.0, 1.0);
 
     // Preserve VICE's persistent 24-bit instance identity for validation/debugging,
     // but resolve Runtime scene data only through the TLAS array index map.
