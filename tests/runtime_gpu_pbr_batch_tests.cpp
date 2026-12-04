@@ -344,6 +344,16 @@ void validate_environment_shader_contract() {
             source_2.find("vice_runtime_reflection_specular") == std::string_view::npos,
         "RT reflection replacement must not replace local-probe specular sources"
     );
+    const auto direct = source_block(shader, "for (uint index = 0; index < light_count; ++index) {",
+                                     "const float3 global_environment");
+    const auto skip_shadow = direct.find("if (all(direct_sample == 0.0)) continue;");
+    const auto directional_shadow = direct.find("directional_shadow_map.Load");
+    const auto local_shadow = direct.find("point_shadow_visibility(");
+    require(skip_shadow != std::string_view::npos && directional_shadow != std::string_view::npos &&
+                local_shadow != std::string_view::npos && skip_shadow < directional_shadow &&
+                skip_shadow < local_shadow &&
+                direct.find("direct += visibility * direct_sample;") != std::string_view::npos,
+            "indexed PBR must skip shadow reads only for lights with no direct contribution");
 }
 
 } // namespace

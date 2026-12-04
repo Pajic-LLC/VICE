@@ -810,6 +810,12 @@ float4 vice_gpu_pbr_fs(VertexOut input, bool front_face : SV_IsFrontFace) : SV_T
     const uint light_count = min((uint)light_metadata.x, VICE_MAX_LIGHTS);
     const uint shadow_light_index = (uint)shadow_metadata.y;
     for (uint index = 0; index < light_count; ++index) {
+        const float3 direct_sample = evaluate_light(
+            lights[index], input.world_position, normal, view_direction, base_sample.rgb,
+            metallic_value, roughness_value
+        );
+        // A shadow lookup cannot change a light with no direct contribution.
+        [branch] if (all(direct_sample == 0.0)) continue;
         float visibility = 1.0;
         if (shadow_metadata.x >= 0.5 && index == shadow_light_index &&
             lights[index].position_or_direction.w < 0.5) {
@@ -827,10 +833,7 @@ float4 vice_gpu_pbr_fs(VertexOut input, bool front_face : SV_IsFrontFace) : SV_T
                 visibility = point_shadow_visibility(1, input.world_position);
             }
         }
-        direct += visibility * evaluate_light(
-            lights[index], input.world_position, normal, view_direction, base_sample.rgb,
-            metallic_value, roughness_value
-        );
+        direct += visibility * direct_sample;
     }
 
     const float3 global_environment = vice_environment_source_0(
