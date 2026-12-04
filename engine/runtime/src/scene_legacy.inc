@@ -3473,6 +3473,10 @@ bool RuntimeSceneRenderer::render(
         set_diagnostics(diagnostics, gpu_pbr_build.diagnostics);
         return false;
     }
+    const bool has_other_shadow_receivers = std::ranges::any_of(
+        gpu_pbr_build.plan.instance_batches,
+        [](const std::uint32_t batch) { return batch == runtime_gpu_draw_batch_unassigned; }
+    );
     auto gpu_pbr_plan = std::move(gpu_pbr_build.plan);
     for (std::size_t instance_index = 0U; instance_index < instances.size(); ++instance_index) {
         if (gpu_cluster_pbr_eligible[instance_index] != 0U) {
@@ -3496,7 +3500,6 @@ bool RuntimeSceneRenderer::render(
     RuntimeGpuDrawBatchResult gpu_pbr_batch_result{};
     RuntimeGpuDrawBatchResult gpu_cluster_default_batch_result{};
     RuntimeGpuDrawBatchResult gpu_cluster_pbr_batch_result{};
-    RuntimeGpuDrawBatchResult gpu_shadow_batch_result{};
     RuntimeGpuDrawBatchResult gpu_motion_batch_result{}, gpu_camera_depth_batch_result{};
     RuntimeGpuClusterVisibilityResult gpu_cluster_visibility_result{};
     if (!instances.empty()) {
@@ -3650,35 +3653,6 @@ bool RuntimeSceneRenderer::render(
         }
         gpu_cluster_pbr_batch_result = state_->gpu_cluster_pbr_draw_batches.result();
     }
-    if (shadow_view.has_value() && !gpu_shadow_plan.batches.empty()) {
-        if (!state_->gpu_shadow_visibility.prepare(
-                *commands,
-                static_cast<std::uint32_t>(instances.size()),
-                diagnostics
-            ) || !state_->gpu_shadow_draw_batches.build(
-                *commands,
-                state_->gpu_shadow_visibility.result(),
-                gpu_shadow_plan.instance_batches,
-                gpu_shadow_plan.batches,
-                diagnostics
-            )) {
-            return false;
-        }
-        gpu_shadow_batch_result = state_->gpu_shadow_draw_batches.result();
-    }
-    if (shadow_view.has_value() && !gpu_shadow_plan.batches.empty()) {
-        for (std::size_t cascade_index = 0U; cascade_index < runtime_shadow_cascade_count; ++cascade_index) {
-            const GpuDefaultFrame shadow_frame{
-                .view_projection = shadow_view->cascades[cascade_index].view_projection,
-            };
-            if (!state_->gpu_shadow_frames[cascade_index]->write(
-                    0U, std::as_bytes(std::span{&shadow_frame, 1})
-                )) {
-                set_diagnostics(diagnostics, "VICE Runtime could not update GPU directional shadow frame constants.");
-                return false;
-            }
-        }
-    }
     std::array<
         std::array<std::vector<PointShadowDrawRange>, runtime_point_shadow_face_count>,
         runtime_point_shadow_light_count
@@ -3786,91 +3760,6 @@ bool RuntimeSceneRenderer::render(
             !commands->copy_buffer(*upload, 0U, *buffer, 0U, bytes.size())) {
             set_diagnostics(diagnostics, "VICE Runtime could not upload point shadow caster indices.");
             return false;
-        }
-    }
-
-    if (shadow_view.has_value()) {
-        const auto instance_table = state_->gpu_instances.result();
-        if (!gpu_shadow_plan.batches.empty() &&
-            (instance_table.models == nullptr ||
-             gpu_shadow_batch_result.compacted_instance_indices == nullptr ||
-             gpu_shadow_batch_result.indirect_arguments == nullptr)) {
-            set_diagnostics(diagnostics, "VICE Runtime GPU directional shadow batch resources are unavailable.");
-            return false;
-        }
-        const render::BufferViewDesc model_view{
-            .offset = 0U,
-            .size = static_cast<std::uint64_t>(instances.size()) * sizeof(math::Mat4),
-            .structure_stride = sizeof(math::Mat4),
-        };
-        const render::BufferViewDesc compacted_view{
-            .offset = 0U,
-            .size = static_cast<std::uint64_t>(instances.size()) * sizeof(std::uint32_t),
-            .structure_stride = sizeof(std::uint32_t),
-        };
-        for (std::size_t cascade_index = 0; cascade_index < runtime_shadow_cascade_count; ++cascade_index) {
-            if (!commands->begin_depth_render_pass(*state_->shadow_maps[cascade_index], 1.0F, true) ||
-                !commands->set_viewport(render::Viewport{
-                    .width = static_cast<float>(runtime_shadow_map_size),
-                    .height = static_cast<float>(runtime_shadow_map_size),
-                }) ||
-                !commands->set_scissor_rect(render::ScissorRect{
-                    .width = runtime_shadow_map_size,
-                    .height = runtime_shadow_map_size,
-                })) {
-                set_diagnostics(diagnostics, "VICE Runtime could not begin a directional shadow cascade.");
-                return false;
-            }
-
-            if (!gpu_shadow_plan.batches.empty()) {
-                if (!commands->set_graphics_pipeline(*state_->gpu_shadow_pipeline) ||
-                    !commands->set_graphics_constant_buffer(
-                        frame_binding,
-                        *state_->gpu_shadow_frames[cascade_index],
-                        0U,
-                        sizeof(GpuDefaultFrame)
-                    ) ||
-                    !commands->set_graphics_buffer(
-                        gpu_model_table_binding, *instance_table.models, model_view
-                    ) ||
-                    !commands->set_graphics_buffer(
-                        gpu_compacted_instance_binding,
-                        *gpu_shadow_batch_result.compacted_instance_indices,
-                        compacted_view
-                    )) {
-                    set_diagnostics(diagnostics, "VICE Runtime could not bind GPU directional shadow resources.");
-                    return false;
-                }
-                for (std::size_t batch_index = 0U; batch_index < gpu_shadow_plan.batches.size(); ++batch_index) {
-                    auto& mesh = state_->meshes.at(gpu_shadow_plan.batch_meshes[batch_index]);
-                    const std::uint64_t argument_offset = static_cast<std::uint64_t>(batch_index) *
-                        sizeof(render::IndexedIndirectDrawArguments);
-                    const auto range = gpu_shadow_batch_result.ranges[batch_index];
-                    if (range.capacity == 0U) continue;
-                    const render::BufferViewDesc batch_view{
-                        .offset = static_cast<std::uint64_t>(range.offset) * sizeof(std::uint32_t),
-                        .size = static_cast<std::uint64_t>(range.capacity) * sizeof(std::uint32_t),
-                        .structure_stride = sizeof(std::uint32_t),
-                    };
-                    if (!commands->set_graphics_buffer(gpu_compacted_instance_binding, *gpu_shadow_batch_result.compacted_instance_indices, batch_view) ||
-                        !commands->set_vertex_buffer(0U, *mesh.vertices) ||
-                        !commands->set_index_buffer(*mesh.indices, render::IndexFormat::uint32) ||
-                        !commands->draw_indexed_indirect(
-                            *gpu_shadow_batch_result.indirect_arguments,
-                            argument_offset
-                        )) {
-                        set_diagnostics(
-                            diagnostics,
-                            "VICE Runtime could not encode a GPU-driven directional shadow batch."
-                        );
-                        return false;
-                    }
-                }
-            }
-            if (!commands->end_render_pass()) {
-                set_diagnostics(diagnostics, "VICE Runtime could not finish a directional shadow cascade.");
-                return false;
-            }
         }
     }
 
@@ -4192,6 +4081,124 @@ bool RuntimeSceneRenderer::render(
         // Current depth is authoritative here, so Stage E temporal consumers can use the
         // same motion texture before forward PBR without a second motion representation.
         if (!encode_motion_vectors()) return false;
+    }
+
+    // GPU PBR reads ray visibility when it was produced successfully. Other
+    // material paths and frames without valid ray visibility still need cascades.
+    if (shadow_view.has_value() &&
+        (has_other_shadow_receivers || !detail::runtime_gpu_pbr_has_directional_ray_visibility())) {
+        RuntimeGpuDrawBatchResult gpu_shadow_batch_result{};
+        if (!gpu_shadow_plan.batches.empty()) {
+            if (!state_->gpu_shadow_visibility.prepare(
+                    *commands,
+                    static_cast<std::uint32_t>(instances.size()),
+                    diagnostics
+                ) || !state_->gpu_shadow_draw_batches.build(
+                    *commands,
+                    state_->gpu_shadow_visibility.result(),
+                    gpu_shadow_plan.instance_batches,
+                    gpu_shadow_plan.batches,
+                    diagnostics
+                )) {
+                return false;
+            }
+            gpu_shadow_batch_result = state_->gpu_shadow_draw_batches.result();
+        }
+        if (!gpu_shadow_plan.batches.empty()) {
+            for (std::size_t cascade_index = 0U; cascade_index < runtime_shadow_cascade_count; ++cascade_index) {
+                const GpuDefaultFrame shadow_frame{
+                    .view_projection = shadow_view->cascades[cascade_index].view_projection,
+                };
+                if (!state_->gpu_shadow_frames[cascade_index]->write(
+                        0U, std::as_bytes(std::span{&shadow_frame, 1})
+                    )) {
+                    set_diagnostics(diagnostics, "VICE Runtime could not update GPU directional shadow frame constants.");
+                    return false;
+                }
+            }
+        }
+        const auto instance_table = state_->gpu_instances.result();
+        if (!gpu_shadow_plan.batches.empty() &&
+            (instance_table.models == nullptr ||
+             gpu_shadow_batch_result.compacted_instance_indices == nullptr ||
+             gpu_shadow_batch_result.indirect_arguments == nullptr)) {
+            set_diagnostics(diagnostics, "VICE Runtime GPU directional shadow batch resources are unavailable.");
+            return false;
+        }
+        const render::BufferViewDesc model_view{
+            .offset = 0U,
+            .size = static_cast<std::uint64_t>(instances.size()) * sizeof(math::Mat4),
+            .structure_stride = sizeof(math::Mat4),
+        };
+        const render::BufferViewDesc compacted_view{
+            .offset = 0U,
+            .size = static_cast<std::uint64_t>(instances.size()) * sizeof(std::uint32_t),
+            .structure_stride = sizeof(std::uint32_t),
+        };
+        for (std::size_t cascade_index = 0; cascade_index < runtime_shadow_cascade_count; ++cascade_index) {
+            if (!commands->begin_depth_render_pass(*state_->shadow_maps[cascade_index], 1.0F, true) ||
+                !commands->set_viewport(render::Viewport{
+                    .width = static_cast<float>(runtime_shadow_map_size),
+                    .height = static_cast<float>(runtime_shadow_map_size),
+                }) ||
+                !commands->set_scissor_rect(render::ScissorRect{
+                    .width = runtime_shadow_map_size,
+                    .height = runtime_shadow_map_size,
+                })) {
+                set_diagnostics(diagnostics, "VICE Runtime could not begin a directional shadow cascade.");
+                return false;
+            }
+
+            if (!gpu_shadow_plan.batches.empty()) {
+                if (!commands->set_graphics_pipeline(*state_->gpu_shadow_pipeline) ||
+                    !commands->set_graphics_constant_buffer(
+                        frame_binding,
+                        *state_->gpu_shadow_frames[cascade_index],
+                        0U,
+                        sizeof(GpuDefaultFrame)
+                    ) ||
+                    !commands->set_graphics_buffer(
+                        gpu_model_table_binding, *instance_table.models, model_view
+                    ) ||
+                    !commands->set_graphics_buffer(
+                        gpu_compacted_instance_binding,
+                        *gpu_shadow_batch_result.compacted_instance_indices,
+                        compacted_view
+                    )) {
+                    set_diagnostics(diagnostics, "VICE Runtime could not bind GPU directional shadow resources.");
+                    return false;
+                }
+                for (std::size_t batch_index = 0U; batch_index < gpu_shadow_plan.batches.size(); ++batch_index) {
+                    auto& mesh = state_->meshes.at(gpu_shadow_plan.batch_meshes[batch_index]);
+                    const std::uint64_t argument_offset = static_cast<std::uint64_t>(batch_index) *
+                        sizeof(render::IndexedIndirectDrawArguments);
+                    const auto range = gpu_shadow_batch_result.ranges[batch_index];
+                    if (range.capacity == 0U) continue;
+                    const render::BufferViewDesc batch_view{
+                        .offset = static_cast<std::uint64_t>(range.offset) * sizeof(std::uint32_t),
+                        .size = static_cast<std::uint64_t>(range.capacity) * sizeof(std::uint32_t),
+                        .structure_stride = sizeof(std::uint32_t),
+                    };
+                    if (!commands->set_graphics_buffer(gpu_compacted_instance_binding, *gpu_shadow_batch_result.compacted_instance_indices, batch_view) ||
+                        !commands->set_vertex_buffer(0U, *mesh.vertices) ||
+                        !commands->set_index_buffer(*mesh.indices, render::IndexFormat::uint32) ||
+                        !commands->draw_indexed_indirect(
+                            *gpu_shadow_batch_result.indirect_arguments,
+                            argument_offset
+                        )) {
+                        set_diagnostics(
+                            diagnostics,
+                            "VICE Runtime could not encode a GPU-driven directional shadow batch."
+                        );
+                        return false;
+                    }
+                }
+            }
+            if (!commands->end_render_pass()) {
+                set_diagnostics(diagnostics, "VICE Runtime could not finish a directional shadow cascade.");
+                return false;
+            }
+        }
     }
 
     const math::Vec3 camera_right = math::normalize(math::cross(runtime_camera.forward, runtime_camera.up));

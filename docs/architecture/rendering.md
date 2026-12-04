@@ -41,6 +41,11 @@ short back-facing hits on the original hit instance. The retry accepts
 front-facing hits, any hit on another instance, and farther hits on the
 original instance. The ray origin and minimum distance stay the same.
 
+The renderer draws directional raster cascades when ray visibility is
+unavailable or a frame has shadow receivers outside the indexed PBR path.
+When all receivers use indexed PBR and ray visibility is ready, the frame
+needs no directional cascade draws. Point-shadow passes use their own maps.
+
 ## Alpha-blended project materials
 
 Author `vice-render-material 5` for surfaces such as windows. Version 5 uses
