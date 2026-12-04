@@ -664,6 +664,7 @@ float3 vice_environment_source_0(
     float normal_view,
     float roughness_value,
     float occlusion,
+    float ray_ambient_occlusion,
     float2 pixel_position
 ) {
     const float4 metadata = environment_metadata;
@@ -674,8 +675,10 @@ float3 vice_environment_source_0(
     const float3 raster_diffuse_irradiance = environment_irradiance_0.Sample(
         environment_sampler, vice_environment_uv(normal, metadata.y)
     ).rgb * (metadata.x / VICE_PI);
+    // Scene rays already test visibility. Ambient occlusion supplies missing
+    // scene visibility only when falling back to the diffuse panorama.
     const float3 diffuse_irradiance = vice_runtime_diffuse_gi(
-        pixel_position, raster_diffuse_irradiance
+        pixel_position, raster_diffuse_irradiance * ray_ambient_occlusion
     );
     const float3 raster_specular = environment_specular_0.SampleLevel(
         environment_sampler, vice_environment_uv(projected, metadata.y),
@@ -690,7 +693,7 @@ float3 vice_environment_source_0(
     const float3 diffuse = diffuse_irradiance * kd * albedo * occlusion;
     // The ray buffers are scene-linear radiance. Reconstructed hits already
     // include the lights and environment that illuminated the previous frame.
-    return (diffuse + specular * fresnel) * metadata.w;
+    return (diffuse + specular * fresnel * ray_ambient_occlusion) * metadata.w;
 }
 
 float3 vice_environment_source_1(
@@ -826,19 +829,18 @@ float4 vice_gpu_pbr_fs(VertexOut input) : SV_Target0 {
         );
     }
 
-    float3 environment = vice_environment_source_0(
+    const float3 global_environment = vice_environment_source_0(
         input.model_position, normal, reflection_direction, f0, base_sample.rgb, metallic_value,
-        normal_view, roughness_value, occlusion, input.position.xy
+        normal_view, roughness_value, occlusion, ray_ambient_occlusion, input.position.xy
     );
-    environment += vice_environment_source_1(
+    const float3 local_environment = vice_environment_source_1(
+        input.model_position, normal, reflection_direction, f0, base_sample.rgb, metallic_value,
+        normal_view, roughness_value, occlusion
+    ) + vice_environment_source_2(
         input.model_position, normal, reflection_direction, f0, base_sample.rgb, metallic_value,
         normal_view, roughness_value, occlusion
     );
-    environment += vice_environment_source_2(
-        input.model_position, normal, reflection_direction, f0, base_sample.rgb, metallic_value,
-        normal_view, roughness_value, occlusion
-    );
-    environment *= ray_ambient_occlusion;
+    const float3 environment = global_environment + local_environment * ray_ambient_occlusion;
 
     float3 emissive = 0.0;
     [branch] if (material.emissive_intensity > 0.0) {

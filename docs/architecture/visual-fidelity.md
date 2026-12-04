@@ -19,3 +19,5 @@ For an offline comparison, transfer mesh instances, camera, lights, texture colo
 | Performance | Steady-state Release frame times and GPU pass timings with the visual configuration recorded. Compare image output when optimizing and report temporal or resolution changes explicitly. |
 
 The first consumer reference is Hialeah's Redland nursery spawn. Blender Cycles imports the generated scene and saves diffuse and glossy lighting components. The first VICE change uses known RGB values at a non-unity sky intensity to check ray misses and preserves scene-linear radiance at reconstructed hits.
+
+Additional work covers volumetrics and atmospheric scattering, screen and ray reflection reconstruction, glass and transparency, geometry and texture streaming, decals, and terrain blending. Each should be reviewed in a focused scene where its contribution is visible.
