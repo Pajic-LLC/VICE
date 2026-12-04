@@ -12,6 +12,7 @@
 #include <iterator>
 #include <span>
 #include <string>
+#include <string_view>
 
 #define CHECK(condition) do { \
     if (!(condition)) { \
@@ -65,7 +66,7 @@ namespace {
 
 } // namespace
 
-int main() {
+int main([[maybe_unused]] const int argc, [[maybe_unused]] char** argv) {
 #if !defined(VICE_RUNTIME_RAY_DIFFUSE_GI_MANIFEST) || \
     !defined(VICE_RUNTIME_RAY_REFLECTION_VALIDATION_READBACK_MANIFEST)
     return 0;
@@ -73,6 +74,7 @@ int main() {
     using namespace vice;
     using namespace vice::render;
     using namespace vice::runtime;
+    const bool expect_hit = argc < 2 || std::string_view{argv[1]} != "--miss";
 
     std::ifstream input{VICE_RUNTIME_RAY_DIFFUSE_GI_MANIFEST, std::ios::binary};
     CHECK(input.good());
@@ -353,7 +355,7 @@ int main() {
         1.0F,
         0.0F,
         frame_index,
-        9.0F,
+        expect_hit ? 9.0F : target_distance * 0.5F,
         surface_bias
     );
     CHECK(constants.has_value());
@@ -509,15 +511,14 @@ int main() {
         0U,
         std::as_writable_bytes(std::span{&hit, 1U})
     ));
-    CHECK(hit.instance_id_plus_one == authoritative_scene_index + 1U);
-    CHECK(std::isfinite(hit.world_position[0]));
-    CHECK(std::isfinite(hit.world_position[1]));
-    CHECK(std::isfinite(hit.world_position[2]));
-    const math::Vec3 committed_position{
-        hit.world_position[0], hit.world_position[1], hit.world_position[2]
-    };
-    const math::Vec3 center_delta = subtracted(committed_position, target_center);
-    CHECK(std::sqrt(math::dot(center_delta, center_delta)) < 0.1F);
+    CHECK(hit.instance_id_plus_one == (expect_hit ? authoritative_scene_index + 1U : 0U));
+    if (expect_hit) {
+        const math::Vec3 committed_position{
+            hit.world_position[0], hit.world_position[1], hit.world_position[2]
+        };
+        const math::Vec3 center_delta = subtracted(committed_position, target_center);
+        CHECK(std::sqrt(math::dot(center_delta, center_delta)) < 0.1F);
+    }
 
     std::array<float, 4> diffuse_radiance{};
     CHECK(radiance_readback->read(
@@ -528,16 +529,18 @@ int main() {
         CHECK(std::isfinite(diffuse_radiance[channel]));
         CHECK(diffuse_radiance[channel] >= 0.0F);
     }
-    CHECK(near(diffuse_radiance[0], 0.25F));
-    CHECK(near(diffuse_radiance[1], 0.5F));
-    CHECK(near(diffuse_radiance[2], 1.0F));
+    const std::array expected_sky = expect_hit ? std::array{0.0F, 0.0F, 0.0F}
+                                              : std::array{0.25F, 0.5F, 1.0F};
+    for (std::size_t channel = 0U; channel < expected_sky.size(); ++channel) {
+        CHECK(near(diffuse_radiance[channel], expected_sky[channel]));
+    }
     CHECK(near(diffuse_radiance[3], 1.0F));
     CHECK(device->wait_idle());
 
     std::cout << "Executed production diffuse-GI shader on "
               << backend_name(device->backend())
-              << " with authoritative scene index " << authoritative_scene_index
-              << ", deterministic committed hit, and finite current-frame radiance.\n";
+              << (expect_hit ? " with a committed hit and blocked sky radiance.\n"
+                             : " with a ray miss and visible sky radiance.\n");
     return 0;
 #endif
 }
