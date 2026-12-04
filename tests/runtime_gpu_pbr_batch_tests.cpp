@@ -282,8 +282,8 @@ void validate_environment_shader_contract() {
         "global environment and both local probes must apply albedo exactly once in diffuse IBL"
     );
     require(
-        count_occurrences(shader, composition_contract) == 3U,
-        "all environment sources must compose diffuse and specular before source weighting"
+        count_occurrences(shader, composition_contract) == 2U,
+        "local probes must compose diffuse and specular before intensity and source weighting"
     );
     require(
         shader.find("environment * base_sample.rgb") == std::string_view::npos &&
@@ -331,6 +331,13 @@ void validate_environment_shader_contract() {
         source_0.find("vice_runtime_reflection_specular(pixel_position, raster_specular)") !=
             std::string_view::npos,
         "RT reflection replacement must remain on the global environment specular source"
+    );
+    require(
+        source_0.find(".rgb * (metadata.x / VICE_PI)") != std::string_view::npos &&
+            source_0.find(".rgb * metadata.x") != std::string_view::npos &&
+            source_0.find("return (diffuse + specular * fresnel * ray_ambient_occlusion) * metadata.w;") !=
+                std::string_view::npos,
+        "global sky intensity must scale raster fallbacks while reconstructed radiance receives only spatial weight"
     );
     require(
         source_1.find("vice_runtime_reflection_specular") == std::string_view::npos &&

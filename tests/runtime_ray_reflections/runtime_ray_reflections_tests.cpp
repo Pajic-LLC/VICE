@@ -167,9 +167,17 @@ void test_gpu_pbr_composition_contract() {
     require(shader.find("const float3 raster_diffuse_irradiance = environment_irradiance_0.Sample(") != std::string::npos && shader.find("pixel_position, raster_diffuse_irradiance") != std::string::npos, "valid GI must replace source-0 irradiance rather than add another diffuse term");
     require(shader.find("const float3 diffuse = diffuse_irradiance * kd * albedo * occlusion;") != std::string::npos, "GI must enter before the existing metallic/albedo/occlusion diffuse BRDF contract");
     require(shader.find("+ ray_reflection_radiance_texture") == std::string::npos && shader.find("+ ray_diffuse_gi_radiance_texture") == std::string::npos, "Runtime lighting textures must never be double-counted as additive post-BRDF terms");
-    require(shader.find("environment += vice_environment_source_1(") != std::string::npos && shader.find("environment += vice_environment_source_2(") != std::string::npos, "local probes must remain additive and independent of global diffuse-GI replacement");
-    require(shader.find("environment *= ray_ambient_occlusion;") != std::string::npos, "RTAO must remain an independent environment-visibility stage after source composition");
-    require(shader.find("occlusion, input.position.xy") != std::string::npos, "GPU PBR must address Runtime replacements with the current raster pixel");
+    require(shader.find("local_environment = vice_environment_source_1(") != std::string::npos &&
+            shader.find(") + vice_environment_source_2(") != std::string::npos &&
+            shader.find("global_environment + local_environment * ray_ambient_occlusion") != std::string::npos,
+        "local probes must remain additive and independent of global diffuse-GI replacement");
+    require(shader.find("pixel_position, raster_diffuse_irradiance * ray_ambient_occlusion") != std::string::npos &&
+            shader.find("diffuse_irradiance * ray_ambient_occlusion") ==
+                shader.find("raster_diffuse_irradiance * ray_ambient_occlusion") +
+                    std::string_view("raster_").size(),
+        "ray AO must attenuate the fallback without attenuating valid traced diffuse GI");
+    require(shader.find("occlusion, ray_ambient_occlusion, input.position.xy") != std::string::npos,
+        "GPU PBR must address Runtime replacements with the current raster pixel");
 }
 
 void test_runtime_binding_and_order_contract() {
