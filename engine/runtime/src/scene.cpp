@@ -114,6 +114,8 @@ extern thread_local RuntimeRayAmbientOcclusionRenderContext*
     platform::WindowMetrics metrics
 ) noexcept;
 
+[[nodiscard]] bool runtime_gpu_pbr_has_directional_ray_visibility() noexcept;
+
 [[nodiscard]] bool runtime_directional_ray_shadow_after_end_render_pass(
     render::CommandList& commands
 ) noexcept;
@@ -426,6 +428,11 @@ bool runtime_ray_ambient_occlusion_after_begin_depth(
     context->constants = *constants;
     context->constants_ready = true;
     return true;
+}
+
+bool runtime_gpu_pbr_has_directional_ray_visibility() noexcept {
+    const auto* context = active_directional_ray_shadow_render_context;
+    return context != nullptr && context->gpu_pbr_visibility_marker_ready;
 }
 
 bool runtime_directional_ray_shadow_after_end_render_pass(
