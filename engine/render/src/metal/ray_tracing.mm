@@ -195,6 +195,7 @@ AccelerationStructureBuildPlan build_acceleration_structure_plan(
 
     result.descriptor = instanced;
     result.instance_buffer = instance_buffer;
+    result.primitive_structures = [[NSOrderedSet orderedSetWithArray:structures] array];
     return result;
 }
 
@@ -354,6 +355,7 @@ bool encode_acceleration_structure_build(
                         scratchBufferOffset:0U];
     }
     [encoder endEncoding];
+    resources.primitive_structures = plan.primitive_structures;
     return true;
 }
 

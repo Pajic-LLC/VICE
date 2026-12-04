@@ -197,7 +197,9 @@ int main() {
         .instance_id = 17U,
         .mask = 0x5AU,
     };
-    const std::array instances{instance};
+    auto second_instance = instance;
+    second_instance.instance_id = 18U;
+    const std::array instances{instance, second_instance};
     const AccelerationStructureBuildDesc tlas_desc{
         .type = AccelerationStructureType::top_level,
         .flags = AccelerationStructureBuildFlags::allow_update |
@@ -221,10 +223,13 @@ int main() {
     auto* instanced = (MTLInstanceAccelerationStructureDescriptor*)tlas_plan.descriptor;
     assert(instanced != nil);
     assert(instanced.instanceDescriptorType == MTLAccelerationStructureInstanceDescriptorTypeUserID);
-    assert(instanced.instanceCount == 1U);
+    assert(instanced.instanceCount == 2U);
     assert(instanced.instanceDescriptorStride == sizeof(MTLAccelerationStructureUserIDInstanceDescriptor));
-    assert(instanced.instancedAccelerationStructures.count == 1U);
+    assert(instanced.instancedAccelerationStructures.count == 2U);
     assert(instanced.instancedAccelerationStructures[0] == native_blas);
+    assert(instanced.instancedAccelerationStructures[1] == native_blas);
+    assert(tlas_plan.primitive_structures.count == 1U);
+    assert(tlas_plan.primitive_structures[0] == native_blas);
     assert(usage_set(instanced.usage, MTLAccelerationStructureUsageRefit));
     assert(usage_set(instanced.usage, MTLAccelerationStructureUsagePreferFastBuild));
 
@@ -281,12 +286,14 @@ int main() {
         &diagnostics
     ));
     assert(diagnostics.empty());
+    assert(tlas_resources.primitive_structures.count == 1U);
+    assert(tlas_resources.primitive_structures[0] == blas_resources.result);
 
     auto moved_instance = instance;
     moved_instance.transform[3] = 8.0F;
     moved_instance.transform[7] = 9.0F;
     moved_instance.mask = 0x3CU;
-    const std::array moved_instances{moved_instance};
+    const std::array moved_instances{moved_instance, second_instance};
     const AccelerationStructureBuildDesc moved_tlas_desc{
         .type = AccelerationStructureType::top_level,
         .flags = AccelerationStructureBuildFlags::allow_update |
@@ -313,6 +320,8 @@ int main() {
     ));
     assert(diagnostics.empty());
     assert(updated_tlas_resources.instance_buffer == moved_tlas_plan.instance_buffer);
+    assert(updated_tlas_resources.primitive_structures.count == 1U);
+    assert(updated_tlas_resources.primitive_structures[0] == blas_resources.result);
 
     const auto* moved_native_instance =
         static_cast<const MTLAccelerationStructureUserIDInstanceDescriptor*>(

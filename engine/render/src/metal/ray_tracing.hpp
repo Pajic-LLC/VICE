@@ -24,6 +24,7 @@ struct AccelerationStructureBuildPlan {
     AccelerationStructureBuildFlags flags = AccelerationStructureBuildFlags::none;
     MTLAccelerationStructureDescriptor* descriptor = nil;
     id<MTLBuffer> instance_buffer = nil;
+    NSArray<id<MTLAccelerationStructure>>* primitive_structures = nil;
     std::string diagnostics;
 
     [[nodiscard]] explicit operator bool() const noexcept {
@@ -47,6 +48,7 @@ struct AccelerationStructureResources {
     id<MTLAccelerationStructure> result = nil;
     id<MTLBuffer> scratch = nil;
     id<MTLBuffer> instance_buffer = nil;
+    NSArray<id<MTLAccelerationStructure>>* primitive_structures = nil;
     id<MTLBuffer> converter_header = nil, instance_contributions = nil;
     std::string diagnostics;
 

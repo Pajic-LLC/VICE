@@ -2376,7 +2376,7 @@ private:
             if (@available(macOS 11.0, *)) {
                 [encoder setAccelerationStructure:bound.acceleration_structure->native()
                                     atBufferIndex:index];
-                [encoder useResource:bound.acceleration_structure->native() usage:MTLResourceUsageRead];
+                declare_compute_acceleration_structure_reads(encoder, *bound.acceleration_structure);
                 return true;
             }
             return false;
@@ -2548,10 +2548,21 @@ private:
                 [encoder useResource:resources.converter_header usage:MTLResourceUsageRead];
                 [encoder useResource:resources.instance_contributions usage:MTLResourceUsageRead];
             }
-            [encoder useResource:bound.acceleration_structure->native() usage:MTLResourceUsageRead];
+            declare_compute_acceleration_structure_reads(encoder, *bound.acceleration_structure);
             return true;
         }
         return false;
+    }
+
+    static void declare_compute_acceleration_structure_reads(
+        id<MTLComputeCommandEncoder> encoder,
+        const MetalAccelerationStructure& structure
+    ) {
+        [encoder useResource:structure.native() usage:MTLResourceUsageRead];
+        // Metal requires each encoder to declare the primitives referenced by a TLAS.
+        for (id<MTLAccelerationStructure> primitive in structure.resources().primitive_structures) {
+            [encoder useResource:primitive usage:MTLResourceUsageRead];
+        }
     }
 
     void reset_mesh_state() noexcept {

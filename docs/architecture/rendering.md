@@ -82,6 +82,11 @@ Public rendering headers contain VICE types only. They do not expose Metal objec
 
 Metal owns native resources, shader functions, render pipeline states, command encoders, command buffers, and the `CAMetalLayer` used by the swapchain.
 
+When a Metal compute encoder traces against a top-level acceleration structure,
+it declares both the top-level resource and its distinct referenced primitive
+structures for GPU reads. The top-level resource retains those dependencies
+across command buffers, including after a refit.
+
 Direct3D 12 owns committed resources, root signatures, pipeline state objects, command allocators, graphics command lists, queue submission, fence values, and the DXGI swapchain.
 
 The public API describes intent. Each backend translates that intent into its native resource, pipeline, command, and synchronization model.
