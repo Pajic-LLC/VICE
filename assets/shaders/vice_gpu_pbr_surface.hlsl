@@ -602,9 +602,13 @@ float3 vice_surface_normal(
     VertexOut input,
     ViceGpuMaterialRecord material,
     float2 uv_dx,
-    float2 uv_dy
+    float2 uv_dy,
+    bool front_face
 ) {
-    const float3 geometric_normal = normalize(input.world_normal);
+    // Orient the geometric normal before building the tangent frame so
+    // either winding of a two-sided surface uses the visible side.
+    const float3 geometric_normal = normalize(input.world_normal) *
+        (front_face ? 1.0 : -1.0);
     const float3 sampled_normal = vice_sample_material_texture(
         material.normal_texture,
         material.sampler_index,
@@ -769,7 +773,7 @@ float vice_ray_ambient_occlusion_visibility(float2 pixel_position) {
     );
 }
 
-float4 vice_gpu_pbr_fs(VertexOut input) : SV_Target0 {
+float4 vice_gpu_pbr_fs(VertexOut input, bool front_face : SV_IsFrontFace) : SV_Target0 {
     const uint material_index = instance_materials[input.scene_instance_index].x;
     const ViceGpuMaterialRecord material = material_records[material_index];
     const float2 uv_dx = ddx(input.uv);
@@ -792,7 +796,7 @@ float4 vice_gpu_pbr_fs(VertexOut input) : SV_Target0 {
         uv_dx,
         uv_dy
     );
-    const float3 normal = vice_surface_normal(input, material, uv_dx, uv_dy);
+    const float3 normal = vice_surface_normal(input, material, uv_dx, uv_dy, front_face);
     const float3 view_direction = normalize(camera_position.xyz - input.world_position);
     const float normal_view = saturate(dot(normal, view_direction));
     const float roughness_value = saturate(material.roughness * orm.g);

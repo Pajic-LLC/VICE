@@ -37,6 +37,10 @@ the panorama lacks scene visibility. A valid traced diffuse-GI sample already
 contains that visibility. Material occlusion can still describe cavity detail
 below the traced geometry's scale.
 
+Indexed PBR and its reflection surface guide orient the geometric normal to
+the visible side before applying the normal map. This keeps the ray guide and
+forward shading consistent on two-sided surfaces such as leaf cards.
+
 ## Directional ray shadows
 
 The native ray path samples one direction on the solar disc per pixel. Each
