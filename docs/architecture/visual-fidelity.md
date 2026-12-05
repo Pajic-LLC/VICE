@@ -21,3 +21,13 @@ For an offline comparison, transfer mesh instances, camera, lights, texture colo
 The first consumer reference is Hialeah's Redland nursery spawn. Blender Cycles imports the generated scene and saves diffuse and glossy lighting components. The first VICE change uses known RGB values at a non-unity sky intensity to check ray misses and preserves scene-linear radiance at reconstructed hits.
 
 Additional work covers volumetrics and atmospheric scattering, screen and ray reflection reconstruction, glass and transparency, geometry and texture streaming, decals, and terrain blending. Each should be reviewed in a focused scene where its contribution is visible.
+
+## Production Blender assets
+
+Use the [VICE Blender production exporter](../../tools/blender_export/README.md)
+to archive original textures and record unsupported shader inputs alongside
+glTF interchange. Run the asset regression through the same project cook used
+in production. At the render stage, keep the World, camera, exposure, texture
+mips and shader mapping fixed when comparing dense and streamed geometry.
+Record shadow, indirect, reflection and sky contributions independently when
+a shared color difference makes the source ambiguous.

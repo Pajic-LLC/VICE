@@ -1,0 +1,78 @@
+# VICE Blender production export
+
+Use the Blender 4.5 LTS background exporter with the saved production scene. Match viewport and render subdivision and modifier visibility first. Use an output directory outside the asset tree.
+
+```sh
+blender -b --factory-startup scene.blend --python-exit-code 1 \
+  --python tools/blender_export/export.py -- --output build/scene
+python tools/blender_export/package_audit.py build/scene --require-triangle-parity
+```
+
+The package contains uncompressed glTF 2.0 interchange and a versioned `scene.vice.json` sidecar. The sidecar records evaluated mesh inventories and placements, hierarchy, material assignments, the source hash, color management, cameras, lights, world inputs and shader graph wiring. `originals/` holds content-addressed source bytes with resolution, color space and alpha metadata. The optional `bakes/` hold explicitly requested Cycles channel maps. Asset paths and hashes are relative to the package. Keep the Blender source as the reference for graph behavior. `--fail-on-warning` rejects publication when any known translation needs attention.
+
+The glTF payload carries supported modifiers, evaluated Geometry Nodes meshes, instances, normals, UVs, tangents, cameras, punctual lights, skins and animation. The evaluated inventory is sampled at the scene frame. Check triangle and per-material assignment parity for each production asset. The engine's current rig importer has independent limits on skinning, animation and materials. Keep animated glTF assets on the rig path and validate each against those limits.
+
+## Authoring material channels
+
+Blender material, object, world and scene custom properties whose names start with `vice_` appear in the respective `vice` object without the prefix. For example, author `vice_surface` as `water` and `vice_water_parameters` as a group containing `ior`, `absorption` and `depth_m`. These fields retain art intent for review and project adapters. The native water fragment still has a fixed IOR and uses vertex red for depth. A world shader, arbitrary layered BSDF, volume, displacement or special light shape requires an explicit approximation or a separate renderer implementation. Treat warnings as work items for the named owner or material.
+
+Pass `--bakes bakes.json` for procedural inputs on an authored mesh and UV chart. Each target mesh must use exactly the named material and have a non-overlapping UV layout appropriate for the entire material. Shared consumers must use the same layout. Bake at the desired runtime resolution and leave enough margin for mip filtering.
+
+```json
+[
+  {"object": "Leaf card", "material": "Leaf", "channel": "Roughness", "uv": "UVMap", "size": 2048}
+]
+```
+
+The baker supports Base Color, Roughness, Metallic, Alpha, Emission Color, Transmission Weight, Ambient Occlusion and tangent Normal. Ambient Occlusion accepts an optional surface-distance parameter. A request can name the source shader `node` for emission bakes. Bakes and original files stay alongside glTF so an interchange reader can use the standard material subset while a VICE adapter chooses the explicit material mapping.
+
+## Stage and cook static assets
+
+Install NumPy and Pillow in the staging Python environment. Supply a JSON mapping keyed by Blender material name. This example binds original color and alpha and a procedural roughness bake. The runtime mapping selects UV0 and applies the existing thin-leaf lighting model with derivative-smoothed cutout coverage. The alpha-coverage mip cook uses the same 0.5 threshold.
+
+```json
+{
+  "Leaf": {
+    "id": "82b55f02-1147-4c6e-887a-2922846e7417",
+    "surface": "masked_foliage",
+    "uv": "UVMap",
+    "texcoord": 0,
+    "channels": {
+      "base_color": {"image": "Leaf color.png"},
+      "alpha": {"image": "Leaf color.png", "component": "A"},
+      "roughness": {"bake": "Roughness"}
+    }
+  }
+}
+```
+
+```sh
+python tools/blender_export/stage_material.py build/scene project/assets material-map.json
+python tools/blender_export/stage_meshes.py build/scene project/assets material-map.json \
+  --namespace ffd00e2f-b935-4c05-b7b1-663260c21b85 --bindings build/static-bindings.json
+vice project build project/example.viceproj
+python tools/blender_export/cooked_audit.py --assets project/assets \
+  --cooked path/to/content/project-id --world project/assets/worlds/example.vworld \
+  --report build/cooked-fidelity.json
+```
+
+The static bindings report retains the glTF node hierarchy and associates each primitive with its VICE material ID and its cookable triangle chunks. Use that report when placing resources in a VICE World. Use one UV set per native primitive. Other UVs and authored tangents remain in the GLB. VICE computes a tangent frame from the selected UV winding. The material stager converts Blender normal green to that convention. Set `normal_y` to `vice` for prepared runtime maps. Original texture bytes remain in the package. Runtime texture outputs use RGBA8 or RGB8. Combined maps must already share a resolution and UV layout.
+
+Available material surfaces are `opaque`, `blend`, `thin_foliage`, `masked_foliage` and `water`. Alpha-masked foliage still uses translucent compositing with opaque scene depth, coverage-aware mips and two-sided shading. Alpha-aware shadow, motion and ray visibility need a separate renderer path. Use `--geometry streamed` for static assets subject to a matched full-geometry comparison.
+
+## Repeatable regression
+
+Run the synthetic fixture with a built VICE CLI and shader tools. Make Pillow importable in Blender's Python 3.11 environment. The fixture builds a source scene with modifiers, Geometry Nodes, instances, custom material data and a procedural bake, exports it, stages it, then verifies the actual outputs of `vice project build`.
+
+```sh
+PYTHONPATH="$PILLOW_DIR" blender -b --factory-startup --python-use-system-env --python-exit-code 1 \
+  --python tools/blender_export/regression.py -- --vice /path/to/vice
+```
+
+For matched native captures, run `compare_frames.py dense.ppm optimized.ppm
+--settings tolerances.json --report comparison.json`. The settings object
+contains `regions` keyed by name with pixel bounds `[x0,y0,x1,y1]`, and
+`limits` keyed by `frame` or region name. Each limit is normalized to
+0–1. Available metrics are `mae`, `p95_pixel`, `max_pixel`, and
+`fraction_over_5_levels`. Repeat at the same sample indices on a held
+camera and on the same scripted camera path.

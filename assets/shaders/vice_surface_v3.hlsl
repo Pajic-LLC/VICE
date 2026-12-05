@@ -211,8 +211,8 @@ float3 vice_box_project_direction(
     return normalize(vice_rotate_quaternion(normalize(local_hit), probe_rotation));
 }
 
-float3 vice_tangent_space_normal(VertexOut input, float3 sampled_normal) {
-    const float3 geometric_normal = normalize(input.world_normal);
+float3 vice_tangent_space_normal(VertexOut input, float3 sampled_normal, bool front_face) {
+    const float3 geometric_normal = normalize(input.world_normal) * (front_face ? 1.0 : -1.0);
     const float3 position_dx = ddx(input.world_position);
     const float3 position_dy = ddy(input.world_position);
     const float2 uv_dx = ddx(input.uv);
@@ -237,8 +237,9 @@ float3 vice_tangent_space_normal(VertexOut input, float3 sampled_normal) {
                      geometric_normal * sampled_normal.z);
 }
 
-float3 vice_surface_normal(VertexOut input) {
-    return vice_tangent_space_normal(input, normal_texture.Sample(material_sampler, input.uv).xyz * 2.0 - 1.0);
+float3 vice_surface_normal(VertexOut input, bool front_face) {
+    return vice_tangent_space_normal(input, normal_texture.Sample(material_sampler, input.uv).xyz * 2.0 - 1.0,
+        front_face);
 }
 
 // The cooker stores irradiance. The diffuse BRDF contributes the reciprocal of PI.
@@ -722,13 +723,24 @@ float4 vice_shade_surface(VertexOut input, float4 base_sample, float4 orm, float
 
 float4 vice_surface_fs(VertexOut input) : SV_Target0 {
     return vice_shade_surface(input, vice_sample_base_color(input),
-        orm_texture.Sample(material_sampler, input.uv), vice_surface_normal(input));
+        orm_texture.Sample(material_sampler, input.uv), vice_surface_normal(input, true));
 }
 
-float4 vice_thin_foliage_fs(VertexOut input) : SV_Target0 {
+float4 vice_thin_foliage_fs(VertexOut input, bool front_face : SV_IsFrontFace) : SV_Target0 {
     const float4 orm = orm_texture.Sample(material_sampler, input.uv);
     return vice_shade_coated_surface(input, vice_sample_base_color(input), orm,
-        vice_surface_normal(input), 0.0, .12, true);
+        vice_surface_normal(input, front_face), 0.0, .12, true);
+}
+
+// Matching alpha_coverage 0.5 in the base texture cook stabilizes the
+// silhouette area across mip transitions. Derivatives soften subpixel edges
+// without introducing a frame-dependent discard pattern.
+float4 vice_masked_foliage_fs(VertexOut input, bool front_face : SV_IsFrontFace) : SV_Target0 {
+    float4 color = vice_sample_base_color(input);
+    const float edge = min(0.5, max(1.0 / 255.0, 0.5 * fwidth(color.a)));
+    color.a = smoothstep(0.5 - edge, 0.5 + edge, color.a);
+    return vice_shade_coated_surface(input, color, orm_texture.Sample(material_sampler, input.uv),
+        vice_surface_normal(input, front_face), 0.0, .12, true);
 }
 
 // A material instance supplies a continuous depth field in vertex red, wave
@@ -776,7 +788,7 @@ float3 vice_water_normal(VertexOut input, float depth_metres, bool raining) {
                       + 0.12 * capillary;
     const float2 impact = raining ? vice_water_rain_slope(uv, phase) : 0.0;
     const float2 slope = wind + impact * smoothstep(0.0, 0.12, depth_metres);
-    return vice_tangent_space_normal(input, float3(slope, 1.0));
+    return vice_tangent_space_normal(input, float3(slope, 1.0), true);
 }
 
 float4 vice_shade_water(VertexOut input, bool raining) {
