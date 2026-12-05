@@ -69,7 +69,7 @@ void vice_ray_diffuse_gi_denoise_cs(uint3 dispatch_id : SV_DispatchThreadID) {
 
     const float4 center_radiance = DiffuseGiRadiance.Load(int3(pixel, 0));
     const float center_device_depth = CameraDepth.Load(int3(pixel, 0));
-    if (center_device_depth >= VICE_GI_BACKGROUND_DEPTH || center_radiance.a <= 0.0) {
+    if (center_device_depth >= VICE_GI_BACKGROUND_DEPTH || center_radiance.a == 0.0) {
         FilteredDiffuseGi[pixel] = float4(max(center_radiance.rgb, 0.0), saturate(center_radiance.a));
         return;
     }
@@ -80,6 +80,9 @@ void vice_ray_diffuse_gi_denoise_cs(uint3 dispatch_id : SV_DispatchThreadID) {
     const int radius = clamp((int)filter_parameters.w, 1, 4);
     float3 weighted_radiance = 0.0;
     float weight_sum = 0.0;
+    float3 bounce_radiance = 0.0;
+    float bounce_weight = 0.0;
+    float unresolved_weight = 0.0;
 
     [loop]
     for (int y = -radius; y <= radius; ++y) {
@@ -92,7 +95,7 @@ void vice_ray_diffuse_gi_denoise_cs(uint3 dispatch_id : SV_DispatchThreadID) {
             }
 
             const float4 neighbor_radiance = DiffuseGiRadiance.Load(int3(candidate, 0));
-            if (neighbor_radiance.a <= 0.0) continue;
+            if (neighbor_radiance.a == 0.0) continue;
             const float neighbor_device_depth = CameraDepth.Load(int3(candidate, 0));
             const float3 neighbor_normal = vice_decode_octahedral_normal(
                 SurfaceGuide.Load(int3(candidate, 0)).xy
@@ -105,6 +108,10 @@ void vice_ray_diffuse_gi_denoise_cs(uint3 dispatch_id : SV_DispatchThreadID) {
                 (float)(x * x + y * y)
             );
             if (weight <= 0.0) continue;
+            if (neighbor_radiance.a < 0.0) {
+                unresolved_weight += weight;
+                continue;
+            }
             // Isolated HDR hits should not spread over an entire diffuse neighborhood.
             // Normalized weights preserve the radiance of a consistently bright surface.
             const float3 radiance = max(neighbor_radiance.rgb, 0.0);
@@ -112,11 +119,21 @@ void vice_ray_diffuse_gi_denoise_cs(uint3 dispatch_id : SV_DispatchThreadID) {
             const float robust_weight = weight / (1.0 + luminance);
             weighted_radiance += radiance * robust_weight;
             weight_sum += robust_weight;
+            if (neighbor_radiance.a > 1.0) {
+                bounce_radiance += radiance * robust_weight;
+                bounce_weight += robust_weight;
+            }
         }
     }
 
-    const float3 filtered = weight_sum > 0.000001
-        ? weighted_radiance / weight_sum
+    // Only a depth- and normal-compatible resolved bounce can fill a blocked
+    // sample. Sky never fills a blocker, even when all nearby hits are unresolved.
+    if (bounce_weight > 0.000001) {
+        weighted_radiance += unresolved_weight * (bounce_radiance / bounce_weight);
+    }
+    const float total_weight = weight_sum + unresolved_weight;
+    const float3 filtered = total_weight > 0.000001
+        ? weighted_radiance / total_weight
         : max(center_radiance.rgb, 0.0);
-    FilteredDiffuseGi[pixel] = float4(max(filtered, 0.0), saturate(center_radiance.a));
+    FilteredDiffuseGi[pixel] = float4(max(filtered, 0.0), 1.0);
 }

@@ -39,7 +39,7 @@ struct VertexIn {
 };
 
 struct VertexOut {
-    float4 position : SV_Position;
+    precise float4 position : SV_Position;
     float3 world_position : TEXCOORD0;
     float3 world_normal : TEXCOORD1;
     float2 uv : TEXCOORD2;
@@ -53,7 +53,16 @@ VertexOut vice_reflection_surface_guide_vs(VertexIn input, uint instance_id : SV
     const float4 world_position = mul(model, float4(input.position, 1.0));
     output.position = mul(view_projection, world_position);
     output.world_position = world_position.xyz;
-    output.world_normal = normalize(mul((float3x3)model, input.normal));
+    // Normals need the inverse transpose for nonuniformly scaled instances.
+    // The determinant magnitude cancels when normalizing the cofactor result.
+    const float3 a = float3(model[0][0], model[1][0], model[2][0]);
+    const float3 b = float3(model[0][1], model[1][1], model[2][1]);
+    const float3 c = float3(model[0][2], model[1][2], model[2][2]);
+    const float3 u = cross(b, c);
+    const float3 v = cross(c, a);
+    const float3 w = cross(a, b);
+    const float3 cofactor_normal = u * input.normal.x + v * input.normal.y + w * input.normal.z;
+    output.world_normal = normalize(cofactor_normal * (dot(a, u) < 0.0 ? -1.0 : 1.0));
     output.uv = input.uv;
     output.scene_instance_index = scene_instance_index;
     return output;
@@ -148,11 +157,44 @@ float4 vice_load_virtual_texel(
     ].Load(int3(local_texel, 0));
 }
 
+float4 vice_sample_virtual_mip(uint4 descriptor, uint page_table_texture,
+                              uint desired_mip, float2 uv, bool linear_filter) {
+    const uint2 desired_extent = vice_virtual_mip_extent(
+        descriptor.x, descriptor.y, desired_mip
+    );
+    const float2 texel_position = uv * float2(desired_extent) - 0.5;
+    if (!linear_filter) {
+        return vice_load_virtual_texel(descriptor, page_table_texture, desired_mip,
+            (int2)floor(texel_position + 0.5));
+    }
+    const int2 first_texel = (int2)floor(texel_position);
+    const float2 blend = frac(texel_position);
+
+    const float4 top_left = vice_load_virtual_texel(
+        descriptor, page_table_texture, desired_mip, first_texel
+    );
+    const float4 top_right = vice_load_virtual_texel(
+        descriptor, page_table_texture, desired_mip, first_texel + int2(1, 0)
+    );
+    const float4 bottom_left = vice_load_virtual_texel(
+        descriptor, page_table_texture, desired_mip, first_texel + int2(0, 1)
+    );
+    const float4 bottom_right = vice_load_virtual_texel(
+        descriptor, page_table_texture, desired_mip, first_texel + int2(1, 1)
+    );
+    return lerp(
+        lerp(top_left, top_right, blend.x),
+        lerp(bottom_left, bottom_right, blend.x),
+        blend.y
+    );
+}
+
 float4 vice_sample_material_texture(
     uint encoded_texture_index,
     uint sampler_index,
     uint descriptor_table_texture,
     uint page_table_texture,
+    uint virtual_sampler,
     float2 uv,
     float2 uv_dx,
     float2 uv_dy
@@ -180,33 +222,23 @@ float4 vice_sample_material_texture(
         length(uv_dy * base_extent)
     );
     const float lod = max(log2(max(rho, 1.0)), 0.0);
-    const uint desired_mip = min((uint)floor(lod), descriptor.z - 1u);
-    const uint2 desired_extent = vice_virtual_mip_extent(
-        descriptor.x, descriptor.y, desired_mip
+    uv = frac(uv);
+    const bool linear_filter = (virtual_sampler & (rho > 1.0 ? 1u : 2u)) != 0u;
+    const float mip = min(lod, float(descriptor.z - 1u));
+    if ((virtual_sampler & 4u) == 0u) {
+        return vice_sample_virtual_mip(descriptor, page_table_texture, (uint)floor(mip + 0.5),
+                                       uv, linear_filter);
+    }
+    const uint lower = (uint)floor(mip);
+    const float4 lower_sample = vice_sample_virtual_mip(
+        descriptor, page_table_texture, lower, uv, linear_filter
     );
-    const float2 texel_position = frac(uv) * float2(desired_extent) - 0.5;
-    const int2 first_texel = (int2)floor(texel_position);
-    const float2 blend = frac(texel_position);
-
-    const float4 top_left = vice_load_virtual_texel(
-        descriptor, page_table_texture, desired_mip, first_texel
+    if (frac(mip) == 0.0) return lower_sample;
+    const float4 upper = vice_sample_virtual_mip(
+        descriptor, page_table_texture, lower + 1u, uv, linear_filter
     );
-    const float4 top_right = vice_load_virtual_texel(
-        descriptor, page_table_texture, desired_mip, first_texel + int2(1, 0)
-    );
-    const float4 bottom_left = vice_load_virtual_texel(
-        descriptor, page_table_texture, desired_mip, first_texel + int2(0, 1)
-    );
-    const float4 bottom_right = vice_load_virtual_texel(
-        descriptor, page_table_texture, desired_mip, first_texel + int2(1, 1)
-    );
-    return lerp(
-        lerp(top_left, top_right, blend.x),
-        lerp(bottom_left, bottom_right, blend.x),
-        blend.y
-    );
+    return lerp(lower_sample, upper, frac(mip));
 }
-
 float3 vice_surface_normal(
     VertexOut input,
     ViceGpuMaterialRecord material,
@@ -223,6 +255,7 @@ float3 vice_surface_normal(
         material.sampler_index,
         material.reserved.x,
         material.reserved.y,
+        material.reserved.z,
         input.uv,
         uv_dx,
         uv_dy
@@ -230,12 +263,23 @@ float3 vice_surface_normal(
     const float3 position_dx = ddx(input.world_position);
     const float3 position_dy = ddy(input.world_position);
     const float determinant = uv_dx.x * uv_dy.y - uv_dx.y * uv_dy.x;
-    if (abs(determinant) <= 0.000001) return geometric_normal;
-    const float inverse = 1.0 / determinant;
-    const float3 tangent = normalize((position_dx * uv_dy.y - position_dy * uv_dx.y) * inverse);
-    const float3 bitangent = normalize((-position_dx * uv_dy.x + position_dy * uv_dx.x) * inverse);
-    const float3 mapped = normalize(float3(sampled_normal.xy * material.normal_scale, sampled_normal.z));
-    return normalize(tangent * mapped.x + bitangent * mapped.y + geometric_normal * mapped.z);
+    // Test relative to UV scale so distant and densely sampled surfaces keep their normal maps.
+    if (determinant * determinant <= 1e-8 * dot(uv_dx, uv_dx) * dot(uv_dy, uv_dy))
+        return geometric_normal;
+
+    const float handedness = determinant < 0.0 ? -1.0 : 1.0;
+    const float3 tangent_direction = (position_dx * uv_dy.y - position_dy * uv_dx.y) * handedness;
+    const float3 bitangent_direction = (position_dy * uv_dx.x - position_dx * uv_dy.x) * handedness;
+    const float3 tangent_plane = tangent_direction - geometric_normal * dot(geometric_normal, tangent_direction);
+    const float tangent_length_sq = dot(tangent_plane, tangent_plane);
+    if (tangent_length_sq <= 0.0) return geometric_normal;
+
+    const float3 tangent = tangent_plane * rsqrt(tangent_length_sq);
+    const float3 perpendicular = cross(geometric_normal, tangent);
+    const float3 bitangent = dot(perpendicular, bitangent_direction) < 0.0 ? -perpendicular : perpendicular;
+    return normalize(tangent * sampled_normal.x * material.normal_scale +
+                     bitangent * sampled_normal.y * material.normal_scale +
+                     geometric_normal * sampled_normal.z);
 }
 
 float2 vice_oct_encode(float3 normal) {
@@ -262,6 +306,7 @@ float4 vice_reflection_surface_guide_fs(VertexOut input, bool front_face : SV_Is
         material.sampler_index,
         material.reserved.x,
         material.reserved.y,
+        material.reserved.z,
         input.uv,
         uv_dx,
         uv_dy

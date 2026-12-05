@@ -58,6 +58,11 @@ bool apply_runtime_virtual_texture_sampling(
             continue;
         }
 
+        // Virtual pages are loaded in the shader, without the hardware sampler.
+        record.reserved[2] = (sampler.min_filter == render::Filter::linear ? 1U : 0U) |
+            (sampler.mag_filter == render::Filter::linear ? 2U : 0U) |
+            (sampler.mip_filter == render::Filter::linear ? 4U : 0U);
+
         record.base_color_texture = tagged_virtual_index_for_slot(
             materials, virtual_textures, record.base_color_texture
         );

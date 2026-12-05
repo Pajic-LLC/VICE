@@ -442,7 +442,6 @@ struct VirtualBindingBuild {
         if (!record_uses_virtual_texture(record)) continue;
         record.reserved[0] = descriptor_slot;
         record.reserved[1] = page_slot;
-        record.reserved[2] = runtime_gpu_resource_unassigned;
     }
 
     result.textures.assign(conventional_textures.begin(), conventional_textures.end());

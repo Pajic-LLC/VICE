@@ -10,7 +10,9 @@
 #include <stb_image.h>
 
 #include <algorithm>
+#include <array>
 #include <cctype>
+#include <cmath>
 #include <charconv>
 #include <cstddef>
 #include <cstdint>
@@ -174,17 +176,104 @@ private:
     return extent > 1U ? (extent + 1U) / 2U : 1U;
 }
 
+[[nodiscard]] double srgb_to_linear(const double value) noexcept {
+    return value <= 0.04045 ? value / 12.92 : std::pow((value + 0.055) / 1.055, 2.4);
+}
+
+[[nodiscard]] const std::array<double, 256U>& srgb_values() {
+    static const auto values = [] {
+        std::array<double, 256U> result{};
+        for (std::size_t index = 0U; index < result.size(); ++index) {
+            result[index] = srgb_to_linear(static_cast<double>(index) / 255.0);
+        }
+        return result;
+    }();
+    return values;
+}
+
+[[nodiscard]] std::byte encode_srgb(const double radiance) {
+    static const auto boundaries = [] {
+        std::array<double, 255U> result{};
+        for (std::size_t index = 0U; index < result.size(); ++index) {
+            result[index] = srgb_to_linear((static_cast<double>(index) + 0.5) / 255.0);
+        }
+        return result;
+    }();
+    return static_cast<std::byte>(
+        std::upper_bound(boundaries.begin(), boundaries.end(), radiance) - boundaries.begin());
+}
+
+[[nodiscard]] bool valid_coverage_cutoff(float value) noexcept {
+    return std::isfinite(value) && value > 0.0F && value < 1.0F;
+}
+
+[[nodiscard]] std::array<std::uint64_t, 256U> alpha_histogram(
+    const std::span<const std::byte> rgba
+) {
+    std::array<std::uint64_t, 256U> counts{};
+    for (std::size_t index = 3U; index < rgba.size(); index += 4U) {
+        ++counts[std::to_integer<std::uint8_t>(rgba[index])];
+    }
+    return counts;
+}
+
+[[nodiscard]] double alpha_coverage(const std::span<const std::byte> rgba, unsigned cutoff) {
+    const auto bins = alpha_histogram(rgba);
+    std::uint64_t covered = 0U;
+    for (unsigned alpha = cutoff; alpha < bins.size(); ++alpha) covered += bins[alpha];
+    return static_cast<double>(covered) / static_cast<double>(rgba.size() / 4U);
+}
+
+void preserve_alpha_coverage(std::span<std::byte> rgba, unsigned cutoff, double coverage) {
+    const auto bins = alpha_histogram(rgba);
+    const double target = coverage * static_cast<double>(rgba.size() / 4U);
+    // Quantized mips may jump across the requested coverage. Pick the nearest
+    // representable count, using the scale closest to one on a tie.
+    const double boundary = static_cast<double>(cutoff) - 0.5;
+    double best_error = std::abs(target);
+    double scale = std::min(1.0, boundary / 255.0);
+    unsigned passing_alpha = 256U;
+    std::uint64_t covered = 0U;
+    for (unsigned alpha = 255U; alpha > 0U; --alpha) {
+        covered += bins[alpha];
+        const double minimum = boundary / alpha;
+        const double maximum = alpha > 1U ? boundary / (alpha - 1U) : 255.0;
+        const double candidate = std::clamp(1.0, minimum, maximum);
+        const double error = std::abs(target - static_cast<double>(covered));
+        if (error < best_error || (error == best_error &&
+            std::abs(candidate - 1.0) < std::abs(scale - 1.0))) {
+            best_error = error;
+            scale = candidate;
+            passing_alpha = alpha;
+        }
+    }
+    std::array<std::byte, 256U> values{};
+    for (unsigned alpha = 0U; alpha < values.size(); ++alpha) {
+        const auto scaled = static_cast<unsigned>(std::min(255.0, std::round(alpha * scale)));
+        values[alpha] = static_cast<std::byte>(alpha >= passing_alpha ?
+            std::max(scaled, cutoff) : std::min(scaled, cutoff - 1U));
+    }
+    for (std::size_t index = 3U; index < rgba.size(); index += 4U) {
+        rgba[index] = values[std::to_integer<std::uint8_t>(rgba[index])];
+    }
+}
+
 [[nodiscard]] std::vector<std::byte> downsample_rgba8(
     const std::span<const std::byte> source,
     const std::uint32_t source_width,
-    const std::uint32_t source_height
+    const std::uint32_t source_height,
+    const bool srgb,
+    const bool masked
 ) {
     const std::uint32_t width = next_mip_extent(source_width);
     const std::uint32_t height = next_mip_extent(source_height);
     std::vector<std::byte> output(static_cast<std::size_t>(width) * height * 4U);
     for (std::uint32_t y = 0U; y < height; ++y) {
         for (std::uint32_t x = 0U; x < width; ++x) {
-            std::uint32_t sums[4]{};
+            const auto& encoded = srgb_values();
+            double sums[3]{};
+            double unweighted[3]{};
+            std::uint32_t alpha_sum = 0U;
             std::uint32_t sample_count = 0U;
             for (std::uint32_t dy = 0U; dy < 2U; ++dy) {
                 const std::uint32_t source_y = y * 2U + dy;
@@ -194,19 +283,27 @@ private:
                     if (source_x >= source_width) continue;
                     const std::size_t source_pixel =
                         (static_cast<std::size_t>(source_y) * source_width + source_x) * 4U;
-                    for (std::size_t channel = 0U; channel < 4U; ++channel) {
-                        sums[channel] += std::to_integer<std::uint8_t>(source[source_pixel + channel]);
+                    const auto alpha = std::to_integer<std::uint8_t>(source[source_pixel + 3U]);
+                    alpha_sum += alpha;
+                    for (std::size_t channel = 0U; channel < 3U; ++channel) {
+                        const auto value = std::to_integer<std::uint8_t>(source[source_pixel + channel]);
+                        const double decoded = srgb ? encoded[value] : value;
+                        sums[channel] += decoded * (masked ? alpha : 1U);
+                        unweighted[channel] += decoded;
                     }
                     ++sample_count;
                 }
             }
             const std::size_t destination_pixel =
                 (static_cast<std::size_t>(y) * width + x) * 4U;
-            for (std::size_t channel = 0U; channel < 4U; ++channel) {
-                output[destination_pixel + channel] = static_cast<std::byte>(
-                    (sums[channel] + sample_count / 2U) / sample_count
-                );
+            for (std::size_t channel = 0U; channel < 3U; ++channel) {
+                const double filtered = masked && alpha_sum == 0U ? unweighted[channel] / sample_count :
+                    sums[channel] / (masked ? alpha_sum : sample_count);
+                output[destination_pixel + channel] =
+                    srgb ? encode_srgb(filtered) : static_cast<std::byte>(std::round(filtered));
             }
+            output[destination_pixel + 3U] =
+                static_cast<std::byte>((alpha_sum + sample_count / 2U) / sample_count);
         }
     }
     return output;
@@ -214,7 +311,8 @@ private:
 
 [[nodiscard]] bool build_virtual_texture_payload(
     const ImageData& image,
-    render::TextureAsset& asset
+    render::TextureAsset& asset,
+    const std::optional<float> coverage_cutoff
 ) {
     asset.version = render::texture_asset_format_version_v2;
     asset.rgba8.clear();
@@ -225,6 +323,10 @@ private:
     std::uint32_t height = image.height;
     std::vector<std::byte> mip = image.rgba8;
     std::uint32_t mip_level = 0U;
+    const bool srgb = asset.color_space == render::TextureColorSpace::srgb;
+    const unsigned cutoff = coverage_cutoff ? static_cast<unsigned>(std::ceil(*coverage_cutoff * 255.0F)) : 0U;
+    const double coverage = coverage_cutoff ? alpha_coverage(mip, cutoff) : 0.0;
+
     for (;;) {
         if (asset.rgba8.size() > std::numeric_limits<std::uint64_t>::max() - mip.size() ||
             asset.virtual_tiles.size() > std::numeric_limits<std::uint32_t>::max()) {
@@ -264,9 +366,12 @@ private:
             .tile_count = static_cast<std::uint32_t>(tile_count_64),
         });
         asset.rgba8.insert(asset.rgba8.end(), mip.begin(), mip.end());
+        if (coverage_cutoff && mip_level != 0U) {
+            preserve_alpha_coverage(std::span{asset.rgba8}.last(mip.size()), cutoff, coverage);
+        }
 
         if (width == 1U && height == 1U) break;
-        mip = downsample_rgba8(mip, width, height);
+        mip = downsample_rgba8(mip, width, height, srgb, coverage_cutoff.has_value());
         width = next_mip_extent(width);
         height = next_mip_extent(height);
         ++mip_level;
@@ -359,6 +464,13 @@ ParseResult parse_source_manifest(const std::string_view source_text) {
                 return result;
             }
             color_space_seen = true;
+        } else if (keyword == "alpha_coverage") {
+            float cutoff = 0.0F;
+            if (parsed.alpha_coverage_cutoff || !(values >> cutoff) || !valid_coverage_cutoff(cutoff)) {
+                fail("alpha_coverage expects a single cutoff strictly between 0 and 1.");
+                return result;
+            }
+            parsed.alpha_coverage_cutoff = cutoff;
         } else {
             fail("unknown keyword `" + keyword + "`.");
             return result;
@@ -456,7 +568,8 @@ CookResult cook(
 ) {
     CookResult result;
     if (!render::valid_texture_id(source.stable_id) || source.manifest_fingerprint == 0U ||
-        !safe_image_path(source.image_source) || image_bytes.empty()) {
+        !safe_image_path(source.image_source) || image_bytes.empty() ||
+        (source.alpha_coverage_cutoff && !valid_coverage_cutoff(*source.alpha_coverage_cutoff))) {
         result.diagnostics = "Texture source is invalid.";
         return result;
     }
@@ -468,11 +581,14 @@ CookResult cook(
 
     render::TextureAsset asset;
     asset.stable_id = source.stable_id;
-    asset.source_fingerprint = hash_image(source.manifest_fingerprint, image_bytes);
+    // Change the cook identity so older mips are invalidated when sources are rebuilt.
+    constexpr std::string_view filter_revision = "linear-light-mips-v1";
+    asset.source_fingerprint = hash_image(
+        hash_image(source.manifest_fingerprint, std::as_bytes(std::span{filter_revision})), image_bytes);
     asset.width = decoded.image->width;
     asset.height = decoded.image->height;
     asset.color_space = source.color_space;
-    if (!build_virtual_texture_payload(*decoded.image, asset)) {
+    if (!build_virtual_texture_payload(*decoded.image, asset, source.alpha_coverage_cutoff)) {
         result.diagnostics = "Texture mip/tile cooking exceeded the virtual texture layout contract.";
         return result;
     }

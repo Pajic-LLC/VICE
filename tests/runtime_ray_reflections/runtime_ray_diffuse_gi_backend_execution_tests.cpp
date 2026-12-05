@@ -540,7 +540,7 @@ int main([[maybe_unused]] const int argc, [[maybe_unused]] char** argv) {
     for (std::size_t channel = 0U; channel < expected_sky.size(); ++channel) {
         CHECK(near(diffuse_radiance[channel], expected_sky[channel]));
     }
-    CHECK(near(diffuse_radiance[3], 1.0F));
+    CHECK(near(diffuse_radiance[3], expect_hit ? -1.0F : 1.0F));
     CHECK(device->wait_idle());
 
     std::cout << "Executed production diffuse-GI shader on "

@@ -91,7 +91,12 @@ int main() {
     CHECK(!denoise_shader.empty());
     CHECK(denoise_shader.find("vice_gi_bilateral_weight") != std::string::npos);
     CHECK(denoise_shader.find("vice_decode_octahedral_normal") != std::string::npos);
-    CHECK(denoise_shader.find("neighbor_radiance.a <= 0.0") != std::string::npos);
+    CHECK(denoise_shader.find("neighbor_radiance.a == 0.0") != std::string::npos);
+    CHECK(denoise_shader.find("neighbor_radiance.a < 0.0") != std::string::npos);
+    CHECK(denoise_shader.find("neighbor_radiance.a > 1.0") != std::string::npos);
+    CHECK(denoise_shader.find("unresolved_weight * (bounce_radiance / bounce_weight)") !=
+          std::string::npos);
+    CHECK(denoise_shader.find("total_weight = weight_sum + unresolved_weight") != std::string::npos);
     CHECK(denoise_shader.find("dot(center_normal, neighbor_normal)") != std::string::npos);
     CHECK(denoise_shader.find("max(filtered, 0.0)") != std::string::npos);
     CHECK(denoise_shader.find("saturate(center_radiance.a)") != std::string::npos);

@@ -39,7 +39,7 @@ void vice_ray_reflection_history_cs(uint3 dispatch_thread_id : SV_DispatchThread
     const uint2 pixel = dispatch_thread_id.xy;
     if (pixel.x >= width || pixel.y >= height || target_size_history.z < 0.5) return;
     const float4 current_radiance = ReflectionRadiance[pixel];
-    if (current_radiance.a <= 0.0) return;
+    if (current_radiance.a == 0.0) return;
     const ReflectionHit hit = ReflectionHits[pixel.y * width + pixel.x];
     if (hit.instance_id_plus_one == 0u || !vice_finite3(hit.world_position)) return;
 
@@ -80,5 +80,8 @@ void vice_ray_reflection_history_cs(uint3 dispatch_thread_id : SV_DispatchThread
     }
     if (total_weight < 0.5) return;
     const float3 history_radiance = reconstructed / total_weight;
-    ReflectionRadiance[pixel] = float4(max(history_radiance, 0.0), current_radiance.a);
+    // A negative input denotes an unresolved diffuse-GI hit. Resolved bounces
+    // are kept distinct from sky samples until spatial reconstruction.
+    const float confidence = current_radiance.a < 0.0 ? 2.0 : current_radiance.a;
+    ReflectionRadiance[pixel] = float4(max(history_radiance, 0.0), confidence);
 }

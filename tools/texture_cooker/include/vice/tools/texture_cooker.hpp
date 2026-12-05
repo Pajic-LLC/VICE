@@ -19,6 +19,7 @@ struct TextureSource {
     render::TextureStableId stable_id{};
     std::filesystem::path image_source;
     render::TextureColorSpace color_space = render::TextureColorSpace::srgb;
+    std::optional<float> alpha_coverage_cutoff;
     std::uint64_t manifest_fingerprint = 0U;
 };
 

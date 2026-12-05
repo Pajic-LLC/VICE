@@ -52,6 +52,7 @@ struct RuntimeGpuMaterialRecord {
     std::uint32_t orm_texture = runtime_gpu_resource_unassigned;
     std::uint32_t emissive_texture = runtime_gpu_resource_unassigned;
     std::uint32_t sampler = runtime_gpu_resource_unassigned;
+    // Virtual texture descriptor table, page table, and packed min/mag/mip filters.
     std::uint32_t reserved[3]{};
 };
 

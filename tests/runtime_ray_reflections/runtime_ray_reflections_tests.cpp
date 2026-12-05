@@ -143,7 +143,12 @@ void test_history_shader_contract() {
     require(shader.find("hit.instance_id_plus_one == 0u") != std::string::npos && shader.find("target_size_history.z < 0.5") != std::string::npos, "misses and invalid temporal history must retain the environment fallback");
     require(shader.find("depth_threshold * 8.0") != std::string::npos && shader.find("abs(previous_ndc.z - previous_depth) > relative_depth_threshold") != std::string::npos, "reflection-history resolve must reject disocclusion with the shared relative-depth rule");
     require(shader.find("current_to_previous_origin") != std::string::npos && shader.find("hit.world_position + current_to_previous_origin.xyz") != std::string::npos, "history resolve must rebase current-camera-relative hits into the previous camera frame");
-    require(shader.find("ReflectionRadiance[pixel] = float4(max(history_radiance, 0.0), current_radiance.a)") != std::string::npos, "validated hits must replace only raw incident RGB and preserve the PBR replacement mask");
+    require(
+        shader.find("current_radiance.a < 0.0 ? 2.0 : current_radiance.a") != std::string::npos &&
+            shader.find("ReflectionRadiance[pixel] = float4(max(history_radiance, 0.0), confidence)") !=
+                std::string::npos,
+        "validated hits must preserve the positive reflection mask and separately mark resolved diffuse bounces"
+    );
 }
 
 void test_gpu_pbr_composition_contract() {
