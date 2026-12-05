@@ -69,6 +69,9 @@ RuntimeGpuClusterCandidateBuildResult build_runtime_gpu_cluster_candidate_plan(
     }
 
     result.plan.instance_ranges.resize(instances.size());
+    std::vector<std::uint32_t> instance_mesh_indices;
+    instance_mesh_indices.reserve(instances.size());
+    std::uint32_t candidate_count = 0U;
     for (std::size_t instance_index = 0U; instance_index < instances.size(); ++instance_index) {
         const auto& instance = instances[instance_index];
         const auto mesh_index = meshlets.mesh_index(instance.mesh);
@@ -83,26 +86,34 @@ RuntimeGpuClusterCandidateBuildResult build_runtime_gpu_cluster_candidate_plan(
             result.diagnostics = "Runtime GPU cluster candidates rejected an invalid mesh-to-cluster range.";
             return result;
         }
-        if (result.plan.candidates.size() > std::numeric_limits<std::uint32_t>::max() ||
-            mesh.meshlet_count > std::numeric_limits<std::uint32_t>::max() -
-                static_cast<std::uint32_t>(result.plan.candidates.size())) {
+        if (mesh.meshlet_count > std::numeric_limits<std::uint32_t>::max() - candidate_count) {
             result.diagnostics = "Runtime GPU cluster candidate stream exceeds 32-bit indexing.";
             return result;
         }
 
-        auto& range = result.plan.instance_ranges[instance_index];
-        range.first_candidate = static_cast<std::uint32_t>(result.plan.candidates.size());
-        range.candidate_count = mesh.meshlet_count;
-        result.plan.candidates.reserve(result.plan.candidates.size() + mesh.meshlet_count);
+        result.plan.instance_ranges[instance_index] = RuntimeGpuClusterCandidateRange{
+            .first_candidate = candidate_count,
+            .candidate_count = mesh.meshlet_count,
+        };
+        candidate_count += mesh.meshlet_count;
+        instance_mesh_indices.push_back(*mesh_index);
+    }
+
+    // Reserve the complete candidate stream once. Growing to the exact count
+    // for each instance copies all earlier candidates in dense instanced scenes.
+    result.plan.candidates.reserve(candidate_count);
+    for (std::size_t instance_index = 0U; instance_index < instances.size(); ++instance_index) {
+        const auto mesh_index = instance_mesh_indices[instance_index];
+        const auto& mesh = meshlets.meshes[mesh_index];
         for (std::uint32_t local_meshlet = 0U; local_meshlet < mesh.meshlet_count; ++local_meshlet) {
             const std::uint32_t global_meshlet = mesh.first_meshlet + local_meshlet;
-            if (meshlets.meshlets[global_meshlet].mesh_index != *mesh_index) {
+            if (meshlets.meshlets[global_meshlet].mesh_index != mesh_index) {
                 result.diagnostics = "Runtime GPU cluster candidates found inconsistent mesh/cluster identity.";
                 return result;
             }
             result.plan.candidates.push_back(RuntimeGpuClusterCandidate{
                 .scene_instance_index = static_cast<std::uint32_t>(instance_index),
-                .mesh_index = *mesh_index,
+                .mesh_index = mesh_index,
                 .meshlet_index = global_meshlet,
             });
         }

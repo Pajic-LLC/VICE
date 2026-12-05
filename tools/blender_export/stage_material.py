@@ -1,0 +1,173 @@
+"""Turn explicit VICE Blender texture mappings into cookable VICE materials."""
+
+import argparse
+import json
+import math
+from pathlib import Path
+from uuid import UUID, uuid5
+
+from PIL import Image
+
+from package_audit import verify_file
+from texture_channels import to_vice_tangent_normal
+
+
+def bounded(value, label, upper=1):
+    if isinstance(value, bool) or not isinstance(value, (float, int)) or not math.isfinite(value):
+        raise ValueError(f"{label} must be a finite number")
+    if not 0 <= value <= upper:
+        raise ValueError(f"{label} must be between 0 and {upper}")
+    return value
+
+
+def color(values, label, size):
+    if len(values) != size:
+        raise ValueError(f"{label} requires {size} components")
+    return [bounded(value, label) for value in values]
+
+
+def stage(bundle, assets, name, mapping):
+    """Stage one material. Mapping channels explicitly identify the texture and UV chart."""
+    doc = json.loads((bundle / "scene.vice.json").read_text(encoding="utf-8"))
+    if (doc["schema"], doc["version"]) != ("vice.blender.scene", 1):
+        raise ValueError("Expected a VICE Blender scene version 1 package")
+    material = doc["materials"][name]
+    namespace = UUID(mapping["id"])
+    channels = mapping["channels"]
+    supported = {"base_color", "alpha", "normal", "occlusion", "roughness", "metallic", "emissive",
+                 "optical_thickness"}
+    if unsupported := channels.keys() - supported:
+        raise ValueError(f"{name}: unsupported VICE texture mapping {sorted(unsupported)}")
+    mode = mapping.get("surface", "opaque")
+    if mode not in {"opaque", "blend", "thin_foliage", "masked_foliage", "water"}:
+        raise ValueError(f"{name}: unsupported runtime surface {mode}")
+    if mode == "opaque" and "alpha" in channels:
+        raise ValueError(f"{name}: an alpha channel requires a blended, foliage or water surface")
+    foliage = mode in {"thin_foliage", "masked_foliage"}
+    if ("optical_thickness" in channels and not foliage
+            or "metallic" in channels and foliage):
+        raise ValueError(f"{name}: VICE packs either foliage optical thickness or metallic in ORM blue")
+    uv = mapping["uv"]
+
+    def read(channel, default, expected_space, *, scalar=False):
+        if channel not in channels:
+            return None if scalar else Image.new("RGBA", (1, 1), default)
+        binding = channels[channel]
+        if "bake" in binding:
+            entry = material["baked"][binding["bake"]]
+            if entry["uv"] != uv:
+                raise ValueError(f"{name}: {channel} bake uses {entry['uv']} instead of {uv}")
+            space = entry["color_space"]
+        else:
+            image = doc["images"][binding["image"]]
+            if len(image["files"]) != 1 or image["source"] not in {"FILE", "GENERATED"}:
+                raise ValueError(f"{name}: {channel} requires one still image or bake")
+            entry = image["files"][0]
+            space = {"sRGB": "srgb", "Non-Color": "linear", "Linear Rec.709": "linear"}.get(image["color_space"])
+            if binding.get("component") == "A":
+                space = "linear"
+        if space != expected_space:
+            raise ValueError(f"{name}: {channel} is {space!r}, expected {expected_space!r}. Convert or rebake it.")
+        if scalar and binding.get("component", "R") not in {"R", "G", "B", "A"}:
+            raise ValueError(f"{name}: {channel} needs an RGBA component")
+        with Image.open(verify_file(bundle, entry)) as source:
+            if source.mode in {"F", "I"} or source.mode.startswith("I;16"):
+                raise ValueError(f"{name}: {channel} requires an explicitly prepared 8-bit runtime map")
+            rgba = source.convert("RGBA")
+        return rgba.getchannel(binding.get("component", "R")) if scalar else rgba
+
+    def matching_size(images, label):
+        sizes = {image.size for image in images if image is not None}
+        if len(sizes) > 1:
+            raise ValueError(f"{name}: {label} channel sizes differ. Resample on the authored UV chart first.")
+        return next(iter(sizes), (1, 1))
+
+    base = read("base_color", "white", "srgb")
+    alpha = read("alpha", None, "linear", scalar=True)
+    if alpha is not None:
+        size = matching_size([base if "base_color" in channels else None, alpha], "color and alpha")
+        if "base_color" not in channels:
+            base = Image.new("RGBA", size, "white")
+        base.putalpha(alpha)
+    if mode == "opaque" and base.getchannel("A").getextrema()[0] != 255:
+        raise ValueError(f"{name}: base color contains alpha. Choose a blended surface or supply opaque RGB.")
+    packing = ("occlusion", "roughness", "optical_thickness" if foliage else "metallic")
+    packed = [read(channel, None, "linear", scalar=True) for channel in packing]
+    size = matching_size(packed, "ORM")
+    orm = Image.merge("RGB", tuple(image if image is not None else Image.new("L", size, 255)
+                                  for image in packed))
+    normal = read("normal", (128, 128, 255, 255), "linear")
+    convention = mapping.get("normal_y", "blender")
+    if convention not in {"blender", "vice"}:
+        raise ValueError(f"{name}: normal_y must be blender or vice")
+    if "normal" in channels and convention == "blender":
+        normal = to_vice_tangent_normal(normal)
+    emissive = read("emissive", "white", "srgb")
+    base_factor = color(mapping.get("base_factor", [1, 1, 1, 1]), "base_factor", 4)
+    emission = color(mapping.get("emissive_factor", [0, 0, 0]), "emissive_factor", 3)
+    roughness = bounded(mapping.get("roughness", 1), "roughness")
+    metallic = bounded(mapping.get("metallic", float("metallic" in channels)), "metallic")
+    normal_scale = bounded(mapping.get("normal_scale", float("normal" in channels)), "normal_scale", 16)
+    emissive_intensity = bounded(mapping.get("emissive_intensity", float("emissive" in channels)),
+                                 "emissive_intensity", 64)
+    addressing = mapping.get("address", "repeat")
+    if addressing not in {"repeat", "clamp", "mirror"}:
+        raise ValueError(f"{name}: unsupported texture addressing {addressing}")
+    cutoff = mapping.get("alpha_cutoff")
+    if cutoff is not None and (mode != "masked_foliage" or cutoff != 0.5):
+        raise ValueError(f"{name}: masked foliage supports a 0.5 coverage cutoff")
+    if mode == "masked_foliage" and (base_factor[3] != 1 or base.getchannel("A").getextrema()[0] == 255):
+        raise ValueError(f"{name}: masked foliage requires an alpha mask and a base alpha factor of 1")
+    if doc["warnings"]:
+        for warning in doc["warnings"]:
+            if warning["owner"] == name:
+                print(f"VICE material warning | {name} | {warning['feature']} | {warning['action']}")
+    if foliage or mode == "water":
+        print(f"VICE material warning | {name} | {mode} maps to VICE's surface approximation. "
+              "Verify authored transmission and shadowing with the offline reference.")
+    shader_root = Path(__file__).resolve().parents[2] / "assets/shaders"
+    version = 4 if mode == "opaque" else 5
+    shader, vertex, fragment = {
+        "opaque": ("vice_gpu_pbr_surface.hlsl", "vice_gpu_pbr_vs", "vice_gpu_pbr_fs"),
+        "blend": ("vice_surface_v3.hlsl", "vice_surface_vs", "vice_surface_fs"),
+        "thin_foliage": ("vice_surface_v3.hlsl", "vice_surface_vs", "vice_thin_foliage_fs"),
+        "masked_foliage": ("vice_surface_v3.hlsl", "vice_surface_vs", "vice_masked_foliage_fs"),
+        "water": ("vice_surface_v3.hlsl", "vice_surface_vs", "vice_water_surface_fs"),
+    }[mode]
+    for folder in ("textures", "materials", "shaders"):
+        (assets / folder).mkdir(parents=True, exist_ok=True)
+    ids = {}
+    for role, image, space in (("base_color", base, "srgb"), ("normal", normal, "linear"),
+                               ("orm", orm, "linear"), ("emissive", emissive, "srgb")):
+        identifier = uuid5(namespace, role)
+        ids[role] = identifier
+        relative = f"textures/{identifier}.png"
+        image.save(assets / relative)
+        coverage = "alpha_coverage 0.5\n" if mode == "masked_foliage" and role == "base_color" else ""
+        (assets / "textures" / f"{identifier}.vtex").write_text(
+            f'vice-texture-source 1\nid {identifier}\nimage "{relative}"\ncolor_space {space}\n{coverage}',
+            encoding="utf-8")
+    (assets / "shaders" / shader).write_bytes((shader_root / shader).read_bytes())
+    path = assets / "materials" / f"{namespace}.vmat"
+    fields = [f"vice-render-material {version}", f"id {namespace}", f'shader "shaders/{shader}"',
+              f"vertex {vertex}", f"fragment {fragment}", "base_color " + " ".join(map(str, base_factor)),
+              f"metallic {metallic}", f"roughness {roughness}", f"normal_scale {normal_scale}",
+              "emissive_color " + " ".join(map(str, emission)), f"emissive_intensity {emissive_intensity}",
+              f"sampler linear linear linear {addressing} {addressing} {addressing} 6",
+              *(f"{role}_texture {identifier}" for role, identifier in ids.items())]
+    path.write_text("\n".join(fields) + "\n", encoding="utf-8")
+    return path
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("bundle", type=Path)
+    parser.add_argument("assets", type=Path)
+    parser.add_argument("mapping", type=Path, help="JSON object keyed by authored Blender material name")
+    args = parser.parse_args()
+    for material, mapping in json.loads(args.mapping.read_text(encoding="utf-8")).items():
+        print(stage(args.bundle, args.assets, material, mapping))
+
+
+if __name__ == "__main__":
+    main()
