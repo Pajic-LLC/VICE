@@ -743,25 +743,50 @@ float vice_water_fresnel(float incident, float transmitted) {
     return 0.5 * (s * s + p * p);
 }
 
-float3 vice_water_normal(VertexOut input) {
+float2 vice_water_rain_slope(float2 uv, float phase) {
+    // One independent impact per cell per clock second. Keep rings inside
+    // their cells and damp both the start and end of each impact.
+    const float2 grid = uv * 10.0;
+    const float2 cell = floor(grid);
+    const float2 seed = frac(sin(float2(dot(cell, float2(127.1, 311.7)),
+                                        dot(cell, float2(269.5, 183.3)))) * 43758.5453);
+    const float clock = phase * 64.0 + seed.x;
+    const float age = frac(clock);
+    const float event = floor(clock) - (clock >= 64.0 ? 64.0 : 0.0);
+    const float2 center = 0.5 + (frac(seed + event * float2(0.618034, 0.414214)) - 0.5) * 0.30;
+    const float2 offset = frac(grid) - center;
+    const float radius = length(offset);
+    const float wave = radius - 0.30 * age;
+    const float footprint = max(length(ddx(grid)), length(ddy(grid)));
+    const float attenuation = 1.0 - smoothstep(0.028, 0.075, footprint);
+    const float envelope = (1.0 - smoothstep(0.012, 0.048, abs(wave))) *
+                           smoothstep(0.0, 0.08, age) * (1.0 - smoothstep(0.42, 0.92, age));
+    return offset / max(radius, 0.001) * (0.23 * cos(wave * 124.0) * envelope * attenuation);
+}
+
+float3 vice_water_normal(VertexOut input, float depth_metres, bool raining) {
     const float phase = atmosphere_secondary.w;
     const float2 uv = input.uv;
     const float2 crossed = float2(-uv.y, uv.x);
     const float2 broad = normal_texture.Sample(material_sampler, uv + phase * float2(3.0, 1.0)).xy * 2.0 - 1.0;
     const float2 fine = normal_texture.Sample(material_sampler, crossed * 2.17 + phase * float2(-2.0, 5.0)).xy * 2.0 - 1.0;
     const float2 capillary = normal_texture.Sample(material_sampler, uv * 5.41 + phase * float2(7.0, -3.0)).xy * 2.0 - 1.0;
-    const float2 slope = 0.55 * broad + 0.33 * float2(fine.y, -fine.x) + 0.12 * capillary;
+    const float shore = smoothstep(0.0, 0.48, depth_metres);
+    const float2 wind = (0.55 * broad + 0.33 * float2(fine.y, -fine.x)) * shore
+                      + 0.12 * capillary;
+    const float2 impact = raining ? vice_water_rain_slope(uv, phase) : 0.0;
+    const float2 slope = wind + impact * smoothstep(0.0, 0.12, depth_metres);
     return vice_tangent_space_normal(input, float3(slope, 1.0));
 }
 
-float4 vice_water_surface_fs(VertexOut input) : SV_Target0 {
+float4 vice_shade_water(VertexOut input, bool raining) {
     const float3 geometric_normal = normalize(input.world_normal);
     const float3 view = normalize(camera_position.xyz - input.world_position);
-    const float3 normal = vice_water_normal(input);
+    const float depth_metres = 4.0 * saturate(input.color.r);
+    const float3 normal = vice_water_normal(input, depth_metres, raining);
     const float incident = saturate(dot(normal, view));
     const float transmitted = sqrt(1.0 - (1.0 - incident * incident) / (VICE_WATER_IOR * VICE_WATER_IOR));
     const float reflectance = vice_water_fresnel(incident, transmitted);
-    const float depth_metres = 4.0 * saturate(input.color.r);
     const float4 medium = base_color_texture.Sample(material_sampler, input.uv) * base_color;
     const float extinction_per_metre = 4.0 * saturate(medium.a);
     const float transmittance = exp(-extinction_per_metre * depth_metres / transmitted);
@@ -787,4 +812,12 @@ float4 vice_water_surface_fs(VertexOut input) : SV_Target0 {
                             emissive_color.rgb * emissive_intensity * opacity;
     // The v5 material path uses straight alpha and preserves opaque depth.
     return float4((environment + emission) / max(opacity, 1e-5), opacity);
+}
+
+float4 vice_water_surface_fs(VertexOut input) : SV_Target0 {
+    return vice_shade_water(input, false);
+}
+
+float4 vice_rain_water_surface_fs(VertexOut input) : SV_Target0 {
+    return vice_shade_water(input, true);
 }

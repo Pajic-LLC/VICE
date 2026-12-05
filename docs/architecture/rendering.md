@@ -87,6 +87,14 @@ environment probes, and Beer–Lambert attenuation of the opaque color visible
 through the surface. Animation uses the existing World clock. The direct
 material frame's `atmosphere_secondary.w` supplies a repeating phase with a
 64-second period, so pausing and restoring World time also sets the wave phase.
+Wave slopes taper through shallow water. To render rain impacts, select
+`vice_rain_water_surface_fs` with the same bindings. It adds expanding,
+damped capillary rings in the surface UV frame. Keep the UV continuous
+across tile edges and use a consistent physical scale. At roughly five
+metres per UV unit the impact cells are half a metre wide. Fine rings fade
+when the pixel footprint approaches their width. A dry material does not
+evaluate these rings.
+
 Version 5 preserves opaque depth for composition. Refracted image displacement
 and reflections of local geometry need additional passes.
 
