@@ -154,9 +154,9 @@ void vice_ray_diffuse_gi_cs(uint3 dispatch_thread_id : SV_DispatchThreadID) {
         return;
     }
 
-    // An opaque hit blocks the sky even when its previous-frame radiance cannot
-    // be resolved. Keep the sample valid so it cannot fall back to open-sky IBL.
-    DiffuseGiRadiance[pixel] = float4(0.0, 0.0, 0.0, 1.0);
+    // The ray is occluded. Keep its weight but distinguish missing hit
+    // radiance from a resolved hit that is genuinely black.
+    DiffuseGiRadiance[pixel] = float4(0.0, 0.0, 0.0, -1.0);
 
     // Preserve VICE's persistent 24-bit instance identity for validation/debugging,
     // but resolve Runtime scene data only through the TLAS array index map.

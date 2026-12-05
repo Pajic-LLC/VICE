@@ -138,9 +138,9 @@ color_space srgb
     assert(std::equal(base_mip.begin(), base_mip.end(), p3.image->rgba8.begin()));
     const auto final_mip = render::texture_mip_rgba8(*decoded.asset, 1U);
     assert(final_mip.size() == 4U);
-    assert(std::to_integer<unsigned int>(final_mip[0]) == 128U);
-    assert(std::to_integer<unsigned int>(final_mip[1]) == 64U);
-    assert(std::to_integer<unsigned int>(final_mip[2]) == 128U);
+    assert(std::to_integer<unsigned int>(final_mip[0]) == 188U);
+    assert(std::to_integer<unsigned int>(final_mip[1]) == 92U);
+    assert(std::to_integer<unsigned int>(final_mip[2]) == 188U);
     assert(std::to_integer<unsigned int>(final_mip[3]) == 255U);
     assert(decoded.asset->mip_levels[0].payload_offset == 0U);
     assert(decoded.asset->mip_levels[0].payload_size == 8U);
@@ -254,6 +254,57 @@ color_space linear
     assert(render::texture_mip_count(*png_asset.asset) == 2U);
     assert(std::ranges::equal(render::texture_mip_rgba8(*png_asset.asset, 0U),
                               std::as_bytes(std::span{expected_pixels})));
+    const auto linear_final = render::texture_mip_rgba8(*png_asset.asset, 1U);
+    assert(std::to_integer<unsigned>(linear_final[0]) == 68U);
+    assert(std::to_integer<unsigned>(linear_final[1]) == 120U);
+    assert(std::to_integer<unsigned>(linear_final[2]) == 89U);
+    assert(std::to_integer<unsigned>(linear_final[3]) == 155U);
+
+    for (const auto invalid : {"0", "1", "nan", "-0.1", "0.5 extra", "0.5\nalpha_coverage 0.5"}) {
+        assert(!tools::texture_cooker::parse_source_manifest(
+            std::string(png_manifest) + "\nalpha_coverage " + invalid).source);
+    }
+    const auto masked_source = tools::texture_cooker::parse_source_manifest(
+        std::string(png_manifest) + "\nalpha_coverage 0.5");
+    assert(masked_source.source && masked_source.source->alpha_coverage_cutoff == 0.5F);
+    const auto masked_asset = render::decode_texture_asset(
+        tools::texture_cooker::cook(*masked_source.source, png_bytes).bytes);
+    assert(masked_asset.asset);
+    assert(std::ranges::equal(render::texture_mip_rgba8(*masked_asset.asset, 0U),
+                              std::as_bytes(std::span{expected_pixels})));
+    const auto masked_final = render::texture_mip_rgba8(*masked_asset.asset, 1U);
+    assert(std::to_integer<unsigned>(masked_final[0]) == 103U);
+    assert(std::to_integer<unsigned>(masked_final[1]) == 172U);
+    assert(std::to_integer<unsigned>(masked_final[2]) == 49U);
+
+    // Four source texels pass. Both unadjusted 2×2 averages would fail.
+    // Corrected coverage keeps exactly one mip texel and excludes the fully
+    // transparent magenta padding from its RGB.
+    constexpr std::uint8_t coverage_png[]{
+        0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d,
+        0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x04, 0x00, 0x00, 0x00, 0x02,
+        0x08, 0x06, 0x00, 0x00, 0x00, 0x7f, 0xa8, 0x7d, 0x63, 0x00, 0x00, 0x00,
+        0x17, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9c, 0x63, 0x60, 0xdd, 0x22, 0xd3,
+        0x00, 0xc3, 0xff, 0x19, 0xfe, 0x33, 0x30, 0xc0, 0x18, 0x30, 0x08, 0x00,
+        0xd1, 0x53, 0x0d, 0x4d, 0x1d, 0xe6, 0xb5, 0x5f, 0x00, 0x00, 0x00, 0x00,
+        0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+    };
+    const auto coverage_bytes = std::as_bytes(std::span{coverage_png});
+    const auto mask_mips = render::decode_texture_asset(
+        tools::texture_cooker::cook(*masked_source.source, coverage_bytes).bytes);
+    const auto plain_mips = render::decode_texture_asset(
+        tools::texture_cooker::cook(*png_source.source, coverage_bytes).bytes);
+    assert(mask_mips.asset && plain_mips.asset);
+    const auto masked_mip = render::texture_mip_rgba8(*mask_mips.asset, 1U);
+    const auto plain_mip = render::texture_mip_rgba8(*plain_mips.asset, 1U);
+    assert(masked_mip.size() == 8U && plain_mip.size() == 8U);
+    assert(std::to_integer<unsigned>(plain_mip[3]) == 96U);
+    assert(std::to_integer<unsigned>(plain_mip[7]) == 32U);
+    assert(std::to_integer<unsigned>(masked_mip[3]) >= 128U);
+    assert(std::to_integer<unsigned>(masked_mip[7]) < 128U);
+    assert(masked_mip[0] == std::byte{5} && masked_mip[1] == std::byte{180} &&
+           masked_mip[2] == std::byte{28});
+
     assert(!tools::texture_cooker::cook(*png_source.source, png_bytes.first(40)).success);
     assert(!tools::texture_cooker::cook(*png_source.source, bytes(ppm_p3)).success);
 

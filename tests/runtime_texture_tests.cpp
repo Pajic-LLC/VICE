@@ -350,6 +350,7 @@ int main() {
     runtime::RuntimeGpuMaterialTablePlan virtual_materials;
     virtual_materials.texture_ids = {resource};
     virtual_materials.samplers.resize(2U);
+    virtual_materials.samplers[0U].mag_filter = render::Filter::nearest;
     virtual_materials.samplers[1U].address_u = render::AddressMode::clamp_to_edge;
     virtual_materials.samplers[1U].address_v = render::AddressMode::clamp_to_edge;
     virtual_materials.records.resize(2U);
@@ -365,7 +366,9 @@ int main() {
         (virtual_materials.records[0U].base_color_texture & runtime::runtime_gpu_virtual_texture_index_mask) != 0U ||
         virtual_materials.records[1U].base_color_texture != 0U ||
         virtual_materials.records[0U].reserved[0U] != runtime::runtime_gpu_resource_unassigned ||
-        virtual_materials.records[0U].reserved[1U] != runtime::runtime_gpu_resource_unassigned) {
+        virtual_materials.records[0U].reserved[1U] != runtime::runtime_gpu_resource_unassigned ||
+        virtual_materials.records[0U].reserved[2U] != 5U ||
+        virtual_materials.records[1U].reserved[2U] != runtime::runtime_gpu_resource_unassigned) {
         return 1;
     }
 

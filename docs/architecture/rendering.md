@@ -235,6 +235,22 @@ compute. It covers directional orientation, inverse-transpose normals, sun
 occlusion, point-light range and surviving interior pixels. It runs on the
 host's native RHI; a local Metal pass is not evidence of Windows execution.
 
+## Texture filtering and lighting guides
+
+The texture cooker averages sRGB color mips in linear light and averages
+numeric maps in their declared linear space. An optional `alpha_coverage 0.5`
+in a texture source weights lower-mip color by alpha and aims to preserve the
+fraction of texels that pass the authored cutoff. The cutoff must match the
+consuming shader. Coverage is quantized at small mip sizes. The top level stays
+byte-for-byte identical to the decoded source. This cook option does not
+enable an alpha test or change ray visibility on its own.
+
+Virtual texture sampling honors the authored minification, magnification, and
+mip filters for repeat-addressed textures. Clamp and mirror use the conventional
+sampler. Virtual mip choice uses an isotropic footprint. The indexed color pass
+and the ray surface guide use inverse-transpose instance normals and the same
+two-sided, orthonormal tangent frame, including at finely tiled UVs.
+
 ## Thin foliage materials
 
 For modeled leaf blades, pair `vice_surface_vs` with
