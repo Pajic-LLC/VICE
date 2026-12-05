@@ -142,9 +142,39 @@ def run(root, vice):
     print("VICE Blender fidelity regression passed")
 
 
+
+def animated_fixture(root):
+    bpy.ops.wm.read_factory_settings(use_empty=True)
+    bpy.ops.object.armature_add()
+    armature = bpy.context.object
+    bone = armature.pose.bones[0]
+    bone.rotation_mode = "XYZ"
+    bone.rotation_euler.y = 0
+    bone.keyframe_insert(data_path="rotation_euler", frame=1)
+    bone.rotation_euler.y = .5
+    bone.keyframe_insert(data_path="rotation_euler", frame=10)
+    bpy.context.scene.frame_set(1)
+    bpy.ops.mesh.primitive_plane_add()
+    obj = bpy.context.object
+    obj.parent = armature
+    weights = obj.vertex_groups.new(name=bone.name)
+    weights.add(list(range(len(obj.data.vertices))), 1, "REPLACE")
+    obj.modifiers.new("Weighted rig", "ARMATURE").object = armature
+    bundle = root / "animated"
+    export_scene(bundle)
+    doc = read_glb_json(bundle / "scene.glb")
+    parts = [primitive for mesh in doc["meshes"] for primitive in mesh["primitives"]]
+    assert {"JOINTS_0", "WEIGHTS_0", "NORMAL", "TANGENT"} <= parts[0]["attributes"].keys()
+    assert len(doc["skins"]) == 1 and len(doc["skins"][0]["joints"]) == 1
+    assert any(channel["target"]["path"] == "rotation" for animation in doc["animations"]
+               for channel in animation["channels"])
+    print("VICE Blender animated interchange regression passed")
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--vice", required=True, type=Path)
     args = parser.parse_args(sys.argv[sys.argv.index("--") + 1:])
     with TemporaryDirectory(prefix="vice-blender-regression-") as folder:
         run(Path(folder), args.vice.resolve())
+        animated_fixture(Path(folder))
