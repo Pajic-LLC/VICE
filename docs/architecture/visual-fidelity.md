@@ -4,6 +4,11 @@ Evaluate the engine with rendered images and controlled lighting tests. The prog
 
 ## Reference scenes
 
+Run the [VICE Rendering Reference and Validation Suite](../../tools/render_reference/README.md)
+to compare nine reusable fixtures against Cycles and gate native HDR, shadow,
+material and temporal regressions. The runner also executes the analytic
+lighting checks below.
+
 Use simple fixtures with known geometry and radiance to test individual equations. Use a held camera in a real scene to expose lighting and material interactions. Archive the scene revision, engine revision, camera and frustum, lights, material inputs, rendering resolution, GPU, and relevant settings.
 
 For an offline comparison, transfer mesh instances, camera, lights, texture color spaces, and material parameters from the same authored scene. Record shading and light models that differ across renderers. Preserve linear HDR buffers and show comparisons under a common display transform. Offline output provides an independent lighting reference. It can also reveal coarse geometry, repeated textures, and incoherent material choices shared by both renders.

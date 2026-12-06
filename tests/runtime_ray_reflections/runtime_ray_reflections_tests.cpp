@@ -76,8 +76,21 @@ void test_history_projection_and_depth_contract() {
     if (projection.has_value()) require(near(projection->u, 0.5F) && near(projection->v, 0.5F) && near(projection->device_depth, 0.5F), "history projection must preserve center UV and zero-to-one depth");
     require(!vice::runtime::runtime_ray_reflection_history_projection(identity, {2.0F, 0.0F, 0.5F}).has_value(), "offscreen history points must be rejected");
     require(!vice::runtime::runtime_ray_reflection_history_projection(identity, {0.0F, 0.0F, 1.0F}).has_value(), "background-depth history points must be rejected");
-    require(vice::runtime::runtime_ray_reflection_history_depth_matches(0.5F, 0.505F), "small relative depth deltas must preserve valid reflection history");
+    require(vice::runtime::runtime_ray_reflection_history_depth_matches(0.5F, 0.501F), "small relative depth deltas must preserve valid reflection history");
     require(!vice::runtime::runtime_ray_reflection_history_depth_matches(0.5F, 0.55F), "large depth deltas must reject disoccluded reflection history");
+    const auto perspective = vice::math::perspective_rh_zo(1.0F, 1.0F, 0.04F, 150.0F);
+    const auto depth_at = [&](const float distance) {
+        return vice::runtime::runtime_ray_reflection_history_projection(
+            perspective, {0.0F, 0.0F, -distance}
+        ).value().device_depth;
+    };
+    const float asymptote = 150.0F / (150.0F - 0.04F);
+    require(vice::runtime::runtime_ray_reflection_history_depth_matches(
+        depth_at(4.0F), depth_at(4.04F), 0.0025F, asymptote
+    ), "nearby points on a perspective surface must retain history");
+    require(!vice::runtime::runtime_ray_reflection_history_depth_matches(
+        depth_at(4.0F), depth_at(6.0F), 0.0025F, asymptote
+    ), "perspective depth rejection must distinguish different surfaces inside a meter-scale room");
     const auto constants = vice::runtime::make_runtime_ray_reflection_history_constants(identity, 1920U, 1080U, true);
     require(constants.has_value(), "valid reflection-history constants must be accepted");
     if (constants.has_value()) require(near(constants->target_size_history[0], 1920.0F) && near(constants->target_size_history[1], 1080.0F) && near(constants->target_size_history[2], 1.0F) && near(constants->target_size_history[3], 0.0025F), "reflection-history constants must preserve extent, validity and depth threshold");
@@ -141,7 +154,7 @@ void test_history_shader_contract() {
     require(shader.find("vice_ray_reflection_history_cs") != std::string::npos && shader.find("StructuredBuffer<ReflectionHit>") != std::string::npos, "reflection-history resolve must consume committed trace hits in compute");
     require(shader.find("previous_view_projection") != std::string::npos && shader.find("PreviousSceneColor.Load") != std::string::npos && shader.find("PreviousDepth.Load") != std::string::npos, "reflection-history resolve must reuse shared scene color, depth, and camera history");
     require(shader.find("hit.instance_id_plus_one == 0u") != std::string::npos && shader.find("target_size_history.z < 0.5") != std::string::npos, "misses and invalid temporal history must retain the environment fallback");
-    require(shader.find("depth_threshold * 8.0") != std::string::npos && shader.find("abs(previous_ndc.z - previous_depth) > relative_depth_threshold") != std::string::npos, "reflection-history resolve must reject disocclusion with the shared relative-depth rule");
+    require(shader.find("depth_asymptote - previous_depth") != std::string::npos && shader.find("8.0 * depth_threshold * sampled_inverse_depth") != std::string::npos, "reflection-history resolve must reject disocclusion with the shared relative-depth rule");
     require(shader.find("current_to_previous_origin") != std::string::npos && shader.find("hit.world_position + current_to_previous_origin.xyz") != std::string::npos, "history resolve must rebase current-camera-relative hits into the previous camera frame");
     require(
         shader.find("current_radiance.a < 0.0 ? 2.0 : current_radiance.a") != std::string::npos &&

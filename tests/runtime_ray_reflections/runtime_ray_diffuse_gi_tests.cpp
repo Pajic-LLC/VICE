@@ -151,7 +151,7 @@ int main() {
     CHECK(near(history_constants->current_to_previous_origin[0], 3.0F));
     CHECK(near(history_constants->current_to_previous_origin[1], 4.0F));
     CHECK(near(history_constants->current_to_previous_origin[2], -5.0F));
-    CHECK(runtime::runtime_ray_hit_radiance_history_depth_matches(0.5F, 0.505F));
+    CHECK(runtime::runtime_ray_hit_radiance_history_depth_matches(0.5F, 0.501F));
     CHECK(!runtime::runtime_ray_hit_radiance_history_depth_matches(0.5F, 0.55F));
 
     const std::string shader = read_text(VICE_RAY_DIFFUSE_GI_SHADER_SOURCE);

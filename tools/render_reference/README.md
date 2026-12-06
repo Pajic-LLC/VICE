@@ -1,0 +1,52 @@
+# VICE Rendering Reference and Validation Suite
+
+The suite cooks small fixtures through the ordinary VICE project pipeline and renders them with the runtime frame graph on Metal. Blender Cycles reads the same authored triangles, split normals, UVs, texture color spaces, materials, environment, sun and camera. The runner saves scene-linear HDR frames, native lighting inspection buffers, common-transform previews and measurements. The suite has no game project or game code dependencies.
+
+## Run the suite
+
+Use macOS with a hardware Metal device, DXC, Metal Shader Converter, Blender 4.5.2 LTS and Python 3.9 or later. From the VICE root, configure a Release build with `VICE_BUILD_PLAYER` and `VICE_BUILD_TOOLS` enabled. Set `VICE_DXC_EXECUTABLE` and `VICE_METAL_SHADER_CONVERTER_EXECUTABLE` at configure time if they are outside your search path.
+
+```sh
+cmake --preset release
+cmake --build --preset release --target vice_cli vice_render_reference
+python3 -m venv build/reference-python
+build/reference-python/bin/python -m pip install -r tools/render_reference/requirements.txt
+build/reference-python/bin/python tools/render_reference/run.py \
+  --vice build/release/tools/vice_cli/vice \
+  --capture build/release/tools/render_reference/vice_render_reference \
+  --blender /Applications/Blender.app/Contents/MacOS/Blender \
+  --baseline tools/render_reference/metal-baseline.json \
+  --output build/reference-$(git rev-parse --short HEAD)
+```
+
+Use a new output directory for each run. `--scan-cache` points to a reusable SHA-256-verified cache for the Poly Haven scan. `--scene cornell --scene temporal` runs a subset, including the analytic lighting guards. `--analytic-only` runs the original normal-incidence Fresnel, direct diffuse and direct specular fixtures. On machines without native Metal capture, `--generate-only` writes all nine authored fixtures for validation and review. Hosted CI runs fixture generation and tests the report and threshold logic. The native and Cycles image gates run on a Metal workstation.
+
+The checked-in profile uses 320 × 180, 64 fixed-seed CPU Cycles samples per pose, 32 native history warmup frames and 12 translation poses for the temporal sequence. Use `--size` and `--samples` for higher-resolution or lower-variance investigations and capture a matching baseline before comparing results. Every native frame uses the authored clock and explicit exposure. The display check sets bloom and vignette strength to zero, compares presentation to the fitted VICE curve followed by sRGB encoding and leaves scene-linear comparisons unaffected. There is no denoising on the Cycles reference. Keep raw and temporally resolved output when reviewing thin detail.
+
+## Fixture catalog
+
+| Fixture | Controlled inputs and comparisons |
+| --- | --- |
+| Materials | Dielectric and metal spheres with known roughness under a common radiance panorama and sun. A sphere with a deterministic normal pattern measures microstructure. |
+| Cornell | Opaque red and green walls, two occluding blocks, black environment and one emissive ceiling panel. Inspect color bleed and indirect response in the back wall and shadow regions. |
+| Daylight | An architectural canopy and pillars at several depths under a shared daylight panorama and sun. Inspect sunlit pixels, contacts and shadow visibility during a camera hold. |
+| Foliage | Seeded dense masked leaf cards with shared alpha and albedo, backlighting and visible ground receivers. Cycles traces indirect light and transmission through overlapping leaf layers. |
+| Coverage | Thin opaque bars and a separately masked stripe panel at subpixel frequencies. Compare resolved and raw edge contrast against Cycles. |
+| Water | The same three surface patches, stepped beds, submerged markers, extinction parameters, sky and reflected target. Cycles uses a closed dielectric medium and traces local reflection and refraction. VICE applies Beer attenuation to the nearer surface and samples the environment for reflection. |
+| Photogrammetry | Poly Haven's Namaqualand Boulder 03 at LOD0, with authored normals, UVs and pinned 1K albedo, normal and roughness maps. Use the signed normal and material views to diagnose filtering and tangent-space discrepancies. [CC0 scan and credits](https://polyhaven.com/a/namaqualand_boulder_03) |
+| HDR | An asymmetric HDR panorama and five emission steps at fixed exposure. Check highlight response, exposure and the actual native display transform. |
+| Temporal | The coverage fixture translated by 0.017 m per pose, plus an equal-length stationary run. Subtract the Cycles frame-to-frame signal to distinguish valid camera changes from reconstruction error. |
+
+Cycles uses a Principled dielectric or metal for opaque materials. Its leaf approximates hemispherical reflection and transmission with independent closures, using the same leaf silhouette, texture, authored sun and geometry. VICE's masked raster path uses coverage-preserving mips and falls back to cascades for directional visibility. The panorama is a deterministic diffuse daylight or studio source. The daylight fixture can reveal absent distance cues. It does not provide a calibrated volumetric atmosphere match.
+
+## Read a report
+
+`report.json` records authored-input hashes, fixture settings, Blender and VICE revisions, run hardware, linear RGB MAE and RMSE, luminance bias, gradient error, regional material response, shadow visibility and temporal error. Each scene directory keeps the raw linear RGBA16F, resolved linear RGBA16F, Cycles float EXR, native display PPM and review PNGs. The native timing pass records 60 warm frames without readback. Render time includes CPU encoding and synchronous GPU completion. Metal allocation reports current device allocation sampled after each frame. Process peak RSS is reported separately.
+
+The versioned baseline caps selected HDR and temporal errors and limits drift in shadow, normal and material response. Those bounds guard the measured version's quality. They are not Cycles parity targets. Add `--check-performance` on the baseline hardware and OS to enforce frame-time and memory ceilings. Copy a run's report and logs into the review when changing bounds. If an authored fixture changes, explain the input hash change and establish a new measured baseline.
+
+## Initial renderer findings
+
+- The original ray history paired camera-relative TLAS hits with a world-space projection and compared depth differences in nonlinear device units. It could fetch radiance from a different surface. The history now uses a camera-relative projection and a perspective-relative depth test.
+- TAA previously fed projection jitter back into its color history. It now reprojects resolved color using scene motion and keeps the original jittered reprojection for depth validation.
+- Inspect opacity coverage and motion separately from roughness and normal maps. Masked and blended surfaces still lack independent temporal motion/depth, local specular rays still use a mirror direction on rough surfaces, and the diffuse path still relies on screen-visible hit radiance. The tests show these gaps along with foliage transmission, water refraction, and the need for dedicated shadow and atmospheric reference work.

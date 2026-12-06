@@ -373,6 +373,10 @@ if(VICE_BUILD_LAB)
   add_subdirectory(apps/vice_lab)
 endif()
 
+if(APPLE AND VICE_BUILD_TOOLS)
+  add_subdirectory(tools/render_reference)
+endif()
+
 if(VICE_BUILD_PLAYER)
   add_subdirectory(apps/vice_player)
 endif()

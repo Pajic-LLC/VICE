@@ -1505,6 +1505,41 @@ bool RuntimeSceneRenderer::render(
     const render::Color clear_color,
     std::string* const diagnostics
 ) {
+    return render_frame(world, &swapchain, nullptr, metrics, clear_color, diagnostics);
+}
+
+bool RuntimeSceneRenderer::render_offscreen(
+    const world::World& world,
+    render::Texture& target,
+    const render::Color clear_color,
+    std::string* const diagnostics
+) {
+    const platform::WindowMetrics metrics{
+        .width = target.width(),
+        .height = target.height(),
+        .drawable_width = target.width(),
+        .drawable_height = target.height(),
+    };
+    return render_frame(world, nullptr, &target, metrics, clear_color, diagnostics);
+}
+
+render::Texture* RuntimeSceneRenderer::raw_scene_color() const noexcept {
+    return state_ == nullptr ? nullptr : state_->scene_color.get();
+}
+
+render::Texture* RuntimeSceneRenderer::resolved_scene_color() const noexcept {
+    return state_ == nullptr ? nullptr :
+        state_->temporal_color_history[1U - state_->history_write_index].get();
+}
+
+bool RuntimeSceneRenderer::render_frame(
+    const world::World& world,
+    render::Swapchain* const swapchain,
+    render::Texture* const target,
+    const platform::WindowMetrics metrics,
+    const render::Color clear_color,
+    std::string* const diagnostics
+) {
     if(state_) detail::packaged_shader_root=state_->builtin_shader_root;
     directional_shadow_telemetry_.requested_mode = directional_shadow_mode_;
     directional_shadow_telemetry_.active_path = RuntimeDirectionalShadowPath::cascaded;
@@ -1512,7 +1547,7 @@ bool RuntimeSceneRenderer::render(
     directional_shadow_telemetry_.ray_query_visibility_available = false;
 
     if (state_ == nullptr) {
-        return render_legacy(world, swapchain, metrics, clear_color, diagnostics);
+        return render_legacy(world, swapchain, target, metrics, clear_color, diagnostics);
     }
     const auto install_packed = [](
         void* const opaque_state,
@@ -1666,7 +1701,7 @@ bool RuntimeSceneRenderer::render(
     }
     const detail::RuntimeDirectionalRayShadowRenderScope ray_shadow_scope{ray_shadow_context};
 
-    if (!render_legacy(world, swapchain, metrics, clear_color, diagnostics)) {
+    if (!render_legacy(world, swapchain, target, metrics, clear_color, diagnostics)) {
         return false;
     }
 

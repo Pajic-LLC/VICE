@@ -365,10 +365,29 @@ public:
         std::string* diagnostics = nullptr
     );
 
+    // Render the standard frame graph to a same-size color attachment without presenting.
+    [[nodiscard]] bool render_offscreen(
+        const world::World& world,
+        render::Texture& target,
+        render::Color clear_color,
+        std::string* diagnostics = nullptr
+    );
+    [[nodiscard]] render::Texture* raw_scene_color() const noexcept;
+    [[nodiscard]] render::Texture* resolved_scene_color() const noexcept;
+
 private:
+    [[nodiscard]] bool render_frame(
+        const world::World& world,
+        render::Swapchain* swapchain,
+        render::Texture* target,
+        platform::WindowMetrics metrics,
+        render::Color clear_color,
+        std::string* diagnostics
+    );
     [[nodiscard]] bool render_legacy(
         const world::World& world,
-        render::Swapchain& swapchain,
+        render::Swapchain* swapchain,
+        render::Texture* target,
         platform::WindowMetrics metrics,
         render::Color clear_color,
         std::string* diagnostics

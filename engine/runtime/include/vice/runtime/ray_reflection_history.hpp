@@ -25,12 +25,14 @@ runtime_ray_reflection_history_projection(
 [[nodiscard]] inline bool runtime_ray_reflection_history_depth_matches(
     const float expected_device_depth,
     const float sampled_device_depth,
-    const float depth_threshold = runtime_ray_reflection_history_depth_threshold
+    const float depth_threshold = runtime_ray_reflection_history_depth_threshold,
+    const float perspective_depth_asymptote = 0.0F
 ) noexcept {
     return runtime_ray_hit_radiance_history_depth_matches(
         expected_device_depth,
         sampled_device_depth,
-        depth_threshold
+        depth_threshold,
+        perspective_depth_asymptote
     );
 }
 

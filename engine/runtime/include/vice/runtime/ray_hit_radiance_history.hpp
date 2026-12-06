@@ -40,7 +40,8 @@ runtime_ray_hit_radiance_history_projection(
 [[nodiscard]] bool runtime_ray_hit_radiance_history_depth_matches(
     float expected_device_depth,
     float sampled_device_depth,
-    float depth_threshold = runtime_ray_hit_radiance_history_depth_threshold
+    float depth_threshold = runtime_ray_hit_radiance_history_depth_threshold,
+    float perspective_depth_asymptote = 0.0F
 ) noexcept;
 
 [[nodiscard]] inline std::optional<math::Vec3>

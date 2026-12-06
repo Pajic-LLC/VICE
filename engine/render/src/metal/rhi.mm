@@ -410,6 +410,38 @@ public:
     [[nodiscard]] std::uint32_t depth() const noexcept override { return desc_.depth; }
     [[nodiscard]] std::uint32_t mip_levels() const noexcept override { return desc_.mip_levels; }
 
+    bool read_2d(const std::span<std::byte> data) override {
+        @autoreleasepool {
+            if (texture_ == nil || desc_.dimension != TextureDimension::d2 ||
+                desc_.array_layers != 1U || desc_.sample_count != 1U ||
+                desc_.format == TextureFormat::depth32_float ||
+                !has_usage(desc_.usage, TextureUsage::copy_source)) return false;
+            const NSUInteger row = static_cast<NSUInteger>(desc_.width) *
+                texture_format_bytes_per_pixel(desc_.format);
+            if (row == 0U || data.size() != row * desc_.height) return false;
+            const NSUInteger pitch = (row + 255U) & ~NSUInteger{255U};
+            const NSUInteger size = pitch * desc_.height;
+            id<MTLBuffer> buffer = [device_ newBufferWithLength:size options:MTLResourceStorageModeShared];
+            id<MTLCommandBuffer> commands = [command_queue_ commandBuffer];
+            id<MTLBlitCommandEncoder> blit = [commands blitCommandEncoder];
+            if (buffer == nil || blit == nil) return false;
+            [blit copyFromTexture:texture_ sourceSlice:0 sourceLevel:0
+                     sourceOrigin:MTLOriginMake(0, 0, 0)
+                       sourceSize:MTLSizeMake(desc_.width, desc_.height, 1)
+                         toBuffer:buffer destinationOffset:0 destinationBytesPerRow:pitch
+           destinationBytesPerImage:size];
+            [blit endEncoding];
+            [commands commit];
+            [commands waitUntilCompleted];
+            if (commands.status != MTLCommandBufferStatusCompleted) return false;
+            const auto* source = static_cast<const std::byte*>(buffer.contents);
+            for (NSUInteger y = 0; y < desc_.height; ++y) {
+                std::memcpy(data.data() + y * row, source + y * pitch, row);
+            }
+            return true;
+        }
+    }
+
     bool write_2d(
         const std::span<const std::byte> data,
         const std::uint64_t bytes_per_row,
@@ -2640,6 +2672,10 @@ public:
 
     [[nodiscard]] bool valid() const noexcept { return device_ != nil && command_queue_ != nil; }
     [[nodiscard]] Backend backend() const noexcept override { return Backend::metal; }
+    [[nodiscard]] std::uint64_t allocated_memory_bytes() const noexcept override {
+        return device_.currentAllocatedSize;
+    }
+
     [[nodiscard]] DeviceCapabilities capabilities() const noexcept override { return capabilities_; }
 
     [[nodiscard]] std::unique_ptr<Buffer> create_buffer(const BufferDesc& desc) override {
