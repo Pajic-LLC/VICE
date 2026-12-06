@@ -4,6 +4,7 @@
 #include <vice/runtime/scene.hpp>
 
 #include <cmath>
+#include <cstdint>
 #include <span>
 #include <unordered_map>
 
@@ -42,6 +43,7 @@ struct RuntimeHiZInstanceSnapshot {
     std::optional<world::ResourceId> material;
     world::SpatialState spatial{};
     world::AuthoredTransform authored{};
+    std::uint64_t geometry_fingerprint = 0U;
 
     friend bool operator==(const RuntimeHiZInstanceSnapshot&, const RuntimeHiZInstanceSnapshot&) = default;
 };
@@ -55,7 +57,8 @@ public:
         const math::Vec3 camera_up,
         const world::Camera& camera,
         const float aspect_ratio,
-        const std::span<const RenderMeshInstance> instances
+        const std::span<const RenderMeshInstance> instances,
+        const std::span<const std::uint64_t> geometry_fingerprints = {}
     ) const noexcept {
         if (!camera_.valid || camera_.entity != camera_entity ||
             !world::finite(camera_global_position) || !std::isfinite(aspect_ratio) ||
@@ -88,8 +91,10 @@ public:
             return false;
         }
 
-        if (instances.size() != instances_.size()) return false;
-        for (const auto& instance : instances) {
+        if (instances.size() != instances_.size() ||
+            (!geometry_fingerprints.empty() && geometry_fingerprints.size() != instances.size())) return false;
+        for (std::size_t i = 0U; i < instances.size(); ++i) {
+            const auto& instance = instances[i];
             const auto found = instances_.find(
                 RuntimeHiZInstanceKey{instance.entity, instance.mesh, instance.geometry_node_index});
             if (found == instances_.end()) return false;
@@ -97,6 +102,7 @@ public:
                 .material = instance.material,
                 .spatial = instance.spatial,
                 .authored = instance.authored,
+                .geometry_fingerprint = geometry_fingerprints.empty() ? 0U : geometry_fingerprints[i],
             };
             if (found->second != current) return false;
         }
@@ -111,8 +117,13 @@ public:
         const world::Camera& camera,
         const float aspect_ratio,
         const math::Mat4& camera_relative_view_projection,
-        const std::span<const RenderMeshInstance> instances
+        const std::span<const RenderMeshInstance> instances,
+        const std::span<const std::uint64_t> geometry_fingerprints = {}
     ) {
+        if (!geometry_fingerprints.empty() && geometry_fingerprints.size() != instances.size()) {
+            reset();
+            return;
+        }
         camera_ = RuntimeHiZCameraSnapshot{
             .entity = camera_entity,
             .global_position = camera_global_position,
@@ -127,13 +138,15 @@ public:
         };
         instances_.clear();
         instances_.reserve(instances.size());
-        for (const auto& instance : instances) {
+        for (std::size_t i = 0U; i < instances.size(); ++i) {
+            const auto& instance = instances[i];
             const bool inserted = instances_.try_emplace(
                 RuntimeHiZInstanceKey{instance.entity, instance.mesh, instance.geometry_node_index},
                 RuntimeHiZInstanceSnapshot{
                     .material = instance.material,
                     .spatial = instance.spatial,
                     .authored = instance.authored,
+                    .geometry_fingerprint = geometry_fingerprints.empty() ? 0U : geometry_fingerprints[i],
                 }
             ).second;
             if (!inserted) {

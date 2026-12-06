@@ -3458,9 +3458,14 @@ bool RuntimeSceneRenderer::render_legacy(
     }
     std::vector<RuntimeVisibilitySphere> visibility_spheres;
     visibility_spheres.reserve(instances.size());
+    std::vector<std::uint64_t> opaque_geometry_fingerprints;
+    opaque_geometry_fingerprints.reserve(opaque_instances.size());
     for (std::size_t instance_index = 0U; instance_index < instances.size(); ++instance_index) {
         const auto& instance = instances[instance_index];
         const auto& mesh = state_->meshes.at(instance.mesh);
+        if (instance_index < opaque_instances.size()) {
+            opaque_geometry_fingerprints.push_back(mesh.source_fingerprint);
+        }
         const auto sphere = runtime_transform_bounding_sphere(
             mesh.bounds,
             runtime_model_matrix_relative_to(instance, camera_global_position)
@@ -3495,7 +3500,7 @@ bool RuntimeSceneRenderer::render_legacy(
             runtime_camera.up,
             runtime_camera.camera,
             runtime_camera.aspect_ratio,
-            opaque_instances
+            opaque_instances, opaque_geometry_fingerprints
         );
     if (use_hiz_occlusion) {
         if (!state_->hiz_pyramid.build(*commands, *hiz_previous_depth, diagnostics)) {
@@ -5664,7 +5669,7 @@ bool RuntimeSceneRenderer::render_legacy(
         runtime_camera.camera,
         runtime_camera.aspect_ratio,
         runtime_apply_projection_jitter(camera_relative_view_projection, jitter),
-        opaque_instances
+        opaque_instances, opaque_geometry_fingerprints
     );
 
     state_->previous_models.clear();
