@@ -279,6 +279,21 @@ struct SkinningObservation {
     math::Vec3 minimum{}, maximum{};
     bool reduced = false, gpu_uploaded = false;
 };
+// Select the raw forward-shading output for an inspection frame.
+enum class RuntimeLightingView : std::uint8_t {
+    beauty = 0,
+    base_color = 1,
+    world_normal = 2,
+    roughness_metallic = 3,
+    direct_diffuse = 4,
+    direct_specular = 5,
+    directional_visibility = 6,
+    diffuse_gi = 7,
+    diffuse_environment = 8,
+    ambient_occlusion = 9,
+    specular_environment = 10,
+};
+
 class RuntimeSceneRenderer final {
 public:
     RuntimeSceneRenderer();
@@ -329,6 +344,8 @@ public:
     );
     [[nodiscard]] RuntimeRayDiffuseGiSettings ray_diffuse_gi_settings() const noexcept;
 
+    void set_lighting_view(const RuntimeLightingView view) noexcept { lighting_view_ = view; }
+
     void set_directional_shadow_mode(RuntimeDirectionalShadowMode mode) noexcept;
     [[nodiscard]] RuntimeDirectionalShadowMode directional_shadow_mode() const noexcept;
     [[nodiscard]] RuntimeDirectionalShadowTelemetry directional_shadow_telemetry() const noexcept;
@@ -360,6 +377,7 @@ private:
     struct State;
     std::unique_ptr<State> state_;
     RuntimeRayDiffuseGiSettings ray_diffuse_gi_settings_{};
+    RuntimeLightingView lighting_view_ = RuntimeLightingView::beauty;
     RuntimeDirectionalShadowMode directional_shadow_mode_ = RuntimeDirectionalShadowMode::automatic;
     RuntimeDirectionalShadowTelemetry directional_shadow_telemetry_{};
 };

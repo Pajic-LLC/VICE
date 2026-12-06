@@ -1,3 +1,4 @@
+#include <vice/render/material_environment_bindings.hpp>
 #include <vice/tools/project_render_material_cook.hpp>
 
 #include <vice/tools/render_material_cooker.hpp>
@@ -181,22 +182,7 @@ namespace {
     const bool shadow_sampler_required = any_shadow || any_point_shadow;
     const bool shadow_valid = directional_shadow_valid && point_shadow_valid &&
         shadow_sampler == shadow_sampler_required;
-    const bool any_environment = std::any_of(
-        environment.begin(), environment.end(), [](const bool value) { return value; }
-    );
-    const bool primary_environment = std::all_of(
-        environment.begin(), environment.begin() + 3, [](const bool value) { return value; }
-    );
-    const bool all_additional_environment = std::all_of(
-        environment.begin() + 3, environment.end(), [](const bool value) { return value; }
-    );
-    const bool no_additional_environment = std::none_of(
-        environment.begin() + 3, environment.end(), [](const bool value) { return value; }
-    );
-    const bool environment_valid = (!any_environment && !environment_sampler) ||
-        (primary_environment && no_additional_environment && environment_sampler) ||
-        (primary_environment && all_additional_environment && environment_sampler);
-    return shadow_valid && environment_valid;
+    return shadow_valid && render::material_environment_bindings(environment, environment_sampler).has_value();
 }
 
 [[nodiscard]] bool supported_v2_fragment_reflection(
@@ -478,7 +464,7 @@ ProjectRenderMaterialCookResult cook_project_render_materials(
                 result.diagnostics = extended_pbr
                     ? "Render material v3 fragment shader `" + path_text(shader_source) +
                         "` must use b1 material constants, t0-t3 PBR textures, and s0 sampler in space0; "
-                        "optional IBL must provide the complete t8-t10/s2 set and optional point shadows "
+                        "optional IBL requires irradiance and reflection textures with s2 and optional point shadows "
                         "must provide t18-t29/s1."
                     : textured
                         ? "Render material v2 fragment shader `" + path_text(shader_source) +

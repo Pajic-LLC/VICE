@@ -36,6 +36,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <map>
 #include <span>
 #include <string>
 #include <string_view>
@@ -45,6 +46,19 @@
 
 namespace vice::runtime {
 namespace {
+
+// The cascades use orthographic clip space with a [0, 1] depth interval.
+[[nodiscard]] bool masked_shadow_intersects(const math::Mat4& projection,
+    const math::Vec3 center, const float radius) noexcept {
+    for (std::size_t axis = 0U; axis < 3U; ++axis) {
+        const math::Vec3 row{projection(axis, 0), projection(axis, 1), projection(axis, 2)};
+        const float position = math::dot(row, center) + projection(axis, 3);
+        const float extent = radius * std::sqrt(math::dot(row, row)) + 1e-5F;
+        const float minimum = axis == 2U ? 0.0F : -1.0F;
+        if (position + extent < minimum || position - extent > 1.0F) return false;
+    }
+    return true;
+}
 
 constexpr float runtime_fov = 0.82F;
 
@@ -2063,6 +2077,11 @@ struct RuntimeSceneRenderer::State {
     std::unique_ptr<render::Buffer> tone_map_constants;
     std::unique_ptr<render::ShaderModule> gpu_shadow_vertex_shader;
     std::unique_ptr<render::GraphicsPipeline> gpu_shadow_pipeline;
+    std::unique_ptr<render::ShaderModule> masked_shadow_vertex_shader;
+    std::unique_ptr<render::ShaderModule> masked_shadow_fragment_shader;
+    std::unique_ptr<render::GraphicsPipeline> masked_shadow_pipeline;
+    std::unique_ptr<render::Buffer> masked_shadow_indices;
+    std::unique_ptr<render::Buffer> masked_shadow_upload;
     std::array<std::unique_ptr<render::Texture>, runtime_shadow_cascade_count> shadow_maps;
     std::array<
         std::array<std::unique_ptr<render::Texture>, runtime_point_shadow_face_count>,
@@ -2629,6 +2648,35 @@ bool RuntimeSceneRenderer::initialize(
         return false;
     }
 
+    auto masked_vertex_desc = gpu_shadow_vertex_desc;
+    masked_vertex_desc.entry_point = "vice_runtime_masked_shadow_vs";
+    masked_vertex_desc.debug_name = "VICE Runtime masked directional shadow vertex";
+    state_->masked_shadow_vertex_shader = device.create_shader_module(masked_vertex_desc);
+    constexpr std::array masked_fragment_resources{
+        render::ShaderResourceBindingDesc{.register_class = render::ShaderRegisterClass::constant_buffer, .binding = 1U},
+        render::ShaderResourceBindingDesc{.register_class = render::ShaderRegisterClass::shader_resource, .binding = 0U},
+        render::ShaderResourceBindingDesc{.register_class = render::ShaderRegisterClass::sampler, .binding = 0U},
+    };
+    auto masked_fragment_desc = masked_vertex_desc;
+    masked_fragment_desc.stage = render::ShaderStage::fragment;
+    masked_fragment_desc.entry_point = "vice_runtime_masked_shadow_fs";
+    masked_fragment_desc.debug_name = "VICE Runtime masked directional shadow fragment";
+    masked_fragment_desc.resources = masked_fragment_resources;
+    state_->masked_shadow_fragment_shader = device.create_shader_module(masked_fragment_desc);
+    if (!state_->masked_shadow_vertex_shader || !state_->masked_shadow_fragment_shader) {
+        set_diagnostics(diagnostics, "VICE Runtime could not create masked directional shadow shaders.");
+        return false;
+    }
+    auto masked_pipeline_desc = gpu_shadow_pipeline_desc;
+    masked_pipeline_desc.vertex_shader = state_->masked_shadow_vertex_shader.get();
+    masked_pipeline_desc.fragment_shader = state_->masked_shadow_fragment_shader.get();
+    masked_pipeline_desc.debug_name = "VICE Runtime masked directional shadow pipeline";
+    state_->masked_shadow_pipeline = device.create_graphics_pipeline(masked_pipeline_desc);
+    if (!state_->masked_shadow_pipeline) {
+        set_diagnostics(diagnostics, "VICE Runtime could not create masked directional shadow pipeline.");
+        return false;
+    }
+
     render::TextureDesc shadow_desc;
     shadow_desc.width = runtime_shadow_map_size;
     shadow_desc.height = runtime_shadow_map_size;
@@ -3176,7 +3224,15 @@ bool RuntimeSceneRenderer::render(
 
     const auto& authored_lights = resident_scene.lights;
     const auto shadow_view = directional_shadow_view(runtime_camera, authored_lights);
-    const auto directional_shadow_path = resolve_runtime_directional_shadow_path(
+    const bool has_masked_shadow_casters = shadow_view.has_value() && std::ranges::any_of(
+        instances, [&](const RenderMeshInstance& instance) {
+            return instance.material && state_->materials.casts_masked_directional_shadows(*instance.material);
+        }
+    );
+    // The ray scene currently stores opaque BLAS geometry. Raster cascades
+    // can represent the authored cutout without turning the cards into solid occluders.
+    const auto directional_shadow_path = has_masked_shadow_casters ? RuntimeDirectionalShadowPath::cascaded
+        : resolve_runtime_directional_shadow_path(
         RuntimeDirectionalShadowMode::automatic,
         state_->device->capabilities().ray_tracing
     );
@@ -3619,7 +3675,7 @@ bool RuntimeSceneRenderer::render(
             ) || !state_->gpu_material_scene.upload(*commands, instances, diagnostics)) {
             return false;
         }
-        const GpuPbrSceneConstants gpu_pbr_constants = make_gpu_pbr_scene_constants(
+        GpuPbrSceneConstants gpu_pbr_constants = make_gpu_pbr_scene_constants(
             view_projection,
             runtime_camera,
             runtime_lights,
@@ -3628,6 +3684,7 @@ bool RuntimeSceneRenderer::render(
             atmosphere,
             global_environment
         );
+        gpu_pbr_constants.ambient_occlusion_metadata[3] = static_cast<float>(lighting_view_);
         if (!state_->gpu_pbr_frame->write(
                 0U, std::as_bytes(std::span{&gpu_pbr_constants, 1})
             )) {
@@ -4086,7 +4143,66 @@ bool RuntimeSceneRenderer::render(
     // GPU PBR reads ray visibility when it was produced successfully. Other
     // material paths and frames without valid ray visibility still need cascades.
     if (shadow_view.has_value() &&
-        (has_other_shadow_receivers || !detail::runtime_gpu_pbr_has_directional_ray_visibility())) {
+        (has_masked_shadow_casters || has_other_shadow_receivers ||
+         !detail::runtime_gpu_pbr_has_directional_ray_visibility())) {
+        struct MaskedShadowBatch {
+            world::ResourceId mesh;
+            world::ResourceId material;
+            std::vector<std::uint32_t> instances;
+            std::uint64_t offset = 0U;
+        };
+        using MaskedShadowKey = std::pair<world::PersistentId::Bytes, world::PersistentId::Bytes>;
+        std::array<std::map<MaskedShadowKey, MaskedShadowBatch>, runtime_shadow_cascade_count> masked_batches;
+        std::vector<std::uint32_t> masked_indices;
+        if (has_masked_shadow_casters) {
+            for (std::size_t index = opaque_instances.size(); index < instances.size(); ++index) {
+                const auto& instance = instances[index];
+                if (!instance.material || !state_->materials.casts_masked_directional_shadows(*instance.material)) {
+                    continue;
+                }
+                const auto sphere = runtime_transform_bounding_sphere(
+                    state_->meshes.at(instance.mesh).bounds, runtime_model_matrix(instance));
+                for (std::size_t cascade = 0U; cascade < masked_batches.size(); ++cascade) {
+                    const auto& projection = shadow_view->cascades[cascade].view_projection;
+                    if (!masked_shadow_intersects(projection, sphere.center, sphere.radius)) continue;
+                    const MaskedShadowKey key{instance.mesh.value.bytes(), instance.material->value.bytes()};
+                    auto& batch = masked_batches[cascade][key];
+                    batch.mesh = instance.mesh;
+                    batch.material = *instance.material;
+                    batch.instances.push_back(static_cast<std::uint32_t>(index));
+                }
+            }
+            for (auto& batches : masked_batches) {
+                for (auto& [key, batch] : batches) {
+                    batch.offset = static_cast<std::uint64_t>(masked_indices.size()) * sizeof(std::uint32_t);
+                    masked_indices.insert(masked_indices.end(), batch.instances.begin(), batch.instances.end());
+                }
+            }
+            if (!masked_indices.empty()) {
+                const auto bytes = std::as_bytes(std::span{masked_indices});
+                auto& buffer = state_->masked_shadow_indices;
+                auto& upload = state_->masked_shadow_upload;
+                if (!buffer || buffer->size() < bytes.size()) {
+                    upload = state_->device->create_buffer(render::BufferDesc{
+                        .size = bytes.size(),
+                        .usage = render::BufferUsage::copy_source,
+                        .memory = render::MemoryLocation::cpu_to_gpu,
+                        .debug_name = "VICE Runtime masked shadow index upload",
+                    });
+                    buffer = state_->device->create_buffer(render::BufferDesc{
+                        .size = bytes.size(),
+                        .usage = render::BufferUsage::storage | render::BufferUsage::copy_destination,
+                        .memory = render::MemoryLocation::gpu_only,
+                        .debug_name = "VICE Runtime masked shadow instance indices",
+                    });
+                }
+                if (!buffer || !upload || !upload->write(0U, bytes) ||
+                    !commands->copy_buffer(*upload, 0U, *buffer, 0U, bytes.size())) {
+                    set_diagnostics(diagnostics, "VICE Runtime could not upload masked shadow indices.");
+                    return false;
+                }
+            }
+        }
         RuntimeGpuDrawBatchResult gpu_shadow_batch_result{};
         if (!gpu_shadow_plan.batches.empty()) {
             if (!state_->gpu_shadow_visibility.prepare(
@@ -4104,7 +4220,7 @@ bool RuntimeSceneRenderer::render(
             }
             gpu_shadow_batch_result = state_->gpu_shadow_draw_batches.result();
         }
-        if (!gpu_shadow_plan.batches.empty()) {
+        if (!gpu_shadow_plan.batches.empty() || !masked_indices.empty()) {
             for (std::size_t cascade_index = 0U; cascade_index < runtime_shadow_cascade_count; ++cascade_index) {
                 const GpuDefaultFrame shadow_frame{
                     .view_projection = shadow_view->cascades[cascade_index].view_projection,
@@ -4190,6 +4306,39 @@ bool RuntimeSceneRenderer::render(
                             diagnostics,
                             "VICE Runtime could not encode a GPU-driven directional shadow batch."
                         );
+                        return false;
+                    }
+                }
+            }
+            if (!masked_batches[cascade_index].empty()) {
+                if (instance_table.models == nullptr || state_->masked_shadow_indices == nullptr ||
+                    !commands->set_graphics_pipeline(*state_->masked_shadow_pipeline) ||
+                    !commands->set_graphics_constant_buffer(
+                        frame_binding, *state_->gpu_shadow_frames[cascade_index], 0U, sizeof(GpuDefaultFrame)) ||
+                    !commands->set_graphics_buffer(gpu_model_table_binding, *instance_table.models, model_view)) {
+                    set_diagnostics(diagnostics, "VICE Runtime could not bind masked directional shadow resources.");
+                    return false;
+                }
+                for (const auto& [key, batch] : masked_batches[cascade_index]) {
+                    const auto material = state_->materials.find(batch.material);
+                    auto& mesh = state_->meshes.at(batch.mesh);
+                    const render::BufferViewDesc index_view{
+                        .offset = batch.offset,
+                        .size = static_cast<std::uint64_t>(batch.instances.size()) * sizeof(std::uint32_t),
+                        .structure_stride = sizeof(std::uint32_t),
+                    };
+                    if (material.base_color_texture == nullptr || material.sampler == nullptr ||
+                        material.constants == nullptr ||
+                        !commands->set_graphics_buffer(gpu_compacted_instance_binding,
+                            *state_->masked_shadow_indices, index_view) ||
+                        !commands->set_graphics_constant_buffer(material_binding, *material.constants,
+                            0U, material.constants_size) ||
+                        !commands->set_graphics_texture(base_color_texture_binding, *material.base_color_texture) ||
+                        !commands->set_graphics_sampler(material_sampler_binding, *material.sampler) ||
+                        !commands->set_vertex_buffer(0U, *mesh.vertices) ||
+                        !commands->set_index_buffer(*mesh.indices, render::IndexFormat::uint32) ||
+                        !commands->draw_indexed(mesh.index_count, static_cast<std::uint32_t>(batch.instances.size()))) {
+                        set_diagnostics(diagnostics, "VICE Runtime could not draw masked directional shadow casters.");
                         return false;
                     }
                 }
@@ -4281,7 +4430,8 @@ bool RuntimeSceneRenderer::render(
             (global_environment.specular == nullptr || global_environment.sampler == nullptr ||
              !commands->set_graphics_texture(detail::sky_background_texture_binding, *global_environment.specular) ||
              !commands->set_graphics_sampler(detail::sky_background_sampler_binding, *global_environment.sampler))) ||
-        !commands->draw(3U) || !commands->end_render_pass()) {
+        (lighting_view_ == RuntimeLightingView::beauty && !commands->draw(3U)) ||
+        !commands->end_render_pass()) {
         set_diagnostics(diagnostics, "VICE Runtime could not execute the HDR sky/atmosphere pass.");
         return false;
     }
@@ -4835,6 +4985,7 @@ bool RuntimeSceneRenderer::render(
             );
             point_constants.face_view_projections = point_view.face_view_projections;
         }
+        constants.ambient_occlusion_metadata[3] = static_cast<float>(lighting_view_);
         if (!constants_iterator->second->write(0, std::as_bytes(std::span{&constants, 1}))) {
             set_diagnostics(diagnostics, "VICE Runtime could not update scene constants.");
             return false;
@@ -4957,11 +5108,13 @@ bool RuntimeSceneRenderer::render(
                  source_index < material_state.environment_source_count && environment_bound;
                  ++source_index) {
                 const auto& environment = environment_sources[source_index];
+                const bool uses_brdf = (material_state.environment_brdf_mask & (1U << source_index)) != 0U;
                 environment_bound = environment.available && environment.irradiance != nullptr &&
-                    environment.specular != nullptr && environment.brdf_lut != nullptr &&
+                    environment.specular != nullptr &&
                     commands->set_graphics_texture(environment_texture_binding(source_index, 0U), *environment.irradiance) &&
                     commands->set_graphics_texture(environment_texture_binding(source_index, 1U), *environment.specular) &&
-                    commands->set_graphics_texture(environment_texture_binding(source_index, 2U), *environment.brdf_lut);
+                    (!uses_brdf || (environment.brdf_lut != nullptr &&
+                     commands->set_graphics_texture(environment_texture_binding(source_index, 2U), *environment.brdf_lut)));
             }
             environment_bound = environment_bound && environment_sources[0].sampler != nullptr &&
                 commands->set_graphics_sampler(environment_sampler_binding, *environment_sources[0].sampler);

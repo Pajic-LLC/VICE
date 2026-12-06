@@ -1,3 +1,4 @@
+#include <vice/render/material_environment_bindings.hpp>
 #include "material_pipeline.hpp"
 #include "texture_pipeline.hpp"
 
@@ -55,6 +56,7 @@ struct FragmentResourceContract {
     std::uint32_t point_shadow_light_capacity = 0U;
     std::uint32_t point_shadow_texture_binding_base = 5U;
     std::uint32_t environment_source_count = 0U;
+    std::uint32_t environment_brdf_mask = 0U;
 };
 
 [[nodiscard]] FragmentResourceContract v2_fragment_resource_contract(
@@ -204,28 +206,11 @@ struct FragmentResourceContract {
         (!any_point_shadow_texture || all_point_shadow_textures) &&
         shadow_sampler == (any_shadow_texture || any_point_shadow_texture);
 
-    const bool any_environment_texture = std::any_of(
-        environment_textures.begin(), environment_textures.end(), [](const bool value) { return value; }
-    );
-    const bool primary_environment = std::all_of(
-        environment_textures.begin(), environment_textures.begin() + 3,
-        [](const bool value) { return value; }
-    );
-    const bool additional_environment = std::all_of(
-        environment_textures.begin() + 3, environment_textures.end(),
-        [](const bool value) { return value; }
-    );
-    const bool no_additional_environment = std::none_of(
-        environment_textures.begin() + 3, environment_textures.end(),
-        [](const bool value) { return value; }
-    );
-    const bool no_environment_set = !any_environment_texture && !environment_sampler;
-    const bool legacy_environment_set = primary_environment && no_additional_environment && environment_sampler;
-    const bool probe_environment_set = primary_environment && additional_environment && environment_sampler;
+    const auto environment = render::material_environment_bindings(environment_textures, environment_sampler);
 
     return FragmentResourceContract{
         .valid = material_constants && all_material_textures && material_sampler && shadow_set_valid &&
-            (no_environment_set || legacy_environment_set || probe_environment_set),
+            environment.has_value(),
         .directional_shadow_cascade_count = all_shadow_textures
             ? static_cast<std::uint32_t>(runtime_shadow_cascade_count)
             : legacy_shadow_set ? 1U : 0U,
@@ -233,7 +218,8 @@ struct FragmentResourceContract {
         .point_shadow_light_capacity = all_point_shadow_textures
             ? static_cast<std::uint32_t>(runtime_point_shadow_light_count) : 0U,
         .point_shadow_texture_binding_base = point_shadow_base,
-        .environment_source_count = probe_environment_set ? 3U : legacy_environment_set ? 1U : 0U,
+        .environment_source_count = environment ? environment->source_count : 0U,
+        .environment_brdf_mask = environment ? environment->brdf_mask : 0U,
     };
 }
 
@@ -385,6 +371,8 @@ struct RuntimeMaterialLibrary::State {
         std::uint32_t point_shadow_light_capacity = 0U;
         std::uint32_t point_shadow_texture_binding_base = 5U;
         std::uint32_t environment_source_count = 0U;
+        std::uint32_t environment_brdf_mask = 0U;
+        bool masked_directional_shadows = false;
     };
 
     CookedRenderMaterialCatalog catalog;
@@ -466,6 +454,7 @@ bool RuntimeMaterialLibrary::initialize(
         std::uint32_t point_shadow_light_capacity = 0U;
         std::uint32_t point_shadow_texture_binding_base = 5U;
         std::uint32_t environment_source_count = 0U;
+        std::uint32_t environment_brdf_mask = 0U;
         bool resources_valid = false;
         if (extended_pbr) {
             const auto fragment_contract = v3_fragment_resource_contract(*fragment.module);
@@ -475,6 +464,7 @@ bool RuntimeMaterialLibrary::initialize(
             point_shadow_light_capacity = fragment_contract.point_shadow_light_capacity;
             point_shadow_texture_binding_base = fragment_contract.point_shadow_texture_binding_base;
             environment_source_count = fragment_contract.environment_source_count;
+            environment_brdf_mask = fragment_contract.environment_brdf_mask;
         } else if (textured) {
             const auto fragment_contract = v2_fragment_resource_contract(*fragment.module);
             resources_valid = valid_v2_vertex_resources(*vertex.module) && fragment_contract.valid;
@@ -584,6 +574,8 @@ bool RuntimeMaterialLibrary::initialize(
             .point_shadow_light_capacity = point_shadow_light_capacity,
             .point_shadow_texture_binding_base = point_shadow_texture_binding_base,
             .environment_source_count = environment_source_count,
+            .environment_brdf_mask = environment_brdf_mask,
+            .masked_directional_shadows = blended && fragment.entry_point == "vice_masked_foliage_fs",
         });
     }
 
@@ -615,7 +607,16 @@ RuntimeMaterialBinding RuntimeMaterialLibrary::find(
         .point_shadow_light_capacity = found->second.point_shadow_light_capacity,
         .point_shadow_texture_binding_base = found->second.point_shadow_texture_binding_base,
         .environment_source_count = found->second.environment_source_count,
+        .environment_brdf_mask = found->second.environment_brdf_mask,
     };
+}
+
+bool RuntimeMaterialLibrary::casts_masked_directional_shadows(
+    const world::ResourceId id
+) const noexcept {
+    if (state_ == nullptr) return false;
+    const auto found = state_->materials.find(id);
+    return found != state_->materials.end() && found->second.masked_directional_shadows;
 }
 
 bool RuntimeMaterialLibrary::set_texture_residency(

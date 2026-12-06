@@ -167,7 +167,7 @@ extern thread_local RuntimeRayAmbientOcclusionRenderContext*
     detail::runtime_resolve_directional_shadow_path((requested_mode), (ray_tracing_supported))
 #define begin_depth_render_pass(...) \
     begin_depth_render_pass(__VA_ARGS__) || \
-        !detail::runtime_directional_ray_shadow_after_begin_depth( \
+        (!has_masked_shadow_casters && !detail::runtime_directional_ray_shadow_after_begin_depth( \
             __VA_ARGS__, \
             current_depth, \
             &state_->ray_tracing_scene, \
@@ -179,7 +179,7 @@ extern thread_local RuntimeRayAmbientOcclusionRenderContext*
             jitter.y_ndc, \
             metrics, \
             !gpu_pbr_plan.batches.empty() || !gpu_cluster_pbr_plan.batches.empty() \
-        ) || \
+        )) || \
         !detail::runtime_ray_ambient_occlusion_after_begin_depth( \
             __VA_ARGS__, \
             current_depth, \

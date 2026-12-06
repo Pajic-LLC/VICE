@@ -737,6 +737,7 @@ CookedShaderLoadResult load_cooked_shader(
         result.diagnostics = manifest.diagnostics;
         return result;
     }
+    result.entry_point = manifest.entry_point;
     result.compute_thread_group_size = manifest.compute_thread_group_size;
 
     std::string artifact_name;

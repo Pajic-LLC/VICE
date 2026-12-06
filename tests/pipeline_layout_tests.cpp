@@ -1,3 +1,4 @@
+#include <vice/render/material_environment_bindings.hpp>
 #include <vice/render/pipeline_layout.hpp>
 
 #include <array>
@@ -5,6 +6,17 @@
 
 int main() {
     using namespace vice::render;
+
+    constexpr auto analytic_water = material_environment_bindings(
+        {true, true, false, true, true, false, true, true, false}, true);
+    static_assert(analytic_water && analytic_water->source_count == 3U && analytic_water->brdf_mask == 0U);
+    constexpr auto single_pbr = material_environment_bindings(
+        {true, true, true, false, false, false, false, false, false}, true);
+    static_assert(single_pbr && single_pbr->source_count == 1U && single_pbr->brdf_mask == 1U);
+    static_assert(!material_environment_bindings({true, false, true}, true));
+    static_assert(!material_environment_bindings({true, true, false, true, true}, true));
+    static_assert(!material_environment_bindings({true, true, true}, false));
+
 
     constexpr ShaderResourceBindingDesc frame_data{
         .register_class = ShaderRegisterClass::constant_buffer,

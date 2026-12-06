@@ -29,6 +29,7 @@ struct RuntimeMaterialBinding {
     std::uint32_t point_shadow_light_capacity = 0U;
     std::uint32_t point_shadow_texture_binding_base = 5U;
     std::uint32_t environment_source_count = 0U;
+    std::uint32_t environment_brdf_mask = 0U;
 };
 
 class RuntimeMaterialLibrary final {
@@ -54,6 +55,7 @@ public:
         std::string* diagnostics = nullptr
     );
 
+    [[nodiscard]] bool casts_masked_directional_shadows(world::ResourceId id) const noexcept;
     [[nodiscard]] RuntimeMaterialBinding find(world::ResourceId resource_id) const noexcept;
     [[nodiscard]] render::Texture* resolve_texture(
         world::ResourceId resource_id,
