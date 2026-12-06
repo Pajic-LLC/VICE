@@ -1,5 +1,6 @@
 #include "hiz_history.hpp"
 
+#include <array>
 #include <cassert>
 #include <vector>
 
@@ -138,6 +139,17 @@ int main() {
     assert(history.usable(camera_id, camera_position, forward, up, camera, 16.0F / 9.0F, split_entity));
     split_entity[1].geometry_node_index = 3;
     assert(!history.usable(camera_id, camera_position, forward, up, camera, 16.0F / 9.0F, split_entity));
+
+    // An opaque occluder's vertices can move without a World transform change.
+    const std::array<std::uint64_t, 2U> geometry{91U, 92U};
+    history.commit(camera_id, camera_position, forward, up, camera, 16.0F / 9.0F,
+        relative_view_projection, instances, geometry);
+    assert(history.usable(camera_id, camera_position, forward, up, camera, 16.0F / 9.0F,
+        instances, geometry));
+    auto deformed = geometry;
+    ++deformed[1];
+    assert(!history.usable(camera_id, camera_position, forward, up, camera, 16.0F / 9.0F,
+        instances, deformed));
 
     history.reset();
     assert(!history.usable(camera_id, camera_position, forward, up,

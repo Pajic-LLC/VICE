@@ -908,6 +908,12 @@ private:
     std::size_t next_slot_ = 0U;
 };
 
+struct DirectForwardDraw {
+    std::size_t instance_index;
+    double depth;
+    std::uint32_t material_version;
+};
+
 [[nodiscard]] std::unique_ptr<render::Buffer> create_motion_constant_buffer(
     render::Device& device
 ) {
@@ -2141,6 +2147,7 @@ struct RuntimeSceneRenderer::State {
     std::unique_ptr<render::Texture> bloom_composite;
     std::unordered_map<world::ResourceId, MeshGpu, world::ResourceIdHash> meshes;
     DirectSceneConstants direct_scene_constants;
+    std::vector<DirectForwardDraw> direct_forward_draws;
     std::unordered_map<world::PersistentId, math::Mat4, world::PersistentIdHash> previous_models;
     std::uint32_t depth_width = 0;
     std::uint32_t depth_height = 0;
@@ -3384,15 +3391,6 @@ bool RuntimeSceneRenderer::render_legacy(
             const auto* material = state_->materials.catalog().find(*instance.material);
             return !render::render_material_uses_alpha_blending(material->asset.version);
         });
-    const auto sort_depth = [&](const RenderMeshInstance& instance) {
-        const auto& position = instance.spatial.global_position;
-        return (position.x - camera_global_position.x) * runtime_camera.forward.x +
-               (position.y - camera_global_position.y) * runtime_camera.forward.y +
-               (position.z - camera_global_position.z) * runtime_camera.forward.z;
-    };
-    std::stable_sort(transparent, instances.end(), [&](const auto& left, const auto& right) {
-        return sort_depth(left) > sort_depth(right);
-    });
     const auto prepare_start = Clock::now();
     frame_profile_.residency_seconds = elapsed(residency_start, prepare_start);
     frame_profile_.geometry_bytes = resource_residency.geometry.resident_bytes;
@@ -3460,9 +3458,14 @@ bool RuntimeSceneRenderer::render_legacy(
     }
     std::vector<RuntimeVisibilitySphere> visibility_spheres;
     visibility_spheres.reserve(instances.size());
+    std::vector<std::uint64_t> opaque_geometry_fingerprints;
+    opaque_geometry_fingerprints.reserve(opaque_instances.size());
     for (std::size_t instance_index = 0U; instance_index < instances.size(); ++instance_index) {
         const auto& instance = instances[instance_index];
         const auto& mesh = state_->meshes.at(instance.mesh);
+        if (instance_index < opaque_instances.size()) {
+            opaque_geometry_fingerprints.push_back(mesh.source_fingerprint);
+        }
         const auto sphere = runtime_transform_bounding_sphere(
             mesh.bounds,
             runtime_model_matrix_relative_to(instance, camera_global_position)
@@ -3487,7 +3490,9 @@ bool RuntimeSceneRenderer::render_legacy(
     }
 
     RuntimeVisibilityGpuResult camera_visibility = state_->visibility.result();
-    const bool use_hiz_occlusion = !instances.empty() && hiz_previous_depth != nullptr &&
+    // Only depth writers can invalidate the previous depth pyramid. Alpha
+    // foliage, water and weather still use their current conservative bounds.
+    const bool use_hiz_occlusion = !opaque_instances.empty() && hiz_previous_depth != nullptr &&
         state_->hiz_history.usable(
             runtime_camera.entity,
             camera_global_position,
@@ -3495,7 +3500,7 @@ bool RuntimeSceneRenderer::render_legacy(
             runtime_camera.up,
             runtime_camera.camera,
             runtime_camera.aspect_ratio,
-            instances
+            opaque_instances, opaque_geometry_fingerprints
         );
     if (use_hiz_occlusion) {
         if (!state_->hiz_pyramid.build(*commands, *hiz_previous_depth, diagnostics)) {
@@ -5023,6 +5028,11 @@ bool RuntimeSceneRenderer::render_legacy(
     render::GraphicsPipeline* legacy_pipeline = nullptr;
     std::array<world::ResourceId, 3U> last_profile_environments{};
 
+    // Keep the shared GPU scene table in opaque/transparent partition order. Only the visible
+    // transparent forward draws require the stable, back-to-front ordering.
+    auto& direct_forward_draws = state_->direct_forward_draws;
+    direct_forward_draws.clear();
+    direct_forward_draws.reserve(instances.size());
     const float viewport_margin = 4.0F * std::tan(runtime_camera.camera.vertical_fov_radians * 0.5F) /
         static_cast<float>(metrics.drawable_height);
     for (std::size_t index = 0; index < instances.size(); ++index) {
@@ -5039,12 +5049,23 @@ bool RuntimeSceneRenderer::render_legacy(
         sphere.radius += viewport_margin *
             (std::sqrt(math::dot(sphere.center, sphere.center)) + sphere.radius);
         if (!runtime_visibility_intersects(visibility_frustum, sphere)) continue;
-        render::GraphicsPipeline* pipeline = state_->pipeline.get();
-        detail::RuntimeMaterialBinding material_state{};
-        if (instance.material.has_value()) {
-            material_state = state_->materials.find(*instance.material);
-            pipeline = material_state.pipeline;
-        }
+        const auto& position = instance.spatial.global_position;
+        const double depth = (position.x - camera_global_position.x) * runtime_camera.forward.x +
+            (position.y - camera_global_position.y) * runtime_camera.forward.y +
+            (position.z - camera_global_position.z) * runtime_camera.forward.z;
+        direct_forward_draws.push_back({index, depth, direct_material == nullptr ? 0U : direct_material->asset.version});
+    }
+    const auto blended_draws = std::ranges::find_if(direct_forward_draws, [&](const auto& draw) {
+        return draw.instance_index >= opaque_instances.size();
+    });
+    std::stable_sort(blended_draws, direct_forward_draws.end(),
+        [](const auto& left, const auto& right) { return left.depth > right.depth; });
+
+    for (const auto& draw : direct_forward_draws) {
+        const auto index = draw.instance_index;
+        const auto& instance = instances[index];
+        const auto material_state = state_->materials.find(*instance.material);
+        auto* const pipeline = material_state.pipeline;
 
         std::array<detail::RuntimeEnvironmentBinding, 3U> environment_sources{};
         std::array<std::optional<std::size_t>, 3U> environment_probe_indices{};
@@ -5303,7 +5324,7 @@ bool RuntimeSceneRenderer::render_legacy(
             legacy_forward_profile_.push_back({
                 .mesh = instance.mesh,
                 .material = *instance.material,
-                .material_version = direct_material == nullptr ? 0U : direct_material->asset.version,
+                .material_version = draw.material_version,
                 .index_count = mesh.index_count,
                 .masked = masked,
                 .starts_masked_run = starts_run,
@@ -5648,7 +5669,7 @@ bool RuntimeSceneRenderer::render_legacy(
         runtime_camera.camera,
         runtime_camera.aspect_ratio,
         runtime_apply_projection_jitter(camera_relative_view_projection, jitter),
-        instances
+        opaque_instances, opaque_geometry_fingerprints
     );
 
     state_->previous_models.clear();
