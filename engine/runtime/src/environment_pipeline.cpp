@@ -157,10 +157,6 @@ bool RuntimeEnvironment::initialize(
         if (!resource_id.valid() || !seen.insert(resource_id).second) {
             return fail("Runtime environments contain an invalid or duplicate stable ID.");
         }
-        if (asset.scope == render::EnvironmentScope::global && state_->global_index.has_value()) {
-            return fail("VICE Runtime supports at most one global environment asset.");
-        }
-
         State::EnvironmentGpu gpu;
         gpu.resource_id = resource_id;
         gpu.scope = asset.scope;
@@ -199,7 +195,8 @@ bool RuntimeEnvironment::initialize(
         gpu.background_intensity = asset.background_intensity;
         gpu.rotation_radians = asset.rotation_radians;
         gpu.max_specular_lod = static_cast<float>(asset.specular_mip_levels - 1U);
-        if (gpu.scope == render::EnvironmentScope::global) state_->global_index = state_->environments.size();
+        if (gpu.scope == render::EnvironmentScope::global && !state_->global_index)
+            state_->global_index = state_->environments.size();
         state_->environments.push_back(std::move(gpu));
     }
 

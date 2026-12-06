@@ -43,6 +43,20 @@ Cycles uses a Principled dielectric or metal for opaque materials. Its leaf appr
 
 `report.json` records authored-input hashes, fixture settings, Blender and VICE revisions, run hardware, linear RGB MAE and RMSE, luminance bias, gradient error, regional material response, shadow visibility and temporal error. Each scene directory keeps the raw linear RGBA16F, resolved linear RGBA16F, Cycles float EXR, native display PPM and review PNGs. The native timing pass records 60 warm frames without readback. Render time includes CPU encoding and synchronous GPU completion. Metal allocation reports current device allocation sampled after each frame. Process peak RSS is reported separately.
 
+The capture CSV reports CPU residency, preparation and encoding, and main submission wait. Metal GPU time sums completed command buffers submitted during the render, including streaming submissions. Submit wall time includes CPU wait overhead and overlaps the GPU measurement. Geometry bytes are VICE's residency accounting, texture bytes are resident material mip data, and acceleration-structure bytes are reported separately. Metal allocation and process RSS can overlap on unified memory.
+
+### Native gameplay
+
+Use the staged runtime manifest and content folder with a build that enables Jolt. The capture loads the project's native game module, sends platform key and mouse events, and advances that module, authored physics and presentation on the 120 Hz World clock. Frames are rendered with the hardware backend offscreen. Each CSV row stores the camera position and World ticks.
+
+```sh
+mkdir native-walk
+vice_render_reference /path/to/staged/vice.runtime.viceproj /path/to/staged/content \
+  native-walk 1280 720 24 120 0 1 0 --gameplay input.txt 4
+```
+
+Each tape row is `tick key code pressed` or `tick mouse dx dy`. Tick zero is the first update after the camera warmup. Key codes match `vice::platform::Key`, with pressed equal to zero or one. Mouse values are relative deltas. The final argument controls the number of World ticks per captured frame.
+
 The versioned baseline caps selected HDR and temporal errors and limits drift in shadow, normal and material response. Those bounds guard the measured version's quality. They are not Cycles parity targets. Add `--check-performance` on the baseline hardware and OS to enforce frame-time and memory ceilings. Copy a run's report and logs into the review when changing bounds. If an authored fixture changes, explain the input hash change and establish a new measured baseline.
 
 ## Initial renderer findings

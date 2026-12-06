@@ -52,6 +52,7 @@ constexpr float degrees_to_radians = 0.01745329251994329577F;
     if (text == "render_mesh") return world::ResourceRole::render_mesh;
     if (text == "render_material") return world::ResourceRole::render_material;
     if (text == "reflection_environment") return world::ResourceRole::reflection_environment;
+    if (text == "sky_environment") return world::ResourceRole::sky_environment;
     return std::nullopt;
 }
 

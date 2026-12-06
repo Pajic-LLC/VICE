@@ -131,18 +131,27 @@ RuntimeRenderResourceResidencyBuildResult build_runtime_render_resource_residenc
 ) {
     RuntimeRenderResourceResidencyBuildResult result;
 
-    std::vector<RuntimeResourceResidencyCandidate> geometry_candidates;
-    geometry_candidates.reserve(scene.meshes.size());
+    using FidelityMap = std::unordered_map<world::ResourceId, world::RegionFidelity, world::ResourceIdHash>;
+    const auto register_fidelity = [](FidelityMap& map, world::ResourceId resource, world::RegionFidelity fidelity) {
+        const auto [entry, inserted] = map.try_emplace(resource, fidelity);
+        if (!inserted) entry->second = higher_fidelity(entry->second, fidelity);
+    };
+    FidelityMap mesh_fidelities;
     for (const auto& instance : scene.meshes) {
         const auto fidelity = scene.residency.fidelity(instance.spatial.region);
         if (!fidelity.has_value() || *fidelity == world::RegionFidelity::inactive) {
             result.diagnostics = "Runtime resident mesh references a nonresident region.";
             return result;
         }
-        const auto* const mesh = meshes.find(instance.mesh);
+        register_fidelity(mesh_fidelities, instance.mesh, *fidelity);
+    }
+    std::vector<RuntimeResourceResidencyCandidate> geometry_candidates;
+    geometry_candidates.reserve(mesh_fidelities.size());
+    for (const auto& [resource, fidelity] : mesh_fidelities) {
+        const auto* const mesh = meshes.find(resource);
         if (mesh == nullptr) {
             result.diagnostics = "Runtime World references missing cooked mesh `" +
-                instance.mesh.value.to_string() + "`.";
+                resource.value.to_string() + "`.";
             return result;
         }
         std::uint64_t vertex_bytes = static_cast<std::uint64_t>(mesh->asset.vertices.size()) *
@@ -154,13 +163,13 @@ RuntimeRenderResourceResidencyBuildResult build_runtime_render_resource_residenc
             !add_size(total_bytes, mesh->additional_resident_geometry_bytes, total_bytes) ||
             total_bytes == 0U) {
             result.diagnostics = "Runtime cooked mesh has invalid residency byte size `" +
-                instance.mesh.value.to_string() + "`.";
+                resource.value.to_string() + "`.";
             return result;
         }
         geometry_candidates.push_back(RuntimeResourceResidencyCandidate{
-            .resource = instance.mesh,
+            .resource = resource,
             .bytes = total_bytes,
-            .fidelity = *fidelity,
+            .fidelity = fidelity,
         });
     }
 
@@ -174,18 +183,20 @@ RuntimeRenderResourceResidencyBuildResult build_runtime_render_resource_residenc
     }
     result.residency.geometry = std::move(geometry.plan);
 
-    std::vector<RuntimeResourceResidencyCandidate> texture_candidates;
+    FidelityMap material_fidelities;
     for (const auto& instance : scene.meshes) {
-        if (!result.residency.geometry.resident(instance.mesh) || !instance.material.has_value()) {
-            continue;
-        }
+        if (!instance.material.has_value() || !result.residency.geometry.resident(instance.mesh)) continue;
         const auto fidelity = scene.residency.fidelity(instance.spatial.region);
         if (!fidelity.has_value() || *fidelity == world::RegionFidelity::inactive) continue;
-
-        const auto* const material = materials.find(*instance.material);
+        register_fidelity(material_fidelities, *instance.material, *fidelity);
+    }
+    std::vector<RuntimeResourceResidencyCandidate> texture_candidates;
+    texture_candidates.reserve(material_fidelities.size() * 4U);
+    for (const auto& [resource, fidelity] : material_fidelities) {
+        const auto* const material = materials.find(resource);
         if (material == nullptr) {
             result.diagnostics = "Runtime World references missing cooked material `" +
-                instance.material->value.to_string() + "`.";
+                resource.value.to_string() + "`.";
             return result;
         }
         const std::array texture_ids{
@@ -195,24 +206,24 @@ RuntimeRenderResourceResidencyBuildResult build_runtime_render_resource_residenc
             material->asset.emissive_texture,
         };
         for (const auto& stable_id : texture_ids) {
-            const auto resource = texture_resource(stable_id);
-            if (!resource.has_value()) continue;
-            const auto* const texture = textures.find(*resource);
+            const auto texture_id = texture_resource(stable_id);
+            if (!texture_id.has_value()) continue;
+            const auto* const texture = textures.find(*texture_id);
             if (texture == nullptr) {
                 result.diagnostics = "Runtime material references missing cooked texture `" +
-                    resource->value.to_string() + "`.";
+                    texture_id->value.to_string() + "`.";
                 return result;
             }
             const std::uint64_t bytes = static_cast<std::uint64_t>(texture->asset.rgba8.size());
             if (bytes == 0U) {
                 result.diagnostics = "Runtime cooked texture has invalid residency byte size `" +
-                    resource->value.to_string() + "`.";
+                    texture_id->value.to_string() + "`.";
                 return result;
             }
             texture_candidates.push_back(RuntimeResourceResidencyCandidate{
-                .resource = *resource,
+                .resource = *texture_id,
                 .bytes = bytes,
-                .fidelity = *fidelity,
+                .fidelity = fidelity,
             });
         }
     }

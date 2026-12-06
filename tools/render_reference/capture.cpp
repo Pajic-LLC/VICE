@@ -1,4 +1,10 @@
 #include <vice/runtime/runtime.hpp>
+#if defined(VICE_REFERENCE_GAMEPLAY)
+#include <vice/jobs/jobs.hpp>
+#include <vice/presentation/system.hpp>
+#include <vice/rigid_body/authored_simulation.hpp>
+#include <vice/runtime/module_loader.hpp>
+#endif
 #include <vice/runtime/scene.hpp>
 
 #include <charconv>
@@ -61,7 +67,90 @@ void write_image(render::Texture* texture, const fs::path& path, bool hdr) {
     require(output.good(), "Could not write " + path.string());
 }
 
-int capture(char** argv, bool timing_only) {
+#if defined(VICE_REFERENCE_GAMEPLAY)
+struct InputSample {
+    unsigned tick = 0;
+    platform::Event event;
+};
+
+std::vector<InputSample> read_input_tape(const fs::path& path) {
+    std::ifstream stream{path};
+    require(stream.good(), "Could not open gameplay input tape");
+    std::vector<InputSample> inputs;
+    std::string line;
+    while (std::getline(stream, line)) {
+        if (line.empty() || line.starts_with('#')) continue;
+        std::istringstream tokens{line};
+        tokens.imbue(std::locale::classic());
+        unsigned tick{};
+        std::string type;
+        require(static_cast<bool>(tokens >> tick >> type), "Invalid gameplay input row");
+        require(inputs.empty() || tick >= inputs.back().tick, "Gameplay inputs must be ordered by tick");
+        if (type == "mouse") {
+            double x{}, y{};
+            require(static_cast<bool>(tokens >> x >> y) && std::isfinite(x) && std::isfinite(y),
+                "Invalid mouse input");
+            inputs.push_back({tick, platform::Event{platform::MouseMoveEvent{.delta_x = x, .delta_y = y}}});
+        } else {
+            unsigned key{}, pressed{};
+            require(type == "key" && static_cast<bool>(tokens >> key >> pressed) && pressed <= 1U &&
+                key > 0U && key <= static_cast<unsigned>(platform::Key::f12), "Invalid keyboard input");
+            inputs.push_back({tick, platform::Event{platform::KeyEvent{
+                .key = static_cast<platform::Key>(key), .pressed = pressed != 0U,
+            }}});
+        }
+        std::string extra;
+        require(!(tokens >> extra), "Unexpected fields in gameplay input row");
+    }
+    return inputs;
+}
+
+class GameplayCapture {
+public:
+    GameplayCapture(runtime::LoadedProject& project, const fs::path& path, unsigned ticks_per_frame)
+        : world_{*project.world}, input_{read_input_tape(path)},
+          ticks_per_frame_{ticks_per_frame},
+          module_{runtime::load_game_module(runtime::game_module_path(
+              project.manifest_path.parent_path(), project.manifest.game_target))} {
+        require(module_.module != nullptr, module_.diagnostics);
+        require(physics_.reset(world_, jobs_, &diagnostics_), diagnostics_);
+        require(presentation_.reset(world_, project.cooked_content_root, &diagnostics_), diagnostics_);
+        lifecycle_ = std::make_unique<runtime::GameModuleLifecycle>(*module_.module,
+            runtime::GameContext{project.manifest, world_, &physics_, &presentation_});
+        require(lifecycle_->start(), "Game module rejected capture startup");
+    }
+
+    void advance(render::Color& color) {
+        constexpr double timestep = 1.0 / 120.0;
+        const auto end = tick_ + ticks_per_frame_;
+        for (; tick_ < end; ++tick_) {
+            while (next_ < input_.size() && input_[next_].tick == tick_) {
+                lifecycle_->event(input_[next_++].event);
+            }
+            require(world_.advance_world_clock(timestep), "Could not advance game world");
+            lifecycle_->update(timestep);
+            require(physics_.step(&diagnostics_), diagnostics_);
+            require(presentation_.advance(timestep, &diagnostics_), diagnostics_);
+        }
+        lifecycle_->frame(color);
+    }
+
+private:
+    world::World& world_;
+    std::vector<InputSample> input_;
+    unsigned ticks_per_frame_;
+    unsigned tick_ = 0;
+    std::size_t next_ = 0;
+    std::string diagnostics_;
+    jobs::Scheduler jobs_{jobs::SchedulerConfig{.worker_count = 1}};
+    rigid_body::AuthoredSimulation physics_;
+    presentation::System presentation_;
+    runtime::GameModuleLoadResult module_;
+    std::unique_ptr<runtime::GameModuleLifecycle> lifecycle_;
+};
+#endif
+
+int capture(char** argv, bool timing_only, bool gameplay) {
     const fs::path directory{argv[3]};
     require(fs::is_directory(directory) && fs::is_empty(directory), "Use an empty output directory");
     const auto width = number<std::uint32_t>(argv[4]);
@@ -104,19 +193,38 @@ int capture(char** argv, bool timing_only) {
         throw std::runtime_error(diagnostics);
     }
 
+    render::Color clear_color{0, 0, 0, 1};
+#if defined(VICE_REFERENCE_GAMEPLAY)
+    std::unique_ptr<GameplayCapture> game;
+    if (gameplay) {
+        const auto ticks_per_frame = number<unsigned>(argv[13]);
+        require(ticks_per_frame > 0 && ticks_per_frame <= 120U, "Ticks per frame must be in [1,120]");
+        game = std::make_unique<GameplayCapture>(*loaded.project, argv[12], ticks_per_frame);
+    }
+#else
+    require(!gameplay, "This VICE build has no authored gameplay physics");
+#endif
     const auto draw = [&] {
-        if (!renderer.render_offscreen(world, *target, {0, 0, 0, 1}, &diagnostics)) {
+        if (!renderer.render_offscreen(world, *target, clear_color, &diagnostics)) {
             throw std::runtime_error(diagnostics);
         }
     };
     for (unsigned i = 0; i < warmup; ++i) draw();
     renderer.set_lighting_view(static_cast<runtime::RuntimeLightingView>(view));
     std::ofstream stats{directory / "frames.csv"};
-    stats << "frame,render_ms,metal_allocated_bytes,process_peak_rss_bytes,shadow_ray,gi_active,gi_fallback\n";
+    stats << "frame,render_ms,metal_allocated_bytes,process_peak_rss_bytes,shadow_ray,gi_active,gi_fallback,"
+        "residency_ms,prepare_ms,encode_ms,submit_ms,gpu_ms,"
+        "geometry_bytes,texture_bytes,geometry_resources,texture_resources,ray_scene_bytes,ray_instances,game_update_ms,camera_x,camera_y,camera_z,world_ticks\n";
     for (unsigned i = 0; i < count; ++i) {
-        auto pose = *base_pose;
-        pose.global_position.x += step * static_cast<float>(i);
-        require(world.set_spatial_state(*camera, pose), "Could not set the capture camera pose");
+        const auto update_start = std::chrono::steady_clock::now();
+#if defined(VICE_REFERENCE_GAMEPLAY)
+        if (game) game->advance(clear_color);
+#endif
+        if (!gameplay) {
+            auto pose = *base_pose;
+            pose.global_position.x += step * static_cast<float>(i);
+            require(world.set_spatial_state(*camera, pose), "Could not set the capture camera pose");
+        }
         const auto start = std::chrono::steady_clock::now();
         draw();
         const auto elapsed = std::chrono::duration<double, std::milli>(
@@ -125,11 +233,28 @@ int capture(char** argv, bool timing_only) {
         require(getrusage(RUSAGE_SELF, &usage) == 0, "Could not measure process memory");
         const auto shadow = renderer.directional_shadow_telemetry();
         const auto gi = runtime::runtime_ray_diffuse_gi_telemetry(renderer);
+        const auto profile = renderer.frame_profile();
+        const auto ray_scene = renderer.ray_tracing_telemetry();
         stats << i << ',' << elapsed << ',' << device->allocated_memory_bytes() << ',' <<
             usage.ru_maxrss << ',' << (shadow.active_path == runtime::RuntimeDirectionalShadowPath::ray_traced)
-            << ',' << gi.active << ',' << static_cast<unsigned>(gi.fallback_reason) << '\n';
+            << ',' << gi.active << ',' << static_cast<unsigned>(gi.fallback_reason)
+            << ',' << profile.residency_seconds * 1000 << ',' << profile.prepare_seconds * 1000
+            << ',' << profile.encode_seconds * 1000 << ',' << profile.submit_seconds * 1000
+            << ',' << profile.gpu_seconds * 1000 << ',' << profile.geometry_bytes
+            << ',' << profile.texture_bytes << ',' << profile.geometry_resources
+            << ',' << profile.texture_resources << ',' << ray_scene.total_bytes
+            << ',' << ray_scene.tlas_instance_count
+            << ',' << std::chrono::duration<double, std::milli>(start - update_start).count();
+        const auto pose = world.spatial_state(*camera);
+        require(pose.has_value(), "Gameplay camera lost its spatial state");
+        const auto [x, y, z] = pose->global_position;
+        stats << ',' << x << ',' << y << ',' << z << ',' << world.world_clock().ticks << '\n';
         if (timing_only) continue;
         const auto prefix = std::to_string(i);
+        if (gameplay) {
+            write_image(target.get(), directory / (prefix + "-display.ppm"), false);
+            continue;
+        }
         write_image(renderer.raw_scene_color(), directory / (prefix + "-raw.rgba16f"), true);
         if (view == 0U) {
             write_image(renderer.resolved_scene_color(), directory / (prefix + "-resolved.rgba16f"), true);
@@ -145,12 +270,13 @@ int capture(char** argv, bool timing_only) {
 
 int main(int argc, char** argv) {
     const bool timing_only = argc == 12 && std::string_view{argv[11]} == "--timing-only";
-    if (argc != 11 && !timing_only) {
-        std::cerr << "Usage: vice_render_reference PROJECT CACHE OUTPUT WIDTH HEIGHT WARMUP FRAMES CAMERA_X_STEP EXPOSURE VIEW [--timing-only]\n";
+    const bool gameplay = argc == 14 && std::string_view{argv[11]} == "--gameplay";
+    if (argc != 11 && !timing_only && !gameplay) {
+        std::cerr << "Usage: vice_render_reference PROJECT CACHE OUTPUT WIDTH HEIGHT WARMUP FRAMES CAMERA_X_STEP EXPOSURE VIEW [--timing-only | --gameplay TAPE TICKS_PER_FRAME]\n";
         return 2;
     }
     try {
-        return capture(argv, timing_only);
+        return capture(argv, timing_only, gameplay);
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         return 1;

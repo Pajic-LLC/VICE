@@ -20,6 +20,7 @@
 #include <memory>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -1744,6 +1745,22 @@ private:
         return offset % view.structure_stride == 0U && size % view.structure_stride == 0U;
     }
 
+    struct BindingHash {
+        std::size_t operator()(const ShaderBindingKey& key) const noexcept {
+            std::size_t hash = static_cast<std::size_t>(key.array_element);
+            for (const auto field : {key.binding, key.space, static_cast<std::uint32_t>(key.register_class)}) {
+                hash ^= static_cast<std::size_t>(field) + 0x9e3779b9U + (hash << 6U) + (hash >> 2U);
+            }
+            return hash;
+        }
+    };
+
+    struct BindingEqual {
+        bool operator()(const ShaderBindingKey& left, const ShaderBindingKey& right) const noexcept {
+            return same_binding(left, right);
+        }
+    };
+
     void upsert_bound(MetalBoundResource resource) {
         // The other stage's argument buffer is still installed on this encoder.
         // A vertex-only instance range can change for every indirect draw.
@@ -1766,32 +1783,16 @@ private:
             return table.register_class == resource.key.register_class &&
                 table.binding == resource.key.binding && table.space == resource.key.space;
         });
-        const auto found = std::find_if(
-            bound_resources_.begin(),
-            bound_resources_.end(),
-            [&](const MetalBoundResource& existing) {
-                return same_binding(existing.key, resource.key);
-            }
-        );
-        if (found == bound_resources_.end()) {
+        const auto key = resource.key;
+        if (bound_resources_.insert_or_assign(key, std::move(resource)).second)
             graphics_resources_validated_ = false;
-            bound_resources_.push_back(std::move(resource));
-        } else {
-            *found = std::move(resource);
-        }
     }
 
     [[nodiscard]] const MetalBoundResource* bound_resource(
         const ShaderBindingKey& key
     ) const noexcept {
-        const auto found = std::find_if(
-            bound_resources_.begin(),
-            bound_resources_.end(),
-            [&](const MetalBoundResource& resource) {
-                return same_binding(resource.key, key);
-            }
-        );
-        return found == bound_resources_.end() ? nullptr : &*found;
+        const auto found = bound_resources_.find(key);
+        return found == bound_resources_.end() ? nullptr : &found->second;
     }
 
     [[nodiscard]] const PipelineResourceBinding* logical_binding(
@@ -1816,13 +1817,13 @@ private:
         const PipelineResourceBinding& resource
     ) const noexcept {
         std::uint32_t count = 0U;
-        for (const auto& bound : bound_resources_) {
-            if (bound.key.register_class != resource.register_class ||
-                bound.key.binding != resource.binding || bound.key.space != resource.space) {
+        for (const auto& [key, bound] : bound_resources_) {
+            if (key.register_class != resource.register_class ||
+                key.binding != resource.binding || key.space != resource.space) {
                 continue;
             }
-            if (bound.key.array_element == std::numeric_limits<std::uint32_t>::max()) return 0U;
-            count = std::max(count, bound.key.array_element + 1U);
+            if (key.array_element == std::numeric_limits<std::uint32_t>::max()) return 0U;
+            count = std::max(count, key.array_element + 1U);
         }
         if (count == 0U) return 0U;
         for (std::uint32_t element = 0U; element < count; ++element) {
@@ -2631,7 +2632,9 @@ private:
     std::vector<CachedGraphicsDescriptorTable> graphics_descriptor_tables_;
     std::array<bool, 2U> encoded_graphics_arguments_{};
     bool graphics_resources_validated_ = false;
-    std::vector<MetalBoundResource> bound_resources_;
+    // Large bindless material arrays need keyed lookups when both updating and
+    // encoding descriptors, including when validating a sparse prefix.
+    std::unordered_map<ShaderBindingKey, MetalBoundResource, BindingHash, BindingEqual> bound_resources_;
     std::vector<MetalBoundResource> bound_compute_resources_;
     std::array<bool, max_vertex_buffers> vertex_buffers_bound_{};
     std::array<std::uint64_t, max_vertex_buffers> vertex_capacities_{};
@@ -3137,9 +3140,16 @@ public:
                 core::log(core::LogLevel::error, "Metal command submission failed.");
                 return invalid_submission;
             }
+            const auto start = command_buffer.GPUStartTime;
+            const auto end = command_buffer.GPUEndTime;
+            if (start > 0.0 && end >= start) submitted_gpu_seconds_ += end - start;
             completed_submission_ = ++submitted_submission_;
             return completed_submission_;
         }
+    }
+
+    [[nodiscard]] double submitted_gpu_seconds() const noexcept override {
+        return submitted_gpu_seconds_;
     }
 
     [[nodiscard]] SubmissionId completed_submission() const noexcept override {
@@ -3175,6 +3185,7 @@ private:
     id<MTLDevice> device_ = nil;
     id<MTLCommandQueue> command_queue_ = nil;
     DeviceCapabilities capabilities_{};
+    double submitted_gpu_seconds_ = 0.0;
     SubmissionId submitted_submission_ = invalid_submission;
     SubmissionId completed_submission_ = invalid_submission;
 };

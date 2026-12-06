@@ -32,6 +32,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -1775,7 +1776,8 @@ RuntimeVisibilityFrustum runtime_point_shadow_face_frustum(
 std::array<std::optional<RuntimePointShadowView>, runtime_point_shadow_light_count>
 runtime_point_shadow_views(
     const world::GlobalPosition camera_position,
-    const std::span<const RuntimeLight> lights
+    const std::span<const RuntimeLight> lights,
+    const RuntimeVisibilityFrustum* const receiver_frustum
 ) noexcept {
     struct Candidate {
         std::size_t light_index = 0U;
@@ -1791,6 +1793,12 @@ runtime_point_shadow_views(
         const double dy = light.global_position.y - camera_position.y;
         const double dz = light.global_position.z - camera_position.z;
         const double range = static_cast<double>(light.light.range);
+        // Point lights contribute only inside their authored range. The small
+        // padding retains boundary receivers under subpixel projection jitter.
+        if (receiver_frustum != nullptr && !runtime_visibility_intersects(*receiver_frustum, {
+                .center = {static_cast<float>(dx), static_cast<float>(dy), static_cast<float>(dz)},
+                .radius = light.light.range + .02F,
+            })) continue;
         candidates.push_back(Candidate{
             .light_index = index,
             .normalized_distance_squared = (dx * dx + dy * dy + dz * dz) / (range * range),
@@ -2049,6 +2057,9 @@ struct RuntimeSceneRenderer::State {
     std::unique_ptr<render::GraphicsPipeline> pipeline;
     std::unique_ptr<render::ShaderModule> sky_vertex_shader;
     std::unique_ptr<render::ShaderModule> sky_fragment_shader;
+    std::unique_ptr<render::ShaderModule> panorama_fragment_shader;
+    std::unique_ptr<render::GraphicsPipeline> panorama_pipeline;
+    world::ResourceId previous_sky{};
     std::unique_ptr<render::GraphicsPipeline> sky_pipeline;
     std::unique_ptr<render::Buffer> sky_constants;
     std::unique_ptr<render::ShaderModule> motion_vertex_shader;
@@ -2345,15 +2356,9 @@ bool RuntimeSceneRenderer::initialize(
     sky_fragment_desc.stage = render::ShaderStage::fragment;
     sky_fragment_desc.language = vertex_desc.language;
     sky_fragment_desc.source = sky_vertex_desc.source;
-    if (state_->environment.binding().background_intensity > 0.0F) {
-        sky_fragment_desc.resources = detail::sky_background_fragment_resources;
-        sky_fragment_desc.entry_point = "vice_runtime_panorama_fs";
-    } else {
-        sky_fragment_desc.resources = detail::sky_fragment_resources;
-        sky_fragment_desc.entry_point = "vice_runtime_sky_fs";
-    }
+    sky_fragment_desc.resources = detail::sky_fragment_resources;
+    sky_fragment_desc.entry_point = "vice_runtime_sky_fs";
     sky_fragment_desc.debug_name = "VICE Runtime sky fragment";
-
     state_->sky_vertex_shader = device.create_shader_module(sky_vertex_desc);
     state_->sky_fragment_shader = device.create_shader_module(sky_fragment_desc);
     if (!state_->sky_vertex_shader || !state_->sky_fragment_shader) {
@@ -2368,6 +2373,23 @@ bool RuntimeSceneRenderer::initialize(
     sky_pipeline_desc.cull_mode = render::CullMode::none;
     sky_pipeline_desc.debug_name = "VICE Runtime sky/atmosphere pipeline";
     state_->sky_pipeline = device.create_graphics_pipeline(sky_pipeline_desc);
+    if (state_->environment.binding().available) {
+        sky_fragment_desc.resources = detail::sky_background_fragment_resources;
+        sky_fragment_desc.entry_point = "vice_runtime_panorama_fs";
+        sky_fragment_desc.debug_name = "VICE Runtime panorama fragment";
+        state_->panorama_fragment_shader = device.create_shader_module(sky_fragment_desc);
+        if (!state_->panorama_fragment_shader) {
+            set_diagnostics(diagnostics, "VICE Runtime could not create a panorama shader.");
+            return false;
+        }
+        sky_pipeline_desc.fragment_shader = state_->panorama_fragment_shader.get();
+        sky_pipeline_desc.debug_name = "VICE Runtime panorama pipeline";
+        state_->panorama_pipeline = device.create_graphics_pipeline(sky_pipeline_desc);
+        if (!state_->panorama_pipeline) {
+            set_diagnostics(diagnostics, "VICE Runtime could not create a panorama pipeline.");
+            return false;
+        }
+    }
     state_->sky_constants = create_sky_constant_buffer(device);
     if (!state_->sky_pipeline || !state_->sky_constants) {
         set_diagnostics(diagnostics, "VICE Runtime could not create sky/atmosphere resources.");
@@ -3011,6 +3033,14 @@ bool RuntimeSceneRenderer::render_legacy(
         return false;
     }
 
+    using Clock = std::chrono::steady_clock;
+    const auto elapsed = [](const auto start, const auto end) {
+        return std::chrono::duration<double>(end - start).count();
+    };
+    const auto residency_start = Clock::now();
+    const double gpu_start = state_->device->submitted_gpu_seconds();
+    frame_profile_ = {};
+
     const float aspect = static_cast<float>(metrics.drawable_width) /
         static_cast<float>(metrics.drawable_height);
     auto resident_scene_build = build_runtime_render_resident_scene(world, aspect);
@@ -3190,7 +3220,8 @@ bool RuntimeSceneRenderer::render_legacy(
         static_cast<double>(camera_position.y),
         static_cast<double>(camera_position.z),
     };
-    if (const auto camera_entity = world.primary_camera(); camera_entity.has_value()) {
+    const auto camera_entity = world.primary_camera();
+    if (camera_entity.has_value()) {
         if (const auto spatial = world.spatial_state(*camera_entity); spatial.has_value()) {
             camera_global_position = spatial->global_position;
         }
@@ -3204,6 +3235,20 @@ bool RuntimeSceneRenderer::render_legacy(
         }
     }
     state_->previous_camera_lens = runtime_camera.camera;
+    auto global_environment = state_->environment.binding();
+    if (camera_entity) {
+        if (const auto sky = world.resource_reference(*camera_entity, world::ResourceRole::sky_environment)) {
+            global_environment = state_->environment.binding(*sky);
+            if (!global_environment.available || global_environment.scope != render::EnvironmentScope::global) {
+                set_diagnostics(diagnostics, "Runtime camera references a missing or non-global sky environment.");
+                return false;
+            }
+        }
+    }
+    if (global_environment.resource_id != state_->previous_sky) {
+        state_->temporal_history.reset();
+        state_->previous_sky = global_environment.resource_id;
+    }
     const auto temporal_frame = state_->temporal_history.begin_frame(
         runtime_camera.entity,
         unjittered_view_projection,
@@ -3271,11 +3316,13 @@ bool RuntimeSceneRenderer::render_legacy(
         });
     }
     const RuntimeAtmosphereFrame atmosphere = runtime_atmosphere_frame(runtime_lights);
-    const auto point_shadow_views = runtime_point_shadow_views(
-        camera_global_position,
-        runtime_lights
+    const auto point_receivers = runtime_visibility_frustum(
+        runtime_camera.forward, runtime_camera.up, runtime_camera.camera.vertical_fov_radians,
+        runtime_camera.aspect_ratio, runtime_camera.camera.near_plane, runtime_camera.camera.far_plane
     );
-    const auto global_environment = state_->environment.binding();
+    const auto point_shadow_views = runtime_point_shadow_views(
+        camera_global_position, runtime_lights, &point_receivers
+    );
     const auto& reflection_probes = resident_scene.reflection_probes;
     for (const auto& probe : reflection_probes) {
         const auto binding = state_->environment.binding(probe.environment);
@@ -3310,6 +3357,13 @@ bool RuntimeSceneRenderer::render_legacy(
     std::stable_sort(transparent, instances.end(), [&](const auto& left, const auto& right) {
         return sort_depth(left) > sort_depth(right);
     });
+    const auto prepare_start = Clock::now();
+    frame_profile_.residency_seconds = elapsed(residency_start, prepare_start);
+    frame_profile_.geometry_bytes = resource_residency.geometry.resident_bytes;
+    frame_profile_.texture_bytes = state_->materials.resident_texture_bytes();
+    frame_profile_.geometry_resources = resource_residency.geometry.resources.size();
+    frame_profile_.texture_resources = resource_residency.textures.resources.size();
+
     const auto opaque_instances = std::span{instances}.first(
         static_cast<std::size_t>(transparent - instances.begin()));
 
@@ -3568,6 +3622,9 @@ bool RuntimeSceneRenderer::render_legacy(
     }
     gpu_shadow_build.plan.instance_batches.resize(instances.size(), runtime_gpu_draw_batch_unassigned);
     const auto& gpu_shadow_plan = gpu_shadow_build.plan;
+
+    const auto encode_start = Clock::now();
+    frame_profile_.prepare_seconds = elapsed(prepare_start, encode_start);
 
     RuntimeGpuDrawBatchResult gpu_default_batch_result{};
     RuntimeGpuDrawBatchResult gpu_pbr_batch_result{};
@@ -4425,6 +4482,8 @@ bool RuntimeSceneRenderer::render_legacy(
         return false;
     }
 
+    const bool show_panorama = global_environment.background_intensity > 0.0F;
+    const auto& sky_pipeline = show_panorama ? state_->panorama_pipeline : state_->sky_pipeline;
     render::RenderPassDesc sky_pass;
     sky_pass.clear_color = clear_color;
     if (!commands->begin_render_pass(*scene_color, sky_pass) ||
@@ -4436,14 +4495,14 @@ bool RuntimeSceneRenderer::render_legacy(
             .width = metrics.drawable_width,
             .height = metrics.drawable_height,
         }) ||
-        !commands->set_graphics_pipeline(*state_->sky_pipeline) ||
+        !sky_pipeline || !commands->set_graphics_pipeline(*sky_pipeline) ||
         !commands->set_graphics_constant_buffer(
             detail::sky_constants_binding,
             *state_->sky_constants,
             0U,
             sizeof(detail::SkyConstants)
         ) ||
-        (global_environment.background_intensity > 0.0F &&
+        (show_panorama &&
             (global_environment.specular == nullptr || global_environment.sampler == nullptr ||
              !commands->set_graphics_texture(detail::sky_background_texture_binding, *global_environment.specular) ||
              !commands->set_graphics_sampler(detail::sky_background_sampler_binding, *global_environment.sampler))) ||
@@ -5408,11 +5467,16 @@ bool RuntimeSceneRenderer::render_legacy(
         set_diagnostics(diagnostics, "VICE Runtime post-process plan did not present the frame.");
         return false;
     }
+    const auto submit_start = Clock::now();
+    frame_profile_.encode_seconds = elapsed(encode_start, submit_start);
     const auto submission = state_->device->submit(std::move(commands));
     if (submission == render::invalid_submission || !state_->device->wait_for_submission(submission)) {
         set_diagnostics(diagnostics, "VICE Runtime scene submission failed.");
         return false;
     }
+
+    frame_profile_.submit_seconds = elapsed(submit_start, Clock::now());
+    frame_profile_.gpu_seconds = state_->device->submitted_gpu_seconds() - gpu_start;
 
     state_->hiz_history.commit(
         runtime_camera.entity,
