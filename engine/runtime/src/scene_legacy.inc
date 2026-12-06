@@ -868,14 +868,45 @@ fragment float4 vice_runtime_tonemap_fs(
     return device.create_buffer(desc);
 }
 
-[[nodiscard]] std::unique_ptr<render::Buffer> create_constant_buffer(render::Device& device) {
-    render::BufferDesc desc;
-    desc.size = sizeof(SceneConstants);
-    desc.usage = render::BufferUsage::uniform;
-    desc.memory = render::MemoryLocation::cpu_to_gpu;
-    desc.debug_name = "VICE Runtime scene constants";
-    return device.create_buffer(desc);
-}
+class DirectSceneConstants final {
+public:
+    struct Slice {
+        render::Buffer* buffer = nullptr;
+        std::uint64_t offset = 0U;
+    };
+
+    // Runtime frame submission waits for GPU completion. Slots still have to
+    // remain distinct across every pass in a command list until that submit.
+    void begin_frame() noexcept { next_slot_ = 0U; }
+
+    [[nodiscard]] Slice upload(render::Device& device, const SceneConstants& constants) {
+        const auto page_index = next_slot_ / slots_per_page;
+        const auto offset = (next_slot_ % slots_per_page) * stride;
+        if (page_index == pages_.size()) {
+            auto page = device.create_buffer({
+                .size = stride * slots_per_page,
+                .usage = render::BufferUsage::uniform,
+                .memory = render::MemoryLocation::cpu_to_gpu,
+                .debug_name = "VICE Runtime direct scene constant page",
+            });
+            if (!page) return {};
+            pages_.push_back(std::move(page));
+        }
+        auto& page = *pages_[page_index];
+        if (!page.write(offset, std::as_bytes(std::span{&constants, 1}))) return {};
+        ++next_slot_;
+        return {&page, offset};
+    }
+
+private:
+    // D3D12 constant-buffer views require 256-byte aligned addresses.
+    static constexpr std::uint64_t alignment = 256U;
+    static constexpr std::uint64_t stride = (sizeof(SceneConstants) + alignment - 1U)
+        / alignment * alignment;
+    static constexpr std::size_t slots_per_page = 256U;
+    std::vector<std::unique_ptr<render::Buffer>> pages_;
+    std::size_t next_slot_ = 0U;
+};
 
 [[nodiscard]] std::unique_ptr<render::Buffer> create_motion_constant_buffer(
     render::Device& device
@@ -2109,7 +2140,7 @@ struct RuntimeSceneRenderer::State {
     std::unique_ptr<render::Texture> bloom_blur;
     std::unique_ptr<render::Texture> bloom_composite;
     std::unordered_map<world::ResourceId, MeshGpu, world::ResourceIdHash> meshes;
-    std::unordered_map<world::PersistentId, std::unique_ptr<render::Buffer>, world::PersistentIdHash> constants;
+    DirectSceneConstants direct_scene_constants;
     std::unordered_map<world::PersistentId, math::Mat4, world::PersistentIdHash> previous_models;
     std::uint32_t depth_width = 0;
     std::uint32_t depth_height = 0;
@@ -3043,6 +3074,8 @@ bool RuntimeSceneRenderer::render_legacy(
     const auto residency_start = Clock::now();
     const double gpu_start = state_->device->submitted_gpu_seconds();
     frame_profile_ = {};
+    legacy_forward_profile_.clear();
+    state_->direct_scene_constants.begin_frame();
 
     const float aspect = static_cast<float>(metrics.drawable_width) /
         static_cast<float>(metrics.drawable_height);
@@ -4206,17 +4239,12 @@ bool RuntimeSceneRenderer::render_legacy(
             if(!record || render::render_material_uses_gpu_scene_pbr(record->asset.version)) continue;
             const auto binding=state_->materials.find(*instance.material);
             if(!binding.depth_pipeline) {set_diagnostics(diagnostics,"Material camera depth pipeline is unavailable.");return false;}
-            auto found=state_->constants.find(instance.entity);
-            if(found==state_->constants.end()) {
-                auto buffer=create_constant_buffer(*state_->device);
-                if(!buffer) return false;
-                found=state_->constants.emplace(instance.entity,std::move(buffer)).first;
-            }
             const SceneConstants constants{.view_projection=view_projection,.model=runtime_model_matrix(instance)};
+            const auto slice = state_->direct_scene_constants.upload(*state_->device, constants);
             auto &mesh=state_->meshes.at(instance.mesh);
-            if(!found->second->write(0,std::as_bytes(std::span{&constants,1})) ||
+            if(slice.buffer == nullptr ||
                !commands->set_graphics_pipeline(*binding.depth_pipeline) ||
-               !commands->set_graphics_constant_buffer(frame_binding,*found->second,0,sizeof(SceneConstants)) ||
+               !commands->set_graphics_constant_buffer(frame_binding,*slice.buffer,slice.offset,sizeof(SceneConstants)) ||
                !commands->set_vertex_buffer(0,*mesh.vertices) ||
                !commands->set_index_buffer(*mesh.indices,render::IndexFormat::uint32) ||
                !commands->draw_indexed(mesh.index_count)) {
@@ -4993,6 +5021,7 @@ bool RuntimeSceneRenderer::render_legacy(
     }
     legacy_frame.ambient_occlusion_metadata[3] = static_cast<float>(lighting_view_);
     render::GraphicsPipeline* legacy_pipeline = nullptr;
+    std::array<world::ResourceId, 3U> last_profile_environments{};
 
     const float viewport_margin = 4.0F * std::tan(runtime_camera.camera.vertical_fov_radians * 0.5F) /
         static_cast<float>(metrics.drawable_height);
@@ -5010,16 +5039,6 @@ bool RuntimeSceneRenderer::render_legacy(
         sphere.radius += viewport_margin *
             (std::sqrt(math::dot(sphere.center, sphere.center)) + sphere.radius);
         if (!runtime_visibility_intersects(visibility_frustum, sphere)) continue;
-        auto constants_iterator = state_->constants.find(instance.entity);
-        if (constants_iterator == state_->constants.end()) {
-            auto constants = create_constant_buffer(*state_->device);
-            if (!constants) {
-                set_diagnostics(diagnostics, "VICE Runtime could not create scene constants.");
-                return false;
-            }
-            constants_iterator = state_->constants.emplace(instance.entity, std::move(constants)).first;
-        }
-
         render::GraphicsPipeline* pipeline = state_->pipeline.get();
         detail::RuntimeMaterialBinding material_state{};
         if (instance.material.has_value()) {
@@ -5121,7 +5140,8 @@ bool RuntimeSceneRenderer::render_legacy(
                 instance, point_shadow_views[light_slot]->global_position
             );
         }
-        if (!constants_iterator->second->write(0, std::as_bytes(std::span{&constants, 1}))) {
+        const auto slice = state_->direct_scene_constants.upload(*state_->device, constants);
+        if (slice.buffer == nullptr) {
             set_diagnostics(diagnostics, "VICE Runtime could not update scene constants.");
             return false;
         }
@@ -5137,8 +5157,8 @@ bool RuntimeSceneRenderer::render_legacy(
             !commands->set_index_buffer(*mesh.indices, render::IndexFormat::uint32) ||
             !commands->set_graphics_constant_buffer(
                 frame_binding,
-                *constants_iterator->second,
-                0,
+                *slice.buffer,
+                slice.offset,
                 sizeof(SceneConstants)
             )) {
             set_diagnostics(
@@ -5269,6 +5289,27 @@ bool RuntimeSceneRenderer::render_legacy(
             return false;
         }
         ++frame_profile_.legacy_color_draws;
+        if (profile_legacy_forward_) {
+            std::array<world::ResourceId, 3U> environments{};
+            for (std::size_t source = 0; source < environments.size(); ++source) {
+                environments[source] = environment_sources[source].resource_id;
+            }
+            const bool masked = state_->materials.casts_masked_directional_shadows(*instance.material);
+            const bool starts_run = masked && (legacy_forward_profile_.empty() ||
+                !legacy_forward_profile_.back().masked ||
+                legacy_forward_profile_.back().mesh != instance.mesh ||
+                legacy_forward_profile_.back().material != *instance.material ||
+                last_profile_environments != environments);
+            legacy_forward_profile_.push_back({
+                .mesh = instance.mesh,
+                .material = *instance.material,
+                .material_version = direct_material == nullptr ? 0U : direct_material->asset.version,
+                .index_count = mesh.index_count,
+                .masked = masked,
+                .starts_masked_run = starts_run,
+            });
+            last_profile_environments = environments;
+        }
     }
 
     if (!commands->end_render_pass() ||

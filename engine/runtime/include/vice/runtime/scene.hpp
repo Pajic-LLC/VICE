@@ -319,6 +319,15 @@ struct RuntimeRenderFrameProfile {
     std::optional<std::size_t> hiz_objects;
 };
 
+struct RuntimeLegacyForwardSubmission {
+    world::ResourceId mesh{};
+    world::ResourceId material{};
+    std::uint32_t material_version = 0U;
+    std::uint32_t index_count = 0U;
+    bool masked = false;
+    bool starts_masked_run = false;
+};
+
 class RuntimeSceneRenderer final {
 public:
     RuntimeSceneRenderer();
@@ -376,6 +385,10 @@ public:
     [[nodiscard]] RuntimeDirectionalShadowTelemetry directional_shadow_telemetry() const noexcept;
     [[nodiscard]] RuntimeRayTracingTelemetry ray_tracing_telemetry() const noexcept;
     void enable_visibility_profile() noexcept { profile_visibility_ = true; }
+    void enable_legacy_forward_profile() noexcept { profile_legacy_forward_ = true; }
+    [[nodiscard]] std::span<const RuntimeLegacyForwardSubmission> legacy_forward_profile() const noexcept {
+        return legacy_forward_profile_;
+    }
     [[nodiscard]] RuntimeRenderFrameProfile frame_profile() const noexcept { return frame_profile_; }
     [[nodiscard]] SkinningInfo skinning_info() const noexcept;
     [[nodiscard]] std::vector<SkinningObservation>
@@ -427,6 +440,8 @@ private:
     RuntimeDirectionalShadowMode directional_shadow_mode_ = RuntimeDirectionalShadowMode::automatic;
     RuntimeRenderFrameProfile frame_profile_{};
     bool profile_visibility_ = false;
+    bool profile_legacy_forward_ = false;
+    std::vector<RuntimeLegacyForwardSubmission> legacy_forward_profile_;
     RuntimeDirectionalShadowTelemetry directional_shadow_telemetry_{};
 };
 

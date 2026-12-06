@@ -187,6 +187,8 @@ int capture(char** argv, bool timing_only, bool gameplay) {
     require(target != nullptr, "Could not allocate the display target");
     runtime::RuntimeSceneRenderer renderer;
     if (std::getenv("VICE_METAL_PASS_PROFILE") != nullptr) renderer.enable_visibility_profile();
+    const bool profile_legacy_forward = std::getenv("VICE_LEGACY_FORWARD_PROFILE") != nullptr;
+    if (profile_legacy_forward) renderer.enable_legacy_forward_profile();
     std::string diagnostics;
     if (!renderer.initialize(*device, target->format(), loaded.project->cooked_content_root, &diagnostics) ||
         !renderer.set_exposure(exposure, &diagnostics) ||
@@ -214,6 +216,12 @@ int capture(char** argv, bool timing_only, bool gameplay) {
     for (unsigned i = 0; i < warmup; ++i) draw();
     renderer.set_lighting_view(static_cast<runtime::RuntimeLightingView>(view));
     std::ofstream stats{directory / "frames.csv"};
+    std::ofstream legacy_stats;
+    if (profile_legacy_forward) {
+        legacy_stats.open(directory / "legacy-forward.csv");
+        require(legacy_stats.good(), "Could not open the legacy forward profile");
+        legacy_stats << "frame,mesh,material,material_version,index_count,masked,starts_masked_run\n";
+    }
     stats << "frame,render_ms,metal_allocated_bytes,process_peak_rss_bytes,shadow_ray,gi_active,gi_fallback,"
         "residency_ms,prepare_ms,encode_ms,submit_ms,gpu_ms,"
         "geometry_bytes,texture_bytes,geometry_resources,texture_resources,ray_scene_bytes,ray_instances,game_update_ms,camera_x,camera_y,camera_z,world_ticks,"
@@ -267,6 +275,15 @@ int capture(char** argv, bool timing_only, bool gameplay) {
             << ',' << counter(profile.resident_objects) << ',' << counter(profile.frustum_objects)
             << ',' << counter(profile.hiz_objects) << ',' << profile.directional_shadow_cascades_rendered
             << ',' << profile.directional_shadow_cascades_reused << '\n';
+        if (profile_legacy_forward) {
+            for (const auto& submission : renderer.legacy_forward_profile()) {
+                legacy_stats << i << ',' << submission.mesh.value.to_string()
+                    << ',' << submission.material.value.to_string() << ',' << submission.material_version
+                    << ',' << submission.index_count << ',' << submission.masked
+                    << ',' << submission.starts_masked_run << '\n';
+            }
+            require(legacy_stats.good(), "Could not write the legacy forward profile");
+        }
         if (timing_only) continue;
         const auto prefix = std::to_string(i);
         if (gameplay) {
