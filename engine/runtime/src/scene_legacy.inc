@@ -519,7 +519,7 @@ struct TaaConstants {
     float depth_threshold = 0.0025F;
     float history_valid = 0.0F;
     float motion_rejection = 32.0F;
-    float padding[2]{};
+    float jitter_delta_uv[2]{};
 };
 
 static_assert(sizeof(GpuDefaultFrame) == 64U);
@@ -2104,6 +2104,7 @@ struct RuntimeSceneRenderer::State {
     std::uint32_t bloom_height = 0;
     RuntimeTemporalHistory temporal_history;
     std::optional<world::Camera> previous_camera_lens;
+    math::Mat4 previous_camera_relative_view_projection{};
     detail::RuntimeHiZHistory hiz_history;
     RuntimePostProcessPlan post_process_plan = default_runtime_post_process_plan();
     RuntimeRenderResourceBudgets resource_budgets{};
@@ -2781,7 +2782,8 @@ bool RuntimeSceneRenderer::resize(
     scene_color_desc.width = metrics.drawable_width;
     scene_color_desc.height = metrics.drawable_height;
     scene_color_desc.format = render::TextureFormat::rgba16_float;
-    scene_color_desc.usage = render::TextureUsage::color_attachment | render::TextureUsage::sampled;
+    scene_color_desc.usage = render::TextureUsage::color_attachment | render::TextureUsage::sampled |
+        render::TextureUsage::copy_source;
     scene_color_desc.debug_name = "VICE Runtime raw HDR scene color";
     auto scene_color = state_->device->create_texture(scene_color_desc);
     if (!scene_color) {
@@ -2977,9 +2979,10 @@ bool RuntimeSceneRenderer::set_resource_budgets(
     return true;
 }
 
-bool RuntimeSceneRenderer::render(
+bool RuntimeSceneRenderer::render_legacy(
     const world::World& world,
-    render::Swapchain& swapchain,
+    render::Swapchain* const swapchain,
+    render::Texture* const target,
     const platform::WindowMetrics metrics,
     const render::Color clear_color,
     std::string* const diagnostics
@@ -3210,6 +3213,20 @@ bool RuntimeSceneRenderer::render(
         runtime_camera.forward,
         camera_global_position
     );
+    const auto camera_relative_view_projection = math::multiply(
+        math::perspective_rh_zo(
+            runtime_camera.camera.vertical_fov_radians,
+            runtime_camera.aspect_ratio,
+            runtime_camera.camera.near_plane,
+            runtime_camera.camera.far_plane
+        ),
+        math::look_at_rh({}, runtime_camera.forward, runtime_camera.up)
+    );
+    // TLAS hits are measured from the camera origin. Motion vectors keep using
+    // the world-space matrices for their world-space instance transforms.
+    auto ray_temporal_frame = temporal_frame;
+    ray_temporal_frame.previous_unjittered_view_projection = temporal_frame.history_valid
+        ? state_->previous_camera_relative_view_projection : camera_relative_view_projection;
     auto* const scene_color = state_->scene_color.get();
     auto* const temporal_output = state_->temporal_color_history[state_->history_write_index].get();
     auto* const previous_scene_color = temporal_frame.history_valid
@@ -5179,6 +5196,10 @@ bool RuntimeSceneRenderer::render(
                 .depth_threshold = 0.0025F,
                 .history_valid = temporal_frame.history_valid ? 1.0F : 0.0F,
                 .motion_rejection = 32.0F,
+                .jitter_delta_uv = {
+                    0.5F * (temporal_frame.jitter.x_ndc - temporal_frame.previous_jitter.x_ndc),
+                    -0.5F * (temporal_frame.jitter.y_ndc - temporal_frame.previous_jitter.y_ndc),
+                },
             };
             if (!state_->taa_constants->write(
                     0U,
@@ -5345,7 +5366,10 @@ bool RuntimeSceneRenderer::render(
             }
             render::RenderPassDesc presentation_pass;
             presentation_pass.clear_color = render::Color{0.0F, 0.0F, 0.0F, 1.0F};
-            if (!commands->begin_render_pass(swapchain, presentation_pass) ||
+            const bool began = target != nullptr
+                ? commands->begin_render_pass(*target, presentation_pass)
+                : commands->begin_render_pass(*swapchain, presentation_pass);
+            if (!began ||
                 !commands->set_viewport(render::Viewport{
                     .width = static_cast<float>(metrics.drawable_width),
                     .height = static_cast<float>(metrics.drawable_height),
@@ -5371,7 +5395,7 @@ bool RuntimeSceneRenderer::render(
                 ) ||
                 !commands->draw(3U) ||
                 !commands->end_render_pass() ||
-                !commands->present(swapchain)) {
+                (swapchain != nullptr && !commands->present(*swapchain))) {
                 set_diagnostics(diagnostics, "VICE Runtime could not execute the tone-map presentation pass.");
                 return false;
             }
@@ -5390,18 +5414,6 @@ bool RuntimeSceneRenderer::render(
         return false;
     }
 
-    const math::Mat4 hiz_relative_view_projection = runtime_apply_projection_jitter(
-        math::multiply(
-            math::perspective_rh_zo(
-                runtime_camera.camera.vertical_fov_radians,
-                runtime_camera.aspect_ratio,
-                runtime_camera.camera.near_plane,
-                runtime_camera.camera.far_plane
-            ),
-            math::look_at_rh({}, runtime_camera.forward, runtime_camera.up)
-        ),
-        jitter
-    );
     state_->hiz_history.commit(
         runtime_camera.entity,
         camera_global_position,
@@ -5409,12 +5421,13 @@ bool RuntimeSceneRenderer::render(
         runtime_camera.up,
         runtime_camera.camera,
         runtime_camera.aspect_ratio,
-        hiz_relative_view_projection,
+        runtime_apply_projection_jitter(camera_relative_view_projection, jitter),
         instances
     );
 
     state_->previous_models.clear();
     if (temporal_resolved) {
+        state_->previous_camera_relative_view_projection = camera_relative_view_projection;
         state_->previous_models.reserve(instances.size());
         for (const auto& instance : instances) {
             state_->previous_models.emplace(instance.entity, runtime_model_matrix(instance));

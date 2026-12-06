@@ -84,7 +84,7 @@ bool runtime_ray_reflection_history_after_trace(
     }
 
     const auto constants = make_runtime_ray_reflection_history_constants(
-        temporal.previous_view_projection,
+        temporal.previous_unjittered_view_projection,
         metrics.drawable_width,
         metrics.drawable_height,
         true,

@@ -330,7 +330,7 @@ inline void runtime_ray_diffuse_gi_publish_gpu_pbr(
             ::vice::runtime::detail::runtime_ray_reflection_hits(this), \
             previous_scene_color, \
             previous_depth, \
-            temporal_frame, \
+            ray_temporal_frame, \
             metrics, \
             diagnostics \
         ) && \
@@ -348,7 +348,7 @@ inline void runtime_ray_diffuse_gi_publish_gpu_pbr(
             runtime_camera, \
             jitter.x_ndc, \
             jitter.y_ndc, \
-            temporal_frame, \
+            ray_temporal_frame, \
             metrics, \
             state_->environment.binding(), \
             diagnostics \

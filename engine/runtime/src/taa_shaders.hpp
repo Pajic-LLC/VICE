@@ -161,15 +161,19 @@ float4 vice_runtime_taa_fs(TaaVertexOut input) : SV_Target0 {
     const float4 current = current_color.SampleLevel(linear_sampler, uv, 0.0);
     if (!history_valid) return current;
 
-    const float2 velocity = motion_vectors.SampleLevel(point_sampler, uv, 0.0).xy;
+    const float4 motion = motion_vectors.SampleLevel(point_sampler, uv, 0.0);
+    // Scene depth is stored on the jittered sample grid. Resolved history is
+    // accumulated on the output pixel grid, where projection jitter is not motion.
+    const float2 velocity = motion.xy - (motion.a > 0.5 ? taa_data1.zw : float2(0.0, 0.0));
     const float2 history_uv = uv - velocity;
-    if (history_uv.x < 0.0 || history_uv.x > 1.0 ||
-        history_uv.y < 0.0 || history_uv.y > 1.0) {
+    const float2 previous_depth_uv = uv - motion.xy;
+    if (any(history_uv < 0.0) || any(history_uv > 1.0) ||
+        any(previous_depth_uv < 0.0) || any(previous_depth_uv > 1.0)) {
         return current;
     }
 
     const float current_z = current_depth.SampleLevel(point_sampler, uv, 0.0);
-    const float previous_z = previous_depth.SampleLevel(point_sampler, history_uv, 0.0);
+    const float previous_z = previous_depth.SampleLevel(point_sampler, previous_depth_uv, 0.0);
     const float depth_delta = abs(current_z - previous_z);
     const float relative_depth_threshold = max(
         depth_threshold,
@@ -275,15 +279,19 @@ fragment float4 vice_runtime_taa_fs(
     const float4 current = current_color.sample(linear_sampler, uv);
     if (!history_valid) return current;
 
-    const float2 velocity = motion_vectors.sample(point_sampler, uv).xy;
+    const float4 motion = motion_vectors.sample(point_sampler, uv);
+    // Scene depth is stored on the jittered sample grid. Resolved history is
+    // accumulated on the output pixel grid, where projection jitter is not motion.
+    const float2 velocity = motion.xy - (motion.a > 0.5 ? frame.taa_data1.zw : float2(0.0, 0.0));
     const float2 history_uv = uv - velocity;
-    if (history_uv.x < 0.0 || history_uv.x > 1.0 ||
-        history_uv.y < 0.0 || history_uv.y > 1.0) {
+    const float2 previous_depth_uv = uv - motion.xy;
+    if (any(history_uv < 0.0) || any(history_uv > 1.0) ||
+        any(previous_depth_uv < 0.0) || any(previous_depth_uv > 1.0)) {
         return current;
     }
 
     const float current_z = current_depth.sample(point_sampler, uv);
-    const float previous_z = previous_depth.sample(point_sampler, history_uv);
+    const float previous_z = previous_depth.sample(point_sampler, previous_depth_uv);
     const float depth_delta = abs(current_z - previous_z);
     const float relative_depth_threshold = max(
         depth_threshold,

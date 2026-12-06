@@ -119,18 +119,19 @@ runtime_ray_hit_radiance_history_projection(
 bool runtime_ray_hit_radiance_history_depth_matches(
     const float expected_device_depth,
     const float sampled_device_depth,
-    const float depth_threshold
+    const float depth_threshold,
+    const float perspective_depth_asymptote
 ) noexcept {
     if (!usable_depth(expected_device_depth) || !usable_depth(sampled_device_depth) ||
-        !std::isfinite(depth_threshold) || depth_threshold <= 0.0F) {
+        !std::isfinite(depth_threshold) || depth_threshold <= 0.0F ||
+        !std::isfinite(perspective_depth_asymptote) ||
+        (perspective_depth_asymptote != 0.0F && perspective_depth_asymptote < 1.0F)) {
         return false;
     }
-    const float relative_threshold = std::max(
-        depth_threshold,
-        depth_threshold * 8.0F *
-            std::max(std::abs(expected_device_depth), std::abs(sampled_device_depth))
-    );
-    return std::abs(expected_device_depth - sampled_device_depth) <= relative_threshold;
+    const float threshold = perspective_depth_asymptote == 0.0F
+        ? depth_threshold
+        : 8.0F * depth_threshold * std::max(perspective_depth_asymptote - sampled_device_depth, 1.0e-7F);
+    return std::abs(expected_device_depth - sampled_device_depth) <= threshold;
 }
 
 std::optional<RuntimeRayHitRadianceHistoryConstants>
