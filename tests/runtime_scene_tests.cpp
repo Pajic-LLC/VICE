@@ -1,4 +1,5 @@
 #include "directional_shadow_cache.hpp"
+#include "masked_shadow_ranges.hpp"
 
 #include <vice/runtime/render_streaming.hpp>
 #include <vice/runtime/scene.hpp>
@@ -424,6 +425,26 @@ int main() {
     previous.valid[0] = false;
     require(previous.dirty_cascades(next) == std::array{true, false, false, false},
         "an invalidated shadow map is redrawn even when inputs match");
+
+    std::array<runtime::RuntimeGpuMeshletRecord, 49U> dense_meshlets{};
+    for (std::uint32_t index = 0U; index < dense_meshlets.size(); ++index) {
+        auto& meshlet = dense_meshlets[index];
+        meshlet.source_first_index = index * 3U;
+        meshlet.source_index_count = 3U;
+        meshlet.bounds_center_radius[0] = index < 48U ? 1.5F : 1.05F;
+        meshlet.bounds_center_radius[2] = .5F;
+        meshlet.bounds_center_radius[3] = .10F;
+    }
+    const auto ranges = runtime::detail::build_masked_shadow_ranges(dense_meshlets,147U);
+    require(ranges.size() == 2U && ranges[0].count == 144U && ranges[1].first == 144U,
+        "dense masked ranges exactly cover the source indices");
+    require(!runtime::detail::masked_shadow_range_intersects(math::identity(),ranges[0]),
+        "a range wholly outside the cascade can be rejected");
+    require(runtime::detail::masked_shadow_range_intersects(math::identity(),ranges[1]),
+        "a range crossing the clip boundary must remain");
+    ++dense_meshlets.back().source_first_index;
+    require(runtime::detail::build_masked_shadow_ranges(dense_meshlets,147U).empty(),
+        "a non-contiguous meshlet stream keeps its original full shadow draw");
 
     std::filesystem::remove_all(root, error);
     require(!error, "temporary cleanup");
