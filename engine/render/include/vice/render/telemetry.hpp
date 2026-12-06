@@ -33,6 +33,7 @@ public:
 
     [[nodiscard]] Backend backend() const noexcept override;
     [[nodiscard]] std::uint64_t allocated_memory_bytes() const noexcept override;
+    [[nodiscard]] double submitted_gpu_seconds() const noexcept override;
     [[nodiscard]] DeviceCapabilities capabilities() const noexcept override;
 
     [[nodiscard]] std::unique_ptr<Buffer> create_buffer(const BufferDesc& desc) override;

@@ -843,6 +843,8 @@ public:
 
     [[nodiscard]] virtual Backend backend() const noexcept = 0;
     [[nodiscard]] virtual std::uint64_t allocated_memory_bytes() const noexcept { return 0U; }
+    // Cumulative command execution time on backends with completed GPU timestamps.
+    [[nodiscard]] virtual double submitted_gpu_seconds() const noexcept { return 0.0; }
     [[nodiscard]] virtual DeviceCapabilities capabilities() const noexcept = 0;
 
     [[nodiscard]] virtual std::unique_ptr<Buffer> create_buffer(const BufferDesc& desc) = 0;

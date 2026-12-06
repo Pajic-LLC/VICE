@@ -177,6 +177,7 @@ enum class Result : std::uint32_t {
     quantity_type_in_use,
     quantity_event_rejected,
     rule_exists,
+    no_light,
 };
 enum class Motion : std::uint32_t { static_body, kinematic_body, dynamic_body };
 struct EntitySnapshot {
@@ -374,6 +375,15 @@ struct RigNodeSnapshot {
     std::uint32_t size = sizeof(RigNodeSnapshot), node = 0, physical = 0;
     double position[3]{};
     float rotation[4]{0,0,0,1}, scale = 1;
+};
+// Modifies the lighting and rotation of an authored light while retaining its
+// type, range and spatial position.
+struct LightControl {
+    std::uint32_t size = sizeof(LightControl);
+    float rotation[4]{0, 0, 0, 1};
+    Vector3 color{1, 1, 1};
+    float intensity = 1;
+    std::uint32_t enabled = 1;
 };
 struct AudioSnapshot {
     std::uint32_t size=sizeof(AudioSnapshot),playing=0,looping=0,output_active=0;
@@ -701,6 +711,9 @@ struct HostApi {
     // Updates a non-physical render mesh while preserving its authored scale and region.
     Result (*set_render_mesh_pose)(void *, EntityId, const RenderMeshPose *) noexcept = nullptr;
     Result (*raycast_solid)(void *, const SolidRayQuery *, SolidRaySnapshot *) noexcept = nullptr;
+    Result (*control_light)(void *, EntityId, const LightControl *) noexcept = nullptr;
+    Result (*set_render_material)(void *, EntityId, EntityId) noexcept = nullptr;
+    Result (*set_camera_environment)(void *, EntityId, EntityId) noexcept = nullptr;
 };
 
 inline constexpr std::size_t host_api_v1_size = offsetof(HostApi, read_entity);
@@ -822,6 +835,21 @@ public:
     [[nodiscard]] Result read_camera_pose(EntityId id,CameraPose& output) const noexcept {
         if(!host_ || host_->size<offsetof(HostApi,read_camera_pose)+sizeof(host_->read_camera_pose)||!host_->read_camera_pose)return Result::unavailable;
         return host_->read_camera_pose(host_->context,id,&output);
+    }
+    [[nodiscard]] Result control_light(EntityId id, const LightControl& control) const noexcept {
+        if (!host_ || host_->size < offsetof(HostApi, control_light) + sizeof(host_->control_light) ||
+            !host_->control_light) return Result::unavailable;
+        return host_->control_light(host_->context, id, &control);
+    }
+    [[nodiscard]] Result set_camera_environment(EntityId camera, EntityId environment) const noexcept {
+        if (!host_ || host_->size < offsetof(HostApi, set_camera_environment) + sizeof(host_->set_camera_environment) ||
+            !host_->set_camera_environment) return Result::unavailable;
+        return host_->set_camera_environment(host_->context, camera, environment);
+    }
+    [[nodiscard]] Result set_render_material(EntityId id, EntityId material) const noexcept {
+        if (!host_ || host_->size < offsetof(HostApi, set_render_material) + sizeof(host_->set_render_material) ||
+            !host_->set_render_material) return Result::unavailable;
+        return host_->set_render_material(host_->context, id, material);
     }
     [[nodiscard]] Result set_render_mesh_pose(EntityId id, const RenderMeshPose& pose) const noexcept {
         if (!host_ || host_->size < offsetof(HostApi, set_render_mesh_pose) + sizeof(host_->set_render_mesh_pose) ||

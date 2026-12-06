@@ -864,6 +864,62 @@ module::Result host_set_camera_pose(void* value,module::EntityId id,const module
     return module::Result::success;
 }
 
+module::Result host_control_light(
+    void* value, module::EntityId id, const module::LightControl* control
+) noexcept {
+    const auto* bridge = current_bridge(value);
+    if (!bridge || !bridge->context || !bridge->writable) return module::Result::wrong_phase;
+    if (!control || control->size < sizeof(module::LightControl) || control->enabled > 1 ||
+        persistent_id(id).is_nil()) return module::Result::invalid_argument;
+
+    auto& world = bridge->context->world;
+    const auto entity = world.find(persistent_id(id));
+    if (!entity) return module::Result::not_found;
+    auto light = world.light(*entity);
+    if (!light) return module::Result::no_light;
+    if (world.rigid_box(*entity) || world.character(*entity) || world.camera(*entity))
+        return module::Result::invalid_argument;
+
+    auto transform = world.authored_transform(*entity).value_or(world::AuthoredTransform{});
+    transform.rotation = {control->rotation[0], control->rotation[1],
+                          control->rotation[2], control->rotation[3]};
+    light->color = {control->color.x, control->color.y, control->color.z};
+    light->intensity = control->intensity;
+    light->enabled = control->enabled != 0;
+    if (!world::valid(*light) || !world::valid(transform))
+        return module::Result::invalid_argument;
+    if (!world.set_authored_transform(*entity, transform) || !world.set_light(*entity, *light))
+        return module::Result::invalid_argument;
+    return module::Result::success;
+}
+
+module::Result host_set_camera_environment(void* value, module::EntityId id, module::EntityId environment) noexcept {
+    const auto* bridge = current_bridge(value);
+    if (!bridge || !bridge->context || !bridge->writable) return module::Result::wrong_phase;
+    const auto environment_id = persistent_id(environment);
+    if (persistent_id(id).is_nil() || environment_id.is_nil()) return module::Result::invalid_argument;
+    auto& world = bridge->context->world;
+    const auto entity = world.find(persistent_id(id));
+    if (!entity) return module::Result::not_found;
+    if (!world.camera(*entity)) return module::Result::no_camera;
+    return world.set_resource_reference(*entity, {world::ResourceRole::sky_environment, {environment_id}})
+        ? module::Result::success : module::Result::invalid_argument;
+}
+
+module::Result host_set_render_material(void* value, module::EntityId id, module::EntityId material) noexcept {
+    const auto* bridge = current_bridge(value);
+    if (!bridge || !bridge->context || !bridge->writable) return module::Result::wrong_phase;
+    const auto material_id = persistent_id(material);
+    if (persistent_id(id).is_nil() || material_id.is_nil()) return module::Result::invalid_argument;
+    auto& world = bridge->context->world;
+    const auto entity = world.find(persistent_id(id));
+    if (!entity) return module::Result::not_found;
+    if (!world.resource_reference(*entity, world::ResourceRole::render_mesh))
+        return module::Result::invalid_argument;
+    return world.set_resource_reference(*entity, {world::ResourceRole::render_material, {material_id}})
+        ? module::Result::success : module::Result::invalid_argument;
+}
+
 module::Result host_set_render_mesh_pose(
     void* value, module::EntityId id, const module::RenderMeshPose* pose
 ) noexcept {
@@ -1806,6 +1862,9 @@ public:
         host_.read_camera_lens = &host_read_camera_lens;
         host_.set_camera_lens = &host_set_camera_lens;
         host_.set_render_mesh_pose = &host_set_render_mesh_pose;
+        host_.control_light = &host_control_light;
+        host_.set_render_material = &host_set_render_material;
+        host_.set_camera_environment = &host_set_camera_environment;
         host_.raycast_solid = &host_raycast_solid;
         host_.emit_world_event = &host_emit_world_event;
         host_.read_world_event = &host_read_world_event;

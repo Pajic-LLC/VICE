@@ -319,7 +319,7 @@ inline void runtime_ray_diffuse_gi_publish_gpu_pbr(
             jitter.x_ndc, \
             jitter.y_ndc, \
             metrics, \
-            state_->environment.binding(), \
+            global_environment, \
             diagnostics \
         ) && \
         ::vice::runtime::detail::runtime_ray_reflection_history_after_trace( \
@@ -350,7 +350,7 @@ inline void runtime_ray_diffuse_gi_publish_gpu_pbr(
             jitter.y_ndc, \
             ray_temporal_frame, \
             metrics, \
-            state_->environment.binding(), \
+            global_environment, \
             diagnostics \
         ) && \
         ::vice::runtime::detail::runtime_ray_reflections_mark_gpu_pbr( \

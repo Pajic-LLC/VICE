@@ -52,6 +52,7 @@ constexpr const char* inspector_window_name = "Inspector###VICE.Inspector";
     switch (role) {
     case world::ResourceRole::render_mesh: return "Render mesh";
     case world::ResourceRole::render_material: return "Render material";
+    case world::ResourceRole::sky_environment: return "Sky environment";
     }
     return "Resource";
 }

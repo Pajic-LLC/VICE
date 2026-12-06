@@ -33,6 +33,10 @@ std::uint64_t InstrumentedDevice::allocated_memory_bytes() const noexcept {
     return device_ != nullptr ? device_->allocated_memory_bytes() : 0U;
 }
 
+double InstrumentedDevice::submitted_gpu_seconds() const noexcept {
+    return device_ ? device_->submitted_gpu_seconds() : 0.0;
+}
+
 DeviceCapabilities InstrumentedDevice::capabilities() const noexcept {
     return device_ != nullptr ? device_->capabilities() : DeviceCapabilities{};
 }

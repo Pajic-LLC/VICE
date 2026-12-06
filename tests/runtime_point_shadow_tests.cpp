@@ -97,6 +97,16 @@ int main() {
     assert(views[0]->global_position.x == camera.x + 5.0);
     assert(views[0]->range == 20.0F);
 
+    const auto receivers = runtime::runtime_visibility_frustum({0, 0, -1}, {0, 1, 0},
+        1.0F, 1.0F, 0.1F, 30.0F);
+    const std::array receiver_lights{
+        point_light({camera.x, camera.y, camera.z + 10.0}, 2.0F),
+        point_light({camera.x, camera.y, camera.z - 10.0}, 1.0F),
+    };
+    const auto receiver_views = runtime::runtime_point_shadow_views(camera, receiver_lights, &receivers);
+    assert(receiver_views[0].has_value() && receiver_views[0]->light_index == 1U);
+    assert(!receiver_views[1].has_value());
+
     lights[0].light.enabled = false;
     const auto without_first = runtime::runtime_point_shadow_views(camera, lights);
     assert(without_first[0].has_value());

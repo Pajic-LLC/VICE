@@ -153,10 +153,9 @@ int main() {
         "brdf_lut_size 1\n"
         "samples 1\n"
     );
-    const auto duplicate_global = tools::cook_project_environments(*opened.workspace);
-    require(!static_cast<bool>(duplicate_global), "second global environment rejected");
-    require(duplicate_global.diagnostics.find("at most one global environment") != std::string::npos,
-        "global environment diagnostic is explicit");
+    const auto sky_variants = tools::cook_project_environments(*opened.workspace);
+    require(static_cast<bool>(sky_variants), "multiple selectable global environments cook");
+    require(sky_variants.environments.size() == 2U, "both global environments preserved");
 
     std::filesystem::remove_all(root, error);
     require(!error, "remove test directory");

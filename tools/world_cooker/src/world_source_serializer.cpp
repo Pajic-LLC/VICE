@@ -35,6 +35,7 @@ constexpr double radians_to_degrees = 57.2957795130823208768;
     case world::ResourceRole::render_mesh: return "render_mesh";
     case world::ResourceRole::render_material: return "render_material";
     case world::ResourceRole::reflection_environment: return "reflection_environment";
+    case world::ResourceRole::sky_environment: return "sky_environment";
     }
     return "render_mesh";
 }
