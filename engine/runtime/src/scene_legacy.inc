@@ -26,6 +26,7 @@
 #include "gpu_pbr_batches.hpp"
 #include "gpu_shadow_batches.hpp"
 #include "hiz_history.hpp"
+#include "masked_shadow_detail.hpp"
 #include "material_pipeline.hpp"
 #include "sky_shaders.hpp"
 #include "taa_shaders.hpp"
@@ -41,6 +42,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -2036,6 +2038,9 @@ struct RuntimeSceneRenderer::State {
         std::unique_ptr<render::Buffer> vertices;
         std::unique_ptr<render::Buffer> indices;
         std::unique_ptr<render::Buffer> previous_vertices;
+        std::unique_ptr<render::Buffer> masked_shadow_indices;
+        std::array<std::uint32_t, detail::masked_shadow_diameters.size()> masked_shadow_offsets{};
+        bool masked_shadow_detail_prepared = false;
         std::uint32_t index_count = 0;
         RuntimeBoundingSphere bounds{};
         std::uint64_t source_fingerprint = 0;
@@ -4314,8 +4319,9 @@ bool RuntimeSceneRenderer::render_legacy(
             world::ResourceId material;
             std::vector<std::uint32_t> instances;
             std::uint64_t offset = 0U;
+            std::uint32_t first_index = 0U;
         };
-        using MaskedShadowKey = std::pair<world::PersistentId::Bytes, world::PersistentId::Bytes>;
+        using MaskedShadowKey = std::tuple<world::PersistentId::Bytes, world::PersistentId::Bytes, std::uint32_t>;
         std::array<std::map<MaskedShadowKey, MaskedShadowBatch>, runtime_shadow_cascade_count> masked_batches;
         // The camera frustum cannot cull shadow casters. Use the same conservative
         // light-space test for opaque and masked instances and pack both into one upload.
@@ -4328,8 +4334,9 @@ bool RuntimeSceneRenderer::render_legacy(
         for (const auto index : shadow_caster_indices) {
             const auto& instance = instances[index];
             const bool opaque = index < opaque_instances.size();
-            const auto sphere = runtime_transform_bounding_sphere(
-                state_->meshes.at(instance.mesh).bounds, gpu_instance_models[index]);
+            auto& mesh = state_->meshes.at(instance.mesh);
+            const auto& model = gpu_instance_models[index];
+            const auto sphere = runtime_transform_bounding_sphere(mesh.bounds, model);
             for (std::size_t cascade = 0U; cascade < opaque_batches.size(); ++cascade) {
                 if (!redraw_cascades[cascade]) continue;
                 const auto& projection = shadow_view->cascades[cascade].view_projection;
@@ -4337,8 +4344,29 @@ bool RuntimeSceneRenderer::render_legacy(
                 if (opaque) {
                     opaque_batches[cascade][gpu_shadow_plan.instance_batches[index]].instances.push_back(index);
                 } else {
-                    const MaskedShadowKey key{instance.mesh.value.bytes(), instance.material->value.bytes()};
+                    constexpr std::uint32_t dense_index_count = 32'768U * 3U;
+                    std::uint32_t first_index = 0U;
+                    if (mesh.index_count >= dense_index_count && !state_->skinning.find(instance.mesh)) {
+                        if (!mesh.masked_shadow_detail_prepared) {
+                            mesh.masked_shadow_detail_prepared = true;
+                            const auto& source = state_->catalog.find(instance.mesh)->asset;
+                            const auto detail = detail::build_masked_shadow_detail(source.vertices, source.indices);
+                            if (detail.first_indices.back() >= mesh.index_count / 8U) {
+                                mesh.masked_shadow_indices = create_buffer_with_data(
+                                    *state_->device, render::BufferUsage::index,
+                                    std::as_bytes(std::span{detail.indices}), "VICE Runtime masked shadow detail indices");
+                                mesh.masked_shadow_offsets = detail.first_indices;
+                            }
+                        }
+                        if (mesh.masked_shadow_indices) {
+                            first_index = detail::select_masked_shadow_detail(
+                                mesh.masked_shadow_offsets, mesh.index_count,
+                                detail::masked_shadow_texels_per_unit(projection, model, runtime_shadow_map_size));
+                        }
+                    }
+                    const MaskedShadowKey key{instance.mesh.value.bytes(), instance.material->value.bytes(), first_index};
                     auto& batch = masked_batches[cascade][key];
+                    batch.first_index = first_index;
                     batch.mesh = instance.mesh;
                     batch.material = *instance.material;
                     batch.instances.push_back(index);
@@ -4478,8 +4506,11 @@ bool RuntimeSceneRenderer::render_legacy(
                         !commands->set_graphics_texture(base_color_texture_binding, *material.base_color_texture) ||
                         !commands->set_graphics_sampler(material_sampler_binding, *material.sampler) ||
                         !commands->set_vertex_buffer(0U, *mesh.vertices) ||
-                        !commands->set_index_buffer(*mesh.indices, render::IndexFormat::uint32) ||
-                        !commands->draw_indexed(mesh.index_count, static_cast<std::uint32_t>(batch.instances.size()))) {
+                        !commands->set_index_buffer(
+                            batch.first_index == 0U ? *mesh.indices : *mesh.masked_shadow_indices,
+                            render::IndexFormat::uint32) ||
+                        !commands->draw_indexed(mesh.index_count - batch.first_index,
+                            static_cast<std::uint32_t>(batch.instances.size()), batch.first_index)) {
                         set_diagnostics(diagnostics, "VICE Runtime could not draw masked directional shadow casters.");
                         return false;
                     }

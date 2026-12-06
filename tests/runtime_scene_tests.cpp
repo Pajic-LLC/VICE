@@ -1,4 +1,5 @@
 #include "directional_shadow_cache.hpp"
+#include "masked_shadow_detail.hpp"
 
 #include <vice/runtime/render_streaming.hpp>
 #include <vice/runtime/scene.hpp>
@@ -392,6 +393,32 @@ int main() {
             "texel snapping stabilizes sub-texel camera translation"
         );
     }
+
+    const std::array<render::MeshVertex, 6> shadow_vertices{{
+        {.position = {0.0F, 0.0F, 0.0F}},
+        {.position = {0.02F, 0.0F, 0.0F}},
+        {.position = {0.0F, 0.01F, 0.0F}},
+        {.position = {1.0F, 0.0F, 0.0F}},
+        {.position = {2.0F, 0.0F, 0.0F}},
+        {.position = {1.0F, 1.0F, 0.0F}},
+    }};
+    const std::array<std::uint32_t, 6> shadow_indices{3U, 4U, 5U, 0U, 1U, 2U};
+    const auto shadow_detail = runtime::detail::build_masked_shadow_detail(shadow_vertices, shadow_indices);
+    require(std::ranges::equal(shadow_detail.indices, std::array{0U, 1U, 2U, 3U, 4U, 5U}),
+        "shadow-only indices keep entire triangles, ordered by maximum edge length");
+    const auto shadow_texels = [&](float scale) {
+        auto model = math::identity();
+        model(0U, 0U) = scale;
+        return runtime::detail::masked_shadow_texels_per_unit(math::identity(), model, 64.0F);
+    };
+    require(shadow_texels(1.0F) == 32.0F && shadow_texels(2.0F) == 64.0F,
+        "shadow texel scale accounts for the largest nonuniform transform axis");
+    require(runtime::detail::select_masked_shadow_detail(shadow_detail.first_indices, 6U, shadow_texels(1.0F)) == 3U,
+        "far shadow cascade can use the shorter index range");
+    require(runtime::detail::select_masked_shadow_detail(shadow_detail.first_indices, 6U, shadow_texels(2.0F)) == 0U,
+        "magnified triangles retain full detail");
+    require(runtime::detail::select_masked_shadow_detail(shadow_detail.first_indices, 3U, 1.0F) == 0U,
+        "shadow detail selection preserves a fallback for an all-small mesh");
 
     runtime::detail::DirectionalShadowSnapshot previous;
     previous.valid.fill(true);
