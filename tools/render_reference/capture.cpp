@@ -7,7 +7,10 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <locale>
+#include <sstream>
 #include <stdexcept>
+#include <string>
 #include <string_view>
 #include <sys/resource.h>
 #include <vector>
@@ -26,6 +29,15 @@ T number(std::string_view text) {
     T value{};
     const auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), value);
     require(error == std::errc{} && end == text.data() + text.size(), "Invalid numeric argument");
+    return value;
+}
+
+float decimal(std::string_view text) {
+    std::istringstream stream{std::string{text}};
+    stream.imbue(std::locale::classic());
+    float value{};
+    require((stream >> std::noskipws >> value) && stream.peek() == std::char_traits<char>::eof() &&
+        std::isfinite(value), "Invalid decimal argument");
     return value;
 }
 
@@ -56,11 +68,11 @@ int capture(char** argv, bool timing_only) {
     const auto height = number<std::uint32_t>(argv[5]);
     const auto warmup = number<unsigned>(argv[6]);
     const auto count = number<unsigned>(argv[7]);
-    const auto step = number<float>(argv[8]);
-    const auto exposure = number<float>(argv[9]);
+    const auto step = decimal(argv[8]);
+    const auto exposure = decimal(argv[9]);
     const auto view = number<unsigned>(argv[10]);
     require(width > 0U && height > 0U && width <= 4096U && height <= 4096U &&
-        warmup <= 10000U && count > 0U && count <= 10000U && std::isfinite(step) &&
+        warmup <= 10000U && count > 0U && count <= 10000U &&
         view <= static_cast<unsigned>(runtime::RuntimeLightingView::specular_environment),
         "Capture settings out of range");
 
