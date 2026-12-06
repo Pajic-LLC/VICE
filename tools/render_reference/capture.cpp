@@ -218,7 +218,8 @@ int capture(char** argv, bool timing_only, bool gameplay) {
         "residency_ms,prepare_ms,encode_ms,submit_ms,gpu_ms,"
         "geometry_bytes,texture_bytes,geometry_resources,texture_resources,ray_scene_bytes,ray_instances,game_update_ms,camera_x,camera_y,camera_z,world_ticks,"
         "resident_instances,virtual_instances,cluster_candidates,legacy_color_draws,hiz_used,frustum_survivors,hiz_survivors,"
-        "blas_builds,blas_refits,tlas_builds,tlas_refits,tlas_reuses\n";
+        "blas_builds,blas_refits,tlas_builds,tlas_refits,tlas_reuses,"
+        "resident_objects,frustum_objects,hiz_objects\n";
     for (unsigned i = 0; i < count; ++i) {
         const auto update_start = std::chrono::steady_clock::now();
 #if defined(VICE_REFERENCE_GAMEPLAY)
@@ -252,15 +253,19 @@ int capture(char** argv, bool timing_only, bool gameplay) {
         const auto pose = world.spatial_state(*camera);
         require(pose.has_value(), "Gameplay camera lost its spatial state");
         const auto [x, y, z] = pose->global_position;
+        const auto counter = [](const auto value) {
+            return value ? std::to_string(*value) : std::string{};
+        };
         const auto& ray = ray_scene.last_successful_execution;
         stats << ',' << x << ',' << y << ',' << z << ',' << world.world_clock().ticks
             << ',' << profile.resident_instances << ',' << profile.virtual_instances
             << ',' << profile.cluster_candidates << ',' << profile.legacy_color_draws
             << ',' << profile.hiz_used
-            << ',' << (profile.frustum_survivors ? std::to_string(*profile.frustum_survivors) : "")
-            << ',' << (profile.hiz_survivors ? std::to_string(*profile.hiz_survivors) : "")
+            << ',' << counter(profile.frustum_survivors) << ',' << counter(profile.hiz_survivors)
             << ',' << (ray.blas_creates + ray.blas_rebuilds) << ',' << ray.blas_refits
-            << ',' << ray.tlas_builds << ',' << ray.tlas_refits << ',' << ray.tlas_reuses << '\n';
+            << ',' << ray.tlas_builds << ',' << ray.tlas_refits << ',' << ray.tlas_reuses
+            << ',' << counter(profile.resident_objects) << ',' << counter(profile.frustum_objects)
+            << ',' << counter(profile.hiz_objects) << '\n';
         if (timing_only) continue;
         const auto prefix = std::to_string(i);
         if (gameplay) {

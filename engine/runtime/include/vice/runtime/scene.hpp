@@ -312,6 +312,9 @@ struct RuntimeRenderFrameProfile {
     bool hiz_used = false;
     std::optional<std::uint32_t> frustum_survivors;
     std::optional<std::uint32_t> hiz_survivors;
+    std::optional<std::size_t> resident_objects;
+    std::optional<std::size_t> frustum_objects;
+    std::optional<std::size_t> hiz_objects;
 };
 
 class RuntimeSceneRenderer final {

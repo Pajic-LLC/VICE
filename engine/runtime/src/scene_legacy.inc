@@ -5474,21 +5474,30 @@ bool RuntimeSceneRenderer::render_legacy(
         set_diagnostics(diagnostics, "VICE Runtime post-process plan did not present the frame.");
         return false;
     }
-    if (profile_visibility_ && !instances.empty() && swapchain == nullptr) {
-        if (!state_->visibility_profile_readback) {
-            state_->visibility_profile_readback = state_->device->create_buffer(render::BufferDesc{
-                .size = 2 * sizeof(std::uint32_t),
+    const bool capture_visibility = profile_visibility_ && !instances.empty() && swapchain == nullptr;
+    const auto visibility_index_bytes = instances.size() * sizeof(std::uint32_t);
+    constexpr auto visibility_count_bytes = 2 * sizeof(std::uint32_t);
+    if (capture_visibility) {
+        auto& readback = state_->visibility_profile_readback;
+        const auto size = visibility_count_bytes + 2 * visibility_index_bytes;
+        if (!readback || readback->size() < size) {
+            readback = state_->device->create_buffer(render::BufferDesc{
+                .size = size,
                 .usage = render::BufferUsage::copy_destination,
                 .memory = render::MemoryLocation::gpu_to_cpu,
                 .debug_name = "VICE Runtime visibility profile readback",
             });
         }
         const auto frustum = state_->visibility.result();
-        auto* readback = state_->visibility_profile_readback.get();
-        if (readback == nullptr || frustum.visible_count == nullptr || camera_visibility.visible_count == nullptr ||
+        if (!readback || frustum.visible_count == nullptr || camera_visibility.visible_count == nullptr ||
+            frustum.visible_indices == nullptr || camera_visibility.visible_indices == nullptr ||
             !commands->copy_buffer(*frustum.visible_count, 0, *readback, 0, sizeof(std::uint32_t)) ||
             !commands->copy_buffer(*camera_visibility.visible_count, 0, *readback,
-                sizeof(std::uint32_t), sizeof(std::uint32_t))) {
+                sizeof(std::uint32_t), sizeof(std::uint32_t)) ||
+            !commands->copy_buffer(*frustum.visible_indices, 0, *readback,
+                visibility_count_bytes, visibility_index_bytes) ||
+            !commands->copy_buffer(*camera_visibility.visible_indices, 0, *readback,
+                visibility_count_bytes + visibility_index_bytes, visibility_index_bytes)) {
             set_diagnostics(diagnostics, "VICE Runtime could not capture GPU visibility counters.");
             return false;
         }
@@ -5503,16 +5512,37 @@ bool RuntimeSceneRenderer::render_legacy(
 
     frame_profile_.submit_seconds = elapsed(submit_start, Clock::now());
     frame_profile_.gpu_seconds = state_->device->submitted_gpu_seconds() - gpu_start;
-    if (profile_visibility_ && !instances.empty() && swapchain == nullptr) {
+    if (capture_visibility) {
+        auto& readback = *state_->visibility_profile_readback;
         std::array<std::uint32_t, 2> counters{};
-        if (!state_->visibility_profile_readback->read(0, std::as_writable_bytes(std::span{counters}))) {
+        if (!readback.read(0, std::as_writable_bytes(std::span{counters})) ||
+            counters[0] > instances.size() || counters[1] > counters[0]) {
             set_diagnostics(diagnostics, "VICE Runtime could not read GPU visibility counters.");
             return false;
         }
         frame_profile_.frustum_survivors = counters[0];
         frame_profile_.hiz_survivors = counters[1];
+        std::unordered_set<world::PersistentId, world::PersistentIdHash> objects;
+        objects.reserve(instances.size());
+        for (const auto& instance : instances) objects.insert(instance.entity);
+        frame_profile_.resident_objects = objects.size();
+        const auto count_objects = [&](const auto offset, const auto count) -> std::optional<std::size_t> {
+            std::vector<std::uint32_t> indices(count);
+            if (count > 0 && !readback.read(offset, std::as_writable_bytes(std::span{indices}))) return {};
+            objects.clear();
+            for (const auto index : indices) {
+                if (index >= instances.size()) return {};
+                objects.insert(instances[index].entity);
+            }
+            return objects.size();
+        };
+        frame_profile_.frustum_objects = count_objects(visibility_count_bytes, counters[0]);
+        frame_profile_.hiz_objects = count_objects(visibility_count_bytes + visibility_index_bytes, counters[1]);
+        if (!frame_profile_.frustum_objects || !frame_profile_.hiz_objects) {
+            set_diagnostics(diagnostics, "VICE Runtime could not read GPU visible object indices.");
+            return false;
+        }
     }
-
 
     state_->hiz_history.commit(
         runtime_camera.entity,
