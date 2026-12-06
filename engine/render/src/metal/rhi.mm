@@ -826,6 +826,12 @@ struct MetalBoundResource {
     MetalAccelerationStructure* acceleration_structure = nullptr;
     std::uint64_t offset = 0;
     std::uint64_t size = 0;
+
+    [[nodiscard]] bool references_same_range(const MetalBoundResource& other) const noexcept {
+        return kind == other.kind && buffer == other.buffer && texture == other.texture &&
+            sampler == other.sampler && acceleration_structure == other.acceleration_structure &&
+            offset == other.offset && size == other.size;
+    }
 };
 
 // The host loop is C++, so native encoding operations own their autorelease
@@ -1798,6 +1804,12 @@ private:
     };
 
     void upsert_bound(MetalBoundResource resource) {
+        // Rebinding the same resource and range does not change an installed
+        // argument buffer or its cached descriptor tables.
+        if (const auto* current = bound_resource(resource.key);
+            current != nullptr && current->references_same_range(resource)) {
+            return;
+        }
         // The other stage's argument buffer is still installed on this encoder.
         // A vertex-only instance range can change for every indirect draw.
         const auto& layout = active_pipeline_->layout().resources;

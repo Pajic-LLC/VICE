@@ -77,6 +77,8 @@ vice_render_reference /path/to/staged/vice.runtime.viceproj /path/to/staged/cont
 
 Append `--timing-only` to the gameplay command to skip frame image output. Each tape row is `tick key code pressed` or `tick mouse dx dy`. Tick zero is the first update after the camera warmup. Key codes match `vice::platform::Key`, with pressed equal to zero or one. Mouse values are relative deltas. The final argument controls the number of World ticks per captured frame.
 
+Set `VICE_LEGACY_FORWARD_PROFILE=1` in a separate diagnostic run to write `legacy-forward.csv`. Every row records one successfully encoded direct forward draw, with cooked mesh and material IDs, material version and index count. `starts_masked_run` marks a new consecutive mesh, material and environment binding group for the built-in masked foliage shader. These groups describe a potential order-preserving submission reduction. Collect headline timings without this option.
+
 The versioned baseline caps selected HDR and temporal errors and limits drift in shadow, normal and material response. Those bounds guard the measured version's quality. They are not Cycles parity targets. Add `--check-performance` on the baseline hardware and OS to enforce frame-time and memory ceilings. Copy a run's report and logs into the review when changing bounds. If an authored fixture changes, explain the input hash change and establish a new measured baseline.
 
 ## Initial renderer findings
