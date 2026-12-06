@@ -19,6 +19,30 @@ float4 vice_runtime_gpu_shadow_vs(VertexIn input, uint instance_id : SV_Instance
     );
     return mul(view_projection, world_position);
 }
+
+struct MaskedVertexIn {
+    float3 position : POSITION0;
+    float2 uv : TEXCOORD0;
+};
+struct MaskedDepthVertex {
+    float4 position : SV_Position;
+    float2 uv : TEXCOORD0;
+};
+MaskedDepthVertex vice_runtime_masked_shadow_vs(MaskedVertexIn input, uint instance_id : SV_InstanceID) {
+    MaskedDepthVertex output;
+    const uint scene_instance = compacted_instance_indices[instance_id];
+    const float4 world_position = mul(instance_models[scene_instance], float4(input.position, 1.0));
+    output.position = mul(view_projection, world_position);
+    output.uv = input.uv;
+    return output;
+}
+cbuffer MaskColor : register(b1) { float4 base_color; };
+Texture2D<float4> opacity_source : register(t0);
+SamplerState opacity_sampler : register(s0);
+void vice_runtime_masked_shadow_fs(MaskedDepthVertex input) {
+    clip(opacity_source.Sample(opacity_sampler, input.uv).a * base_color.a - 0.5);
+}
+
 )";
 
 inline constexpr std::string_view gpu_shadow_metal_source = R"(
@@ -43,6 +67,35 @@ vertex float4 vice_runtime_gpu_shadow_vs(
     const float4 world_position = instance_models[scene_instance] * float4(input.position, 1.0);
     return frame.view_projection * world_position;
 }
+
+struct MaskedVertexIn {
+    float3 position [[attribute(11)]];
+    float2 uv [[attribute(14)]];
+};
+struct MaskedDepthVertex {
+    float4 position [[position]];
+    float2 uv;
+};
+vertex MaskedDepthVertex vice_runtime_masked_shadow_vs(
+    MaskedVertexIn input [[stage_in]],
+    constant ShadowFrame& frame [[buffer(0)]],
+    device const float4x4* instance_models [[buffer(1)]],
+    device const uint* compacted_instance_indices [[buffer(2)]],
+    uint instance_id [[instance_id]]) {
+    const uint scene_instance = compacted_instance_indices[instance_id];
+    const float4 world_position = instance_models[scene_instance] * float4(input.position, 1.0);
+    return {frame.view_projection * world_position, input.uv};
+}
+fragment void vice_runtime_masked_shadow_fs(
+    MaskedDepthVertex input [[stage_in]],
+    constant float4& base_color [[buffer(1)]],
+    texture2d<float> opacity_source [[texture(0)]],
+    sampler opacity_sampler [[sampler(0)]]) {
+    if (opacity_source.sample(opacity_sampler, input.uv).a * base_color.a < 0.5) {
+        discard_fragment();
+    }
+}
+
 )";
 
 }

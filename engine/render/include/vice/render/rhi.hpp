@@ -544,14 +544,11 @@ struct GraphicsPipelineDesc {
         return false;
     }
     const bool has_color_attachment = desc.color_format != TextureFormat::undefined;
-    const bool has_fragment_shader = desc.fragment_shader != nullptr;
-    if (has_color_attachment != has_fragment_shader) {
-        return false;
-    }
     if (has_color_attachment) {
-        return desc.color_format != TextureFormat::depth32_float;
+        return desc.fragment_shader != nullptr && desc.color_format != TextureFormat::depth32_float;
     }
-    return desc.depth.format == TextureFormat::depth32_float &&
+    // A depth-only fragment shader may reject coverage without producing color.
+    return desc.blend == BlendMode::opaque && desc.depth.format == TextureFormat::depth32_float &&
         desc.depth.test_enabled && desc.depth.write_enabled;
 }
 

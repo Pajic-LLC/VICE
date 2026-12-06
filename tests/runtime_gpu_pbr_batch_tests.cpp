@@ -278,7 +278,8 @@ void validate_environment_shader_contract() {
         "global environment and both local probes must use the non-metal diffuse energy split"
     );
     require(
-        count_occurrences(shader, diffuse_contract) == 3U,
+        count_occurrences(shader, diffuse_contract) == 2U &&
+            count_occurrences(shader, "diffuse_response = kd * albedo * occlusion * metadata.w") == 1U,
         "global environment and both local probes must apply albedo exactly once in diffuse IBL"
     );
     require(
@@ -291,7 +292,7 @@ void validate_environment_shader_contract() {
         "fragment composition must not multiply accumulated environment specular by base color"
     );
     require(
-        shader.find("ambient + direct + environment + emissive") != std::string_view::npos,
+        shader.find("direct_diffuse + direct_specular + environment + emissive") != std::string_view::npos,
         "fragment composition must add the already material-aware environment term directly"
     );
 
@@ -301,10 +302,10 @@ void validate_environment_shader_contract() {
             count_occurrences(direct_shader, composition_contract) == 3U,
         "direct PBR global and local probes must follow the same tested IBL energy contract");
     require(direct_shader.find("environment * base_sample.rgb") == std::string::npos &&
-            direct_shader.find("surface = environment + direct + emissive") != std::string::npos,
+            direct_shader.find("surface = environment * ray_ao + direct_diffuse + direct_specular + emissive") != std::string::npos,
         "direct PBR must not double tint reflected specular");
     require(direct_shader.find("register(t17, space0)") != std::string::npos &&
-            direct_shader.find("environment *= vice_ray_ambient_occlusion_visibility(input.position.xy)") != std::string::npos,
+            direct_shader.find("thin_foliage ? 1.0 : vice_ray_ambient_occlusion_visibility(input.position.xy)") != std::string::npos,
         "direct PBR must consume the runtime AO visibility binding");
     require(direct_shader.find("point_shadow_map_0_0 : register(t18, space0)") != std::string::npos &&
             direct_shader.find("point_shadow_map_1_5 : register(t29, space0)") != std::string::npos &&
@@ -335,7 +336,7 @@ void validate_environment_shader_contract() {
     require(
         source_0.find(".rgb * (metadata.x / VICE_PI)") != std::string_view::npos &&
             source_0.find(".rgb * metadata.x") != std::string_view::npos &&
-            source_0.find("return (diffuse + specular * fresnel * ray_ambient_occlusion) * metadata.w;") !=
+            source_0.find("return diffuse_gi + diffuse_environment + specular_environment;") !=
                 std::string_view::npos,
         "global sky intensity must scale raster fallbacks while reconstructed radiance receives only spatial weight"
     );
@@ -346,13 +347,14 @@ void validate_environment_shader_contract() {
     );
     const auto direct = source_block(shader, "for (uint index = 0; index < light_count; ++index) {",
                                      "const float3 global_environment");
-    const auto skip_shadow = direct.find("if (all(direct_sample == 0.0)) continue;");
+    const auto skip_shadow = direct.find("if (lighting_view != 6 && all(direct_sample + specular_sample == 0.0)) continue;");
     const auto directional_shadow = direct.find("directional_shadow_map.Load");
     const auto local_shadow = direct.find("point_shadow_visibility(");
     require(skip_shadow != std::string_view::npos && directional_shadow != std::string_view::npos &&
                 local_shadow != std::string_view::npos && skip_shadow < directional_shadow &&
                 skip_shadow < local_shadow &&
-                direct.find("direct += visibility * direct_sample;") != std::string_view::npos,
+                direct.find("direct_diffuse += visibility * direct_sample;") != std::string_view::npos &&
+                direct.find("direct_specular += visibility * specular_sample;") != std::string_view::npos,
             "indexed PBR must skip shadow reads only for lights with no direct contribution");
 }
 

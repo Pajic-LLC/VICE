@@ -157,29 +157,27 @@ void test_gpu_pbr_composition_contract() {
     require(shader.find("Texture2D<float4> ray_reflection_radiance_texture : register(t26, space2);") != std::string::npos, "GPU PBR must expose the portable Runtime reflection-radiance binding");
     require(shader.find("Texture2D<float4> ray_diffuse_gi_radiance_texture : register(t27, space2);") != std::string::npos, "GPU PBR must expose a backend-neutral diffuse-GI binding after the existing lighting resources");
     require(shader.find("ambient_occlusion_metadata.y < 0.5") != std::string::npos, "GPU PBR must gate RT reflection replacement on current-frame validity");
-    require(shader.find("ambient_occlusion_metadata.z < 0.5") != std::string::npos, "GPU PBR must gate diffuse-GI replacement on a separate current-frame validity marker");
+    require(shader.find("ambient_occlusion_metadata.z >= 0.5") != std::string::npos, "GPU PBR must gate diffuse-GI replacement on a separate current-frame validity marker");
     require(shader.find("ray_reflection_radiance_texture.Load") != std::string::npos && shader.find("lerp(raster_specular, max(reflection.rgb, 0.0), saturate(reflection.a))") != std::string::npos, "GPU PBR must replace raster specular per pixel instead of adding RT radiance");
-    require(shader.find("ray_diffuse_gi_radiance_texture.Load") != std::string::npos && shader.find("diffuse_gi.a <= 0.0") != std::string::npos && shader.find("return max(diffuse_gi.rgb, 0.0)") != std::string::npos, "diffuse GI must require current-pixel validity and remain composition-neutral until the PBR diffuse lobe");
+    require(shader.find("ray_diffuse_gi_radiance_texture.Load") != std::string::npos && shader.find("gi_sample.a > 0.0") != std::string::npos && shader.find("max(gi_sample.rgb, 0.0) * diffuse_response") != std::string::npos, "diffuse GI must require current-pixel validity and remain composition-neutral until the PBR diffuse lobe");
     const auto source0 = shader.find("float3 vice_environment_source_0(");
     const auto source1 = shader.find("float3 vice_environment_source_1(");
     const auto source2 = shader.find("float3 vice_environment_source_2(");
     const auto reflection_replacement = shader.find("vice_runtime_reflection_specular(", source0);
-    const auto gi_replacement = shader.find("vice_runtime_diffuse_gi(", source0);
+    const auto gi_replacement = shader.find("ray_diffuse_gi_radiance_texture.Load", source0);
     require(source0 != std::string::npos && source1 != std::string::npos && source2 != std::string::npos && reflection_replacement != std::string::npos && reflection_replacement < source1, "only global environment source 0 may consume the RT reflection replacement");
     require(gi_replacement != std::string::npos && gi_replacement < source1, "only global environment source 0 may consume reconstructed diffuse GI");
     require(shader.find("vice_runtime_reflection_specular(", source1) == std::string::npos, "local reflection probes must stay on their existing raster/environment path");
-    require(shader.find("vice_runtime_diffuse_gi(", source1) == std::string::npos, "local diffuse probes must stay on their existing raster/environment path");
-    require(shader.find("const float3 raster_diffuse_irradiance = environment_irradiance_0.Sample(") != std::string::npos && shader.find("pixel_position, raster_diffuse_irradiance") != std::string::npos, "valid GI must replace source-0 irradiance rather than add another diffuse term");
-    require(shader.find("const float3 diffuse = diffuse_irradiance * kd * albedo * occlusion;") != std::string::npos, "GI must enter before the existing metallic/albedo/occlusion diffuse BRDF contract");
+    require(shader.find("ray_diffuse_gi_radiance_texture.Load", source1) == std::string::npos, "local diffuse probes must stay on their existing raster/environment path");
+    require(shader.find("const float3 raster_diffuse_irradiance = environment_irradiance_0.Sample(") != std::string::npos && shader.find("diffuse_gi = ray_diffuse ?") != std::string::npos && shader.find("diffuse_environment = ray_diffuse ? 0.0 :") != std::string::npos, "valid GI must replace source-0 irradiance rather than add another diffuse term");
+    require(shader.find("const float3 diffuse_response = kd * albedo * occlusion * metadata.w;") != std::string::npos, "GI must enter before the existing metallic/albedo/occlusion diffuse BRDF contract");
     require(shader.find("+ ray_reflection_radiance_texture") == std::string::npos && shader.find("+ ray_diffuse_gi_radiance_texture") == std::string::npos, "Runtime lighting textures must never be double-counted as additive post-BRDF terms");
     require(shader.find("local_environment = vice_environment_source_1(") != std::string::npos &&
             shader.find(") + vice_environment_source_2(") != std::string::npos &&
             shader.find("global_environment + local_environment * ray_ambient_occlusion") != std::string::npos,
         "local probes must remain additive and independent of global diffuse-GI replacement");
-    require(shader.find("pixel_position, raster_diffuse_irradiance * ray_ambient_occlusion") != std::string::npos &&
-            shader.find("diffuse_irradiance * ray_ambient_occlusion") ==
-                shader.find("raster_diffuse_irradiance * ray_ambient_occlusion") +
-                    std::string_view("raster_").size(),
+    require(shader.find("max(gi_sample.rgb, 0.0) * diffuse_response : 0.0;") != std::string::npos &&
+            shader.find("raster_diffuse_irradiance * ray_ambient_occlusion * diffuse_response;") != std::string::npos,
         "ray AO must attenuate the fallback without attenuating valid traced diffuse GI");
     require(shader.find("occlusion, ray_ambient_occlusion, input.position.xy") != std::string::npos,
         "GPU PBR must address Runtime replacements with the current raster pixel");

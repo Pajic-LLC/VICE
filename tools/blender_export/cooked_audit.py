@@ -10,7 +10,6 @@ import struct
 from uuid import UUID
 
 import numpy as np
-from PIL import Image
 
 
 def fields(path):
@@ -56,6 +55,8 @@ def inspect_mesh(source, cooked):
 
 
 def inspect_texture(source, cooked):
+    from PIL import Image
+
     data = cooked.read_bytes()
     if data[:8] != b'VICETEXR' or struct.unpack_from('<I', data, 8)[0] != 2:
         raise ValueError(f'{cooked}: expected a v2 texture')
