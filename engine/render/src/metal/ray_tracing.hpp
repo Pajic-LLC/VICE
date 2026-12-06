@@ -83,7 +83,9 @@ struct AccelerationStructureResources {
     AccelerationStructureResources& resources,
     bool refit = false,
     const AccelerationStructureResources* source = nullptr,
-    std::string* diagnostics = nullptr
+    std::string* diagnostics = nullptr,
+    MTLAccelerationStructurePassDescriptor* pass = nil,
+    NSString* label = nil
 );
 
 } // namespace vice::render::metal

@@ -296,7 +296,9 @@ bool encode_acceleration_structure_build(
     AccelerationStructureResources& resources,
     const bool refit,
     const AccelerationStructureResources* const source,
-    std::string* const diagnostics
+    std::string* const diagnostics,
+    MTLAccelerationStructurePassDescriptor* pass,
+    NSString* label
 ) {
     if (diagnostics != nullptr) diagnostics->clear();
     if (command_buffer == nil || !plan || !resources ||
@@ -326,7 +328,9 @@ bool encode_acceleration_structure_build(
     }
 
     id<MTLAccelerationStructureCommandEncoder> encoder =
-        [command_buffer accelerationStructureCommandEncoder];
+        pass == nil ? [command_buffer accelerationStructureCommandEncoder]
+                    : [command_buffer accelerationStructureCommandEncoderWithDescriptor:pass];
+    encoder.label = label;
     if (encoder == nil) {
         set_diagnostics(diagnostics, "Metal could not create an acceleration-structure command encoder.");
         return false;

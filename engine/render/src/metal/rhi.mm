@@ -1,5 +1,6 @@
 #import "compute_pipeline.hpp"
 #import "ray_tracing.hpp"
+#import "pass_profile.hpp"
 
 #import <AppKit/AppKit.h>
 #import <Metal/Metal.h>
@@ -654,13 +655,15 @@ class MetalComputePipeline final : public ComputePipeline {
 public:
     MetalComputePipeline(
         id<MTLComputePipelineState> state,
+        NSString* label,
         PipelineLayout layout,
         std::vector<MetalShaderResourceLocationDesc> locations,
         const ComputeThreadGroupSize thread_group_size
-    ) : state_{state}, layout_{std::move(layout)}, locations_{std::move(locations)},
+    ) : state_{state}, label_{label}, layout_{std::move(layout)}, locations_{std::move(locations)},
         thread_group_size_{thread_group_size} {}
 
     [[nodiscard]] id<MTLComputePipelineState> native() const noexcept { return state_; }
+    [[nodiscard]] NSString* label() const noexcept { return label_; }
     [[nodiscard]] const PipelineLayout& layout() const noexcept { return layout_; }
     [[nodiscard]] std::span<const MetalShaderResourceLocationDesc> locations() const noexcept {
         return locations_;
@@ -694,6 +697,7 @@ public:
 
 private:
     id<MTLComputePipelineState> state_ = nil;
+    NSString* label_ = nil;
     PipelineLayout layout_;
     std::vector<MetalShaderResourceLocationDesc> locations_;
     ComputeThreadGroupSize thread_group_size_{};
@@ -831,7 +835,7 @@ class MetalCommandList final : public CommandList, public RayTracingCommandList 
 public:
     MetalCommandList(id<MTLDevice> device, id<MTLCommandBuffer> command_buffer)
         : device_{device}, command_buffer_{command_buffer},
-          retained_argument_buffers_{[[NSMutableArray alloc] init]},
+          profile_{device}, retained_argument_buffers_{[[NSMutableArray alloc] init]},
           retained_samplers_{[[NSMutableArray alloc] init]} {}
 
     ~MetalCommandList() override {
@@ -926,7 +930,10 @@ public:
             pass.depthAttachment.clearDepth = desc.clear_depth;
         }
 
+        NSString* label = make_label(desc.debug_name) ?: @"VICE presentation";
+        profile_.begin_render(pass, label);
         render_encoder_ = [command_buffer_ renderCommandEncoderWithDescriptor:pass];
+        render_encoder_.label = label;
         active_swapchain_ = metal_swapchain;
         active_color_texture_ = nullptr;
         active_depth_texture_ = depth_texture;
@@ -985,7 +992,10 @@ public:
             pass.depthAttachment.clearDepth = desc.clear_depth;
         }
 
+        NSString* label = make_label(desc.debug_name) ?: color_texture->native().label;
+        profile_.begin_render(pass, label);
         render_encoder_ = [command_buffer_ renderCommandEncoderWithDescriptor:pass];
+        render_encoder_.label = label;
         if (render_encoder_ == nil) {
             return false;
         }
@@ -1040,7 +1050,10 @@ public:
                 : MTLLoadActionLoad;
             pass.depthAttachment.storeAction = MTLStoreActionStore;
             pass.depthAttachment.clearDepth = clear_depth;
+            NSString* label = depth_texture->native().label;
+            profile_.begin_render(pass, label);
             render_encoder_ = [command_buffer_ renderCommandEncoderWithDescriptor:pass];
+            render_encoder_.label = label;
             active_swapchain_ = nullptr;
             active_color_texture_ = nullptr;
             active_depth_texture_ = depth_texture;
@@ -1454,7 +1467,15 @@ public:
                 active_compute_pipeline_ == nullptr || !is_valid(dispatch_desc)) {
                 return false;
             }
-            id<MTLComputeCommandEncoder> encoder = [command_buffer_ computeCommandEncoder];
+            id<MTLComputeCommandEncoder> encoder;
+            if (profile_.enabled()) {
+                auto* pass = [MTLComputePassDescriptor computePassDescriptor];
+                profile_.begin_encoder(pass, active_compute_pipeline_->label());
+                encoder = [command_buffer_ computeCommandEncoderWithDescriptor:pass];
+            } else {
+                encoder = [command_buffer_ computeCommandEncoder];
+            }
+            encoder.label = active_compute_pipeline_->label();
             if (encoder == nil) {
                 return false;
             }
@@ -1497,6 +1518,7 @@ public:
                                 vertexCount:vertex_count
                               instanceCount:instance_count
                                baseInstance:first_instance];
+            profile_.draw(vertex_count, instance_count);
             return true;
         }
     }
@@ -1532,6 +1554,7 @@ public:
                                      instanceCount:instance_count
                                         baseVertex:vertex_offset
                                       baseInstance:first_instance];
+            profile_.draw(index_count, instance_count);
             return true;
         }
     }
@@ -1561,6 +1584,7 @@ public:
                                  indexBufferOffset:static_cast<NSUInteger>(index_offset_)
                                     indirectBuffer:metal_arguments->native()
                               indirectBufferOffset:static_cast<NSUInteger>(offset)];
+            profile_.indirect(metal_arguments->native(), static_cast<NSUInteger>(offset));
             return true;
         }
     }
@@ -1571,6 +1595,7 @@ public:
                 return false;
             }
             [render_encoder_ endEncoding];
+            profile_.end_render(command_buffer_);
             render_encoder_ = nil;
             active_pipeline_ = nullptr;
             active_color_texture_ = nullptr;
@@ -1621,13 +1646,22 @@ public:
 
         std::string diagnostics;
         const bool refit = source_native != nullptr;
+        NSString* label = desc.type == AccelerationStructureType::top_level
+            ? (refit ? @"TLAS refit" : @"TLAS build") : (refit ? @"BLAS refit" : @"BLAS build");
+        MTLAccelerationStructurePassDescriptor* pass = nil;
+        if (profile_.enabled()) {
+            pass = [MTLAccelerationStructurePassDescriptor accelerationStructurePassDescriptor];
+            profile_.begin_encoder(pass, label);
+        }
         const bool encoded = metal::encode_acceleration_structure_build(
             command_buffer_,
             plan,
             destination_native->resources(),
             refit,
             refit ? &source_native->resources() : nullptr,
-            &diagnostics
+            &diagnostics,
+            pass,
+            label
         );
         if (!encoded && !diagnostics.empty()) {
             core::log(core::LogLevel::error, diagnostics);
@@ -1650,6 +1684,8 @@ public:
     }
 
     [[nodiscard]] id<MTLCommandBuffer> native() const noexcept { return command_buffer_; }
+    void begin_profile() { profile_.sample_start(); }
+    void report_profile(std::uint64_t submission) const { profile_.report(submission); }
 
 private:
     [[nodiscard]] bool binding_allowed(
@@ -2634,6 +2670,7 @@ private:
     bool graphics_resources_validated_ = false;
     // Large bindless material arrays need keyed lookups when both updating and
     // encoding descriptors, including when validating a sparse prefix.
+    metal::PassProfile profile_;
     std::unordered_map<ShaderBindingKey, MetalBoundResource, BindingHash, BindingEqual> bound_resources_;
     std::vector<MetalBoundResource> bound_compute_resources_;
     std::array<bool, max_vertex_buffers> vertex_buffers_bound_{};
@@ -2907,6 +2944,7 @@ public:
         }
         return std::make_unique<MetalComputePipeline>(
             built.pipeline_state,
+            make_label(desc.debug_name) ?: compute->function().name,
             std::move(built.layout),
             std::move(built.locations),
             built.thread_group_size
@@ -3134,6 +3172,7 @@ public:
                 return invalid_submission;
             }
             id<MTLCommandBuffer> command_buffer = metal_commands->native();
+            metal_commands->begin_profile();
             [command_buffer commit];
             [command_buffer waitUntilCompleted];
             if ([command_buffer status] == MTLCommandBufferStatusError) {
@@ -3144,6 +3183,7 @@ public:
             const auto end = command_buffer.GPUEndTime;
             if (start > 0.0 && end >= start) submitted_gpu_seconds_ += end - start;
             completed_submission_ = ++submitted_submission_;
+            metal_commands->report_profile(completed_submission_);
             return completed_submission_;
         }
     }

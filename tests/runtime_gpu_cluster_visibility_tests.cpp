@@ -109,6 +109,18 @@ namespace {
         }
     }
 
+    const std::array<std::uint8_t, 2U> second_only{0U, 1U};
+    const auto selected = build_runtime_gpu_cluster_candidate_plan(instances, meshlets, second_only);
+    if (!selected || selected.plan.candidates.size() != 2U ||
+        selected.plan.instance_ranges[0].candidate_count != 0U ||
+        selected.plan.instance_ranges[1].first_candidate != 0U ||
+        selected.plan.instance_ranges[1].candidate_count != 2U ||
+        selected.plan.candidates[0].scene_instance_index != 1U ||
+        !build_runtime_gpu_cluster_batch_plan(selected.plan, meshlets, second_only)) {
+        std::cerr << "Cluster candidates must retain scene indices after bypassing ineligible geometry.\n";
+        return false;
+    }
+
     const std::array<std::uint8_t, 2U> eligible{1U, 1U};
     const auto batches = build_runtime_gpu_cluster_batch_plan(
         candidates.plan, meshlets, eligible

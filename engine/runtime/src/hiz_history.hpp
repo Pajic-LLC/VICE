@@ -22,8 +22,23 @@ struct RuntimeHiZCameraSnapshot {
     bool valid = false;
 };
 
-struct RuntimeHiZInstanceSnapshot {
+struct RuntimeHiZInstanceKey {
+    world::PersistentId entity{};
     world::ResourceId mesh{};
+    std::uint32_t node = render::virtual_geometry_invalid_node;
+
+    friend bool operator==(const RuntimeHiZInstanceKey&, const RuntimeHiZInstanceKey&) = default;
+};
+
+struct RuntimeHiZInstanceKeyHash {
+    std::size_t operator()(const RuntimeHiZInstanceKey& key) const noexcept {
+        const auto entity = world::PersistentIdHash{}(key.entity);
+        const auto mesh = world::ResourceIdHash{}(key.mesh);
+        return entity ^ (mesh + 0x9e3779b9U + (entity << 6U) + (entity >> 2U)) ^ key.node;
+    }
+};
+
+struct RuntimeHiZInstanceSnapshot {
     std::optional<world::ResourceId> material;
     world::SpatialState spatial{};
     world::AuthoredTransform authored{};
@@ -75,10 +90,10 @@ public:
 
         if (instances.size() != instances_.size()) return false;
         for (const auto& instance : instances) {
-            const auto found = instances_.find(instance.entity);
+            const auto found = instances_.find(
+                RuntimeHiZInstanceKey{instance.entity, instance.mesh, instance.geometry_node_index});
             if (found == instances_.end()) return false;
             const RuntimeHiZInstanceSnapshot current{
-                .mesh = instance.mesh,
                 .material = instance.material,
                 .spatial = instance.spatial,
                 .authored = instance.authored,
@@ -113,15 +128,19 @@ public:
         instances_.clear();
         instances_.reserve(instances.size());
         for (const auto& instance : instances) {
-            instances_.insert_or_assign(
-                instance.entity,
+            const bool inserted = instances_.try_emplace(
+                RuntimeHiZInstanceKey{instance.entity, instance.mesh, instance.geometry_node_index},
                 RuntimeHiZInstanceSnapshot{
-                    .mesh = instance.mesh,
                     .material = instance.material,
                     .spatial = instance.spatial,
                     .authored = instance.authored,
                 }
-            );
+            ).second;
+            if (!inserted) {
+                // Reject ambiguous snapshots even when the duplicated draw is identical.
+                reset();
+                return;
+            }
         }
     }
 
@@ -137,9 +156,9 @@ public:
 private:
     RuntimeHiZCameraSnapshot camera_{};
     std::unordered_map<
-        world::PersistentId,
+        RuntimeHiZInstanceKey,
         RuntimeHiZInstanceSnapshot,
-        world::PersistentIdHash
+        RuntimeHiZInstanceKeyHash
     > instances_;
 };
 
