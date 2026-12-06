@@ -64,11 +64,12 @@ def create_direct(root):
     assets = root / "assets"
     (assets / "environment/unit.venv").unlink()
     source = Path(__file__).resolve().parents[1]
-    shutil.copyfile(source / "assets/shaders/vice_gpu_pbr_surface.hlsl", assets / "shaders/water.hlsl")
+    shutil.copyfile(source / "assets/shaders/vice_gpu_pbr_surface.hlsl", assets / "shaders/vice_gpu_pbr_surface.hlsl")
     material = assets / "materials/water.vmat"
     text = material.read_text(encoding="utf-8")
     material.write_text(
         text.replace("vice-render-material 5", "vice-render-material 4")
+        .replace("shaders/water.hlsl", "shaders/vice_gpu_pbr_surface.hlsl")
         .replace("vice_surface_vs", "vice_gpu_pbr_vs")
         .replace("vice_water_surface_fs", "vice_gpu_pbr_fs")
         .replace("base_color 0 0 0 0.5", "base_color 0.5 0.5 0.5 1")

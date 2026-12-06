@@ -278,7 +278,8 @@ void validate_environment_shader_contract() {
         "global environment and both local probes must use the non-metal diffuse energy split"
     );
     require(
-        count_occurrences(shader, diffuse_contract) == 3U,
+        count_occurrences(shader, diffuse_contract) == 2U &&
+            count_occurrences(shader, "diffuse_response = kd * albedo * occlusion * metadata.w") == 1U,
         "global environment and both local probes must apply albedo exactly once in diffuse IBL"
     );
     require(

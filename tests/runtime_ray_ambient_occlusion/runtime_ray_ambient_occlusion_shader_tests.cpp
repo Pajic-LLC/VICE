@@ -92,7 +92,7 @@ int main() {
     CHECK(gpu_pbr_source.find("raster_diffuse_irradiance * ray_ambient_occlusion") != std::string::npos);
     CHECK(gpu_pbr_source.find("global_environment + local_environment * ray_ambient_occlusion") != std::string::npos);
     CHECK(gpu_pbr_source.find("environment *= ray_ambient_occlusion") == std::string::npos);
-    CHECK(gpu_pbr_source.find("0.035 * occlusion * ray_ambient_occlusion") != std::string::npos);
+    CHECK(gpu_pbr_source.find("0.035 * occlusion * ray_ambient_occlusion") == std::string::npos);
     CHECK(gpu_pbr_source.find("ray_ambient_occlusion * evaluate_light") == std::string::npos);
 #endif
 
