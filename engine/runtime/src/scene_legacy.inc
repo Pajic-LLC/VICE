@@ -4887,13 +4887,22 @@ bool RuntimeSceneRenderer::render_legacy(
         }
     }
 
-    for (const auto& instance : instances) {
+    const float viewport_margin = 4.0F * std::tan(runtime_camera.camera.vertical_fov_radians * 0.5F) /
+        static_cast<float>(metrics.drawable_height);
+    for (std::size_t index = 0; index < instances.size(); ++index) {
+        const auto& instance = instances[index];
         if (!instance.material.has_value()) continue;
         const auto* const direct_material = state_->materials.catalog().find(*instance.material);
         if (direct_material != nullptr &&
             render::render_material_uses_gpu_scene_pbr(direct_material->asset.version)) {
             continue;
         }
+        auto sphere = visibility_spheres[index];
+        // This path uses jittered raster coordinates. Pad the world-space
+        // bounds for subpixel projection movement before excluding the draw.
+        sphere.radius += viewport_margin *
+            (std::sqrt(math::dot(sphere.center, sphere.center)) + sphere.radius);
+        if (!runtime_visibility_intersects(visibility_frustum, sphere)) continue;
         auto constants_iterator = state_->constants.find(instance.entity);
         if (constants_iterator == state_->constants.end()) {
             auto constants = create_constant_buffer(*state_->device);
