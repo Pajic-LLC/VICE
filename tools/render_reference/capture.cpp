@@ -219,7 +219,7 @@ int capture(char** argv, bool timing_only, bool gameplay) {
         "geometry_bytes,texture_bytes,geometry_resources,texture_resources,ray_scene_bytes,ray_instances,game_update_ms,camera_x,camera_y,camera_z,world_ticks,"
         "resident_instances,virtual_instances,cluster_candidates,legacy_color_draws,hiz_used,frustum_survivors,hiz_survivors,"
         "blas_builds,blas_refits,tlas_builds,tlas_refits,tlas_reuses,"
-        "resident_objects,frustum_objects,hiz_objects\n";
+        "resident_objects,frustum_objects,hiz_objects,shadow_cascades_rendered,shadow_cascades_reused\n";
     for (unsigned i = 0; i < count; ++i) {
         const auto update_start = std::chrono::steady_clock::now();
 #if defined(VICE_REFERENCE_GAMEPLAY)
@@ -265,7 +265,8 @@ int capture(char** argv, bool timing_only, bool gameplay) {
             << ',' << (ray.blas_creates + ray.blas_rebuilds) << ',' << ray.blas_refits
             << ',' << ray.tlas_builds << ',' << ray.tlas_refits << ',' << ray.tlas_reuses
             << ',' << counter(profile.resident_objects) << ',' << counter(profile.frustum_objects)
-            << ',' << counter(profile.hiz_objects) << '\n';
+            << ',' << counter(profile.hiz_objects) << ',' << profile.directional_shadow_cascades_rendered
+            << ',' << profile.directional_shadow_cascades_reused << '\n';
         if (timing_only) continue;
         const auto prefix = std::to_string(i);
         if (gameplay) {

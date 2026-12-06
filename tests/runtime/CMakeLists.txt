@@ -423,6 +423,7 @@ if(TARGET vice_mesh_cooker_lib)
     vice_runtime_scene_tests
     ../runtime_scene_tests.cpp
   )
+  target_include_directories(vice_runtime_scene_tests PRIVATE "${PROJECT_SOURCE_DIR}/engine/runtime/src")
   target_link_libraries(
     vice_runtime_scene_tests
     PRIVATE

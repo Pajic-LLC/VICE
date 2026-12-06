@@ -19,6 +19,7 @@
 #include "bloom_shaders.hpp"
 #include "fallback_shaders.hpp"
 #include "depth_shaders.hpp"
+#include "directional_shadow_cache.hpp"
 #include "environment_pipeline.hpp"
 #include "gpu_material_scene.hpp"
 #include "gpu_motion_history.hpp"
@@ -2092,6 +2093,9 @@ struct RuntimeSceneRenderer::State {
     std::unique_ptr<render::Buffer> cascade_caster_indices;
     std::unique_ptr<render::Buffer> cascade_caster_upload;
     std::array<std::unique_ptr<render::Texture>, runtime_shadow_cascade_count> shadow_maps;
+    detail::DirectionalShadowSnapshot directional_shadow_snapshot;
+    detail::DirectionalShadowSnapshot next_directional_shadow_snapshot;
+    std::vector<std::uint32_t> directional_shadow_caster_indices;
     std::array<
         std::array<std::unique_ptr<render::Texture>, runtime_point_shadow_face_count>,
         runtime_point_shadow_light_count
@@ -2147,6 +2151,9 @@ bool RuntimeSceneRenderer::initialize(
     if(!std::filesystem::is_directory(state_->builtin_shader_root,shader_path_error)) state_->builtin_shader_root.clear();
     detail::packaged_shader_root=state_->builtin_shader_root;
     state_->device = &device;
+    state_->directional_shadow_snapshot = {};
+    state_->next_directional_shadow_snapshot = {};
+    state_->directional_shadow_caster_indices.clear();
     state_->point_shadow_caster_upload.reset();
     state_->point_shadow_caster_indices.reset();
     if (!state_->catalog.load(content_root)) {
@@ -4232,9 +4239,48 @@ bool RuntimeSceneRenderer::render_legacy(
 
     // GPU PBR reads ray visibility when it was produced successfully. Other
     // material paths and frames without valid ray visibility still need cascades.
-    if (shadow_view.has_value() &&
+    const bool uses_shadow_cascades = shadow_view.has_value() &&
         (has_masked_shadow_casters || has_other_shadow_receivers ||
-         !detail::runtime_gpu_pbr_has_directional_ray_visibility())) {
+         !detail::runtime_gpu_pbr_has_directional_ray_visibility());
+    auto& next_shadows = state_->next_directional_shadow_snapshot;
+    auto& shadow_caster_indices = state_->directional_shadow_caster_indices;
+    std::array<bool, runtime_shadow_cascade_count> redraw_cascades{};
+    if (uses_shadow_cascades) {
+        next_shadows.casters.clear();
+        shadow_caster_indices.clear();
+        next_shadows.texture_generation = has_masked_shadow_casters ? texture_generation : 0U;
+        next_shadows.casters.reserve(instances.size());
+        shadow_caster_indices.reserve(instances.size());
+        for (std::uint32_t index = 0U; index < instances.size(); ++index) {
+            const auto& instance = instances[index];
+            const bool opaque = index < opaque_instances.size();
+            if (!opaque && (!has_masked_shadow_casters || !instance.material ||
+                            !state_->materials.casts_masked_directional_shadows(*instance.material))) {
+                continue;
+            }
+            const auto& mesh = state_->meshes.at(instance.mesh);
+            shadow_caster_indices.push_back(index);
+            next_shadows.casters.push_back({
+                .mesh = instance.mesh,
+                .mask = opaque ? std::nullopt : instance.material,
+                .model = gpu_instance_models[index].values,
+                .geometry_fingerprint = mesh.source_fingerprint,
+                .index_count = mesh.index_count,
+            });
+        }
+        auto& previous = state_->directional_shadow_snapshot;
+        for (std::size_t i = 0U; i < redraw_cascades.size(); ++i) {
+            next_shadows.projections[i] = shadow_view->cascades[i].view_projection.values;
+            next_shadows.valid[i] = true;
+        }
+        redraw_cascades = previous.dirty_cascades(next_shadows);
+        for (std::size_t i = 0U; i < redraw_cascades.size(); ++i) {
+            // A failed submission may have partially cleared dirty maps.
+            if (redraw_cascades[i]) previous.valid[i] = false;
+            else ++frame_profile_.directional_shadow_cascades_reused;
+        }
+    }
+    if (std::ranges::any_of(redraw_cascades, [](bool redraw) { return redraw; })) {
         struct MaskedShadowBatch {
             world::ResourceId mesh;
             world::ResourceId material;
@@ -4251,16 +4297,13 @@ bool RuntimeSceneRenderer::render_legacy(
         };
         std::array<std::vector<CascadeRange>, runtime_shadow_cascade_count> opaque_batches;
         for (auto& batches : opaque_batches) batches.resize(gpu_shadow_plan.batches.size());
-        for (std::uint32_t index = 0U; index < instances.size(); ++index) {
+        for (const auto index : shadow_caster_indices) {
             const auto& instance = instances[index];
             const bool opaque = index < opaque_instances.size();
-            if (!opaque && (!has_masked_shadow_casters || !instance.material ||
-                            !state_->materials.casts_masked_directional_shadows(*instance.material))) {
-                continue;
-            }
             const auto sphere = runtime_transform_bounding_sphere(
                 state_->meshes.at(instance.mesh).bounds, gpu_instance_models[index]);
             for (std::size_t cascade = 0U; cascade < opaque_batches.size(); ++cascade) {
+                if (!redraw_cascades[cascade]) continue;
                 const auto& projection = shadow_view->cascades[cascade].view_projection;
                 if (!directional_shadow_intersects(projection, sphere.center, sphere.radius)) continue;
                 if (opaque) {
@@ -4309,6 +4352,7 @@ bool RuntimeSceneRenderer::render_legacy(
         }
         if (!caster_indices.empty()) {
             for (std::size_t cascade_index = 0U; cascade_index < runtime_shadow_cascade_count; ++cascade_index) {
+                if (!redraw_cascades[cascade_index]) continue;
                 const GpuDefaultFrame shadow_frame{
                     .view_projection = shadow_view->cascades[cascade_index].view_projection,
                 };
@@ -4332,6 +4376,7 @@ bool RuntimeSceneRenderer::render_legacy(
             .structure_stride = sizeof(math::Mat4),
         };
         for (std::size_t cascade_index = 0; cascade_index < runtime_shadow_cascade_count; ++cascade_index) {
+            if (!redraw_cascades[cascade_index]) continue;
             if (!commands->begin_depth_render_pass(*state_->shadow_maps[cascade_index], 1.0F, true) ||
                 !commands->set_viewport(render::Viewport{
                     .width = static_cast<float>(runtime_shadow_map_size),
@@ -4416,6 +4461,7 @@ bool RuntimeSceneRenderer::render_legacy(
                 set_diagnostics(diagnostics, "VICE Runtime could not finish a directional shadow cascade.");
                 return false;
             }
+            ++frame_profile_.directional_shadow_cascades_rendered;
         }
     }
 
@@ -4884,6 +4930,70 @@ bool RuntimeSceneRenderer::render_legacy(
         }
     }
 
+    // Camera, lighting and shadow projection data are shared by every direct
+    // draw. Only object transforms and reflection probe bindings vary.
+    SceneConstants legacy_frame{
+        .view_projection = view_projection,
+        .camera_position = {camera_position.x, camera_position.y, camera_position.z, 1.0F},
+    };
+    legacy_frame.light_metadata[0] = static_cast<float>(runtime_lights.size());
+    for (std::size_t light_index = 0; light_index < runtime_lights.size(); ++light_index) {
+        legacy_frame.lights[light_index] = pack_scene_light(runtime_lights[light_index]);
+    }
+    if (shadow_view.has_value()) {
+        legacy_frame.shadow_view_projection = shadow_view->cascades[0].view_projection;
+        for (std::size_t cascade_index = 1; cascade_index < runtime_shadow_cascade_count; ++cascade_index) {
+            legacy_frame.shadow_cascade_view_projections[cascade_index - 1U] =
+                shadow_view->cascades[cascade_index].view_projection;
+        }
+        for (std::size_t cascade_index = 0; cascade_index < runtime_shadow_cascade_count; ++cascade_index) {
+            legacy_frame.shadow_cascade_splits[cascade_index] =
+                shadow_view->cascades[cascade_index].split_far;
+        }
+        legacy_frame.shadow_camera_forward[0] = runtime_camera.forward.x;
+        legacy_frame.shadow_camera_forward[1] = runtime_camera.forward.y;
+        legacy_frame.shadow_camera_forward[2] = runtime_camera.forward.z;
+        legacy_frame.shadow_metadata[0] = 1.0F;
+        legacy_frame.shadow_metadata[1] = static_cast<float>(shadow_view->light_index);
+        legacy_frame.shadow_metadata[2] = 1.0F / static_cast<float>(runtime_shadow_map_size);
+        legacy_frame.shadow_metadata[3] = 0.0015F;
+    }
+    legacy_frame.atmosphere_sun_direction_intensity[0] = atmosphere.sun_direction.x;
+    legacy_frame.atmosphere_sun_direction_intensity[1] = atmosphere.sun_direction.y;
+    legacy_frame.atmosphere_sun_direction_intensity[2] = atmosphere.sun_direction.z;
+    legacy_frame.atmosphere_sun_direction_intensity[3] = atmosphere.sun_intensity;
+    legacy_frame.atmosphere_sun_color[0] = atmosphere.sun_color.x;
+    legacy_frame.atmosphere_sun_color[1] = atmosphere.sun_color.y;
+    legacy_frame.atmosphere_sun_color[2] = atmosphere.sun_color.z;
+    legacy_frame.atmosphere_sun_color[3] = 1.0F;
+    legacy_frame.atmosphere_parameters[0] = atmosphere.settings.rayleigh_strength;
+    legacy_frame.atmosphere_parameters[1] = atmosphere.settings.mie_strength;
+    legacy_frame.atmosphere_parameters[2] = atmosphere.settings.mie_anisotropy;
+    legacy_frame.atmosphere_parameters[3] = atmosphere.settings.aerial_density;
+    legacy_frame.atmosphere_secondary[0] = atmosphere.settings.sun_angular_radius;
+    legacy_frame.atmosphere_secondary[1] = atmosphere.settings.horizon_falloff;
+    legacy_frame.atmosphere_secondary[2] = 1.0F;
+    constexpr std::uint64_t surface_animation_period = 64U * world::world_ticks_per_second;
+    legacy_frame.atmosphere_secondary[3] = static_cast<float>(
+        static_cast<double>(world.world_clock().ticks % surface_animation_period) /
+        static_cast<double>(surface_animation_period));
+    legacy_frame.atmosphere_ground_albedo[0] = atmosphere.settings.ground_albedo.x;
+    legacy_frame.atmosphere_ground_albedo[1] = atmosphere.settings.ground_albedo.y;
+    legacy_frame.atmosphere_ground_albedo[2] = atmosphere.settings.ground_albedo.z;
+    legacy_frame.atmosphere_ground_albedo[3] = 1.0F;
+    for (std::size_t light_slot = 0U; light_slot < point_shadow_views.size(); ++light_slot) {
+        if (!point_shadow_views[light_slot].has_value()) continue;
+        const auto& point_view = *point_shadow_views[light_slot];
+        auto& point_constants = legacy_frame.point_shadows[light_slot];
+        point_constants.metadata[0] = 1.0F;
+        point_constants.metadata[1] = static_cast<float>(point_view.light_index);
+        point_constants.metadata[2] = point_view.range;
+        point_constants.metadata[3] = 1.0F / static_cast<float>(runtime_point_shadow_map_size);
+        point_constants.face_view_projections = point_view.face_view_projections;
+    }
+    legacy_frame.ambient_occlusion_metadata[3] = static_cast<float>(lighting_view_);
+    render::GraphicsPipeline* legacy_pipeline = nullptr;
+
     const float viewport_margin = 4.0F * std::tan(runtime_camera.camera.vertical_fov_radians * 0.5F) /
         static_cast<float>(metrics.drawable_height);
     for (std::size_t index = 0; index < instances.size(); ++index) {
@@ -4926,7 +5036,8 @@ bool RuntimeSceneRenderer::render_legacy(
                 std::optional<std::size_t> probe_index;
                 float weight = 0.0F;
             };
-            std::vector<WeightedEnvironment> weighted;
+            std::array<WeightedEnvironment, runtime_local_reflection_probe_count + 1U> storage{};
+            std::size_t environment_count = 0U;
             const auto blend = select_runtime_reflection_probes(
                 instance.spatial.global_position,
                 reflection_probes
@@ -4936,12 +5047,13 @@ bool RuntimeSceneRenderer::render_legacy(
                 const auto local = state_->environment.binding(*blend.local_environments[probe_index]);
                 const auto selected_probe = blend.local_probe_indices[probe_index];
                 if (local.available && selected_probe.has_value() && *selected_probe < reflection_probes.size()) {
-                    weighted.push_back({local, selected_probe, blend.local_weights[probe_index]});
+                    storage[environment_count++] = {local, selected_probe, blend.local_weights[probe_index]};
                 }
             }
             if (global_environment.available && blend.global_weight > 0.0F) {
-                weighted.push_back({global_environment, std::nullopt, blend.global_weight});
+                storage[environment_count++] = {global_environment, std::nullopt, blend.global_weight};
             }
+            const auto weighted = std::span{storage}.first(environment_count);
             if (weighted.empty()) {
                 set_diagnostics(diagnostics,
                     "Environment-aware material has no global or local environment for mesh `" +
@@ -4974,33 +5086,8 @@ bool RuntimeSceneRenderer::render_legacy(
             }
         }
 
-        SceneConstants constants{
-            .view_projection = view_projection,
-            .model = runtime_model_matrix(instance),
-            .camera_position = {camera_position.x, camera_position.y, camera_position.z, 1.0F},
-        };
-        constants.light_metadata[0] = static_cast<float>(runtime_lights.size());
-        for (std::size_t light_index = 0; light_index < runtime_lights.size(); ++light_index) {
-            constants.lights[light_index] = pack_scene_light(runtime_lights[light_index]);
-        }
-        if (shadow_view.has_value()) {
-            constants.shadow_view_projection = shadow_view->cascades[0].view_projection;
-            for (std::size_t cascade_index = 1; cascade_index < runtime_shadow_cascade_count; ++cascade_index) {
-                constants.shadow_cascade_view_projections[cascade_index - 1U] =
-                    shadow_view->cascades[cascade_index].view_projection;
-            }
-            for (std::size_t cascade_index = 0; cascade_index < runtime_shadow_cascade_count; ++cascade_index) {
-                constants.shadow_cascade_splits[cascade_index] =
-                    shadow_view->cascades[cascade_index].split_far;
-            }
-            constants.shadow_camera_forward[0] = runtime_camera.forward.x;
-            constants.shadow_camera_forward[1] = runtime_camera.forward.y;
-            constants.shadow_camera_forward[2] = runtime_camera.forward.z;
-            constants.shadow_metadata[0] = 1.0F;
-            constants.shadow_metadata[1] = static_cast<float>(shadow_view->light_index);
-            constants.shadow_metadata[2] = 1.0F / static_cast<float>(runtime_shadow_map_size);
-            constants.shadow_metadata[3] = 0.0015F;
-        }
+        auto constants = legacy_frame;
+        constants.model = gpu_instance_models[index];
         const auto write_environment_metadata = [](float (&metadata)[4],
             const detail::RuntimeEnvironmentBinding& environment, const float weight) {
             if (!environment.available) return;
@@ -5027,56 +5114,23 @@ bool RuntimeSceneRenderer::render_legacy(
             projection.rotation[2] = probe.authored.rotation.z;
             projection.rotation[3] = probe.authored.rotation.w;
         }
-        constants.atmosphere_camera_from_model = runtime_model_matrix_relative_to(
-            instance,
-            camera_global_position
-        );
-        constants.atmosphere_sun_direction_intensity[0] = atmosphere.sun_direction.x;
-        constants.atmosphere_sun_direction_intensity[1] = atmosphere.sun_direction.y;
-        constants.atmosphere_sun_direction_intensity[2] = atmosphere.sun_direction.z;
-        constants.atmosphere_sun_direction_intensity[3] = atmosphere.sun_intensity;
-        constants.atmosphere_sun_color[0] = atmosphere.sun_color.x;
-        constants.atmosphere_sun_color[1] = atmosphere.sun_color.y;
-        constants.atmosphere_sun_color[2] = atmosphere.sun_color.z;
-        constants.atmosphere_sun_color[3] = 1.0F;
-        constants.atmosphere_parameters[0] = atmosphere.settings.rayleigh_strength;
-        constants.atmosphere_parameters[1] = atmosphere.settings.mie_strength;
-        constants.atmosphere_parameters[2] = atmosphere.settings.mie_anisotropy;
-        constants.atmosphere_parameters[3] = atmosphere.settings.aerial_density;
-        constants.atmosphere_secondary[0] = atmosphere.settings.sun_angular_radius;
-        constants.atmosphere_secondary[1] = atmosphere.settings.horizon_falloff;
-        constants.atmosphere_secondary[2] = 1.0F;
-        constexpr std::uint64_t surface_animation_period = 64U * world::world_ticks_per_second;
-        constants.atmosphere_secondary[3] = static_cast<float>(
-            static_cast<double>(world.world_clock().ticks % surface_animation_period) /
-            static_cast<double>(surface_animation_period));
-        constants.atmosphere_ground_albedo[0] = atmosphere.settings.ground_albedo.x;
-        constants.atmosphere_ground_albedo[1] = atmosphere.settings.ground_albedo.y;
-        constants.atmosphere_ground_albedo[2] = atmosphere.settings.ground_albedo.z;
-        constants.atmosphere_ground_albedo[3] = 1.0F;
+        constants.atmosphere_camera_from_model = gpu_cluster_models[index];
         for (std::size_t light_slot = 0U; light_slot < point_shadow_views.size(); ++light_slot) {
-            if (!point_shadow_views[light_slot].has_value()) continue;
-            const auto& point_view = *point_shadow_views[light_slot];
-            auto& point_constants = constants.point_shadows[light_slot];
-            point_constants.metadata[0] = 1.0F;
-            point_constants.metadata[1] = static_cast<float>(point_view.light_index);
-            point_constants.metadata[2] = point_view.range;
-            point_constants.metadata[3] = 1.0F / static_cast<float>(runtime_point_shadow_map_size);
-            point_constants.model_to_light = runtime_model_matrix_relative_to(
-                instance, point_view.global_position
+            if (!point_shadow_views[light_slot]) continue;
+            constants.point_shadows[light_slot].model_to_light = runtime_model_matrix_relative_to(
+                instance, point_shadow_views[light_slot]->global_position
             );
-            point_constants.face_view_projections = point_view.face_view_projections;
         }
-        constants.ambient_occlusion_metadata[3] = static_cast<float>(lighting_view_);
         if (!constants_iterator->second->write(0, std::as_bytes(std::span{&constants, 1}))) {
             set_diagnostics(diagnostics, "VICE Runtime could not update scene constants.");
             return false;
         }
 
-        if (pipeline == nullptr || !commands->set_graphics_pipeline(*pipeline)) {
+        if (pipeline == nullptr || (legacy_pipeline != pipeline && !commands->set_graphics_pipeline(*pipeline))) {
             set_diagnostics(diagnostics, "VICE Runtime could not bind a scene material pipeline.");
             return false;
         }
+        legacy_pipeline = pipeline;
 
         auto& mesh = state_->meshes.at(instance.mesh);
         if (!commands->set_vertex_buffer(0U, *mesh.vertices) ||
@@ -5510,6 +5564,7 @@ bool RuntimeSceneRenderer::render_legacy(
         return false;
     }
 
+    if (uses_shadow_cascades) std::swap(state_->directional_shadow_snapshot, next_shadows);
     frame_profile_.submit_seconds = elapsed(submit_start, Clock::now());
     frame_profile_.gpu_seconds = state_->device->submitted_gpu_seconds() - gpu_start;
     if (capture_visibility) {

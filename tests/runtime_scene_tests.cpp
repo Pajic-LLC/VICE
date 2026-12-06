@@ -1,7 +1,10 @@
+#include "directional_shadow_cache.hpp"
+
 #include <vice/runtime/render_streaming.hpp>
 #include <vice/runtime/scene.hpp>
 #include <vice/tools/mesh_cooker.hpp>
 
+#include <algorithm>
 #include <cmath>
 #include <cstdlib>
 #include <filesystem>
@@ -389,6 +392,38 @@ int main() {
             "texel snapping stabilizes sub-texel camera translation"
         );
     }
+
+    runtime::detail::DirectionalShadowSnapshot previous;
+    previous.valid.fill(true);
+    previous.texture_generation = 4U;
+    previous.casters.push_back(runtime::detail::DirectionalShadowCaster{
+        .mask = world::ResourceId{*light_id},
+        .model = math::identity().values,
+        .geometry_fingerprint = 10U,
+        .index_count = 6U,
+    });
+    const auto all_dirty = [](const auto& dirty) {
+        return std::ranges::all_of(dirty, [](bool value) { return value; });
+    };
+    auto next = previous;
+    require(previous.dirty_cascades(next) == std::array<bool, runtime::runtime_shadow_cascade_count>{},
+        "unchanged directional caster and projection reuse all shadow maps");
+    next.projections[2][12] = 0.25F;
+    require(previous.dirty_cascades(next) == std::array{false, false, true, false},
+        "changing one directional projection invalidates only its cascade");
+    next = previous;
+    next.casters.front().model[12] = 1.0F;
+    require(all_dirty(previous.dirty_cascades(next)), "moved directional caster invalidates cached shadows");
+    next = previous;
+    ++next.casters.front().geometry_fingerprint;
+    require(all_dirty(previous.dirty_cascades(next)), "deformed directional caster invalidates cached shadows");
+    next = previous;
+    ++next.texture_generation;
+    require(all_dirty(previous.dirty_cascades(next)), "masked caster residency invalidates cached shadows");
+    next = previous;
+    previous.valid[0] = false;
+    require(previous.dirty_cascades(next) == std::array{true, false, false, false},
+        "an invalidated shadow map is redrawn even when inputs match");
 
     std::filesystem::remove_all(root, error);
     require(!error, "temporary cleanup");

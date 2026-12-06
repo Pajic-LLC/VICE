@@ -1590,6 +1590,7 @@ bool RuntimeSceneRenderer::render_frame(
                     .indices = std::move(indices),
                     .index_count = binding->index_count,
                     .bounds = bounds,
+                    .source_fingerprint = item.asset.source_fingerprint,
                 }
             );
         }

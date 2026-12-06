@@ -309,6 +309,8 @@ struct RuntimeRenderFrameProfile {
     std::size_t virtual_instances = 0U;
     std::size_t cluster_candidates = 0U;
     std::size_t legacy_color_draws = 0U;
+    std::size_t directional_shadow_cascades_rendered = 0U;
+    std::size_t directional_shadow_cascades_reused = 0U;
     bool hiz_used = false;
     std::optional<std::uint32_t> frustum_survivors;
     std::optional<std::uint32_t> hiz_survivors;
