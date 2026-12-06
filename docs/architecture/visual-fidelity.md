@@ -31,3 +31,40 @@ in production. At the render stage, keep the World, camera, exposure, texture
 mips and shader mapping fixed when comparing dense and streamed geometry.
 Record shadow, indirect, reflection and sky contributions independently when
 a shared color difference makes the source ambiguous.
+
+## Native lighting inspection
+
+Use `RuntimeSceneRenderer::set_lighting_view` for a raw HDR inspection frame.
+Capture the scene-color attachment before TAA, bloom and tonemapping. Warm
+temporal passes with beauty frames before each inspection and restart history
+before continuing ordinary rendering. The normal view stores signed VICE
+world-space vectors. Roughness, metallic and material AO occupy R, G and B.
+Transparent foliage uses its display coverage when compositing the inspection
+views. Water reports the surface normal, medium color, and its reflection or
+scattering term when those views apply.
+
+Capture base color, normal, roughness and metallic, direct diffuse, direct
+specular, directional visibility, diffuse GI, diffuse environment fallback,
+ambient occlusion, and indirect specular. Diffuse GI includes sky misses
+when the ray result is valid. The environment view records the diffuse
+fallback contribution in this case, so the two views can be interpreted
+alongside one another. Capture beauty separately as raw linear HDR and as
+the presented, tonemapped frame.
+
+Use `python scripts/validate_dielectric_transport.py --create <new-folder>`
+for a flat water plane under a unit radiance environment. Use
+`--create-direct <new-folder>` for a dielectric plane under a calibrated
+directional light. Build the generated `water.viceproj`, capture the
+water specular-environment view or the direct diffuse and specular views,
+then pass the captured RGBA16F buffer to `--check` with the corresponding
+`--view`. The checker compares the center sample with the analytic result.
+
+Masked foliage materials cast directional cascaded shadows at the same
+0.5 alpha cutoff as their coverage-preserving mip definition. Scenes using
+this shader use cascades for directional visibility so cutout casters can be
+represented. The opaque ray scene, point-shadow casters and motion vectors
+retain their current coverage contracts. Water uses exact dielectric Fresnel
+with prefiltered environment radiance and applies Beer attenuation to the
+transmitted component. Its reflection sources are local probes and the
+global fallback. The opaque reflection buffer represents different primary
+surfaces from the transparent water surface.

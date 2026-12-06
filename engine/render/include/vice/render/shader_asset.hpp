@@ -29,6 +29,7 @@ struct CookedShaderManifest {
 
 struct CookedShaderLoadResult {
     std::unique_ptr<ShaderModule> module;
+    std::string entry_point;
     std::optional<ComputeThreadGroupSize> compute_thread_group_size;
     std::string diagnostics;
 
