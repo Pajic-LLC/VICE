@@ -56,7 +56,8 @@ void set_diagnostics(std::string* const diagnostics, std::string message) {
 
 RuntimeGpuClusterCandidateBuildResult build_runtime_gpu_cluster_candidate_plan(
     const std::span<const RenderMeshInstance> instances,
-    const RuntimeGpuMeshletTablePlan& meshlets
+    const RuntimeGpuMeshletTablePlan& meshlets,
+    const std::span<const std::uint8_t> eligible_scene_instances
 ) {
     RuntimeGpuClusterCandidateBuildResult result;
     if (instances.size() > std::numeric_limits<std::uint32_t>::max()) {
@@ -68,11 +69,16 @@ RuntimeGpuClusterCandidateBuildResult build_runtime_gpu_cluster_candidate_plan(
         return result;
     }
 
+    if (!eligible_scene_instances.empty() && eligible_scene_instances.size() != instances.size()) {
+        result.diagnostics = "Runtime GPU cluster candidates require one eligibility value per scene instance.";
+        return result;
+    }
     result.plan.instance_ranges.resize(instances.size());
-    std::vector<std::uint32_t> instance_mesh_indices;
-    instance_mesh_indices.reserve(instances.size());
+    std::vector<std::uint32_t> instance_mesh_indices(instances.size());
     std::uint32_t candidate_count = 0U;
     for (std::size_t instance_index = 0U; instance_index < instances.size(); ++instance_index) {
+        result.plan.instance_ranges[instance_index].first_candidate = candidate_count;
+        if (!eligible_scene_instances.empty() && eligible_scene_instances[instance_index] == 0U) continue;
         const auto& instance = instances[instance_index];
         const auto mesh_index = meshlets.mesh_index(instance.mesh);
         if (!mesh_index.has_value() || *mesh_index >= meshlets.meshes.size()) {
@@ -96,16 +102,18 @@ RuntimeGpuClusterCandidateBuildResult build_runtime_gpu_cluster_candidate_plan(
             .candidate_count = mesh.meshlet_count,
         };
         candidate_count += mesh.meshlet_count;
-        instance_mesh_indices.push_back(*mesh_index);
+        instance_mesh_indices[instance_index] = *mesh_index;
     }
 
     // Reserve the complete candidate stream once. Growing to the exact count
     // for each instance copies all earlier candidates in dense instanced scenes.
     result.plan.candidates.reserve(candidate_count);
     for (std::size_t instance_index = 0U; instance_index < instances.size(); ++instance_index) {
+        const auto count = result.plan.instance_ranges[instance_index].candidate_count;
+        if (count == 0U) continue;
         const auto mesh_index = instance_mesh_indices[instance_index];
         const auto& mesh = meshlets.meshes[mesh_index];
-        for (std::uint32_t local_meshlet = 0U; local_meshlet < mesh.meshlet_count; ++local_meshlet) {
+        for (std::uint32_t local_meshlet = 0U; local_meshlet < count; ++local_meshlet) {
             const std::uint32_t global_meshlet = mesh.first_meshlet + local_meshlet;
             if (meshlets.meshlets[global_meshlet].mesh_index != mesh_index) {
                 result.diagnostics = "Runtime GPU cluster candidates found inconsistent mesh/cluster identity.";

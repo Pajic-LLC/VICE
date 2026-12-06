@@ -7,7 +7,6 @@
 #include <vice/runtime/gpu_draw_batches.hpp>
 #include <vice/runtime/gpu_instance_table.hpp>
 #include <vice/runtime/gpu_meshlet_table.hpp>
-#include <vice/runtime/gpu_visibility_set.hpp>
 #include <vice/runtime/hiz.hpp>
 #include <vice/runtime/hiz_occlusion.hpp>
 #include <vice/runtime/post_process.hpp>
@@ -49,7 +48,7 @@ namespace vice::runtime {
 namespace {
 
 // The cascades use orthographic clip space with a [0, 1] depth interval.
-[[nodiscard]] bool masked_shadow_intersects(const math::Mat4& projection,
+[[nodiscard]] bool directional_shadow_intersects(const math::Mat4& projection,
     const math::Vec3 center, const float radius) noexcept {
     for (std::size_t axis = 0U; axis < 3U; ++axis) {
         const math::Vec3 row{projection(axis, 0), projection(axis, 1), projection(axis, 2)};
@@ -2023,12 +2022,11 @@ struct RuntimeSceneRenderer::State {
     RuntimeGpuMeshletTablePlan gpu_meshlet_plan;
     RuntimeGpuMeshletTable gpu_meshlet_table;
     RuntimeGpuClusterVisibility gpu_cluster_visibility;
-    RuntimeGpuIdentityVisibility gpu_shadow_visibility;
     RuntimeGpuDrawBatcher gpu_draw_batches;
     RuntimeGpuDrawBatcher gpu_pbr_draw_batches;
+    std::unique_ptr<render::Buffer> visibility_profile_readback;
     RuntimeGpuDrawBatcher gpu_cluster_default_draw_batches;
     RuntimeGpuDrawBatcher gpu_cluster_pbr_draw_batches;
-    RuntimeGpuDrawBatcher gpu_shadow_draw_batches;
     RuntimeGpuDrawBatcher gpu_motion_draw_batches, gpu_camera_depth_draw_batches;
     RuntimeGpuClusterInstanceRemap gpu_cluster_default_instances;
     RuntimeGpuClusterInstanceRemap gpu_cluster_pbr_instances;
@@ -2091,8 +2089,8 @@ struct RuntimeSceneRenderer::State {
     std::unique_ptr<render::ShaderModule> masked_shadow_vertex_shader;
     std::unique_ptr<render::ShaderModule> masked_shadow_fragment_shader;
     std::unique_ptr<render::GraphicsPipeline> masked_shadow_pipeline;
-    std::unique_ptr<render::Buffer> masked_shadow_indices;
-    std::unique_ptr<render::Buffer> masked_shadow_upload;
+    std::unique_ptr<render::Buffer> cascade_caster_indices;
+    std::unique_ptr<render::Buffer> cascade_caster_upload;
     std::array<std::unique_ptr<render::Texture>, runtime_shadow_cascade_count> shadow_maps;
     std::array<
         std::array<std::unique_ptr<render::Texture>, runtime_point_shadow_face_count>,
@@ -2197,12 +2195,10 @@ bool RuntimeSceneRenderer::initialize(
         !state_->hiz_occlusion.initialize(device, diagnostics) ||
         !state_->gpu_meshlet_table.initialize(device, diagnostics) ||
         !state_->gpu_cluster_visibility.initialize(device, diagnostics) ||
-        !state_->gpu_shadow_visibility.initialize(device, diagnostics) ||
         !state_->gpu_draw_batches.initialize(device, diagnostics) ||
         !state_->gpu_pbr_draw_batches.initialize(device, diagnostics) ||
         !state_->gpu_cluster_default_draw_batches.initialize(device, diagnostics) ||
         !state_->gpu_cluster_pbr_draw_batches.initialize(device, diagnostics) ||
-        !state_->gpu_shadow_draw_batches.initialize(device, diagnostics) ||
         !state_->gpu_motion_draw_batches.initialize(device, diagnostics) ||
         !state_->gpu_camera_depth_draw_batches.initialize(device, diagnostics) ||
         !state_->gpu_cluster_default_instances.initialize(device, diagnostics) ||
@@ -3506,17 +3502,13 @@ bool RuntimeSceneRenderer::render_legacy(
         camera_visibility = state_->hiz_occlusion.result();
     }
 
-    const auto gpu_cluster_candidate_build = build_runtime_gpu_cluster_candidate_plan(
-        instances,
-        state_->gpu_meshlet_plan
-    );
-    if (!gpu_cluster_candidate_build) {
-        set_diagnostics(diagnostics, gpu_cluster_candidate_build.diagnostics);
-        return false;
-    }
-    const auto& gpu_cluster_candidates = gpu_cluster_candidate_build.plan;
     std::vector<std::uint8_t> gpu_cluster_default_eligible(instances.size(), 0U);
     std::vector<std::uint8_t> gpu_cluster_pbr_eligible(instances.size(), 0U);
+    std::vector<std::uint8_t> gpu_cluster_eligible(instances.size(), 0U);
+    // Metal encodes each meshlet batch as a separate indirect draw, including
+    // empty batches. Keep large meshes on the existing whole-mesh GPU path.
+    constexpr std::uint32_t metal_meshlet_batch_limit = 64U;
+    const bool metal = state_->device->backend() == render::Backend::metal;
     for (std::size_t instance_index = 0U; instance_index < instances.size(); ++instance_index) {
         const auto& instance = instances[instance_index];
         // Meshlet bounds are authored in the bind pose. Whole-mesh bounds are
@@ -3528,16 +3520,40 @@ bool RuntimeSceneRenderer::render_legacy(
             set_diagnostics(diagnostics, "Runtime cluster submission could not resolve a mesh table index.");
             return false;
         }
-        if (state_->gpu_meshlet_plan.meshes[*mesh_index].meshlet_count == 0U) continue;
+        const auto meshlet_count = state_->gpu_meshlet_plan.meshes[*mesh_index].meshlet_count;
+        if (meshlet_count == 0U || (metal && meshlet_count > metal_meshlet_batch_limit)) continue;
         if (!instance.material.has_value()) {
             gpu_cluster_default_eligible[instance_index] = 1U;
+            gpu_cluster_eligible[instance_index] = 1U;
             continue;
         }
         const auto* const material = state_->materials.catalog().find(*instance.material);
         if (material != nullptr && render::render_material_uses_gpu_scene_pbr(material->asset.version)) {
             gpu_cluster_pbr_eligible[instance_index] = 1U;
+            gpu_cluster_eligible[instance_index] = 1U;
         }
     }
+    const auto gpu_cluster_candidate_build = build_runtime_gpu_cluster_candidate_plan(
+        instances,
+        state_->gpu_meshlet_plan,
+        gpu_cluster_eligible
+    );
+    if (!gpu_cluster_candidate_build) {
+        set_diagnostics(diagnostics, gpu_cluster_candidate_build.diagnostics);
+        return false;
+    }
+    const auto& gpu_cluster_candidates = gpu_cluster_candidate_build.plan;
+    frame_profile_.resident_instances = instances.size();
+    frame_profile_.cluster_candidates = gpu_cluster_candidates.candidates.size();
+    if (profile_visibility_) {
+        frame_profile_.virtual_instances = static_cast<std::size_t>(std::ranges::count_if(
+            instances, [&](const RenderMeshInstance& instance) {
+                const auto* record = state_->catalog.find(instance.mesh);
+                return record && record->runtime_generated && !state_->skinning.find(instance.mesh);
+            }));
+    }
+    frame_profile_.hiz_used = use_hiz_occlusion;
+
     const auto gpu_cluster_default_build = build_runtime_gpu_cluster_batch_plan(
         gpu_cluster_candidates,
         state_->gpu_meshlet_plan,
@@ -4127,7 +4143,7 @@ bool RuntimeSceneRenderer::render_legacy(
         // PBR camera depth uses the same vertex module and selected meshlet
         // batches as color. A generic shadow VS/full-mesh prepass can disagree
         // at depth-test precision or preserve geometry omitted by the LOD plan.
-        if (!gpu_pbr_plan.batches.empty()) {
+        if (has_gpu_pbr_receivers) {
             const auto instance_table = state_->gpu_instances.result();
             const render::BufferViewDesc model_view{
                 .size = static_cast<std::uint64_t>(instances.size()) * sizeof(math::Mat4),
@@ -4227,74 +4243,71 @@ bool RuntimeSceneRenderer::render_legacy(
         };
         using MaskedShadowKey = std::pair<world::PersistentId::Bytes, world::PersistentId::Bytes>;
         std::array<std::map<MaskedShadowKey, MaskedShadowBatch>, runtime_shadow_cascade_count> masked_batches;
-        std::vector<std::uint32_t> masked_indices;
-        if (has_masked_shadow_casters) {
-            for (std::size_t index = opaque_instances.size(); index < instances.size(); ++index) {
-                const auto& instance = instances[index];
-                if (!instance.material || !state_->materials.casts_masked_directional_shadows(*instance.material)) {
-                    continue;
-                }
-                const auto sphere = runtime_transform_bounding_sphere(
-                    state_->meshes.at(instance.mesh).bounds, runtime_model_matrix(instance));
-                for (std::size_t cascade = 0U; cascade < masked_batches.size(); ++cascade) {
-                    const auto& projection = shadow_view->cascades[cascade].view_projection;
-                    if (!masked_shadow_intersects(projection, sphere.center, sphere.radius)) continue;
+        // The camera frustum cannot cull shadow casters. Use the same conservative
+        // light-space test for opaque and masked instances and pack both into one upload.
+        struct CascadeRange {
+            std::uint64_t offset = 0U;
+            std::vector<std::uint32_t> instances;
+        };
+        std::array<std::vector<CascadeRange>, runtime_shadow_cascade_count> opaque_batches;
+        for (auto& batches : opaque_batches) batches.resize(gpu_shadow_plan.batches.size());
+        for (std::uint32_t index = 0U; index < instances.size(); ++index) {
+            const auto& instance = instances[index];
+            const bool opaque = index < opaque_instances.size();
+            if (!opaque && (!has_masked_shadow_casters || !instance.material ||
+                            !state_->materials.casts_masked_directional_shadows(*instance.material))) {
+                continue;
+            }
+            const auto sphere = runtime_transform_bounding_sphere(
+                state_->meshes.at(instance.mesh).bounds, gpu_instance_models[index]);
+            for (std::size_t cascade = 0U; cascade < opaque_batches.size(); ++cascade) {
+                const auto& projection = shadow_view->cascades[cascade].view_projection;
+                if (!directional_shadow_intersects(projection, sphere.center, sphere.radius)) continue;
+                if (opaque) {
+                    opaque_batches[cascade][gpu_shadow_plan.instance_batches[index]].instances.push_back(index);
+                } else {
                     const MaskedShadowKey key{instance.mesh.value.bytes(), instance.material->value.bytes()};
                     auto& batch = masked_batches[cascade][key];
                     batch.mesh = instance.mesh;
                     batch.material = *instance.material;
-                    batch.instances.push_back(static_cast<std::uint32_t>(index));
-                }
-            }
-            for (auto& batches : masked_batches) {
-                for (auto& [key, batch] : batches) {
-                    batch.offset = static_cast<std::uint64_t>(masked_indices.size()) * sizeof(std::uint32_t);
-                    masked_indices.insert(masked_indices.end(), batch.instances.begin(), batch.instances.end());
-                }
-            }
-            if (!masked_indices.empty()) {
-                const auto bytes = std::as_bytes(std::span{masked_indices});
-                auto& buffer = state_->masked_shadow_indices;
-                auto& upload = state_->masked_shadow_upload;
-                if (!buffer || buffer->size() < bytes.size()) {
-                    upload = state_->device->create_buffer(render::BufferDesc{
-                        .size = bytes.size(),
-                        .usage = render::BufferUsage::copy_source,
-                        .memory = render::MemoryLocation::cpu_to_gpu,
-                        .debug_name = "VICE Runtime masked shadow index upload",
-                    });
-                    buffer = state_->device->create_buffer(render::BufferDesc{
-                        .size = bytes.size(),
-                        .usage = render::BufferUsage::storage | render::BufferUsage::copy_destination,
-                        .memory = render::MemoryLocation::gpu_only,
-                        .debug_name = "VICE Runtime masked shadow instance indices",
-                    });
-                }
-                if (!buffer || !upload || !upload->write(0U, bytes) ||
-                    !commands->copy_buffer(*upload, 0U, *buffer, 0U, bytes.size())) {
-                    set_diagnostics(diagnostics, "VICE Runtime could not upload masked shadow indices.");
-                    return false;
+                    batch.instances.push_back(index);
                 }
             }
         }
-        RuntimeGpuDrawBatchResult gpu_shadow_batch_result{};
-        if (!gpu_shadow_plan.batches.empty()) {
-            if (!state_->gpu_shadow_visibility.prepare(
-                    *commands,
-                    static_cast<std::uint32_t>(instances.size()),
-                    diagnostics
-                ) || !state_->gpu_shadow_draw_batches.build(
-                    *commands,
-                    state_->gpu_shadow_visibility.result(),
-                    gpu_shadow_plan.instance_batches,
-                    gpu_shadow_plan.batches,
-                    diagnostics
-                )) {
+        std::vector<std::uint32_t> caster_indices;
+        const auto append_batch = [&](auto& batch) {
+            batch.offset = static_cast<std::uint64_t>(caster_indices.size()) * sizeof(std::uint32_t);
+            caster_indices.insert(caster_indices.end(), batch.instances.begin(), batch.instances.end());
+        };
+        for (std::size_t cascade = 0U; cascade < opaque_batches.size(); ++cascade) {
+            for (auto& batch : opaque_batches[cascade]) append_batch(batch);
+            for (auto& item : masked_batches[cascade]) append_batch(item.second);
+        }
+        if (!caster_indices.empty()) {
+            const auto bytes = std::as_bytes(std::span{caster_indices});
+            auto& buffer = state_->cascade_caster_indices;
+            auto& upload = state_->cascade_caster_upload;
+            if (!buffer || buffer->size() < bytes.size()) {
+                upload = state_->device->create_buffer(render::BufferDesc{
+                    .size = bytes.size(),
+                    .usage = render::BufferUsage::copy_source,
+                    .memory = render::MemoryLocation::cpu_to_gpu,
+                    .debug_name = "VICE Runtime directional shadow caster upload",
+                });
+                buffer = state_->device->create_buffer(render::BufferDesc{
+                    .size = bytes.size(),
+                    .usage = render::BufferUsage::storage | render::BufferUsage::copy_destination,
+                    .memory = render::MemoryLocation::gpu_only,
+                    .debug_name = "VICE Runtime directional shadow caster indices",
+                });
+            }
+            if (!buffer || !upload || !upload->write(0U, bytes) ||
+                !commands->copy_buffer(*upload, 0U, *buffer, 0U, bytes.size())) {
+                set_diagnostics(diagnostics, "VICE Runtime could not upload directional shadow caster indices.");
                 return false;
             }
-            gpu_shadow_batch_result = state_->gpu_shadow_draw_batches.result();
         }
-        if (!gpu_shadow_plan.batches.empty() || !masked_indices.empty()) {
+        if (!caster_indices.empty()) {
             for (std::size_t cascade_index = 0U; cascade_index < runtime_shadow_cascade_count; ++cascade_index) {
                 const GpuDefaultFrame shadow_frame{
                     .view_projection = shadow_view->cascades[cascade_index].view_projection,
@@ -4308,10 +4321,8 @@ bool RuntimeSceneRenderer::render_legacy(
             }
         }
         const auto instance_table = state_->gpu_instances.result();
-        if (!gpu_shadow_plan.batches.empty() &&
-            (instance_table.models == nullptr ||
-             gpu_shadow_batch_result.compacted_instance_indices == nullptr ||
-             gpu_shadow_batch_result.indirect_arguments == nullptr)) {
+        if (!caster_indices.empty() &&
+            (instance_table.models == nullptr || state_->cascade_caster_indices == nullptr)) {
             set_diagnostics(diagnostics, "VICE Runtime GPU directional shadow batch resources are unavailable.");
             return false;
         }
@@ -4319,11 +4330,6 @@ bool RuntimeSceneRenderer::render_legacy(
             .offset = 0U,
             .size = static_cast<std::uint64_t>(instances.size()) * sizeof(math::Mat4),
             .structure_stride = sizeof(math::Mat4),
-        };
-        const render::BufferViewDesc compacted_view{
-            .offset = 0U,
-            .size = static_cast<std::uint64_t>(instances.size()) * sizeof(std::uint32_t),
-            .structure_stride = sizeof(std::uint32_t),
         };
         for (std::size_t cascade_index = 0; cascade_index < runtime_shadow_cascade_count; ++cascade_index) {
             if (!commands->begin_depth_render_pass(*state_->shadow_maps[cascade_index], 1.0F, true) ||
@@ -4339,53 +4345,42 @@ bool RuntimeSceneRenderer::render_legacy(
                 return false;
             }
 
-            if (!gpu_shadow_plan.batches.empty()) {
+            const auto& opaque_ranges = opaque_batches[cascade_index];
+            if (std::ranges::any_of(opaque_ranges, [](const CascadeRange& range) {
+                    return !range.instances.empty();
+                })) {
                 if (!commands->set_graphics_pipeline(*state_->gpu_shadow_pipeline) ||
                     !commands->set_graphics_constant_buffer(
-                        frame_binding,
-                        *state_->gpu_shadow_frames[cascade_index],
-                        0U,
-                        sizeof(GpuDefaultFrame)
-                    ) ||
-                    !commands->set_graphics_buffer(
+                        frame_binding, *state_->gpu_shadow_frames[cascade_index], 0U, sizeof(GpuDefaultFrame)
+                    ) || !commands->set_graphics_buffer(
                         gpu_model_table_binding, *instance_table.models, model_view
-                    ) ||
-                    !commands->set_graphics_buffer(
-                        gpu_compacted_instance_binding,
-                        *gpu_shadow_batch_result.compacted_instance_indices,
-                        compacted_view
                     )) {
                     set_diagnostics(diagnostics, "VICE Runtime could not bind GPU directional shadow resources.");
                     return false;
                 }
-                for (std::size_t batch_index = 0U; batch_index < gpu_shadow_plan.batches.size(); ++batch_index) {
+                for (std::size_t batch_index = 0U; batch_index < opaque_ranges.size(); ++batch_index) {
+                    const auto& range = opaque_ranges[batch_index];
+                    if (range.instances.empty()) continue;
                     auto& mesh = state_->meshes.at(gpu_shadow_plan.batch_meshes[batch_index]);
-                    const std::uint64_t argument_offset = static_cast<std::uint64_t>(batch_index) *
-                        sizeof(render::IndexedIndirectDrawArguments);
-                    const auto range = gpu_shadow_batch_result.ranges[batch_index];
-                    if (range.capacity == 0U) continue;
-                    const render::BufferViewDesc batch_view{
-                        .offset = static_cast<std::uint64_t>(range.offset) * sizeof(std::uint32_t),
-                        .size = static_cast<std::uint64_t>(range.capacity) * sizeof(std::uint32_t),
+                    const auto& batch = gpu_shadow_plan.batches[batch_index];
+                    const render::BufferViewDesc index_view{
+                        .offset = range.offset,
+                        .size = static_cast<std::uint64_t>(range.instances.size()) * sizeof(std::uint32_t),
                         .structure_stride = sizeof(std::uint32_t),
                     };
-                    if (!commands->set_graphics_buffer(gpu_compacted_instance_binding, *gpu_shadow_batch_result.compacted_instance_indices, batch_view) ||
-                        !commands->set_vertex_buffer(0U, *mesh.vertices) ||
+                    if (!commands->set_graphics_buffer(
+                            gpu_compacted_instance_binding, *state_->cascade_caster_indices, index_view
+                        ) || !commands->set_vertex_buffer(0U, *mesh.vertices) ||
                         !commands->set_index_buffer(*mesh.indices, render::IndexFormat::uint32) ||
-                        !commands->draw_indexed_indirect(
-                            *gpu_shadow_batch_result.indirect_arguments,
-                            argument_offset
-                        )) {
-                        set_diagnostics(
-                            diagnostics,
-                            "VICE Runtime could not encode a GPU-driven directional shadow batch."
-                        );
+                        !commands->draw_indexed(batch.index_count, static_cast<std::uint32_t>(range.instances.size()),
+                                                batch.first_index, batch.vertex_offset)) {
+                        set_diagnostics(diagnostics, "VICE Runtime could not encode a directional shadow caster batch.");
                         return false;
                     }
                 }
             }
             if (!masked_batches[cascade_index].empty()) {
-                if (instance_table.models == nullptr || state_->masked_shadow_indices == nullptr ||
+                if (instance_table.models == nullptr || state_->cascade_caster_indices == nullptr ||
                     !commands->set_graphics_pipeline(*state_->masked_shadow_pipeline) ||
                     !commands->set_graphics_constant_buffer(
                         frame_binding, *state_->gpu_shadow_frames[cascade_index], 0U, sizeof(GpuDefaultFrame)) ||
@@ -4404,7 +4399,7 @@ bool RuntimeSceneRenderer::render_legacy(
                     if (material.base_color_texture == nullptr || material.sampler == nullptr ||
                         material.constants == nullptr ||
                         !commands->set_graphics_buffer(gpu_compacted_instance_binding,
-                            *state_->masked_shadow_indices, index_view) ||
+                            *state_->cascade_caster_indices, index_view) ||
                         !commands->set_graphics_constant_buffer(material_binding, *material.constants,
                             0U, material.constants_size) ||
                         !commands->set_graphics_texture(base_color_texture_binding, *material.base_color_texture) ||
@@ -4486,6 +4481,7 @@ bool RuntimeSceneRenderer::render_legacy(
     const auto& sky_pipeline = show_panorama ? state_->panorama_pipeline : state_->sky_pipeline;
     render::RenderPassDesc sky_pass;
     sky_pass.clear_color = clear_color;
+    sky_pass.debug_name = "VICE Runtime sky";
     if (!commands->begin_render_pass(*scene_color, sky_pass) ||
         !commands->set_viewport(render::Viewport{
             .width = static_cast<float>(metrics.drawable_width),
@@ -4513,6 +4509,7 @@ bool RuntimeSceneRenderer::render_legacy(
     }
 
     render::RenderPassDesc pass;
+    pass.debug_name = "VICE Runtime forward lighting";
     pass.clear_color = clear_color;
     pass.depth_attachment = current_depth;
     pass.clear_depth = 1.0F;
@@ -4887,13 +4884,22 @@ bool RuntimeSceneRenderer::render_legacy(
         }
     }
 
-    for (const auto& instance : instances) {
+    const float viewport_margin = 4.0F * std::tan(runtime_camera.camera.vertical_fov_radians * 0.5F) /
+        static_cast<float>(metrics.drawable_height);
+    for (std::size_t index = 0; index < instances.size(); ++index) {
+        const auto& instance = instances[index];
         if (!instance.material.has_value()) continue;
         const auto* const direct_material = state_->materials.catalog().find(*instance.material);
         if (direct_material != nullptr &&
             render::render_material_uses_gpu_scene_pbr(direct_material->asset.version)) {
             continue;
         }
+        auto sphere = visibility_spheres[index];
+        // This path uses jittered raster coordinates. Pad the world-space
+        // bounds for subpixel projection movement before excluding the draw.
+        sphere.radius += viewport_margin *
+            (std::sqrt(math::dot(sphere.center, sphere.center)) + sphere.radius);
+        if (!runtime_visibility_intersects(visibility_frustum, sphere)) continue;
         auto constants_iterator = state_->constants.find(instance.entity);
         if (constants_iterator == state_->constants.end()) {
             auto constants = create_constant_buffer(*state_->device);
@@ -5208,6 +5214,7 @@ bool RuntimeSceneRenderer::render_legacy(
             );
             return false;
         }
+        ++frame_profile_.legacy_color_draws;
     }
 
     if (!commands->end_render_pass() ||
@@ -5467,6 +5474,34 @@ bool RuntimeSceneRenderer::render_legacy(
         set_diagnostics(diagnostics, "VICE Runtime post-process plan did not present the frame.");
         return false;
     }
+    const bool capture_visibility = profile_visibility_ && !instances.empty() && swapchain == nullptr;
+    const auto visibility_index_bytes = instances.size() * sizeof(std::uint32_t);
+    constexpr auto visibility_count_bytes = 2 * sizeof(std::uint32_t);
+    if (capture_visibility) {
+        auto& readback = state_->visibility_profile_readback;
+        const auto size = visibility_count_bytes + 2 * visibility_index_bytes;
+        if (!readback || readback->size() < size) {
+            readback = state_->device->create_buffer(render::BufferDesc{
+                .size = size,
+                .usage = render::BufferUsage::copy_destination,
+                .memory = render::MemoryLocation::gpu_to_cpu,
+                .debug_name = "VICE Runtime visibility profile readback",
+            });
+        }
+        const auto frustum = state_->visibility.result();
+        if (!readback || frustum.visible_count == nullptr || camera_visibility.visible_count == nullptr ||
+            frustum.visible_indices == nullptr || camera_visibility.visible_indices == nullptr ||
+            !commands->copy_buffer(*frustum.visible_count, 0, *readback, 0, sizeof(std::uint32_t)) ||
+            !commands->copy_buffer(*camera_visibility.visible_count, 0, *readback,
+                sizeof(std::uint32_t), sizeof(std::uint32_t)) ||
+            !commands->copy_buffer(*frustum.visible_indices, 0, *readback,
+                visibility_count_bytes, visibility_index_bytes) ||
+            !commands->copy_buffer(*camera_visibility.visible_indices, 0, *readback,
+                visibility_count_bytes + visibility_index_bytes, visibility_index_bytes)) {
+            set_diagnostics(diagnostics, "VICE Runtime could not capture GPU visibility counters.");
+            return false;
+        }
+    }
     const auto submit_start = Clock::now();
     frame_profile_.encode_seconds = elapsed(encode_start, submit_start);
     const auto submission = state_->device->submit(std::move(commands));
@@ -5477,6 +5512,37 @@ bool RuntimeSceneRenderer::render_legacy(
 
     frame_profile_.submit_seconds = elapsed(submit_start, Clock::now());
     frame_profile_.gpu_seconds = state_->device->submitted_gpu_seconds() - gpu_start;
+    if (capture_visibility) {
+        auto& readback = *state_->visibility_profile_readback;
+        std::array<std::uint32_t, 2> counters{};
+        if (!readback.read(0, std::as_writable_bytes(std::span{counters})) ||
+            counters[0] > instances.size() || counters[1] > counters[0]) {
+            set_diagnostics(diagnostics, "VICE Runtime could not read GPU visibility counters.");
+            return false;
+        }
+        frame_profile_.frustum_survivors = counters[0];
+        frame_profile_.hiz_survivors = counters[1];
+        std::unordered_set<world::PersistentId, world::PersistentIdHash> objects;
+        objects.reserve(instances.size());
+        for (const auto& instance : instances) objects.insert(instance.entity);
+        frame_profile_.resident_objects = objects.size();
+        const auto count_objects = [&](const auto offset, const auto count) -> std::optional<std::size_t> {
+            std::vector<std::uint32_t> indices(count);
+            if (count > 0 && !readback.read(offset, std::as_writable_bytes(std::span{indices}))) return {};
+            objects.clear();
+            for (const auto index : indices) {
+                if (index >= instances.size()) return {};
+                objects.insert(instances[index].entity);
+            }
+            return objects.size();
+        };
+        frame_profile_.frustum_objects = count_objects(visibility_count_bytes, counters[0]);
+        frame_profile_.hiz_objects = count_objects(visibility_count_bytes + visibility_index_bytes, counters[1]);
+        if (!frame_profile_.frustum_objects || !frame_profile_.hiz_objects) {
+            set_diagnostics(diagnostics, "VICE Runtime could not read GPU visible object indices.");
+            return false;
+        }
+    }
 
     state_->hiz_history.commit(
         runtime_camera.entity,

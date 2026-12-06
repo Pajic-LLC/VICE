@@ -305,6 +305,16 @@ struct RuntimeRenderFrameProfile {
     std::uint64_t texture_bytes = 0U;
     std::size_t geometry_resources = 0U;
     std::size_t texture_resources = 0U;
+    std::size_t resident_instances = 0U;
+    std::size_t virtual_instances = 0U;
+    std::size_t cluster_candidates = 0U;
+    std::size_t legacy_color_draws = 0U;
+    bool hiz_used = false;
+    std::optional<std::uint32_t> frustum_survivors;
+    std::optional<std::uint32_t> hiz_survivors;
+    std::optional<std::size_t> resident_objects;
+    std::optional<std::size_t> frustum_objects;
+    std::optional<std::size_t> hiz_objects;
 };
 
 class RuntimeSceneRenderer final {
@@ -363,6 +373,7 @@ public:
     [[nodiscard]] RuntimeDirectionalShadowMode directional_shadow_mode() const noexcept;
     [[nodiscard]] RuntimeDirectionalShadowTelemetry directional_shadow_telemetry() const noexcept;
     [[nodiscard]] RuntimeRayTracingTelemetry ray_tracing_telemetry() const noexcept;
+    void enable_visibility_profile() noexcept { profile_visibility_ = true; }
     [[nodiscard]] RuntimeRenderFrameProfile frame_profile() const noexcept { return frame_profile_; }
     [[nodiscard]] SkinningInfo skinning_info() const noexcept;
     [[nodiscard]] std::vector<SkinningObservation>
@@ -413,6 +424,7 @@ private:
     RuntimeLightingView lighting_view_ = RuntimeLightingView::beauty;
     RuntimeDirectionalShadowMode directional_shadow_mode_ = RuntimeDirectionalShadowMode::automatic;
     RuntimeRenderFrameProfile frame_profile_{};
+    bool profile_visibility_ = false;
     RuntimeDirectionalShadowTelemetry directional_shadow_telemetry_{};
 };
 

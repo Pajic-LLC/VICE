@@ -45,7 +45,8 @@ struct RuntimeGpuClusterCandidateBuildResult {
 
 [[nodiscard]] RuntimeGpuClusterCandidateBuildResult build_runtime_gpu_cluster_candidate_plan(
     std::span<const RenderMeshInstance> instances,
-    const RuntimeGpuMeshletTablePlan& meshlets
+    const RuntimeGpuMeshletTablePlan& meshlets,
+    std::span<const std::uint8_t> eligible_scene_instances = {}
 );
 
 struct RuntimeGpuClusterBatchPlan {

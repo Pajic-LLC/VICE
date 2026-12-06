@@ -10,6 +10,7 @@
 #include <charconv>
 #include <chrono>
 #include <cmath>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -185,6 +186,7 @@ int capture(char** argv, bool timing_only, bool gameplay) {
     });
     require(target != nullptr, "Could not allocate the display target");
     runtime::RuntimeSceneRenderer renderer;
+    if (std::getenv("VICE_METAL_PASS_PROFILE") != nullptr) renderer.enable_visibility_profile();
     std::string diagnostics;
     if (!renderer.initialize(*device, target->format(), loaded.project->cooked_content_root, &diagnostics) ||
         !renderer.set_exposure(exposure, &diagnostics) ||
@@ -214,7 +216,10 @@ int capture(char** argv, bool timing_only, bool gameplay) {
     std::ofstream stats{directory / "frames.csv"};
     stats << "frame,render_ms,metal_allocated_bytes,process_peak_rss_bytes,shadow_ray,gi_active,gi_fallback,"
         "residency_ms,prepare_ms,encode_ms,submit_ms,gpu_ms,"
-        "geometry_bytes,texture_bytes,geometry_resources,texture_resources,ray_scene_bytes,ray_instances,game_update_ms,camera_x,camera_y,camera_z,world_ticks\n";
+        "geometry_bytes,texture_bytes,geometry_resources,texture_resources,ray_scene_bytes,ray_instances,game_update_ms,camera_x,camera_y,camera_z,world_ticks,"
+        "resident_instances,virtual_instances,cluster_candidates,legacy_color_draws,hiz_used,frustum_survivors,hiz_survivors,"
+        "blas_builds,blas_refits,tlas_builds,tlas_refits,tlas_reuses,"
+        "resident_objects,frustum_objects,hiz_objects\n";
     for (unsigned i = 0; i < count; ++i) {
         const auto update_start = std::chrono::steady_clock::now();
 #if defined(VICE_REFERENCE_GAMEPLAY)
@@ -248,7 +253,19 @@ int capture(char** argv, bool timing_only, bool gameplay) {
         const auto pose = world.spatial_state(*camera);
         require(pose.has_value(), "Gameplay camera lost its spatial state");
         const auto [x, y, z] = pose->global_position;
-        stats << ',' << x << ',' << y << ',' << z << ',' << world.world_clock().ticks << '\n';
+        const auto counter = [](const auto value) {
+            return value ? std::to_string(*value) : std::string{};
+        };
+        const auto& ray = ray_scene.last_successful_execution;
+        stats << ',' << x << ',' << y << ',' << z << ',' << world.world_clock().ticks
+            << ',' << profile.resident_instances << ',' << profile.virtual_instances
+            << ',' << profile.cluster_candidates << ',' << profile.legacy_color_draws
+            << ',' << profile.hiz_used
+            << ',' << counter(profile.frustum_survivors) << ',' << counter(profile.hiz_survivors)
+            << ',' << (ray.blas_creates + ray.blas_rebuilds) << ',' << ray.blas_refits
+            << ',' << ray.tlas_builds << ',' << ray.tlas_refits << ',' << ray.tlas_reuses
+            << ',' << counter(profile.resident_objects) << ',' << counter(profile.frustum_objects)
+            << ',' << counter(profile.hiz_objects) << '\n';
         if (timing_only) continue;
         const auto prefix = std::to_string(i);
         if (gameplay) {
@@ -269,10 +286,11 @@ int capture(char** argv, bool timing_only, bool gameplay) {
 } // namespace
 
 int main(int argc, char** argv) {
-    const bool timing_only = argc == 12 && std::string_view{argv[11]} == "--timing-only";
-    const bool gameplay = argc == 14 && std::string_view{argv[11]} == "--gameplay";
-    if (argc != 11 && !timing_only && !gameplay) {
-        std::cerr << "Usage: vice_render_reference PROJECT CACHE OUTPUT WIDTH HEIGHT WARMUP FRAMES CAMERA_X_STEP EXPOSURE VIEW [--timing-only | --gameplay TAPE TICKS_PER_FRAME]\n";
+    const bool gameplay = (argc == 14 || argc == 15) && std::string_view{argv[11]} == "--gameplay";
+    const bool timing_only = (argc == 12 && std::string_view{argv[11]} == "--timing-only") ||
+        (gameplay && argc == 15 && std::string_view{argv[14]} == "--timing-only");
+    if (argc != 11 && !timing_only && !(gameplay && argc == 14)) {
+        std::cerr << "Usage: vice_render_reference PROJECT CACHE OUTPUT WIDTH HEIGHT WARMUP FRAMES CAMERA_X_STEP EXPOSURE VIEW [--gameplay TAPE TICKS_PER_FRAME] [--timing-only]\n";
         return 2;
     }
     try {

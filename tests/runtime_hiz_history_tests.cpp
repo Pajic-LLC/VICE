@@ -128,6 +128,17 @@ int main() {
     assert(!history.usable(camera_id, camera_position, forward, up,
         camera, 16.0F / 9.0F, added));
 
+    // Virtual geometry may emit multiple distinct nodes for one World entity.
+    auto split_entity = instances;
+    split_entity[1].entity = entity_a;
+    split_entity[0].geometry_node_index = 1;
+    split_entity[1].geometry_node_index = 2;
+    history.commit(camera_id, camera_position, forward, up, camera, 16.0F / 9.0F,
+        relative_view_projection, split_entity);
+    assert(history.usable(camera_id, camera_position, forward, up, camera, 16.0F / 9.0F, split_entity));
+    split_entity[1].geometry_node_index = 3;
+    assert(!history.usable(camera_id, camera_position, forward, up, camera, 16.0F / 9.0F, split_entity));
+
     history.reset();
     assert(!history.usable(camera_id, camera_position, forward, up,
         camera, 16.0F / 9.0F, instances));

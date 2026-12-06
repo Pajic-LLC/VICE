@@ -558,6 +558,7 @@ struct RenderPassDesc {
     float clear_depth = 1.0F;
     bool clear_color_attachment = true;
     bool clear_depth_attachment = true;
+    std::string_view debug_name{};
 };
 
 struct DeviceCapabilities {

@@ -45,6 +45,26 @@ Cycles uses a Principled dielectric or metal for opaque materials. Its leaf appr
 
 The capture CSV reports CPU residency, preparation and encoding, and main submission wait. Metal GPU time sums completed command buffers submitted during the render, including streaming submissions. Submit wall time includes CPU wait overhead and overlaps the GPU measurement. Geometry bytes are VICE's residency accounting, texture bytes are resident material mip data, and acceleration-structure bytes are reported separately. Metal allocation and process RSS can overlap on unified memory.
 
+### Detailed Metal capture
+
+Set `VICE_METAL_PASS_PROFILE=1` for an offscreen diagnostic capture. On a Metal
+device with stage-boundary timestamps, stderr includes rows prefixed
+`VICE_METAL_PASS`, followed by tab-separated submission ID, encoder label,
+vertex or compute milliseconds, fragment milliseconds, direct draws, encoded
+indirect draws, nonempty indirect draws, submitted instances, submitted
+triangles and a readback-valid flag. A negative stage time means it was
+unavailable. Samples span each encoder stage and can overlap on the GPU.
+Triangles count submitted primitives before GPU clipping and rasterization.
+A meshlet is an instance of a cluster in this tally.
+
+Detailed capture adds timestamp samples and copies indirect arguments and
+visibility counters. Use a second, uninstrumented run for frame-time
+comparisons. The frame CSV also exposes BLAS builds and refits, TLAS builds,
+refits and reuses, legacy color draw counts and Hi-Z status. Detailed
+visibility starts at the resident render-piece count and records frustum and
+Hi-Z survivors separately. These are bounds tests. Transparent legacy draws
+use their own conservative camera frustum and do not use Hi-Z.
+
 ### Native gameplay
 
 Use the staged runtime manifest and content folder with a build that enables Jolt. The capture loads the project's native game module, sends platform key and mouse events, and advances that module, authored physics and presentation on the 120 Hz World clock. Frames are rendered with the hardware backend offscreen. Each CSV row stores the camera position and World ticks.
@@ -55,7 +75,7 @@ vice_render_reference /path/to/staged/vice.runtime.viceproj /path/to/staged/cont
   native-walk 1280 720 24 120 0 1 0 --gameplay input.txt 4
 ```
 
-Each tape row is `tick key code pressed` or `tick mouse dx dy`. Tick zero is the first update after the camera warmup. Key codes match `vice::platform::Key`, with pressed equal to zero or one. Mouse values are relative deltas. The final argument controls the number of World ticks per captured frame.
+Append `--timing-only` to the gameplay command to skip frame image output. Each tape row is `tick key code pressed` or `tick mouse dx dy`. Tick zero is the first update after the camera warmup. Key codes match `vice::platform::Key`, with pressed equal to zero or one. Mouse values are relative deltas. The final argument controls the number of World ticks per captured frame.
 
 The versioned baseline caps selected HDR and temporal errors and limits drift in shadow, normal and material response. Those bounds guard the measured version's quality. They are not Cycles parity targets. Add `--check-performance` on the baseline hardware and OS to enforce frame-time and memory ceilings. Copy a run's report and logs into the review when changing bounds. If an authored fixture changes, explain the input hash change and establish a new measured baseline.
 
