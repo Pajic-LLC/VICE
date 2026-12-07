@@ -154,6 +154,7 @@ void append_double(std::string& output, const double value) {
     case world::ResourceRole::render_material: return "render_material";
     case world::ResourceRole::reflection_environment: return "reflection_environment";
     case world::ResourceRole::sky_environment: return "sky_environment";
+    case world::ResourceRole::static_collision_mesh: return "static_collision_mesh";
     }
     return "unknown";
 }

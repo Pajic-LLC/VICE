@@ -215,6 +215,54 @@ EventDecision classify_event(
     return decision;
 }
 
+bool requires_authored_physics(const world::World& world) {
+    const auto snapshot = world.snapshot();
+    return std::any_of(snapshot.entities.begin(), snapshot.entities.end(), [](const auto& entity) {
+        return entity.rigid_box || entity.character ||
+            std::any_of(entity.resource_references.begin(), entity.resource_references.end(), [](const auto& ref) {
+                return ref.role == world::ResourceRole::static_collision_mesh;
+            });
+    });
+}
+
+bool reset_project_physics(world::World& world, const std::filesystem::path& cooked_content_root,
+                           jobs::Scheduler& jobs, rigid_body::AuthoredSimulation& physics,
+                           std::string& diagnostics) {
+#if defined(VICE_RUNTIME_AUTHORED_PHYSICS)
+    CookedMeshCatalog catalog;
+    bool has_catalog = false;
+    const auto load_mesh = [&](const world::ResourceId id) -> std::optional<rigid_body::TriangleMeshShapeDesc> {
+        if (!has_catalog) {
+            has_catalog = catalog.load(cooked_content_root);
+            if (!has_catalog) return std::nullopt;
+        }
+        const auto* record = catalog.find(id);
+        if (!record) return std::nullopt;
+        rigid_body::TriangleMeshShapeDesc mesh;
+        mesh.vertices.reserve(record->asset.vertices.size());
+        for (const auto& vertex : record->asset.vertices) {
+            mesh.vertices.push_back({vertex.position[0], vertex.position[1], vertex.position[2]});
+        }
+        mesh.indices = record->asset.indices;
+        if (mesh.indices.empty()) {
+            mesh.indices.reserve(mesh.vertices.size());
+            for (std::size_t i = 0; i < mesh.vertices.size(); ++i)
+                mesh.indices.push_back(static_cast<std::uint32_t>(i));
+        }
+        return mesh;
+    };
+    const bool ok = physics.reset(world, jobs, &diagnostics, load_mesh);
+    if (!ok && !catalog.diagnostics().empty()) diagnostics += " " + catalog.diagnostics();
+    return ok;
+#else
+    (void)world;
+    (void)cooked_content_root;
+    (void)jobs;
+    (void)physics;
+    diagnostics = "This Runtime was built without the optional authored Rigid3D capability.";
+    return false;
+#endif
+}
 int run_native_game(
     LoadedProject& runtime_project,
     GameModule& module,
@@ -228,10 +276,7 @@ int run_native_game(
         log(LogLevel::error, "VICE Runtime has no authoritative World.");
         return 1;
     }
-    const bool has_authored_bodies = [&] {
-        const auto snapshot = runtime_project.world->snapshot();
-        return std::any_of(snapshot.entities.begin(), snapshot.entities.end(), [](const auto& entity) { return entity.rigid_box.has_value() || entity.character.has_value(); });
-    }();
+    const bool has_authored_bodies = requires_authored_physics(*runtime_project.world);
 #if defined(VICE_RUNTIME_AUTHORED_PHYSICS)
     std::unique_ptr<jobs::Scheduler> physics_jobs;
     std::unique_ptr<rigid_body::AuthoredSimulation> physics;
@@ -239,7 +284,8 @@ int run_native_game(
         physics_jobs = std::make_unique<jobs::Scheduler>();
         physics = std::make_unique<rigid_body::AuthoredSimulation>();
         std::string physics_diagnostics;
-        if (!physics->reset(*runtime_project.world, *physics_jobs, &physics_diagnostics)) {
+        if (!reset_project_physics(*runtime_project.world, runtime_project.cooked_content_root,
+                                   *physics_jobs, *physics, physics_diagnostics)) {
             log(LogLevel::error, "Could not initialize authored physics: " + physics_diagnostics);
             return 1;
         }

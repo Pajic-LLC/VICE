@@ -42,11 +42,13 @@ enum class ResourceRole : std::uint8_t {
     render_material = 2,
     reflection_environment = 3,
     sky_environment = 4,
+    static_collision_mesh = 5,
 };
 
 [[nodiscard]] constexpr bool valid(const ResourceRole role) noexcept {
     return role == ResourceRole::render_mesh || role == ResourceRole::render_material ||
-        role == ResourceRole::reflection_environment || role == ResourceRole::sky_environment;
+        role == ResourceRole::reflection_environment || role == ResourceRole::sky_environment ||
+        role == ResourceRole::static_collision_mesh;
 }
 
 struct ResourceReference {

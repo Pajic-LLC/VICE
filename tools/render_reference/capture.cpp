@@ -114,7 +114,7 @@ public:
           module_{runtime::load_game_module(runtime::game_module_path(
               project.manifest_path.parent_path(), project.manifest.game_target))} {
         require(module_.module != nullptr, module_.diagnostics);
-        require(physics_.reset(world_, jobs_, &diagnostics_), diagnostics_);
+        require(runtime::reset_project_physics(world_, project.cooked_content_root, jobs_, physics_, diagnostics_), diagnostics_);
         require(presentation_.reset(world_, project.cooked_content_root, &diagnostics_), diagnostics_);
         lifecycle_ = std::make_unique<runtime::GameModuleLifecycle>(*module_.module,
             runtime::GameContext{project.manifest, world_, &physics_, &presentation_});

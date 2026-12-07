@@ -214,9 +214,14 @@ bool PreviewRuntime::reset(
     next->enable_audio_output=game&&game->enable_audio_output;
     if(!next->presentation.reset(next->world,game?game->cooked_content_root:std::filesystem::path{},diagnostics))return false;
     const auto snapshot = next->world.snapshot();
-    if (game || std::any_of(snapshot.entities.begin(), snapshot.entities.end(), [](const auto& entity) { return entity.rigid_box.has_value() || entity.character.has_value(); })) {
+    if (game || runtime::requires_authored_physics(next->world)) {
         next->authored = std::make_unique<rigid_body::AuthoredSimulation>();
-        if (!next->authored->reset(next->world, jobs, diagnostics)) return false;
+        std::string physics_diagnostics;
+        const auto& root = game ? game->cooked_content_root : assets.cooked_root();
+        if (!runtime::reset_project_physics(next->world, root, jobs, *next->authored, physics_diagnostics)) {
+            if (diagnostics) *diagnostics = std::move(physics_diagnostics);
+            return false;
+        }
         if (game && !next->start_game(*game, diagnostics)) return false;
         next->playback = PreviewPlayback::paused;
         state_ = std::move(next);

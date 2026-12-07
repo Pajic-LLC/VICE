@@ -141,6 +141,38 @@ int main() {
         "Editor inspector exposes the same physical record");
 #endif
 
+    constexpr std::string_view terrain_entity = "91000000-0000-4000-8000-000000000011";
+    constexpr std::string_view terrain_mesh = "91000000-0000-4000-8000-000000000012";
+    const auto terrain_source = tools::world_cooker::parse_source_manifest(
+        "vice-world-source 1\nregion 7 70 1000000000000 0 0 0 0 0 full none\n"
+        "resource 91000000-0000-4000-8000-000000000012\n"
+        "entity 91000000-0000-4000-8000-000000000011 spatial 1000000000002 3 0 7 "
+        "transform 0 0 0 1 2 1 1 resource static_collision_mesh 91000000-0000-4000-8000-000000000012\n");
+    require(terrain_source.snapshot.has_value(), "static terrain World source parses");
+    const auto terrain_cook = world::encode_world_snapshot(*terrain_source.snapshot);
+    require(static_cast<bool>(terrain_cook), "static terrain resource cooks");
+    world::World terrain;
+    const auto terrain_cooked = world::decode_world_snapshot(terrain_cook.bytes);
+    require(terrain_cooked && terrain.restore(*terrain_cooked.snapshot), "static terrain resource restores");
+    rigid_body::AuthoredSimulation terrain_sim;
+    require(!terrain_sim.reset(terrain, jobs, &diagnostics), "terrain requires a resource loader");
+    const auto mesh_loader = [&](world::ResourceId resource) -> std::optional<rigid_body::TriangleMeshShapeDesc> {
+        if (resource.value != id(terrain_mesh)) return std::nullopt;
+        return rigid_body::TriangleMeshShapeDesc{
+            .vertices = {{0,0,0}, {0,0,2}, {2,2,2}, {2,2,0}},
+            .indices = {0,1,2, 0,2,3},
+        };
+    };
+    require(terrain_sim.reset(terrain, jobs, &diagnostics, mesh_loader), "static terrain mesh initializes");
+    const world::GlobalPosition ground_probe{1000000000004, 8, 1};
+    const auto ground = terrain_sim.raycast_solid({7}, ground_probe, {0,-1,0}, 10);
+    require(ground && ground->entity == id(terrain_entity) && std::abs(ground->point.y - 4) < 0.0001,
+        "collision matches the mesh interpolation, transform, and region origin");
+    const auto ignore_ground = terrain_sim.raycast_solid({7}, ground_probe, {0,-1,0}, 10, id(terrain_entity));
+    require(ignore_ground && ignore_ground->entity.is_nil(), "static terrain supports ray exclusions");
+    require(terrain.clear_resource_reference(*terrain.find(id(terrain_entity)), world::ResourceRole::static_collision_mesh) &&
+        !terrain_sim.step(&diagnostics), "physics rejects edits to the live terrain resource before stepping");
+
     world::World inactive;
     require(inactive.restore(*parsed.snapshot) && inactive.set_region_fidelity(world::RegionId{7}, world::RegionFidelity::inactive), "inactive fixture");
     rigid_body::AuthoredSimulation sleeping;

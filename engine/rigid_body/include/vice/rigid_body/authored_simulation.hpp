@@ -1,5 +1,7 @@
 #pragma once
 
+#include <functional>
+
 #include <vice/rigid_body/debug.hpp>
 #include <vice/rigid_body/world_bridge.hpp>
 
@@ -79,7 +81,10 @@ public:
     AuthoredSimulation(const AuthoredSimulation&) = delete;
     AuthoredSimulation& operator=(const AuthoredSimulation&) = delete;
 
-    bool reset(world::World& world, jobs::Scheduler& jobs, std::string* diagnostics = nullptr);
+    using CollisionMeshLoader = std::function<std::optional<TriangleMeshShapeDesc>(world::ResourceId)>;
+
+    bool reset(world::World& world, jobs::Scheduler& jobs, std::string* diagnostics = nullptr,
+               const CollisionMeshLoader& load_collision_mesh = {});
     bool step(std::string* diagnostics = nullptr);
     bool advance(double delta_seconds, std::string* diagnostics = nullptr);
     [[nodiscard]] BodyControlResult set_body_velocity(world::PersistentId owner, math::Vec3 linear, math::Vec3 angular);
