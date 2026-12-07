@@ -415,6 +415,8 @@ int main() {
         "shadow texel scale accounts for the largest nonuniform transform axis");
     require(runtime::detail::select_masked_shadow_detail(shadow_detail.first_indices, 6U, shadow_texels(1.0F)) == 3U,
         "far shadow cascade can use the shorter index range");
+    require(runtime::detail::select_masked_shadow_detail(shadow_detail.first_indices, 6U, shadow_texels(1.25F)) == 0U,
+        "a one-texel detail bin retains full shadow detail");
     require(runtime::detail::select_masked_shadow_detail(shadow_detail.first_indices, 6U, shadow_texels(2.0F)) == 0U,
         "magnified triangles retain full detail");
     require(runtime::detail::select_masked_shadow_detail(shadow_detail.first_indices, 3U, 1.0F) == 0U,

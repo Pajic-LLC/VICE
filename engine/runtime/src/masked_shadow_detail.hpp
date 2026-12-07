@@ -75,7 +75,7 @@ struct MaskedShadowDetail {
     if (!std::isfinite(texels_per_unit) || texels_per_unit <= 0.0F) return 0U;
     // Fade the detail budget by selecting progressively smaller triangles
     // as the orthographic light-space footprint grows.
-    constexpr float max_texel_diameter = 1.25F;
+    constexpr float max_texel_diameter = 0.90F;
     for (std::size_t level = first_indices.size(); level-- > 0;) {
         const auto first = first_indices[level];
         if (first >= count / 8U && first < count &&
