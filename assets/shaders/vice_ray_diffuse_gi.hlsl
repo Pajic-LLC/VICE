@@ -95,9 +95,10 @@ float3 vice_cosine_hemisphere_direction(float3 normal, uint2 pixel) {
     normal = normalize(normal);
     const uint frame_index = (uint)trace_parameters.z;
     const uint pixel_seed = vice_hash_u32(pixel.x ^ vice_hash_u32(pixel.y + 0x9E3779B9u));
-    const uint seed = vice_hash_u32(pixel_seed ^ vice_hash_u32(frame_index + 0x85EBCA6Bu));
-    const float u1 = vice_hash_unit(seed ^ 0xA511E9B3u);
-    const float u2 = vice_hash_unit(seed ^ 0x63D83595u);
+    // Scramble the low-discrepancy sequence independently at each pixel.
+    const float sequence = float(frame_index & 65535u);
+    const float u1 = frac(vice_hash_unit(pixel_seed ^ 0xA511E9B3u) + sequence * 0.7548776662);
+    const float u2 = frac(vice_hash_unit(pixel_seed ^ 0x63D83595u) + sequence * 0.5698402910);
     const float radius = sqrt(saturate(u1));
     const float phi = 2.0 * VICE_PI * u2;
     const float3 local = float3(

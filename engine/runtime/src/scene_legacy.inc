@@ -563,6 +563,10 @@ MotionVertexOut vice_runtime_motion_vs(VertexIn input, uint instance_id : SV_Ins
     output.current_clip = mul(current_view_projection, current_world);
     output.previous_clip = mul(previous_view_projection, previous_world);
     output.position = output.current_clip;
+    // This replay has its own compiled vertex program. Give read-only depth
+    // testing two single-precision depth steps for cross-program rounding,
+    // while keeping the physical clip positions unchanged for reprojection.
+    output.position.z -= 1.1920928955e-7 * output.position.w;
     return output;
 }
 float4 vice_runtime_motion_fs(MotionVertexOut input) : SV_Target0 {
@@ -575,7 +579,7 @@ float4 vice_runtime_motion_fs(MotionVertexOut input) : SV_Target0 {
     const float2 current_ndc = input.current_clip.xy / current_w;
     const float2 previous_ndc = input.previous_clip.xy / previous_w;
     const float2 velocity = (current_ndc - previous_ndc) * float2(0.5, -0.5);
-    return float4(velocity, 0.0, 1.0);
+    return float4(velocity, input.previous_clip.w, 1.0);
 }
 )";
 
@@ -609,6 +613,10 @@ vertex MotionVertexOut vice_runtime_motion_vs(
     output.current_clip = frame.current_view_projection * current_world;
     output.previous_clip = frame.previous_view_projection * previous_world;
     output.position = output.current_clip;
+    // This replay has its own compiled vertex program. Give read-only depth
+    // testing two single-precision depth steps for cross-program rounding,
+    // while keeping the physical clip positions unchanged for reprojection.
+    output.position.z -= 1.1920928955e-7 * output.position.w;
     return output;
 }
 fragment float4 vice_runtime_motion_fs(MotionVertexOut input [[stage_in]]) {
@@ -621,7 +629,7 @@ fragment float4 vice_runtime_motion_fs(MotionVertexOut input [[stage_in]]) {
     const float2 current_ndc = input.current_clip.xy / current_w;
     const float2 previous_ndc = input.previous_clip.xy / previous_w;
     const float2 velocity = (current_ndc - previous_ndc) * float2(0.5, -0.5);
-    return float4(velocity, 0.0, 1.0);
+    return float4(velocity, input.previous_clip.w, 1.0);
 }
 )";
 
@@ -2861,7 +2869,8 @@ bool RuntimeSceneRenderer::resize(
     motion_desc.width = metrics.drawable_width;
     motion_desc.height = metrics.drawable_height;
     motion_desc.format = render::TextureFormat::rgba16_float;
-    motion_desc.usage = render::TextureUsage::color_attachment | render::TextureUsage::sampled;
+    motion_desc.usage = render::TextureUsage::color_attachment | render::TextureUsage::sampled |
+        render::TextureUsage::copy_source;
     motion_desc.debug_name = "VICE Runtime motion vectors";
     auto motion_vectors = state_->device->create_texture(motion_desc);
     if (!motion_vectors) {
@@ -3241,11 +3250,11 @@ bool RuntimeSceneRenderer::render_legacy(
         ? *authored_camera
         : fallback_camera(instances, state_->catalog, aspect);
     const math::Mat4 unjittered_view_projection = runtime_camera.view_projection;
-    const auto jitter = runtime_taa_jitter(
+    const auto jitter = render_diagnostics_.temporal_antialiasing ? runtime_taa_jitter(
         state_->temporal_history.completed_frames(),
         metrics.drawable_width,
         metrics.drawable_height
-    );
+    ) : RuntimeTemporalJitter{};
     const math::Mat4 view_projection = runtime_apply_projection_jitter(
         unjittered_view_projection,
         jitter
@@ -3390,9 +3399,14 @@ bool RuntimeSceneRenderer::render_legacy(
                (position.y - camera_global_position.y) * runtime_camera.forward.y +
                (position.z - camera_global_position.z) * runtime_camera.forward.z;
     };
-    std::stable_sort(transparent, instances.end(), [&](const auto& left, const auto& right) {
-        return sort_depth(left) > sort_depth(right);
-    });
+    const auto opaque_count = static_cast<std::size_t>(transparent - instances.begin());
+    if (render_diagnostics_.blended_surfaces) {
+        std::stable_sort(transparent, instances.end(), [&](const auto& left, const auto& right) {
+            return sort_depth(left) > sort_depth(right);
+        });
+    } else {
+        instances.erase(transparent, instances.end());
+    }
     const auto prepare_start = Clock::now();
     frame_profile_.residency_seconds = elapsed(residency_start, prepare_start);
     frame_profile_.geometry_bytes = resource_residency.geometry.resident_bytes;
@@ -3400,8 +3414,7 @@ bool RuntimeSceneRenderer::render_legacy(
     frame_profile_.geometry_resources = resource_residency.geometry.resources.size();
     frame_profile_.texture_resources = resource_residency.textures.resources.size();
 
-    const auto opaque_instances = std::span{instances}.first(
-        static_cast<std::size_t>(transparent - instances.begin()));
+    const auto opaque_instances = std::span{instances}.first(opaque_count);
 
     const auto ray_tracing_plan = build_runtime_ray_tracing_scene_plan(
         opaque_instances,
@@ -5353,7 +5366,7 @@ bool RuntimeSceneRenderer::render_legacy(
                     1.0F / static_cast<float>(metrics.drawable_width),
                     1.0F / static_cast<float>(metrics.drawable_height),
                 },
-                .history_weight = 0.84F,
+                .history_weight = render_diagnostics_.temporal_antialiasing ? 0.84F : 0.0F,
                 .depth_threshold = 0.0025F,
                 .history_valid = temporal_frame.history_valid ? 1.0F : 0.0F,
                 .motion_rejection = 32.0F,

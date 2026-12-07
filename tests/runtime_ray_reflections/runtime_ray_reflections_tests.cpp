@@ -45,6 +45,7 @@ void test_reflection_direction_and_eligibility() {
     require(direction.has_value(), "front-facing surface must produce a reflection direction");
     if (direction.has_value()) require(near(direction->x, 0.0F) && near(direction->y, 0.0F) && near(direction->z, 1.0F), "normal-incidence reflection must return along +Z");
     require(vice::runtime::runtime_ray_reflections_eligible(0.2F), "smooth surfaces must be reflection-ray eligible");
+    require(!vice::runtime::runtime_ray_reflections_eligible(0.5F), "matte surfaces must use prefiltered specular lighting");
     require(!vice::runtime::runtime_ray_reflections_eligible(1.0F), "fully rough neutral guide pixels must not launch rays");
     require(!vice::runtime::runtime_ray_reflections_eligible(-0.1F), "invalid negative roughness must not launch rays");
 }
@@ -143,7 +144,7 @@ void test_shader_contract() {
     require(shader.find("SurfaceGuide.Load") != std::string::npos && shader.find("vice_decode_octahedral_normal") != std::string::npos, "ray origin/direction must consume the authoritative reflection surface guide");
     require(shader.find("roughness > trace_parameters.z") != std::string::npos, "reflection ray eligibility must consume authored roughness");
     require(shader.find("EnvironmentSpecular.SampleLevel") != std::string::npos, "ray hits and misses must have an explicit environment-specular fallback");
-    require(shader.find("ReflectionRadiance[pixel] = float4(fallback_radiance, 1.0)") != std::string::npos, "raw reflection alpha must mark a valid per-pixel replacement contribution");
+    require(shader.find("ReflectionRadiance[pixel] = float4(fallback_radiance, confidence)") != std::string::npos, "raw reflection alpha must carry the roughness-dependent confidence");
     require(shader.find("reflection_weight") == std::string::npos && shader.find(".rgb * environment_parameters.x") == std::string::npos, "raw reflection radiance must remain composition-neutral and leave BRDF/intensity to PBR");
     require(shader.find("RWStructuredBuffer<ReflectionHit>") != std::string::npos, "committed hit position and exact identity must use a structured GPU buffer");
 }

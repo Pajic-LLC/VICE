@@ -163,7 +163,7 @@ int capture(char** argv, bool timing_only, bool gameplay) {
     const auto view = number<unsigned>(argv[10]);
     require(width > 0U && height > 0U && width <= 4096U && height <= 4096U &&
         warmup <= 10000U && count > 0U && count <= 10000U &&
-        view <= static_cast<unsigned>(runtime::RuntimeLightingView::specular_environment),
+        view <= static_cast<unsigned>(runtime::RuntimeLightingView::ray_reflection_radiance),
         "Capture settings out of range");
 
     auto loaded = runtime::load_project({.manifest = argv[1], .cooked_cache_root = argv[2]});
@@ -195,6 +195,30 @@ int capture(char** argv, bool timing_only, bool gameplay) {
         !renderer.set_vignette(0.0F, &diagnostics) ||
         !renderer.set_bloom(1.0F, 0.5F, 0.0F, &diagnostics)) {
         throw std::runtime_error(diagnostics);
+    }
+
+    if (const char* effects = std::getenv("VICE_REFERENCE_DISABLE")) {
+        runtime::RuntimeRenderDiagnostics options;
+        auto gi = renderer.ray_diffuse_gi_settings();
+        std::string_view list{effects};
+        while (!list.empty()) {
+            const auto comma = list.find(',');
+            const auto effect = list.substr(0, comma);
+            if (effect == "reflections") options.ray_reflections = false;
+            else if (effect == "reflection-history") options.reflection_hit_history = false;
+            else if (effect == "ao") options.ray_ambient_occlusion = false;
+            else if (effect == "taa") options.temporal_antialiasing = false;
+            else if (effect == "blending") options.blended_surfaces = false;
+            else if (effect == "gi") gi.enabled = false;
+            else if (effect == "gi-history") gi.temporal_history_weight = 0.0F;
+            else if (effect == "ray-shadows")
+                renderer.set_directional_shadow_mode(runtime::RuntimeDirectionalShadowMode::cascaded);
+            else throw std::runtime_error("Unknown reference isolation setting: " + std::string{effect});
+            if (comma == std::string_view::npos) break;
+            list.remove_prefix(comma + 1);
+        }
+        renderer.set_render_diagnostics(options);
+        require(renderer.set_ray_diffuse_gi_settings(gi, &diagnostics), diagnostics);
     }
 
     render::Color clear_color{0, 0, 0, 1};
@@ -291,6 +315,13 @@ int capture(char** argv, bool timing_only, bool gameplay) {
             continue;
         }
         write_image(renderer.raw_scene_color(), directory / (prefix + "-raw.rgba16f"), true);
+        if (i + 1U == count && std::getenv("VICE_REFERENCE_BUFFERS") != nullptr) {
+            write_image(renderer.motion_vector_buffer(), directory / "motion.rgba16f", true);
+            if (auto* guide = renderer.reflection_surface_guide())
+                write_image(guide, directory / "surface-guide.rgba16f", true);
+            if (auto* gi = renderer.diffuse_gi_buffer())
+                write_image(gi, directory / "gi.rgba16f", true);
+        }
         if (view == 0U) {
             write_image(renderer.resolved_scene_color(), directory / (prefix + "-resolved.rgba16f"), true);
             write_image(target.get(), directory / (prefix + "-display.ppm"), false);

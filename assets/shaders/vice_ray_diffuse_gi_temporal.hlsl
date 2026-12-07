@@ -28,7 +28,12 @@ void vice_ray_diffuse_gi_temporal_cs(uint3 dispatch_id : SV_DispatchThreadID) {
         return;
     }
 
-    const float2 velocity = MotionVectors.Load(int3(pixel, 0)).xy;
+    const float4 motion = MotionVectors.Load(int3(pixel, 0));
+    const float2 velocity = motion.xy;
+    if (motion.a < 0.5 || motion.z <= 0.0) {
+        ResolvedDiffuseGi[pixel] = float4(current, current_alpha);
+        return;
+    }
     const float2 uv = (float2(pixel) + 0.5) / float2(target_size);
     const float2 history_uv = uv - velocity;
     if (history_uv.x < 0.0 || history_uv.x > 1.0 ||
@@ -42,13 +47,14 @@ void vice_ray_diffuse_gi_temporal_cs(uint3 dispatch_id : SV_DispatchThreadID) {
         target_size - 1u
     );
     const float previous_z = PreviousDepth.Load(int3(history_pixel, 0));
-    const float depth_threshold = max(rejection_parameters.x, 0.000001);
-    const float relative_depth_threshold = max(
-        depth_threshold,
-        depth_threshold * 8.0 * max(abs(center_depth), abs(previous_z))
-    );
+    const float near_plane = rejection_parameters.z;
+    const float far_plane = rejection_parameters.w;
+    const float previous_distance = near_plane * far_plane /
+        max(far_plane - previous_z * (far_plane - near_plane), near_plane);
+    // Motion Z carries the expected previous view distance for this exact surface.
+    // Device-depth differences alone admit effectively unrelated distant faces.
     if (previous_z >= VICE_GI_BACKGROUND_DEPTH ||
-        abs(center_depth - previous_z) > relative_depth_threshold) {
+        abs(motion.z - previous_distance) > rejection_parameters.x * motion.z) {
         ResolvedDiffuseGi[pixel] = float4(current, current_alpha);
         return;
     }
@@ -78,13 +84,16 @@ void vice_ray_diffuse_gi_temporal_cs(uint3 dispatch_id : SV_DispatchThreadID) {
         return;
     }
 
-    const float3 history = clamp(
-        max(history_sample.rgb, 0.0),
-        neighborhood_min,
-        neighborhood_max
-    );
+    const float motion_pixels = length(velocity * float2(target_size));
+    // At rest the local extrema of this one noisy sample are not valid bounds
+    // for the accumulated estimate. Reintroduce clamping for moving history.
+    const float3 prior = max(history_sample.rgb, 0.0);
+    const float3 clipped = clamp(prior, neighborhood_min, neighborhood_max);
+    const float3 history = lerp(prior, clipped, saturate((motion_pixels - 1.5) * 0.25));
     const float motion_factor = saturate(1.0 - length(velocity) * rejection_parameters.y);
-    const float history_weight = saturate(target_size_history.w) * motion_factor;
-    const float3 resolved = max(lerp(current, history, history_weight), 0.0);
-    ResolvedDiffuseGi[pixel] = float4(resolved, current_alpha);
+    const float cap = min(64.0, rcp(max(1.0 - target_size_history.w, 0.015625)));
+    const float retained_samples = min(history_sample.a, cap - 1.0) * motion_factor;
+    const float count = 1.0 + retained_samples;
+    const float3 resolved = max(lerp(current, history, retained_samples / count), 0.0);
+    ResolvedDiffuseGi[pixel] = float4(resolved, count);
 }

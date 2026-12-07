@@ -131,6 +131,7 @@ class Fixture:
         shader, vertex, fragment = {
             "opaque": ("vice_gpu_pbr_surface", "vice_gpu_pbr_vs", "vice_gpu_pbr_fs"),
             "leaf": ("vice_surface_v3", "vice_surface_vs", "vice_masked_foliage_fs"),
+            "glass": ("vice_surface_v3", "vice_surface_vs", "vice_architectural_glass_fs"),
             "water": ("vice_surface_v3", "vice_surface_vs", "vice_water_surface_fs"),
         }[kind]
         version = 4 if kind == "opaque" else 5
@@ -336,6 +337,19 @@ def create(root, name, cache):
                                  ((-1.7,2.15,-1.1),(1.7,2.40,.55)), ((-.15,0,-3),(.15,2.6,-2.65)),
                                  ((-.55,0,-16),(.55,3,-15)), ((-.8,0,-42),(.8,6,-40))])
         f.regions = {"contact": [.37,.59,.62,.74], "sunlit": [.45,.79,.55,.89], "sky": [.03,.03,.16,.14]}
+    elif name == "architectural":
+        f = Fixture(root,name,(0,1.64,8),5,"day",lights=[sun(-53,2.8,(1,.98,.96))])
+        concrete = f.material("concrete",(.54,.53,.50,1),.70)
+        steel = f.material("satin-steel",(.56,.57,.57,1),.32,.74)
+        glass = f.material("clear-glass",(.89,.92,.90,.022),.12,kind="glass")
+        f.floor(f.material("stone",(.46,.44,.40,1),.59))
+        f.boxes("ceiling",concrete,[((-2.75,3.0,-11),(2.75,3.35,2.3)),
+                                    ((-2.75,0,-11),(-2.45,3.0,2.3))])
+        f.boxes("columns",concrete,[((2.1,0,z),(2.43,3.2,z+.36)) for z in (.5,-2.8,-6.1,-9.4)])
+        f.boxes("frames",steel,[((x-.022,.2,1.78),(x+.022,2.90,1.85)) for x in (.10,.60,1.10,1.60)])
+        f.boxes("pane",glass,[((.10,.21,1.80),(1.60,2.89,1.812))])
+        f.regions={"ceiling":[.36,.16,.52,.24],"column":[.66,.42,.69,.58],
+                   "paving":[.43,.72,.52,.81]}
     elif name == "foliage":
         f = Fixture(root, name, (0, 1.4, 5.6), -5, "day", lights=[sun(-151, 4)])
         f.floor(f.material("ground", WHITE))

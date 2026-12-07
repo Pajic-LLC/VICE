@@ -84,6 +84,10 @@ def material(name, desc, assets):
         link(combined.outputs[0], normal.inputs["Color"])
         link(normal.outputs["Normal"], bsdf.inputs["Normal"])
 
+    if desc["kind"] == "glass":
+        bsdf.inputs["Transmission Weight"].default_value = 1.0
+        bsdf.inputs["IOR"].default_value = 1.50
+
     if desc["kind"] == "leaf":
         # Approximate two-sided reflectance and transmission with independent
         # closures. Cycles traces transmitted illumination through other leaves.

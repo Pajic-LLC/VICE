@@ -39,6 +39,16 @@ The checked-in profile uses 320 × 180, 64 fixed-seed CPU Cycles samples per pos
 
 Cycles uses a Principled dielectric or metal for opaque materials. Its leaf approximates hemispherical reflection and transmission with independent closures, using the same leaf silhouette, texture, authored sun and geometry. VICE's masked raster path uses coverage-preserving mips and falls back to cascades for directional visibility. The panorama is a deterministic diffuse daylight or studio source. The daylight fixture can reveal absent distance cues. It does not provide a calibrated volumetric atmosphere match.
 
+## Architectural isolation
+
+Pass `--scene architectural` for the neutral concrete, steel and glass portico. VICE and Cycles read the same mesh data, camera, HDR sky and authored sun. Use 96 or more Cycles samples for visual comparisons in the shaded bay. Cycles traces the dielectric through the closed glass mesh. VICE uses a thin forward blend with angle-dependent reflection from prefiltered probes.
+
+Set `VICE_REFERENCE_DISABLE` to a comma-separated list of `gi`, `gi-history`, `reflections`, `reflection-history`, `ao`, `ray-shadows`, `taa` and `blending`. The ray-shadow setting selects raster cascades. The TAA setting disables jitter and color history blending. It preserves the color output needed by other passes. Run independent processes at the same camera and exposure. For opaque-only diagnostics, the blend control also removes foliage and water that use the blend path.
+
+The capture view argument selects linear HDR data. Use 1 for base color, 2 for signed normals, 3 for roughness, metallic and material AO in RGB, 4 and 5 for direct diffuse and specular, 6 for directional visibility, 7 and 8 for ray GI and diffuse environment fallback, 9 for ray AO, 10 for specular lighting, 11 for device depth, 12 for total indirect diffuse on indexed PBR, and 13 for the actual ray reflection buffer. Capture diagnostic views after warming beauty frames. For extra buffers, set `VICE_REFERENCE_BUFFERS=1`. The capture saves final motion vectors, the reflection surface guide and the resolved GI buffer when available. Motion Z stores previous view distance and A identifies valid geometry. Resolved GI alpha stores the effective history sample count.
+
+Use the same render resolution for baseline and candidate captures. The reference capture allocates its opaque depth at 32-bit float and the surface guide, radiance and motion textures at 16-bit float per component. It renders directly to the requested target dimensions.
+
 ## Read a report
 
 `report.json` records authored-input hashes, fixture settings, Blender and VICE revisions, run hardware, linear RGB MAE and RMSE, luminance bias, gradient error, regional material response, shadow visibility and temporal error. Each scene directory keeps the raw linear RGBA16F, resolved linear RGBA16F, Cycles float EXR, native display PPM and review PNGs. The native timing pass records 60 warm frames without readback. Render time includes CPU encoding and synchronous GPU completion. Metal allocation reports current device allocation sampled after each frame. Process peak RSS is reported separately.

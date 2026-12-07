@@ -14,6 +14,9 @@ from metrics import evaluate, inspect_capture, telemetry
 from scenes import ROOT, SCENES, TOOL, create, write
 
 VIEWS = {
+    "architectural": {"albedo": 1, "normal": 2, "material": 3, "direct_diffuse": 4,
+                      "shadow_visibility": 6, "ambient_occlusion": 9, "specular_lighting": 10,
+                      "depth": 11, "indirect_diffuse": 12, "reflection_radiance": 13},
     "materials": {"normal": 2, "material": 3, "direct_diffuse": 4, "direct_specular": 5},
     "cornell": {"diffuse_gi": 7},
     "daylight": {"shadow_visibility": 6},
@@ -110,7 +113,7 @@ def baseline_failures(report, baseline, check_performance=False):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument("--scene", choices=SCENES, action="append")
+    parser.add_argument("--scene", choices=(*SCENES, "architectural"), action="append")
     parser.add_argument("--generate-only", action="store_true")
     parser.add_argument("--vice", type=Path)
     parser.add_argument("--capture", type=Path)

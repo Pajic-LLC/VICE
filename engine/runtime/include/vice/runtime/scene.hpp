@@ -293,6 +293,18 @@ enum class RuntimeLightingView : std::uint8_t {
     diffuse_environment = 8,
     ambient_occlusion = 9,
     specular_environment = 10,
+    device_depth = 11,
+    indirect_diffuse = 12,
+    ray_reflection_radiance = 13,
+};
+
+// Offscreen investigation controls. Defaults retain normal runtime rendering.
+struct RuntimeRenderDiagnostics {
+    bool ray_reflections = true;
+    bool reflection_hit_history = true;
+    bool ray_ambient_occlusion = true;
+    bool temporal_antialiasing = true;
+    bool blended_surfaces = true;
 };
 
 struct RuntimeRenderFrameProfile {
@@ -378,7 +390,9 @@ public:
     );
     [[nodiscard]] RuntimeRayDiffuseGiSettings ray_diffuse_gi_settings() const noexcept;
 
-    void set_lighting_view(const RuntimeLightingView view) noexcept { lighting_view_ = view; }
+    void set_lighting_view(const RuntimeLightingView view) noexcept;
+    void set_render_diagnostics(RuntimeRenderDiagnostics settings) noexcept;
+    [[nodiscard]] RuntimeRenderDiagnostics render_diagnostics() const noexcept { return render_diagnostics_; }
 
     void set_directional_shadow_mode(RuntimeDirectionalShadowMode mode) noexcept;
     [[nodiscard]] RuntimeDirectionalShadowMode directional_shadow_mode() const noexcept;
@@ -394,6 +408,8 @@ public:
     [[nodiscard]] std::vector<SkinningObservation>
     skinning_observations(world::PersistentId endpoint) const;
     [[nodiscard]] render::Texture* reflection_surface_guide() const noexcept;
+    [[nodiscard]] render::Texture* motion_vector_buffer() const noexcept;
+    [[nodiscard]] render::Texture* diffuse_gi_buffer() const noexcept;
     [[nodiscard]] render::Texture* ray_reflection_radiance() const noexcept;
     [[nodiscard]] render::Buffer* ray_reflection_hits() const noexcept;
 
@@ -436,6 +452,7 @@ private:
     struct State;
     std::unique_ptr<State> state_;
     RuntimeRayDiffuseGiSettings ray_diffuse_gi_settings_{};
+    RuntimeRenderDiagnostics render_diagnostics_{};
     RuntimeLightingView lighting_view_ = RuntimeLightingView::beauty;
     RuntimeDirectionalShadowMode directional_shadow_mode_ = RuntimeDirectionalShadowMode::automatic;
     RuntimeRenderFrameProfile frame_profile_{};

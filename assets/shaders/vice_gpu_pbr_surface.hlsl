@@ -842,6 +842,11 @@ float4 vice_gpu_pbr_fs(VertexOut input, bool front_face : SV_IsFrontFace) : SV_T
     if (lighting_view == 1) return float4(base_sample.rgb, 1.0);
     if (lighting_view == 2) return float4(normal, 1.0);
     if (lighting_view == 3) return float4(roughness_value, metallic_value, occlusion, 1.0);
+    if (lighting_view == 11) return float4(input.position.zzz, 1.0);
+    if (lighting_view == 13) {
+        return ambient_occlusion_metadata.y >= 0.5
+            ? ray_reflection_radiance_texture.Load(int3(int2(input.position.xy), 0)) : 0.0;
+    }
     if (lighting_view == 9) return float4(ray_ambient_occlusion.xxx, 1.0);
     float3 direct_diffuse = 0.0;
     float3 direct_specular = 0.0;
@@ -899,6 +904,7 @@ float4 vice_gpu_pbr_fs(VertexOut input, bool front_face : SV_IsFrontFace) : SV_T
     if (lighting_view == 7) return float4(diffuse_gi, 1.0);
     if (lighting_view == 8) return float4(diffuse_environment, 1.0);
     if (lighting_view == 10) return float4(specular_environment, 1.0);
+    if (lighting_view == 12) return float4(diffuse_gi + diffuse_environment, 1.0);
 
     float3 emissive = 0.0;
     [branch] if (material.emissive_intensity > 0.0) {
