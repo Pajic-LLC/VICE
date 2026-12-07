@@ -710,7 +710,10 @@ float3 vice_environment_source_0(
     // scene visibility only when falling back to the diffuse panorama.
     const float4 gi_sample = ambient_occlusion_metadata.z >= 0.5
         ? ray_diffuse_gi_radiance_texture.Load(int3(int2(pixel_position), 0)) : 0.0;
-    const bool ray_diffuse = gi_sample.a > 0.0;
+    // Alpha carries the number of effective GI samples. At a disocclusion
+    // the prefiltered environment and AO provide a steady diffuse estimate
+    // until the stochastic bounce has enough information to replace it.
+    const float gi_reliability = smoothstep(2.0, 18.0, gi_sample.a);
     const float3 raster_specular = environment_specular_0.SampleLevel(
         environment_sampler, vice_environment_uv(projected, metadata.y),
         saturate(roughness_value) * metadata.z
@@ -722,8 +725,8 @@ float3 vice_environment_source_0(
     const float3 fresnel = f0 * brdf.x + brdf.y;
     const float3 kd = (1.0 - f0) * (1.0 - saturate(metallic_value));
     const float3 diffuse_response = kd * albedo * occlusion * metadata.w;
-    diffuse_gi = ray_diffuse ? max(gi_sample.rgb, 0.0) * diffuse_response : 0.0;
-    diffuse_environment = ray_diffuse ? 0.0 : raster_diffuse_irradiance * ray_ambient_occlusion * diffuse_response;
+    diffuse_gi = max(gi_sample.rgb, 0.0) * diffuse_response * gi_reliability;
+    diffuse_environment = raster_diffuse_irradiance * ray_ambient_occlusion * diffuse_response * (1.0 - gi_reliability);
     specular_environment = specular * fresnel * ray_ambient_occlusion * metadata.w;
     // The ray buffers are scene-linear radiance. Reconstructed hits already
     // include the lights and environment that illuminated the previous frame.

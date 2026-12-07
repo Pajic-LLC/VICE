@@ -114,11 +114,12 @@ std::optional<math::Vec3> runtime_ray_diffuse_gi_direction(
     if (!usable_direction(world_normal)) return std::nullopt;
 
     const math::Vec3 normal = math::normalize(world_normal);
-    const std::uint32_t sample_frame = frame_index % runtime_ray_diffuse_gi_sample_period;
     const std::uint32_t pixel_seed = hash_u32(pixel_x ^ hash_u32(pixel_y + 0x9E3779B9U));
-    const std::uint32_t seed = hash_u32(pixel_seed ^ hash_u32(sample_frame + 0x85EBCA6BU));
-    const float u1 = hash_unit(seed ^ 0xA511E9B3U);
-    const float u2 = hash_unit(seed ^ 0x63D83595U);
+    const float sequence = static_cast<float>(frame_index & 65535U);
+    const float sample_x = hash_unit(pixel_seed ^ 0xA511E9B3U) + sequence * 0.7548776662F;
+    const float sample_y = hash_unit(pixel_seed ^ 0x63D83595U) + sequence * 0.5698402910F;
+    const float u1 = sample_x - std::floor(sample_x);
+    const float u2 = sample_y - std::floor(sample_y);
 
     const float radius = std::sqrt(std::clamp(u1, 0.0F, 1.0F));
     const float phi = 2.0F * pi * u2;
