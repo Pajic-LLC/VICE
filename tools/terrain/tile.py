@@ -68,8 +68,12 @@ def write_tile(path, resource_id, origin, spacing, cells, height, include_cell,
     return len(triangles)
 
 
-def tile_texture(image, origin, size, period, resolution, border):
-    """Resample a repeating scan in world space, including shared tile gutters."""
+def tile_texture(image, origin, size, period, resolution, border, *, prefilter=False):
+    """Resample a repeating scan in world space, including shared tile gutters.
+
+    Enable prefilter for production bakes that minify the source substantially.
+    It reduces the scan to a matching periodic mip before bilinear sampling.
+    """
     from PIL import Image
 
     if image.width != image.height or min(size, period) <= 0 or not 0 <= 2 * border < resolution:
@@ -77,17 +81,23 @@ def tile_texture(image, origin, size, period, resolution, border):
     x, z = origin
     meters_per_pixel = size / (resolution - 2 * border)
     step = meters_per_pixel * image.width / period
+    if prefilter and step >= 2:
+        extent = max(1, round(image.width / step))
+        image = image.resize((extent, extent), Image.Resampling.BOX)
+        step = meters_per_pixel * extent / period
     start_x = ((x - border * meters_per_pixel) % period) * image.width / period
     start_z = ((z - border * meters_per_pixel) % period) * image.width / period
-    repeat = int((start_x + step * resolution) / image.width) + 1
-    repeat = max(repeat, int((start_z + step * resolution) / image.height) + 1)
-    # Resample the repeating scans before composing the PBR channels.
-    sheet = Image.new('RGB', (repeat * image.width, repeat * image.height))
-    for i in range(repeat):
-        for j in range(repeat):
-            sheet.paste(image, (i * image.width, j * image.height))
+    # Keep interpolation taps on both sides of a repeat boundary valid.
+    padding = 1 if prefilter else 0
+    columns = int((start_x + step * resolution + padding) / image.width) + 1
+    rows = int((start_z + step * resolution + padding) / image.height) + 1
+    sheet = Image.new('RGB', (columns * image.width + padding, rows * image.height + padding))
+    for i in range(-padding, columns):
+        for j in range(-padding, rows):
+            sheet.paste(image, (i * image.width + padding, j * image.height + padding))
     return sheet.transform((resolution, resolution), Image.Transform.AFFINE,
-                           (step, 0, start_x, 0, step, start_z), Image.Resampling.BILINEAR)
+                           (step, 0, start_x + padding, 0, step, start_z + padding),
+                           Image.Resampling.BILINEAR)
 
 
 def composite_layers(base, layers):
