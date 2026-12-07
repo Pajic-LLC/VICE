@@ -13,6 +13,7 @@
 #include <optional>
 #include <string>
 
+namespace vice::jobs { class Scheduler; }
 namespace vice::rigid_body { class AuthoredSimulation; }
 namespace vice::presentation { class System; }
 
@@ -48,6 +49,10 @@ struct LoadResult {
 );
 
 [[nodiscard]] LoadResult load_project(const LaunchPaths& launch);
+[[nodiscard]] bool requires_authored_physics(const world::World& world);
+[[nodiscard]] bool reset_project_physics(world::World& world, const std::filesystem::path& cooked_content_root,
+                                          jobs::Scheduler& jobs, rigid_body::AuthoredSimulation& physics,
+                                          std::string& diagnostics);
 
 struct GameContext {
     const project::Manifest& project;

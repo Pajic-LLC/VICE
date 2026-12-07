@@ -81,10 +81,7 @@ CommandResult execute_runtime_simulate(const std::filesystem::path &executable,
       if (!project.world->restore(*checkpoint.snapshot))
         return finish(exit_validation, "Checkpoint restore rejected.");
     }
-    const auto snapshot = project.world->snapshot();
-    const bool needs_physics =
-        std::any_of(snapshot.entities.begin(), snapshot.entities.end(),
-                    [](const auto &e) { return e.rigid_box || e.character; });
+    const bool needs_physics = runtime::requires_authored_physics(*project.world);
     rigid_body::AuthoredSimulation *physics = nullptr;
 #if defined(VICE_CLI_AUTHORED_PHYSICS)
     std::unique_ptr<jobs::Scheduler> jobs;
@@ -94,7 +91,7 @@ CommandResult execute_runtime_simulate(const std::filesystem::path &executable,
           jobs::SchedulerConfig{.worker_count = 1});
       simulation = std::make_unique<rigid_body::AuthoredSimulation>();
       std::string diagnostics;
-      if (!simulation->reset(*project.world, *jobs, &diagnostics))
+      if (!runtime::reset_project_physics(*project.world, project.cooked_content_root, *jobs, *simulation, diagnostics))
         return finish(exit_validation, diagnostics);
       physics = simulation.get();
     }

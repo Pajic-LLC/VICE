@@ -854,7 +854,8 @@ module::Result host_set_camera_pose(void* value,module::EntityId id,const module
     if(!pose||pose->size<sizeof(module::CameraPose)||persistent_id(id).is_nil())return module::Result::invalid_argument;
     auto& world=bridge->context->world;const auto e=world.find(persistent_id(id));if(!e)return module::Result::not_found;
     if(!world.camera(*e))return module::Result::no_camera;
-    const auto spatial=world.spatial_state(*e);if(!spatial||world.rigid_box(*e)||world.character(*e))return module::Result::invalid_argument;
+    const auto spatial=world.spatial_state(*e);if(!spatial||world.rigid_box(*e)||world.character(*e)||
+        world.resource_reference(*e, world::ResourceRole::static_collision_mesh))return module::Result::invalid_argument;
     auto transform=world.authored_transform(*e).value_or(world::AuthoredTransform{});
     transform.rotation={pose->rotation[0],pose->rotation[1],pose->rotation[2],pose->rotation[3]};
     const world::GlobalPosition position{pose->position[0],pose->position[1],pose->position[2]};
@@ -877,7 +878,8 @@ module::Result host_control_light(
     if (!entity) return module::Result::not_found;
     auto light = world.light(*entity);
     if (!light) return module::Result::no_light;
-    if (world.rigid_box(*entity) || world.character(*entity) || world.camera(*entity))
+    if (world.rigid_box(*entity) || world.character(*entity) || world.camera(*entity) ||
+        world.resource_reference(*entity, world::ResourceRole::static_collision_mesh))
         return module::Result::invalid_argument;
 
     auto transform = world.authored_transform(*entity).value_or(world::AuthoredTransform{});
@@ -932,7 +934,8 @@ module::Result host_set_render_mesh_pose(
     if (!entity) return module::Result::not_found;
     const auto spatial = world.spatial_state(*entity);
     if (!spatial || !world.resource_reference(*entity, world::ResourceRole::render_mesh) ||
-        world.rigid_box(*entity) || world.character(*entity) || world.camera(*entity))
+        world.rigid_box(*entity) || world.character(*entity) || world.camera(*entity) ||
+        world.resource_reference(*entity, world::ResourceRole::static_collision_mesh))
         return module::Result::invalid_argument;
 
     auto transform = world.authored_transform(*entity).value_or(world::AuthoredTransform{});

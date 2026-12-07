@@ -63,6 +63,7 @@ bool read_reference(std::istream& input, world::ResourceReference& reference) {
     else if (role == "render_material") reference.role = world::ResourceRole::render_material;
     else if (role == "reflection_environment") reference.role = world::ResourceRole::reflection_environment;
     else if (role == "sky_environment") reference.role = world::ResourceRole::sky_environment;
+    else if (role == "static_collision_mesh") reference.role = world::ResourceRole::static_collision_mesh;
     else return false;
     return read_id(input, reference.resource.value);
 }

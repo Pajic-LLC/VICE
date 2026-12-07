@@ -83,7 +83,7 @@ std::optional<MaterialSurface> World::material_surface(EntityId entity) const no
         result.density=m->second.density;result.friction=m->second.friction;result.restitution=m->second.restitution;
         result.render_material=m->second.render_material;
     } else if(s.rigid_box) {result.friction=s.rigid_box->friction;result.restitution=s.rigid_box->restitution;}
-    else return std::nullopt;
+    else if (!resource_reference(entity, ResourceRole::static_collision_mesh)) return std::nullopt;
     if(const auto render=resource_reference(entity,ResourceRole::render_material))result.render_material=*render;
     if(s.rigid_box) {
         const auto scale=s.authored_transform.value_or(AuthoredTransform{}).scale;

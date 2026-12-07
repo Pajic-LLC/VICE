@@ -118,6 +118,13 @@ struct AuthoredSimulation::State {
     std::vector<Region> regions;
     std::unordered_map<world::RegionId, Domain*, world::RegionIdHash> domain_lookup;
     std::unordered_map<std::uint64_t, std::size_t> participant_bodies;
+    struct StaticMesh {
+        world::EntityId entity;
+        world::SpatialState spatial;
+        std::optional<world::AuthoredTransform> transform;
+        world::ResourceId resource;
+    };
+    std::unordered_map<std::uint64_t, StaticMesh> static_meshes;
     std::vector<Body> bodies;
     std::unordered_map<world::PersistentId, std::size_t, world::PersistentIdHash> body_lookup;
     double accumulator = 0;
@@ -126,6 +133,13 @@ struct AuthoredSimulation::State {
     const Domain* domain(world::RegionId id) const noexcept {
         const auto found = domain_lookup.find(id);
         return found == domain_lookup.end() ? nullptr : found->second;
+    }
+
+    bool matches(const StaticMesh& record) const {
+        return world->resource_reference(record.entity, world::ResourceRole::static_collision_mesh) ==
+            record.resource && world->spatial_state(record.entity) == record.spatial &&
+            world->authored_transform(record.entity) == record.transform &&
+            !world->rigid_box(record.entity) && !world->character(record.entity);
     }
 
     bool matches(const Body& record) const {
@@ -176,6 +190,8 @@ struct AuthoredSimulation::State {
         if (state->ground_participant) {
             const auto body = participant_bodies.find(state->ground_participant->value);
             if (body != participant_bodies.end()) result.supporting_entity = bodies[body->second].owner;
+            else if (const auto mesh = static_meshes.find(state->ground_participant->value);
+                     mesh != static_meshes.end()) result.supporting_entity = world->persistent_id(mesh->second.entity).value_or(world::PersistentId{});
         }
         return result;
     }
@@ -224,7 +240,8 @@ struct AuthoredSimulation::State {
 AuthoredSimulation::AuthoredSimulation() : state_{std::make_unique<State>()} {}
 AuthoredSimulation::~AuthoredSimulation() = default;
 
-bool AuthoredSimulation::reset(world::World& world, jobs::Scheduler& jobs, std::string* diagnostics) {
+bool AuthoredSimulation::reset(world::World& world, jobs::Scheduler& jobs, std::string* diagnostics,
+                               const CollisionMeshLoader& load_collision_mesh) {
     auto next = std::make_unique<State>();
     next->world = &world;
     const auto snapshot = world.snapshot();
@@ -233,7 +250,12 @@ bool AuthoredSimulation::reset(world::World& world, jobs::Scheduler& jobs, std::
     for(std::size_t i=0;i<snapshot.materials.size();++i) material_ids.emplace(snapshot.materials[i].id,simulation::MaterialId{static_cast<std::uint64_t>(i)+1U});
     std::unordered_set<world::RegionId, world::RegionIdHash> physical_regions;
     for (const auto& entity : snapshot.entities) {
-        if ((entity.rigid_box || entity.character) && entity.spatial_state) physical_regions.insert(entity.spatial_state->region);
+        const bool static_mesh = std::any_of(entity.resource_references.begin(),
+            entity.resource_references.end(), [](const auto& reference) {
+                return reference.role == world::ResourceRole::static_collision_mesh;
+            });
+        if ((entity.rigid_box || entity.character || static_mesh) && entity.spatial_state)
+            physical_regions.insert(entity.spatial_state->region);
     }
     next->regions.reserve(snapshot.regions.size());
     for (const auto& region : snapshot.regions) {
@@ -283,6 +305,42 @@ bool AuthoredSimulation::reset(world::World& world, jobs::Scheduler& jobs, std::
         next->body_lookup.emplace(entity.persistent_id, next->bodies.size());
         next->participant_bodies.emplace(desc.participant.value, next->bodies.size());
         next->bodies.push_back({entity.persistent_id, desc, *owner, authored, *entity.spatial_state, entity.authored_transform});
+    }
+    for (const auto& authored : snapshot.entities) {
+        const auto collision = std::find_if(authored.resource_references.begin(), authored.resource_references.end(),
+            [](const auto& reference) { return reference.role == world::ResourceRole::static_collision_mesh; });
+        if (collision == authored.resource_references.end()) continue;
+        const auto id = world.find(authored.persistent_id);
+        const auto local = id ? world.local_position(*id) : std::nullopt;
+        if (!local || authored.rigid_box || authored.character || !load_collision_mesh) {
+            return fail(diagnostics, "Invalid static collision mesh entity: " + authored.persistent_id.to_string());
+        }
+        auto mesh = load_collision_mesh(collision->resource);
+        if (!mesh) return fail(diagnostics, "Missing static collision mesh: " + collision->resource.value.to_string());
+        const auto transform = authored.authored_transform.value_or(world::AuthoredTransform{});
+        for (auto& vertex : mesh->vertices) {
+            vertex = {vertex.x * transform.scale.x, vertex.y * transform.scale.y, vertex.z * transform.scale.z};
+        }
+        const auto value = static_cast<std::uint64_t>(next->bodies.size() + next->static_meshes.size()) + 1;
+        const ShapeId shape{value};
+        auto& domain = *next->domain_lookup.at(authored.spatial_state->region);
+        const auto surface = world.material_surface(*id);
+        if (!surface || !domain.register_shape(shape, std::move(*mesh)) ||
+            !domain.create_body({
+                .participant = simulation::ParticipantId{value},
+                .material = surface->id.is_nil() ? simulation::MaterialId{} : material_ids.at(surface->id),
+                .shape = shape,
+                .motion = MotionType::static_body,
+                .position = {local->x, local->y, local->z},
+                .orientation = {transform.rotation.x, transform.rotation.y, transform.rotation.z, transform.rotation.w},
+                .friction = surface->friction,
+                .restitution = surface->restitution,
+            })) {
+            return fail(diagnostics, "Could not instantiate static collision mesh: " + authored.persistent_id.to_string());
+        }
+        next->static_meshes.emplace(value, State::StaticMesh{
+            *id, *authored.spatial_state, authored.authored_transform, collision->resource,
+        });
     }
     for (const auto& entity : snapshot.entities) {
         if (!entity.distance_link) continue;
@@ -433,6 +491,11 @@ bool AuthoredSimulation::step(std::string* diagnostics) {
     if(state_->world->vehicle_revision()!=state_->vehicle_revision)return fail(diagnostics,"Vehicles were edited externally; reset the simulation.");
     for(const auto& v:state_->vehicles) if(state_->world->find(v.owner)!=v.entity || state_->world->vehicle(v.entity)!=v.expected)
         return fail(diagnostics,"Vehicle state changed externally; reset the simulation.");
+    for (const auto& [id, record] : state_->static_meshes) {
+        (void)id;
+        if (!state_->matches(record))
+            return fail(diagnostics, "Static collision mesh state changed; reset the simulation.");
+    }
     // Reject external body edits before advancing or publishing any solver state.
     for (const auto& record : state_->bodies) {
         if (!state_->matches(record)) {
@@ -662,16 +725,32 @@ std::optional<SolidRayHit> AuthoredSimulation::raycast_solid(
     filter.include_triggers = false;
     if (const auto found = state_->body_lookup.find(excluded); found != state_->body_lookup.end())
         filter.exclude_participant = state_->bodies[found->second].desc.participant;
+    else if (!excluded.is_nil()) {
+        const auto entity = state_->world->find(excluded);
+        const auto mesh = std::find_if(state_->static_meshes.begin(), state_->static_meshes.end(),
+            [entity](const auto& item) { return item.second.entity == entity; });
+        if (mesh != state_->static_meshes.end()) filter.exclude_participant = simulation::ParticipantId{mesh->first};
+    }
     const auto hit = domain->raycast({{start->x, start->y, start->z}, unit, max_distance}, filter);
     if (!hit) return SolidRayHit{};
-    const auto found = state_->participant_bodies.find(hit->participant.value);
-    if (found == state_->participant_bodies.end()) return std::nullopt;
-    const auto& body = state_->bodies[found->second];
-    if (!state_->matches(body) || body.expected_spatial.region != region_id) return std::nullopt;
+    world::PersistentId owner;
+    if (const auto mesh = state_->static_meshes.find(hit->participant.value); mesh != state_->static_meshes.end()) {
+        const auto& record = mesh->second;
+        if (!state_->matches(record) || record.spatial.region != region_id) return std::nullopt;
+        const auto id = state_->world->persistent_id(record.entity);
+        if (!id) return std::nullopt;
+        owner = *id;
+    } else {
+        const auto found = state_->participant_bodies.find(hit->participant.value);
+        if (found == state_->participant_bodies.end()) return std::nullopt;
+        const auto& body = state_->bodies[found->second];
+        if (!state_->matches(body) || body.expected_spatial.region != region_id) return std::nullopt;
+        owner = body.owner;
+    }
     const auto point = world::to_global_position(
         {hit->point.x, hit->point.y, hit->point.z}, region->origin);
     if (!point) return std::nullopt;
-    return SolidRayHit{body.owner, *point, hit->normal, hit->distance};
+    return SolidRayHit{owner, *point, hit->normal, hit->distance};
 }
 
 std::optional<BodyDebugSnapshot> AuthoredSimulation::body(const world::PersistentId owner) const noexcept {
@@ -699,18 +778,26 @@ std::optional<BodySupport> AuthoredSimulation::body_support(const world::Persist
     float best = min_up_dot;
     const QueryFilter solid_only{.include_triggers = false};
     for (const auto& contact : domain->second->body_contacts(*participant, 0.02F, solid_only)) {
-        const auto other = state_->participant_bodies.find(contact.participant.value);
-        if (other == state_->participant_bodies.end()) continue;
-        const auto& supporting = state_->bodies[other->second];
-        if (!state_->matches(supporting)) return std::nullopt;
-        if (supporting.expected_spatial.region != region->id) continue;
+        world::PersistentId support;
+        if (const auto mesh = state_->static_meshes.find(contact.participant.value); mesh != state_->static_meshes.end()) {
+            if (!state_->matches(mesh->second)) return std::nullopt;
+            if (mesh->second.spatial.region != region->id) continue;
+            support = *state_->world->persistent_id(mesh->second.entity);
+        } else {
+            const auto other = state_->participant_bodies.find(contact.participant.value);
+            if (other == state_->participant_bodies.end()) continue;
+            const auto& supporting = state_->bodies[other->second];
+            if (!state_->matches(supporting)) return std::nullopt;
+            if (supporting.expected_spatial.region != region->id) continue;
+            support = supporting.owner;
+        }
         const auto other_state = domain->second->body_state(contact.participant);
         if (!other_state) continue;
         const float alignment = math::dot(contact.normal, direction);
         if (alignment < best) continue;
         const auto angular = math::cross(other_state->angular_velocity,
             {contact.point.x - other_state->position.x, contact.point.y - other_state->position.y, contact.point.z - other_state->position.z});
-        const BodySupport candidate{true, supporting.owner,
+        const BodySupport candidate{true, support,
             {region->origin.x + contact.point.x, region->origin.y + contact.point.y, region->origin.z + contact.point.z}, contact.normal,
             {other_state->linear_velocity.x + angular.x, other_state->linear_velocity.y + angular.y, other_state->linear_velocity.z + angular.z}};
         if (result.supported && alignment == best &&
