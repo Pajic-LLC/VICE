@@ -240,7 +240,7 @@ def main():
     if args.save_blend:
         scene.camera.location = axis(desc["camera"])
         bpy.ops.file.pack_all()
-        bpy.ops.wm.save_as_mainfile(filepath=str(args.save_blend))
+        bpy.ops.wm.save_as_mainfile(filepath=str(args.save_blend), compress=True)
     for i in range(args.frames):
         scene.camera.location = axis((desc["camera"][0] + args.step*i, *desc["camera"][1:]))
         scene.render.filepath = str(args.output / f"{i}.exr")

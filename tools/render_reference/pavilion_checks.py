@@ -15,25 +15,42 @@ from metrics import LUMINANCE, color_error, crop, hdr, telemetry, temporal
 from run import capture, cook
 from scenes import uid
 
+STREAMING_CONTROL = (
+    "terracotta_baguettes",
+    "mid_century_lounge_chair_0_0",
+    "potted_plant_04_plant_0_0",
+)
+
 
 def mesh_inventory(scene, content):
     staged = {p.stem: p for p in content.rglob("*.vmeshc")}
     results = {}
     for source in sorted((scene / "assets/meshes").glob("*.vmesh")):
-        vertex_count = triangle_count = 0
+        source_vertices, source_triangles = [], []
         with source.open() as stream:
             for line in stream:
                 if line.startswith("vertex "):
-                    vertex_count += 1
+                    source_vertices.append(line.split()[1:])
                 elif line.startswith("triangle "):
-                    triangle_count += 1
-        with staged.pop(source.stem).open("rb") as stream:
-            magic, version, cooked_vertices, cooked_indices = struct.unpack("<8sIII", stream.read(20))
-        if magic != b"VICEMESH" or cooked_indices != triangle_count * 3:
-            raise ValueError(f"{source.name}: staged geometry does not preserve the source triangle count")
+                    source_triangles.extend(line.split()[1:])
+        vertex_data = np.array(source_vertices, dtype="<f4")
+        indices = np.array(source_triangles, dtype="<u4")
+        blob = staged.pop(source.stem).read_bytes()
+        magic, version, cooked_vertices, cooked_indices = struct.unpack_from("<8sIII", blob)
+        # The dense fixture uses the canonical v5 vertex/index streams. A
+        # streamed asset has a different layout and is measured separately.
+        if (magic, version, cooked_vertices, cooked_indices) != (b"VICEMESH", 5, len(vertex_data), len(indices)):
+            raise ValueError(f"{source.name}: staged dense geometry changed the canonical stream layout")
+        vertex_start = 60
+        cooked_data = np.frombuffer(blob, "<f4", cooked_vertices * 11, vertex_start).reshape(-1, 11)
+        cooked_order = np.frombuffer(blob, "<u4", cooked_indices, vertex_start + cooked_vertices * 44)
+        error = np.abs(vertex_data - cooked_data).max(axis=0)
+        if (not np.array_equal(indices, cooked_order) or np.any(error[:6] != 0)
+                or np.any(error[9:] != 0) or np.any(error[6:9] > 5e-7)):
+            raise ValueError(f"{source.name}: staged geometry changed topology or shading attributes")
         results[source.stem] = {
-            "source_vertices": vertex_count, "cooked_vertices": cooked_vertices,
-            "triangles": triangle_count, "mesh_format_version": version,
+            "vertices": cooked_vertices, "triangles": cooked_indices // 3, "mesh_format_version": version,
+            "max_normal_component_delta": float(error[6:9].max()),
         }
     if staged:
         raise ValueError(f"Unexpected meshes in the staged pavilion: {', '.join(staged)}")
@@ -53,7 +70,8 @@ def variant(scene, destination, *, local_probe, streamed):
         world.write_text("\n".join(row for row in world.read_text().splitlines()
                                    if all(identifier not in row for identifier in wanted)) + "\n")
     if streamed:
-        for mesh in (destination / "assets/meshes").glob("*.vmesh"):
+        for name in STREAMING_CONTROL:
+            mesh = destination / f"assets/meshes/{name}.vmesh"
             mesh.write_text(mesh.read_text().replace("virtual_geometry dense", "virtual_geometry streamed"))
 
 
@@ -97,7 +115,8 @@ def main():
     parser.add_argument("--previous-taa", type=Path)
     parser.add_argument("--size", nargs=2, type=int, default=(1280, 720))
     parser.add_argument("--warmup", type=int, default=36)
-    parser.add_argument("--streamed", action="store_true")
+    parser.add_argument("--streamed", action="store_true",
+                        help="stage the screen, one chair and a geometric plant through virtual geometry")
     parser.add_argument("--motion-reference", action="store_true",
                         help="compare 720p motion to a 2x native raster capture with color TAA disabled")
     args = parser.parse_args()
@@ -125,8 +144,10 @@ def main():
         with (folder / "timing/frames.csv").open() as stream:
             item["residency"] = {key: int(value) for key, value in list(csv.DictReader(stream))[-1].items()
                                  if key in {"cluster_candidates", "hiz_used", "geometry_bytes",
-                                            "texture_bytes", "resident_objects", "virtual_instances"}}
+                                            "texture_bytes", "resident_objects", "virtual_instances"} and value}
         measure_pose(folder / "held", item, args.size, bounds, reference)
+        if streamed:
+            item["streamed_sources"] = list(STREAMING_CONTROL)
         result["variants"][label] = item
     full = {"held_noise_levels": {name: held_noise(scene / "held", roi) for name, roi in bounds.items()}}
     measure_pose(scene / "held", full, args.size, bounds, reference)
