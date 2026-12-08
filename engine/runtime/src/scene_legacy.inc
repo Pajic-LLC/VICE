@@ -517,10 +517,13 @@ struct MotionConstants {
 struct TaaConstants {
     float texel_size[2]{};
     float history_weight = 0.9F;
-    float depth_threshold = 0.0025F;
+    float depth_relative_tolerance = 0.01F;
     float history_valid = 0.0F;
     float motion_rejection = 32.0F;
     float jitter_delta_uv[2]{};
+    float depth_range[2]{};
+    float depth_absolute_tolerance = 0.015F;
+    float reserved = 0.0F;
 };
 
 static_assert(sizeof(GpuDefaultFrame) == 64U);
@@ -532,7 +535,7 @@ static_assert(sizeof(ScenePointShadowConstants) == 464U);
 static_assert(sizeof(SceneConstants) == 2272U);
 static_assert(sizeof(GpuPbrSceneConstants) == 2208U);
 static_assert(sizeof(MotionConstants) == 128U);
-static_assert(sizeof(TaaConstants) == 32U);
+static_assert(sizeof(TaaConstants) == 48U);
 
 constexpr std::string_view motion_hlsl_source = R"(
 cbuffer MotionFrame : register(b0) {
@@ -3379,6 +3382,46 @@ bool RuntimeSceneRenderer::render_legacy(
         }
     }
 
+    // Indexed opaque draws share a frame binding. Supply the nearest resident
+    // local volumes and evaluate their influence at the shaded world position.
+    std::array<const RuntimeReflectionProbe*, runtime_local_reflection_probe_count> indexed_probes{};
+    std::array<detail::RuntimeEnvironmentBinding, runtime_local_reflection_probe_count> indexed_environments{};
+    const auto probe_distance_squared = [&](const RuntimeReflectionProbe& probe) {
+        const math::Vec3 displacement{
+            static_cast<float>(camera_global_position.x - probe.position.x),
+            static_cast<float>(camera_global_position.y - probe.position.y),
+            static_cast<float>(camera_global_position.z - probe.position.z),
+        };
+        const auto local = rotate_vector({
+            -probe.authored.rotation.x, -probe.authored.rotation.y,
+            -probe.authored.rotation.z, probe.authored.rotation.w,
+        }, displacement);
+        const float x = std::max(0.0F, std::abs(local.x) - probe.probe.half_extents.x * probe.authored.scale.x);
+        const float y = std::max(0.0F, std::abs(local.y) - probe.probe.half_extents.y * probe.authored.scale.y);
+        const float z = std::max(0.0F, std::abs(local.z) - probe.probe.half_extents.z * probe.authored.scale.z);
+        return x * x + y * y + z * z;
+    };
+    for (const auto& probe : reflection_probes) {
+        const auto before = [&](const RuntimeReflectionProbe* other) {
+            if (other == nullptr) return true;
+            const float distance = probe_distance_squared(probe);
+            const float other_distance = probe_distance_squared(*other);
+            if (distance != other_distance) return distance < other_distance;
+            if (probe.probe.priority != other->probe.priority) return probe.probe.priority > other->probe.priority;
+            return std::lexicographical_compare(
+                probe.entity.bytes().begin(), probe.entity.bytes().end(),
+                other->entity.bytes().begin(), other->entity.bytes().end()
+            );
+        };
+        const auto insertion = std::find_if(indexed_probes.begin(), indexed_probes.end(), before);
+        if (insertion == indexed_probes.end()) continue;
+        std::move_backward(insertion, indexed_probes.end() - 1, indexed_probes.end());
+        *insertion = &probe;
+    }
+    for (std::size_t index = 0; index < indexed_probes.size(); ++index) {
+        if (indexed_probes[index]) indexed_environments[index] = state_->environment.binding(indexed_probes[index]->environment);
+    }
+
     auto commands = state_->device->create_command_list();
     if (!commands) {
         set_diagnostics(diagnostics, "VICE Runtime could not create scene commands.");
@@ -3827,6 +3870,37 @@ bool RuntimeSceneRenderer::render_legacy(
             atmosphere,
             global_environment
         );
+        const std::array local_metadata{
+            gpu_pbr_constants.environment_secondary_metadata,
+            gpu_pbr_constants.environment_tertiary_metadata,
+        };
+        for (std::size_t index = 0; index < indexed_probes.size(); ++index) {
+            const auto* probe = indexed_probes[index];
+            if (!probe) continue;
+            const auto& binding = indexed_environments[index];
+            float* metadata = local_metadata[index];
+            metadata[0] = binding.intensity;
+            metadata[1] = binding.rotation_radians;
+            metadata[2] = binding.max_specular_lod;
+            metadata[3] = probe->probe.blend_distance;
+            auto& space = gpu_pbr_constants.environment_projections[index + 1U];
+            const auto& rotation = probe->authored.rotation;
+            const auto inverse = math::rotation({-rotation.x, -rotation.y, -rotation.z, rotation.w});
+            const auto offset = math::translation({
+                static_cast<float>(camera_global_position.x - probe->position.x),
+                static_cast<float>(camera_global_position.y - probe->position.y),
+                static_cast<float>(camera_global_position.z - probe->position.z),
+            });
+            space.probe_from_model = math::multiply(inverse, offset);
+            space.half_extents_enabled[0] = probe->probe.half_extents.x * probe->authored.scale.x;
+            space.half_extents_enabled[1] = probe->probe.half_extents.y * probe->authored.scale.y;
+            space.half_extents_enabled[2] = probe->probe.half_extents.z * probe->authored.scale.z;
+            space.half_extents_enabled[3] = 1.0F;
+            space.rotation[0] = rotation.x;
+            space.rotation[1] = rotation.y;
+            space.rotation[2] = rotation.z;
+            space.rotation[3] = rotation.w;
+        }
         gpu_pbr_constants.ambient_occlusion_metadata[3] = static_cast<float>(lighting_view_);
         if (!state_->gpu_pbr_frame->write(
                 0U, std::as_bytes(std::span{&gpu_pbr_constants, 1})
@@ -4881,15 +4955,17 @@ bool RuntimeSceneRenderer::render_legacy(
             environment_sampler != nullptr;
         for (std::size_t source_index = 0U; source_index < 3U && gpu_pbr_bound; ++source_index) {
             const std::uint32_t base = 16U + static_cast<std::uint32_t>(source_index) * 3U;
+            const auto* local = source_index != 0U && indexed_environments[source_index - 1U].available
+                ? &indexed_environments[source_index - 1U] : nullptr;
             gpu_pbr_bound =
                 commands->set_graphics_texture(
-                    gpu_pbr_lighting_texture_binding(base), *environment_irradiance
+                    gpu_pbr_lighting_texture_binding(base), *(local ? local->irradiance : environment_irradiance)
                 ) &&
                 commands->set_graphics_texture(
-                    gpu_pbr_lighting_texture_binding(base + 1U), *environment_specular
+                    gpu_pbr_lighting_texture_binding(base + 1U), *(local ? local->specular : environment_specular)
                 ) &&
                 commands->set_graphics_texture(
-                    gpu_pbr_lighting_texture_binding(base + 2U), *environment_brdf
+                    gpu_pbr_lighting_texture_binding(base + 2U), *(local ? local->brdf_lut : environment_brdf)
                 );
         }
         gpu_pbr_bound = gpu_pbr_bound && commands->set_graphics_sampler(
@@ -5367,13 +5443,14 @@ bool RuntimeSceneRenderer::render_legacy(
                     1.0F / static_cast<float>(metrics.drawable_height),
                 },
                 .history_weight = render_diagnostics_.temporal_antialiasing ? 0.84F : 0.0F,
-                .depth_threshold = 0.0025F,
+                .depth_relative_tolerance = 0.01F,
                 .history_valid = temporal_frame.history_valid ? 1.0F : 0.0F,
                 .motion_rejection = 32.0F,
                 .jitter_delta_uv = {
                     0.5F * (temporal_frame.jitter.x_ndc - temporal_frame.previous_jitter.x_ndc),
                     -0.5F * (temporal_frame.jitter.y_ndc - temporal_frame.previous_jitter.y_ndc),
                 },
+                .depth_range = {runtime_camera.camera.near_plane, runtime_camera.camera.far_plane},
             };
             if (!state_->taa_constants->write(
                     0U,

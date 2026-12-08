@@ -14,6 +14,8 @@ from uuid import NAMESPACE_URL, uuid5
 import numpy as np
 from PIL import Image
 
+from radiance import rgbe
+
 ROOT = Path(__file__).resolve().parents[2]
 TOOL = Path(__file__).resolve().parent
 SCENES = (
@@ -56,14 +58,6 @@ def fetch_scan(cache):
             path.write_bytes(data)
         if sha256(path.read_bytes()).hexdigest() != source["sha256"]:
             raise ValueError(f"Scan checksum mismatch: {path}")
-
-
-def rgbe(rgb):
-    maximum = np.max(rgb, axis=-1)
-    fraction, exponent = np.frexp(maximum)
-    scale = np.divide(256 * fraction, maximum, out=np.zeros_like(maximum), where=maximum > 0)
-    return np.concatenate(((rgb * scale[..., None]).astype("u1"),
-                           np.where(maximum > 0, exponent + 128, 0)[..., None].astype("u1")), axis=-1)
 
 
 def environment(path, kind):
@@ -163,7 +157,7 @@ class Fixture:
     def floor(self, material, *, y=0, x0=-12, x1=12, z0=-18, z1=5, name="floor"):
         self.quad(name, material, [(x0, y, z1), (x1, y, z1), (x1, y, z0), (x0, y, z0)])
 
-    def boxes(self, name, material, bounds):
+    def boxes(self, name, material, bounds, *, uv_meters=None):
         vertices, triangles = [], []
         corners = list(product((0, 1), repeat=3))
         for lo, hi in bounds:
@@ -173,8 +167,10 @@ class Fixture:
                 points = xyz[list(face)]
                 normal = unit(np.cross(points[1] - points[0], points[2] - points[0]))
                 start = len(vertices)
+                width, height = (np.linalg.norm(points[i] - points[0]) / uv_meters
+                                 for i in (1, 3)) if uv_meters else (1, 1)
                 vertices.extend((*p, 1, 1, 1, *normal, *uv) for p, uv in
-                                zip(points, ((0, 1), (1, 1), (1, 0), (0, 0))))
+                                zip(points, ((0, height), (width, height), (width, 0), (0, 0))))
                 triangles.extend(((start, start + 1, start + 2), (start, start + 2, start + 3)))
         self.mesh(name, material, vertices, triangles)
 
@@ -296,6 +292,9 @@ def add_scan(f, cache):
 
 
 def create(root, name, cache):
+    if name == "pavilion":
+        from pavilion import create as create_pavilion
+        return create_pavilion(root, cache / "pavilion")
     if name in ("materials", "hdr"):
         f = Fixture(root, name, (0, 1.38, 5.7), -5, "studio" if name == "materials" else "hdr",
                     exposure=1 if name == "materials" else .45, lights=[sun(-43, 1.2)])

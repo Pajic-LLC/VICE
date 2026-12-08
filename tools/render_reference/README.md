@@ -96,3 +96,7 @@ The versioned baseline caps selected HDR and temporal errors and limits drift in
 - The original ray history paired camera-relative TLAS hits with a world-space projection and compared depth differences in nonlinear device units. It could fetch radiance from a different surface. The history now uses a camera-relative projection and a perspective-relative depth test.
 - TAA previously fed projection jitter back into its color history. It now reprojects resolved color using scene motion and keeps the original jittered reprojection for depth validation.
 - Inspect opacity coverage and motion separately from roughness and normal maps. Masked and blended surfaces still lack independent temporal motion/depth, local specular rays still use a mirror direction on rough surfaces, and the diffuse path still relies on screen-visible hit radiance. The tests show these gaps along with foliage transmission, water refraction, and the need for dedicated shadow and atmospheric reference work.
+
+## Pavilion quality gate
+
+Use [PAVILION.md](PAVILION.md) for the full native pavilion workflow, matched lighting controls, asset audit and renderer architecture review.
