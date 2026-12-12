@@ -668,6 +668,8 @@ float4 vice_shade_coated_surface(VertexOut input, float4 base_sample, float4 orm
     if (lighting_view == 1) return base_sample;
     if (lighting_view == 2) return float4(normal, base_sample.a);
     if (lighting_view == 3) return float4(roughness_value, metallic_value, occlusion, base_sample.a);
+    if (lighting_view == 11) return float4(input.position.zzz, base_sample.a);
+    if (lighting_view == 13) return float4(0.0, 0.0, 0.0, base_sample.a);
     // A foliage fragment in the blend pass does not own the opaque camera depth.
     const float ray_ao = thin_foliage ? 1.0 : vice_ray_ambient_occlusion_visibility(input.position.xy);
     if (lighting_view == 9) return float4(ray_ao.xxx, base_sample.a);
@@ -700,7 +702,7 @@ float4 vice_shade_coated_surface(VertexOut input, float4 base_sample, float4 orm
         environment = environment * lerp(1.0, transmission, coat_weight) + coat * coat_weight;
     }
     const float3 emissive = emissive_sample * emissive_color.rgb * emissive_intensity;
-    if (lighting_view == 8 || lighting_view == 10) {
+    if (lighting_view == 8 || lighting_view == 10 || lighting_view == 12) {
         const float3 specular_environment =
             vice_environment_source_0(input.model_position, normal, reflection_direction,
                 f0, 0.0, metallic_value, normal_view, roughness_value, occlusion) +
@@ -708,7 +710,7 @@ float4 vice_shade_coated_surface(VertexOut input, float4 base_sample, float4 orm
                 f0, 0.0, metallic_value, normal_view, roughness_value, occlusion) +
             vice_environment_source_2(input.model_position, normal, reflection_direction,
                 f0, 0.0, metallic_value, normal_view, roughness_value, occlusion);
-        return float4((lighting_view == 8 ? environment - specular_environment : specular_environment)
+        return float4((lighting_view == 10 ? specular_environment : environment - specular_environment)
                       * ray_ao, base_sample.a);
     }
     float3 direct_diffuse = 0.0;
@@ -760,6 +762,55 @@ float4 vice_shade_surface(VertexOut input, float4 base_sample, float4 orm, float
 float4 vice_surface_fs(VertexOut input) : SV_Target0 {
     return vice_shade_surface(input, vice_sample_base_color(input),
         orm_texture.Sample(material_sampler, input.uv), vice_surface_normal(input, true));
+}
+
+// A thin dielectric approximation for an architectural pane. Use the
+// forward blend to transmit the opaque scene, and sample prefiltered probes
+// for reflection. Back surfaces of closed pane meshes do not blend again.
+float4 vice_architectural_glass_fs(VertexOut input, bool front_face : SV_IsFrontFace) : SV_Target0 {
+    if (!front_face) discard;
+    const float4 tint = vice_sample_base_color(input);
+    const float3 normal = vice_surface_normal(input, true);
+    const float3 eye = normalize(camera_position.xyz - input.world_position);
+    const float cosine = saturate(dot(normal, eye));
+    const float surface_roughness = saturate(roughness * orm_texture.Sample(material_sampler, input.uv).g);
+    const float3 reflection_direction = reflect(-eye, normal);
+    const float3 f0 = float3(.04, .04, .04);
+    const float reflectance = fresnel_schlick(cosine, f0).r;
+    const float attenuation = (1.0 - reflectance) * tint.a;
+    const float coverage = max(reflectance + attenuation, 1e-5);
+    const uint inspection = (uint)ambient_occlusion_metadata.w;
+    if (inspection == 1) return float4(tint.rgb, coverage);
+    if (inspection == 2) return float4(normal, coverage);
+    if (inspection == 3) return float4(surface_roughness, 0.0, 1.0, coverage);
+    if (inspection == 11) return float4(input.position.zzz, coverage);
+
+    const float3 reflection =
+        vice_environment_source_0(input.model_position, normal, reflection_direction,
+            f0, 0.0, 0.0, cosine, surface_roughness, 1.0) +
+        vice_environment_source_1(input.model_position, normal, reflection_direction,
+            f0, 0.0, 0.0, cosine, surface_roughness, 1.0) +
+        vice_environment_source_2(input.model_position, normal, reflection_direction,
+            f0, 0.0, 0.0, cosine, surface_roughness, 1.0);
+    if (inspection == 10) return float4(reflection / coverage, coverage);
+    if (inspection != 0) return float4(0.0, 0.0, 0.0, coverage);
+
+    // The tint represents a small scattered fraction, lit by the same
+    // environments as the pane. Keep pure transmission in the blend weight.
+    const float3 scatter = (
+        environment_irradiance_0.Sample(environment_sampler,
+            vice_environment_uv(normal, environment_metadata.y)).rgb *
+            environment_metadata.x * environment_metadata.w +
+        environment_irradiance_1.Sample(environment_sampler,
+            vice_environment_uv(normal, environment_secondary_metadata.y)).rgb *
+            environment_secondary_metadata.x * environment_secondary_metadata.w +
+        environment_irradiance_2.Sample(environment_sampler,
+            vice_environment_uv(normal, environment_tertiary_metadata.y)).rgb *
+            environment_tertiary_metadata.x * environment_tertiary_metadata.w
+    ) / VICE_PI;
+    const float3 emission = emissive_texture.Sample(material_sampler, input.uv).rgb *
+        emissive_color.rgb * emissive_intensity;
+    return float4((reflection + attenuation * tint.rgb * scatter) / coverage + emission, coverage);
 }
 
 float4 vice_thin_foliage_fs(VertexOut input, bool front_face : SV_IsFrontFace) : SV_Target0 {

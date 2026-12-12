@@ -517,10 +517,13 @@ struct MotionConstants {
 struct TaaConstants {
     float texel_size[2]{};
     float history_weight = 0.9F;
-    float depth_threshold = 0.0025F;
+    float depth_relative_tolerance = 0.01F;
     float history_valid = 0.0F;
     float motion_rejection = 32.0F;
     float jitter_delta_uv[2]{};
+    float depth_range[2]{};
+    float depth_absolute_tolerance = 0.015F;
+    float reactive_transparency = 1.0F;
 };
 
 static_assert(sizeof(GpuDefaultFrame) == 64U);
@@ -532,7 +535,7 @@ static_assert(sizeof(ScenePointShadowConstants) == 464U);
 static_assert(sizeof(SceneConstants) == 2272U);
 static_assert(sizeof(GpuPbrSceneConstants) == 2208U);
 static_assert(sizeof(MotionConstants) == 128U);
-static_assert(sizeof(TaaConstants) == 32U);
+static_assert(sizeof(TaaConstants) == 48U);
 
 constexpr std::string_view motion_hlsl_source = R"(
 cbuffer MotionFrame : register(b0) {
@@ -563,6 +566,10 @@ MotionVertexOut vice_runtime_motion_vs(VertexIn input, uint instance_id : SV_Ins
     output.current_clip = mul(current_view_projection, current_world);
     output.previous_clip = mul(previous_view_projection, previous_world);
     output.position = output.current_clip;
+    // This replay has its own compiled vertex program. Give read-only depth
+    // testing two single-precision depth steps for cross-program rounding,
+    // while keeping the physical clip positions unchanged for reprojection.
+    output.position.z -= 1.1920928955e-7 * output.position.w;
     return output;
 }
 float4 vice_runtime_motion_fs(MotionVertexOut input) : SV_Target0 {
@@ -575,7 +582,7 @@ float4 vice_runtime_motion_fs(MotionVertexOut input) : SV_Target0 {
     const float2 current_ndc = input.current_clip.xy / current_w;
     const float2 previous_ndc = input.previous_clip.xy / previous_w;
     const float2 velocity = (current_ndc - previous_ndc) * float2(0.5, -0.5);
-    return float4(velocity, 0.0, 1.0);
+    return float4(velocity, input.previous_clip.w, 1.0);
 }
 )";
 
@@ -609,6 +616,10 @@ vertex MotionVertexOut vice_runtime_motion_vs(
     output.current_clip = frame.current_view_projection * current_world;
     output.previous_clip = frame.previous_view_projection * previous_world;
     output.position = output.current_clip;
+    // This replay has its own compiled vertex program. Give read-only depth
+    // testing two single-precision depth steps for cross-program rounding,
+    // while keeping the physical clip positions unchanged for reprojection.
+    output.position.z -= 1.1920928955e-7 * output.position.w;
     return output;
 }
 fragment float4 vice_runtime_motion_fs(MotionVertexOut input [[stage_in]]) {
@@ -621,7 +632,7 @@ fragment float4 vice_runtime_motion_fs(MotionVertexOut input [[stage_in]]) {
     const float2 current_ndc = input.current_clip.xy / current_w;
     const float2 previous_ndc = input.previous_clip.xy / previous_w;
     const float2 velocity = (current_ndc - previous_ndc) * float2(0.5, -0.5);
-    return float4(velocity, 0.0, 1.0);
+    return float4(velocity, input.previous_clip.w, 1.0);
 }
 )";
 
@@ -1375,10 +1386,13 @@ std::vector<RuntimeReflectionProbe> collect_runtime_reflection_probes(const worl
         if (!entity.spatial_state.has_value() || !entity.reflection_probe.has_value() ||
             !entity.reflection_probe->enabled) continue;
         std::optional<world::ResourceId> environment;
+        std::optional<world::ResourceId> sky_environment;
         for (const auto& reference : entity.resource_references) {
             if (reference.role == world::ResourceRole::reflection_environment && reference.resource.valid()) {
                 environment = reference.resource;
-                break;
+            }
+            if (reference.role == world::ResourceRole::sky_environment && reference.resource.valid()) {
+                sky_environment = reference.resource;
             }
         }
         if (!environment.has_value()) continue;
@@ -1388,6 +1402,7 @@ std::vector<RuntimeReflectionProbe> collect_runtime_reflection_probes(const worl
             .environment = *environment,
             .position = entity.spatial_state->global_position,
             .authored = entity.authored_transform.value_or(world::AuthoredTransform{}),
+            .sky_environment = sky_environment,
         });
     }
     return probes;
@@ -2312,6 +2327,7 @@ bool RuntimeSceneRenderer::initialize(
     pipeline_desc.vertex_shader = state_->vertex_shader.get();
     pipeline_desc.fragment_shader = state_->fragment_shader.get();
     pipeline_desc.color_format = render::TextureFormat::rgba16_float;
+    pipeline_desc.write_alpha = false;
     pipeline_desc.cull_mode = render::CullMode::none;
     pipeline_desc.depth.format = render::TextureFormat::depth32_float;
     pipeline_desc.depth.test_enabled = true;
@@ -2360,6 +2376,7 @@ bool RuntimeSceneRenderer::initialize(
         gpu_pbr_pipeline_desc.vertex_shader = state_->gpu_pbr_vertex_shader.get();
         gpu_pbr_pipeline_desc.fragment_shader = state_->gpu_pbr_fragment_shader.get();
         gpu_pbr_pipeline_desc.color_format = render::TextureFormat::rgba16_float;
+        gpu_pbr_pipeline_desc.write_alpha = false;
         gpu_pbr_pipeline_desc.cull_mode = render::CullMode::none;
         gpu_pbr_pipeline_desc.depth.format = render::TextureFormat::depth32_float;
         gpu_pbr_pipeline_desc.depth.test_enabled = true;
@@ -2404,6 +2421,7 @@ bool RuntimeSceneRenderer::initialize(
     sky_pipeline_desc.vertex_shader = state_->sky_vertex_shader.get();
     sky_pipeline_desc.fragment_shader = state_->sky_fragment_shader.get();
     sky_pipeline_desc.color_format = render::TextureFormat::rgba16_float;
+    sky_pipeline_desc.write_alpha = false;
     sky_pipeline_desc.cull_mode = render::CullMode::none;
     sky_pipeline_desc.debug_name = "VICE Runtime sky/atmosphere pipeline";
     state_->sky_pipeline = device.create_graphics_pipeline(sky_pipeline_desc);
@@ -2861,7 +2879,8 @@ bool RuntimeSceneRenderer::resize(
     motion_desc.width = metrics.drawable_width;
     motion_desc.height = metrics.drawable_height;
     motion_desc.format = render::TextureFormat::rgba16_float;
-    motion_desc.usage = render::TextureUsage::color_attachment | render::TextureUsage::sampled;
+    motion_desc.usage = render::TextureUsage::color_attachment | render::TextureUsage::sampled |
+        render::TextureUsage::copy_source;
     motion_desc.debug_name = "VICE Runtime motion vectors";
     auto motion_vectors = state_->device->create_texture(motion_desc);
     if (!motion_vectors) {
@@ -3084,7 +3103,7 @@ bool RuntimeSceneRenderer::render_legacy(
         set_diagnostics(diagnostics, resident_scene_build.diagnostics);
         return false;
     }
-    const auto& resident_scene = resident_scene_build.scene;
+    auto& resident_scene = resident_scene_build.scene;
     auto resource_residency_build = build_runtime_render_resource_residency(
         resident_scene,
         state_->catalog,
@@ -3241,11 +3260,11 @@ bool RuntimeSceneRenderer::render_legacy(
         ? *authored_camera
         : fallback_camera(instances, state_->catalog, aspect);
     const math::Mat4 unjittered_view_projection = runtime_camera.view_projection;
-    const auto jitter = runtime_taa_jitter(
+    const auto jitter = render_diagnostics_.temporal_antialiasing ? runtime_taa_jitter(
         state_->temporal_history.completed_frames(),
         metrics.drawable_width,
         metrics.drawable_height
-    );
+    ) : RuntimeTemporalJitter{};
     const math::Mat4 view_projection = runtime_apply_projection_jitter(
         unjittered_view_projection,
         jitter
@@ -3359,7 +3378,11 @@ bool RuntimeSceneRenderer::render_legacy(
     const auto point_shadow_views = runtime_point_shadow_views(
         camera_global_position, runtime_lights, &point_receivers
     );
-    const auto& reflection_probes = resident_scene.reflection_probes;
+    auto& reflection_probes = resident_scene.reflection_probes;
+    std::erase_if(reflection_probes, [&](const RuntimeReflectionProbe& probe) {
+        return !render_diagnostics_.local_reflection_probes ||
+            (probe.sky_environment && *probe.sky_environment != global_environment.resource_id);
+    });
     for (const auto& probe : reflection_probes) {
         const auto binding = state_->environment.binding(probe.environment);
         if (!binding.available || binding.scope != render::EnvironmentScope::local_probe) {
@@ -3368,6 +3391,46 @@ bool RuntimeSceneRenderer::render_legacy(
                 probe.environment.value.to_string() + "`.");
             return false;
         }
+    }
+
+    // Indexed opaque draws share a frame binding. Supply the nearest resident
+    // local volumes and evaluate their influence at the shaded world position.
+    std::array<const RuntimeReflectionProbe*, runtime_local_reflection_probe_count> indexed_probes{};
+    std::array<detail::RuntimeEnvironmentBinding, runtime_local_reflection_probe_count> indexed_environments{};
+    const auto probe_distance_squared = [&](const RuntimeReflectionProbe& probe) {
+        const math::Vec3 displacement{
+            static_cast<float>(camera_global_position.x - probe.position.x),
+            static_cast<float>(camera_global_position.y - probe.position.y),
+            static_cast<float>(camera_global_position.z - probe.position.z),
+        };
+        const auto local = rotate_vector({
+            -probe.authored.rotation.x, -probe.authored.rotation.y,
+            -probe.authored.rotation.z, probe.authored.rotation.w,
+        }, displacement);
+        const float x = std::max(0.0F, std::abs(local.x) - probe.probe.half_extents.x * probe.authored.scale.x);
+        const float y = std::max(0.0F, std::abs(local.y) - probe.probe.half_extents.y * probe.authored.scale.y);
+        const float z = std::max(0.0F, std::abs(local.z) - probe.probe.half_extents.z * probe.authored.scale.z);
+        return x * x + y * y + z * z;
+    };
+    for (const auto& probe : reflection_probes) {
+        const auto before = [&](const RuntimeReflectionProbe* other) {
+            if (other == nullptr) return true;
+            const float distance = probe_distance_squared(probe);
+            const float other_distance = probe_distance_squared(*other);
+            if (distance != other_distance) return distance < other_distance;
+            if (probe.probe.priority != other->probe.priority) return probe.probe.priority > other->probe.priority;
+            return std::lexicographical_compare(
+                probe.entity.bytes().begin(), probe.entity.bytes().end(),
+                other->entity.bytes().begin(), other->entity.bytes().end()
+            );
+        };
+        const auto insertion = std::find_if(indexed_probes.begin(), indexed_probes.end(), before);
+        if (insertion == indexed_probes.end()) continue;
+        std::move_backward(insertion, indexed_probes.end() - 1, indexed_probes.end());
+        *insertion = &probe;
+    }
+    for (std::size_t index = 0; index < indexed_probes.size(); ++index) {
+        if (indexed_probes[index]) indexed_environments[index] = state_->environment.binding(indexed_probes[index]->environment);
     }
 
     auto commands = state_->device->create_command_list();
@@ -3390,9 +3453,14 @@ bool RuntimeSceneRenderer::render_legacy(
                (position.y - camera_global_position.y) * runtime_camera.forward.y +
                (position.z - camera_global_position.z) * runtime_camera.forward.z;
     };
-    std::stable_sort(transparent, instances.end(), [&](const auto& left, const auto& right) {
-        return sort_depth(left) > sort_depth(right);
-    });
+    const auto opaque_count = static_cast<std::size_t>(transparent - instances.begin());
+    if (render_diagnostics_.blended_surfaces) {
+        std::stable_sort(transparent, instances.end(), [&](const auto& left, const auto& right) {
+            return sort_depth(left) > sort_depth(right);
+        });
+    } else {
+        instances.erase(transparent, instances.end());
+    }
     const auto prepare_start = Clock::now();
     frame_profile_.residency_seconds = elapsed(residency_start, prepare_start);
     frame_profile_.geometry_bytes = resource_residency.geometry.resident_bytes;
@@ -3400,8 +3468,7 @@ bool RuntimeSceneRenderer::render_legacy(
     frame_profile_.geometry_resources = resource_residency.geometry.resources.size();
     frame_profile_.texture_resources = resource_residency.textures.resources.size();
 
-    const auto opaque_instances = std::span{instances}.first(
-        static_cast<std::size_t>(transparent - instances.begin()));
+    const auto opaque_instances = std::span{instances}.first(opaque_count);
 
     const auto ray_tracing_plan = build_runtime_ray_tracing_scene_plan(
         opaque_instances,
@@ -3814,6 +3881,37 @@ bool RuntimeSceneRenderer::render_legacy(
             atmosphere,
             global_environment
         );
+        const std::array local_metadata{
+            gpu_pbr_constants.environment_secondary_metadata,
+            gpu_pbr_constants.environment_tertiary_metadata,
+        };
+        for (std::size_t index = 0; index < indexed_probes.size(); ++index) {
+            const auto* probe = indexed_probes[index];
+            if (!probe) continue;
+            const auto& binding = indexed_environments[index];
+            float* metadata = local_metadata[index];
+            metadata[0] = binding.intensity;
+            metadata[1] = binding.rotation_radians;
+            metadata[2] = binding.max_specular_lod;
+            metadata[3] = probe->probe.blend_distance;
+            auto& space = gpu_pbr_constants.environment_projections[index + 1U];
+            const auto& rotation = probe->authored.rotation;
+            const auto inverse = math::rotation({-rotation.x, -rotation.y, -rotation.z, rotation.w});
+            const auto offset = math::translation({
+                static_cast<float>(camera_global_position.x - probe->position.x),
+                static_cast<float>(camera_global_position.y - probe->position.y),
+                static_cast<float>(camera_global_position.z - probe->position.z),
+            });
+            space.probe_from_model = math::multiply(inverse, offset);
+            space.half_extents_enabled[0] = probe->probe.half_extents.x * probe->authored.scale.x;
+            space.half_extents_enabled[1] = probe->probe.half_extents.y * probe->authored.scale.y;
+            space.half_extents_enabled[2] = probe->probe.half_extents.z * probe->authored.scale.z;
+            space.half_extents_enabled[3] = 1.0F;
+            space.rotation[0] = rotation.x;
+            space.rotation[1] = rotation.y;
+            space.rotation[2] = rotation.z;
+            space.rotation[3] = rotation.w;
+        }
         gpu_pbr_constants.ambient_occlusion_metadata[3] = static_cast<float>(lighting_view_);
         if (!state_->gpu_pbr_frame->write(
                 0U, std::as_bytes(std::span{&gpu_pbr_constants, 1})
@@ -4554,7 +4652,8 @@ bool RuntimeSceneRenderer::render_legacy(
     const bool show_panorama = global_environment.background_intensity > 0.0F;
     const auto& sky_pipeline = show_panorama ? state_->panorama_pipeline : state_->sky_pipeline;
     render::RenderPassDesc sky_pass;
-    sky_pass.clear_color = clear_color;
+    // Alpha starts at zero and accumulates only blended scene coverage.
+    sky_pass.clear_color = render::Color{clear_color.red, clear_color.green, clear_color.blue, 0.0F};
     sky_pass.debug_name = "VICE Runtime sky";
     if (!commands->begin_render_pass(*scene_color, sky_pass) ||
         !commands->set_viewport(render::Viewport{
@@ -4868,15 +4967,17 @@ bool RuntimeSceneRenderer::render_legacy(
             environment_sampler != nullptr;
         for (std::size_t source_index = 0U; source_index < 3U && gpu_pbr_bound; ++source_index) {
             const std::uint32_t base = 16U + static_cast<std::uint32_t>(source_index) * 3U;
+            const auto* local = source_index != 0U && indexed_environments[source_index - 1U].available
+                ? &indexed_environments[source_index - 1U] : nullptr;
             gpu_pbr_bound =
                 commands->set_graphics_texture(
-                    gpu_pbr_lighting_texture_binding(base), *environment_irradiance
+                    gpu_pbr_lighting_texture_binding(base), *(local ? local->irradiance : environment_irradiance)
                 ) &&
                 commands->set_graphics_texture(
-                    gpu_pbr_lighting_texture_binding(base + 1U), *environment_specular
+                    gpu_pbr_lighting_texture_binding(base + 1U), *(local ? local->specular : environment_specular)
                 ) &&
                 commands->set_graphics_texture(
-                    gpu_pbr_lighting_texture_binding(base + 2U), *environment_brdf
+                    gpu_pbr_lighting_texture_binding(base + 2U), *(local ? local->brdf_lut : environment_brdf)
                 );
         }
         gpu_pbr_bound = gpu_pbr_bound && commands->set_graphics_sampler(
@@ -5057,10 +5158,15 @@ bool RuntimeSceneRenderer::render_legacy(
             };
             std::array<WeightedEnvironment, runtime_local_reflection_probe_count + 1U> storage{};
             std::size_t environment_count = 0U;
-            const auto blend = select_runtime_reflection_probes(
-                instance.spatial.global_position,
-                reflection_probes
-            );
+            // Blender assemblies often keep their origin at the district
+            // datum, far from a storefront's actual glass. Select at the
+            // transformed surface bounds in the camera-relative frame.
+            const world::GlobalPosition surface_center{
+                camera_global_position.x + sphere.center.x,
+                camera_global_position.y + sphere.center.y,
+                camera_global_position.z + sphere.center.z,
+            };
+            const auto blend = select_runtime_reflection_probes(surface_center, reflection_probes);
             for (std::size_t probe_index = 0U; probe_index < blend.local_environments.size(); ++probe_index) {
                 if (!blend.local_environments[probe_index].has_value() || blend.local_weights[probe_index] <= 0.0F) continue;
                 const auto local = state_->environment.binding(*blend.local_environments[probe_index]);
@@ -5353,14 +5459,17 @@ bool RuntimeSceneRenderer::render_legacy(
                     1.0F / static_cast<float>(metrics.drawable_width),
                     1.0F / static_cast<float>(metrics.drawable_height),
                 },
-                .history_weight = 0.84F,
-                .depth_threshold = 0.0025F,
+                .history_weight = render_diagnostics_.temporal_antialiasing ? 0.84F : 0.0F,
+                .depth_relative_tolerance = 0.01F,
                 .history_valid = temporal_frame.history_valid ? 1.0F : 0.0F,
                 .motion_rejection = 32.0F,
                 .jitter_delta_uv = {
                     0.5F * (temporal_frame.jitter.x_ndc - temporal_frame.previous_jitter.x_ndc),
                     -0.5F * (temporal_frame.jitter.y_ndc - temporal_frame.previous_jitter.y_ndc),
                 },
+                .depth_range = {runtime_camera.camera.near_plane, runtime_camera.camera.far_plane},
+                .reactive_transparency = render_diagnostics_.reactive_transparency && instances.size() > opaque_count
+                    ? 1.0F : 0.0F,
             };
             if (!state_->taa_constants->write(
                     0U,

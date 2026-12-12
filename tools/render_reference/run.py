@@ -14,6 +14,11 @@ from metrics import evaluate, inspect_capture, telemetry
 from scenes import ROOT, SCENES, TOOL, create, write
 
 VIEWS = {
+    "pavilion": {"albedo": 1, "normal": 2, "shadow_visibility": 6,
+                 "specular_lighting": 10, "indirect_diffuse": 12},
+    "architectural": {"albedo": 1, "normal": 2, "material": 3, "direct_diffuse": 4,
+                      "shadow_visibility": 6, "ambient_occlusion": 9, "specular_lighting": 10,
+                      "depth": 11, "indirect_diffuse": 12, "reflection_radiance": 13},
     "materials": {"normal": 2, "material": 3, "direct_diffuse": 4, "direct_specular": 5},
     "cornell": {"diffuse_gi": 7},
     "daylight": {"shadow_visibility": 6},
@@ -43,12 +48,13 @@ def cook(vice, project, log, env=None):
     return Path(data["runtime_manifest"]), Path(data["runtime_content_root"])
 
 
-def capture(binary, manifest, content, output, size, warmup, frames, step, exposure, view=0, timing_only=False):
+def capture(binary, manifest, content, output, size, warmup, frames, step, exposure,
+            view=0, timing_only=False, env=None):
     output.mkdir()
     command = [binary, manifest, content, output, *size, warmup, frames, step, exposure, view]
     if timing_only:
         command.append("--timing-only")
-    invoke(command, output.with_suffix(".log"))
+    invoke(command, output.with_suffix(".log"), env)
 
 
 def analytic(args, output, env):
@@ -110,7 +116,7 @@ def baseline_failures(report, baseline, check_performance=False):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument("--scene", choices=SCENES, action="append")
+    parser.add_argument("--scene", choices=(*SCENES, "architectural", "pavilion"), action="append")
     parser.add_argument("--generate-only", action="store_true")
     parser.add_argument("--vice", type=Path)
     parser.add_argument("--capture", type=Path)
@@ -120,10 +126,19 @@ def main():
     parser.add_argument("--samples", type=int, default=64)
     parser.add_argument("--warmup", type=int, default=32)
     parser.add_argument("--scan-cache", type=Path)
+    parser.add_argument("--pavilion-probe", action="store_true",
+                        help="bake and bind a view-independent Cycles reflection volume for the pavilion")
+    parser.add_argument("--pavilion-geometric-leaves", action="store_true",
+                        help="bake masked leaf outlines into real geometry in the pavilion control")
+    parser.add_argument("--save-pavilion-blend", action="store_true",
+                        help="save the editable, packed pavilion reference scene")
     parser.add_argument("--baseline", type=Path)
     parser.add_argument("--check-performance", action="store_true")
     parser.add_argument("--analytic-only", action="store_true")
     args = parser.parse_args()
+    if (args.pavilion_probe or args.save_pavilion_blend or args.pavilion_geometric_leaves) and (
+            args.scene != ["pavilion"] or args.generate_only or args.analytic_only):
+        parser.error("Pavilion-specific options require --scene pavilion and a native render")
     if args.check_performance and not args.baseline:
         parser.error("--check-performance requires --baseline")
     if min(*args.size, args.samples, args.warmup) < 1:
@@ -161,16 +176,31 @@ def main():
         for name in args.scene or SCENES:
             print(f"Rendering {name}", flush=True)
             root = output / name
-            fixture = create(root, name, args.scan_cache or output / "scan-source")
+            fixture = create(root, name, args.scan_cache or output / "scan-source",
+                             geometric_leaves=args.pavilion_geometric_leaves)
+            if name == "pavilion":
+                invoke([args.blender, "--background", "--factory-startup", "--python-exit-code", 1,
+                        "--python", TOOL / "finish_pavilion.py", "--", root],
+                       root / "finish.log", env)
+            if args.pavilion_probe:
+                from pavilion import PROBE_CENTER, bind_probe
+                radiance = root / "lounge.hdr"
+                invoke([args.blender, "--background", "--factory-startup", "--python-exit-code", 1,
+                        "--python", TOOL / "bake_probe.py", "--", root, root / "probe-faces", radiance,
+                        "--position", *PROBE_CENTER], root / "probe.log", env)
+                bind_probe(root, radiance)
             manifest, content = cook(args.vice, root / "reference.viceproj", root / "cook.log", env)
             cycles = root / "cycles"
             cycles.mkdir()
             frames, step = (TEMPORAL_FRAMES, TEMPORAL_STEP) if name == "temporal" else (1, 0)
             capture(args.capture, manifest, content, root / "native", args.size,
                     args.warmup, frames, step, fixture.exposure)
-            invoke([args.blender, "--background", "--factory-startup", "--python-exit-code", 1,
-                    "--python", TOOL / "cycles.py", "--", root, cycles, *args.size,
-                    args.samples, frames, step], root / "cycles.log")
+            cycles_args = [args.blender, "--background", "--factory-startup", "--python-exit-code", 1,
+                           "--python", TOOL / "cycles.py", "--", root, cycles, *args.size,
+                           args.samples, frames, step]
+            if args.save_pavilion_blend:
+                cycles_args += ["--save-blend", root / "pavilion.blend"]
+            invoke(cycles_args, root / "cycles.log", env)
             if name == "temporal":
                 capture(args.capture, manifest, content, root / "hold", args.size,
                         args.warmup, frames, 0, fixture.exposure)
@@ -179,6 +209,13 @@ def main():
                     TIMING_FRAMES, 0, fixture.exposure, timing_only=True)
             result["steady_state"] = telemetry(root / "benchmark", TIMING_FRAMES)
             result["input_sha256"] = hash_inputs(root)
+            if name == "pavilion":
+                capture(args.capture, manifest, content, root / "walk", args.size,
+                        args.warmup, 24, .0335, fixture.exposure)
+                capture(args.capture, manifest, content, root / "held", args.size,
+                        args.warmup, 12, 0, fixture.exposure)
+                result["walk"] = telemetry(root / "walk", 24)
+                result["source_geometry"] = json.loads((root / "source-triangles.json").read_text())
             result["inspection"] = {}
             for label, view in VIEWS.get(name, {}).items():
                 directory = root / label

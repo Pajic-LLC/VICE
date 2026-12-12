@@ -528,6 +528,8 @@ bool RuntimeMaterialLibrary::initialize(
         pipeline_desc.depth.test_enabled = true;
         const bool blended = render::render_material_uses_alpha_blending(record.asset.version);
         pipeline_desc.blend = blended ? render::BlendMode::alpha : render::BlendMode::opaque;
+        // HDR alpha accumulates the coverage of surfaces composited without motion.
+        pipeline_desc.write_alpha = blended;
         pipeline_desc.depth.write_enabled = !blended;
         pipeline_desc.depth.compare = render::CompareOp::less_equal;
         pipeline_desc.vertex_buffers = vertex_layouts;

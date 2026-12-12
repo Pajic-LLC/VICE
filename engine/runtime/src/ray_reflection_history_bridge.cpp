@@ -62,7 +62,8 @@ bool runtime_ray_reflection_history_after_trace(
     const platform::WindowMetrics metrics,
     std::string* const diagnostics
 ) noexcept {
-    if (!temporal.history_valid || owner == nullptr || reflection_radiance == nullptr ||
+    if (!temporal.history_valid || owner == nullptr || !owner->render_diagnostics().reflection_hit_history ||
+        reflection_radiance == nullptr ||
         reflection_hits == nullptr || metrics.drawable_width == 0U ||
         metrics.drawable_height == 0U) {
         if (diagnostics != nullptr) diagnostics->clear();

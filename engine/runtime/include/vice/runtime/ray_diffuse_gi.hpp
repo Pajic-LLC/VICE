@@ -50,7 +50,8 @@ make_runtime_ray_diffuse_gi_constants(
     float environment_rotation_radians,
     std::uint32_t frame_index,
     float max_distance = runtime_ray_diffuse_gi_default_max_distance,
-    float surface_bias = runtime_ray_diffuse_gi_default_surface_bias
+    float surface_bias = runtime_ray_diffuse_gi_default_surface_bias,
+    bool interleaved_sampling = false
 ) noexcept;
 
 class RuntimeRayDiffuseGiPass final {

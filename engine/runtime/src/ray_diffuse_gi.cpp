@@ -114,11 +114,12 @@ std::optional<math::Vec3> runtime_ray_diffuse_gi_direction(
     if (!usable_direction(world_normal)) return std::nullopt;
 
     const math::Vec3 normal = math::normalize(world_normal);
-    const std::uint32_t sample_frame = frame_index % runtime_ray_diffuse_gi_sample_period;
     const std::uint32_t pixel_seed = hash_u32(pixel_x ^ hash_u32(pixel_y + 0x9E3779B9U));
-    const std::uint32_t seed = hash_u32(pixel_seed ^ hash_u32(sample_frame + 0x85EBCA6BU));
-    const float u1 = hash_unit(seed ^ 0xA511E9B3U);
-    const float u2 = hash_unit(seed ^ 0x63D83595U);
+    const float sequence = static_cast<float>(frame_index & 65535U);
+    const float sample_x = hash_unit(pixel_seed ^ 0xA511E9B3U) + sequence * 0.7548776662F;
+    const float sample_y = hash_unit(pixel_seed ^ 0x63D83595U) + sequence * 0.5698402910F;
+    const float u1 = sample_x - std::floor(sample_x);
+    const float u2 = sample_y - std::floor(sample_y);
 
     const float radius = std::sqrt(std::clamp(u1, 0.0F, 1.0F));
     const float phi = 2.0F * pi * u2;
@@ -152,7 +153,8 @@ std::optional<RuntimeRayDiffuseGiConstants> make_runtime_ray_diffuse_gi_constant
     const float environment_rotation_radians,
     const std::uint32_t frame_index,
     const float max_distance,
-    const float surface_bias
+    const float surface_bias,
+    const bool interleaved_sampling
 ) noexcept {
     if (width == 0U || height == 0U || !finite_vec3(camera.position) ||
         !usable_direction(camera.forward) || !usable_direction(camera.up) ||
@@ -205,7 +207,7 @@ std::optional<RuntimeRayDiffuseGiConstants> make_runtime_ray_diffuse_gi_constant
     constants.trace_parameters[3] = static_cast<float>(runtime_ray_diffuse_gi_max_instance_id);
     constants.environment_parameters[0] = environment_intensity;
     constants.environment_parameters[1] = environment_rotation_radians;
-    constants.environment_parameters[2] = 0.0F;
+    constants.environment_parameters[2] = interleaved_sampling ? 1.0F : 0.0F;
     constants.environment_parameters[3] = 1.0F;
     return constants;
 }
@@ -221,6 +223,7 @@ struct RuntimeRayDiffuseGiPass::State {
     std::uint32_t group_size_y = 0U;
     std::uint32_t width = 0U;
     std::uint32_t height = 0U;
+    bool supports_interleaved_dispatch = false;
     bool available = false;
 };
 
@@ -248,6 +251,7 @@ bool RuntimeRayDiffuseGiPass::initialize(
     state_->height = 0U;
     state_->group_size_x = 0U;
     state_->group_size_y = 0U;
+    state_->supports_interleaved_dispatch = false;
     state_->available = false;
 
     if (!device.capabilities().ray_tracing || shader_manifest.empty()) {
@@ -282,6 +286,8 @@ bool RuntimeRayDiffuseGiPass::initialize(
 
     state_->group_size_x = cooked.compute_thread_group_size->x;
     state_->group_size_y = cooked.compute_thread_group_size->y;
+    // Earlier cooked kernels expect one invocation for each output pixel.
+    state_->supports_interleaved_dispatch = cooked.entry_point == "vice_ray_diffuse_gi_interleaved_cs";
     state_->shader = std::move(cooked.module);
     state_->pipeline = std::move(pipeline);
     state_->constants = std::move(constants);
@@ -401,6 +407,8 @@ bool RuntimeRayDiffuseGiPass::dispatch(
         .size = state_->hits->size(),
         .structure_stride = sizeof(RuntimeRayDiffuseGiHit),
     };
+    const auto trace_width = state_->supports_interleaved_dispatch && constants.environment_parameters[2] >= 0.5F
+        ? state_->width / 2U + state_->width % 2U : state_->width;
     if (!state_->constants->write(0U, std::as_bytes(std::span{&constants, 1})) ||
         !commands.set_compute_pipeline(*state_->pipeline) ||
         !commands.set_compute_constant_buffer(
@@ -421,7 +429,7 @@ bool RuntimeRayDiffuseGiPass::dispatch(
         !commands.set_compute_storage_texture(gi_radiance_binding, *state_->radiance) ||
         !commands.set_compute_storage_buffer(gi_hits_binding, *state_->hits, hit_view) ||
         !commands.dispatch(render::ComputeDispatchDesc{
-            .group_count_x = dispatch_groups(state_->width, state_->group_size_x),
+            .group_count_x = dispatch_groups(trace_width, state_->group_size_x),
             .group_count_y = dispatch_groups(state_->height, state_->group_size_y),
             .group_count_z = 1U,
         })) {

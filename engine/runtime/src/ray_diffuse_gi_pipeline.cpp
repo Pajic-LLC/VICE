@@ -108,7 +108,8 @@ bool RuntimeRayDiffuseGiPipeline::dispatch(
         input.environment_rotation_radians,
         static_cast<std::uint32_t>(input.temporal.frame_index % runtime_ray_diffuse_gi_sample_period),
         max_distance,
-        input.settings.surface_bias
+        input.settings.surface_bias,
+        input.settings.interleaved_sampling
     );
     if (!trace_constants.has_value()) {
         set_diagnostics(diagnostics, "Runtime diffuse-GI trace constants are invalid.");
@@ -194,7 +195,11 @@ bool RuntimeRayDiffuseGiPipeline::dispatch(
         input.width,
         input.height,
         input.temporal.history_valid,
-        input.settings.temporal_history_weight
+        input.settings.temporal_history_weight,
+        0.025F,
+        32.0F,
+        input.camera.near_plane,
+        input.camera.far_plane
     );
     if (!temporal_constants.has_value()) {
         set_diagnostics(diagnostics, "Runtime diffuse-GI temporal reconstruction constants are invalid.");

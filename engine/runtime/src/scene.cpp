@@ -1478,6 +1478,18 @@ RuntimeSceneRenderer::skinning_observations(world::PersistentId endpoint) const 
     }
     return result;
 }
+void RuntimeSceneRenderer::set_lighting_view(const RuntimeLightingView view) noexcept {
+    if (view == lighting_view_) return;
+    if (state_ && lighting_view_ != RuntimeLightingView::beauty)
+        state_->temporal_history.reset();
+    lighting_view_ = view;
+}
+
+void RuntimeSceneRenderer::set_render_diagnostics(const RuntimeRenderDiagnostics settings) noexcept {
+    render_diagnostics_ = settings;
+    if (state_) state_->temporal_history.reset();
+}
+
 void RuntimeSceneRenderer::set_directional_shadow_mode(
     const RuntimeDirectionalShadowMode mode
 ) noexcept {
@@ -1530,6 +1542,14 @@ render::Texture* RuntimeSceneRenderer::raw_scene_color() const noexcept {
 render::Texture* RuntimeSceneRenderer::resolved_scene_color() const noexcept {
     return state_ == nullptr ? nullptr :
         state_->temporal_color_history[1U - state_->history_write_index].get();
+}
+
+render::Texture* RuntimeSceneRenderer::motion_vector_buffer() const noexcept {
+    return state_ == nullptr ? nullptr : state_->motion_vectors.get();
+}
+
+render::Texture* RuntimeSceneRenderer::diffuse_gi_buffer() const noexcept {
+    return detail::runtime_ray_diffuse_gi_gpu_pbr_radiance(this);
 }
 
 bool RuntimeSceneRenderer::render_frame(
@@ -1618,10 +1638,10 @@ bool RuntimeSceneRenderer::render_frame(
         .pbr_frame = state_->gpu_pbr_frame.get(),
         .cascade_shadow = state_->shadow_maps[0].get(),
         .diagnostics = diagnostics,
-        .enabled = ray_tracing_supported,
+        .enabled = ray_tracing_supported && render_diagnostics_.ray_ambient_occlusion,
     };
     if (metrics.drawable_width != 0U && metrics.drawable_height != 0U &&
-        ray_tracing_supported && state_->device != nullptr) {
+        ambient_occlusion_context.enabled && state_->device != nullptr) {
         if (!ensure_ray_ambient_occlusion_pass(state_.get(), *state_->device, diagnostics)) {
             return false;
         }
