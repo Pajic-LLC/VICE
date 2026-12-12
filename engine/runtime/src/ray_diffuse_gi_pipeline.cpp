@@ -194,7 +194,11 @@ bool RuntimeRayDiffuseGiPipeline::dispatch(
         input.width,
         input.height,
         input.temporal.history_valid,
-        input.settings.temporal_history_weight
+        input.settings.temporal_history_weight,
+        0.025F,
+        32.0F,
+        input.camera.near_plane,
+        input.camera.far_plane
     );
     if (!temporal_constants.has_value()) {
         set_diagnostics(diagnostics, "Runtime diffuse-GI temporal reconstruction constants are invalid.");

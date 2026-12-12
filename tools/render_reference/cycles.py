@@ -15,11 +15,14 @@ def axis(v):
     return v[0], -v[2], v[1]
 
 
-def texture(nodes, assets, name, linear):
+def texture(nodes, assets, name):
     path = str(assets / "textures" / f"{name}.png")
     node = nodes.new("ShaderNodeTexImage")
     node.image = bpy.data.images.load(path, check_existing=True)
-    node.image.colorspace_settings.name = "Non-Color" if linear else "sRGB"
+    declaration = (assets / "textures" / f"{name}.vtex").read_text()
+    color_space = next(line.split()[1] for line in declaration.splitlines()
+                       if line.startswith("color_space "))
+    node.image.colorspace_settings.name = {"linear": "Non-Color", "srgb": "sRGB"}[color_space]
     return node
 
 
@@ -51,14 +54,14 @@ def material(name, desc, assets):
         link(absorption.outputs[0], output.inputs["Volume"])
         return mat
 
-    base = texture(nodes, assets, desc["diffuse"], desc["diffuse"] != "diff")
+    base = texture(nodes, assets, desc["diffuse"])
     tint = nodes.new("ShaderNodeMixRGB")
     tint.blend_type = "MULTIPLY"
     tint.inputs[0].default_value = 1
     tint.inputs[2].default_value = color
     link(base.outputs["Color"], tint.inputs[1])
     link(tint.outputs[0], bsdf.inputs["Base Color"])
-    orm = texture(nodes, assets, desc["orm"], True)
+    orm = texture(nodes, assets, desc["orm"])
     channels = nodes.new("ShaderNodeSeparateColor")
     link(orm.outputs["Color"], channels.inputs[0])
     link(multiply(tree, channels.outputs["Green"], desc["rough"]), bsdf.inputs["Roughness"])
@@ -67,7 +70,7 @@ def material(name, desc, assets):
     bsdf.inputs["Emission Strength"].default_value = desc["emission"]
 
     if desc["normal_scale"]:
-        source = texture(nodes, assets, desc["normal"], True)
+        source = texture(nodes, assets, desc["normal"])
         separation = nodes.new("ShaderNodeSeparateColor")
         combined = nodes.new("ShaderNodeCombineColor")
         link(source.outputs["Color"], separation.inputs[0])
@@ -83,6 +86,10 @@ def material(name, desc, assets):
         normal = nodes.new("ShaderNodeNormalMap")
         link(combined.outputs[0], normal.inputs["Color"])
         link(normal.outputs["Normal"], bsdf.inputs["Normal"])
+
+    if desc["kind"] == "glass":
+        bsdf.inputs["Transmission Weight"].default_value = 1.0
+        bsdf.inputs["IOR"].default_value = 1.50
 
     if desc["kind"] == "leaf":
         # Approximate two-sided reflectance and transmission with independent
@@ -208,6 +215,7 @@ def main():
     parser.add_argument("samples", type=int)
     parser.add_argument("frames", type=int)
     parser.add_argument("step", type=float)
+    parser.add_argument("--save-blend", type=Path)
     args = parser.parse_args(sys.argv[sys.argv.index("--")+1:])
     scene, desc = build(args.fixture)
     scene.render.engine = "CYCLES"
@@ -229,6 +237,10 @@ def main():
     scene.cycles.transparent_max_bounces = 24
     scene.cycles.volume_bounces = 2
     scene.render.use_motion_blur = False
+    if args.save_blend:
+        scene.camera.location = axis(desc["camera"])
+        bpy.ops.file.pack_all()
+        bpy.ops.wm.save_as_mainfile(filepath=str(args.save_blend), compress=True)
     for i in range(args.frames):
         scene.camera.location = axis((desc["camera"][0] + args.step*i, *desc["camera"][1:]))
         scene.render.filepath = str(args.output / f"{i}.exr")

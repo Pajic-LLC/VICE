@@ -74,6 +74,9 @@ int main() {
     ) == 0.0F);
     CHECK(runtime::runtime_ray_diffuse_gi_temporal_depth_accept(0.5F, 0.505F));
     CHECK(!runtime::runtime_ray_diffuse_gi_temporal_depth_accept(0.5F, 0.55F));
+    CHECK(runtime::runtime_ray_diffuse_gi_temporal_depth_accept(14.0F, 14.2F));
+    CHECK(!runtime::runtime_ray_diffuse_gi_temporal_depth_accept(14.0F, 15.0F));
+    CHECK(!runtime::runtime_ray_diffuse_gi_temporal_depth_accept(0.0F, 14.0F));
     CHECK(near(runtime::runtime_ray_diffuse_gi_temporal_clamp_history(
         4.0F, 1.0F, 2.0F
     ), 2.0F));
@@ -104,12 +107,14 @@ int main() {
     const std::string temporal_shader = read_text(VICE_RAY_DIFFUSE_GI_TEMPORAL_SHADER_SOURCE);
     CHECK(!temporal_shader.empty());
     CHECK(temporal_shader.find("history_uv = uv - velocity") != std::string::npos);
-    CHECK(temporal_shader.find("depth_threshold * 8.0") != std::string::npos);
+    CHECK(temporal_shader.find("abs(motion.z - previous_distance)") != std::string::npos);
     CHECK(temporal_shader.find("neighborhood_min") != std::string::npos);
     CHECK(temporal_shader.find("neighborhood_max") != std::string::npos);
-    CHECK(temporal_shader.find("history_sample.a <= 0.0") != std::string::npos);
+    CHECK(temporal_shader.find("tap_sample.a <= 0.0") != std::string::npos);
+    CHECK(temporal_shader.find("history_sum / history_support") != std::string::npos);
+    CHECK(temporal_shader.find("history_support < 0.5") != std::string::npos);
     CHECK(temporal_shader.find("length(velocity) * rejection_parameters.y") != std::string::npos);
-    CHECK(temporal_shader.find("float4(resolved, current_alpha)") != std::string::npos);
+    CHECK(temporal_shader.find("float4(resolved, count)") != std::string::npos);
 
     auto device = render::Device::create();
     if (device != nullptr) {

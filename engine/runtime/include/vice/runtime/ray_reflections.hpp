@@ -15,7 +15,7 @@ namespace vice::runtime {
 inline constexpr std::uint32_t runtime_ray_reflection_max_instance_id = 0x00FFFFFFU;
 inline constexpr float runtime_ray_reflection_default_max_distance = 250.0F;
 inline constexpr float runtime_ray_reflection_default_surface_bias = 0.02F;
-inline constexpr float runtime_ray_reflection_default_max_roughness = 0.85F;
+inline constexpr float runtime_ray_reflection_default_max_roughness = 0.34F;
 
 struct RuntimeRayReflectionsCamera {
     math::Vec3 position{};

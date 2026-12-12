@@ -166,11 +166,14 @@ RuntimeRenderResidentSceneBuildResult build_runtime_render_resident_scene(
 
         if (entity.reflection_probe.has_value() && entity.reflection_probe->enabled) {
             std::optional<world::ResourceId> environment;
+            std::optional<world::ResourceId> sky_environment;
             for (const auto& reference : entity.resource_references) {
                 if (reference.role == world::ResourceRole::reflection_environment &&
                     reference.resource.valid()) {
                     environment = reference.resource;
-                    break;
+                }
+                if (reference.role == world::ResourceRole::sky_environment && reference.resource.valid()) {
+                    sky_environment = reference.resource;
                 }
             }
             if (environment.has_value()) {
@@ -180,6 +183,7 @@ RuntimeRenderResidentSceneBuildResult build_runtime_render_resident_scene(
                     .environment = *environment,
                     .position = entity.spatial_state->global_position,
                     .authored = entity.authored_transform.value_or(world::AuthoredTransform{}),
+                    .sky_environment = sky_environment,
                 });
             }
         }

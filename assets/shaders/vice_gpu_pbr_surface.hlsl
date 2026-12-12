@@ -710,7 +710,10 @@ float3 vice_environment_source_0(
     // scene visibility only when falling back to the diffuse panorama.
     const float4 gi_sample = ambient_occlusion_metadata.z >= 0.5
         ? ray_diffuse_gi_radiance_texture.Load(int3(int2(pixel_position), 0)) : 0.0;
-    const bool ray_diffuse = gi_sample.a > 0.0;
+    // Alpha carries the number of effective GI samples. At a disocclusion
+    // the prefiltered environment and AO provide a steady diffuse estimate
+    // until the stochastic bounce has enough information to replace it.
+    const float gi_reliability = smoothstep(2.0, 18.0, gi_sample.a);
     const float3 raster_specular = environment_specular_0.SampleLevel(
         environment_sampler, vice_environment_uv(projected, metadata.y),
         saturate(roughness_value) * metadata.z
@@ -722,78 +725,45 @@ float3 vice_environment_source_0(
     const float3 fresnel = f0 * brdf.x + brdf.y;
     const float3 kd = (1.0 - f0) * (1.0 - saturate(metallic_value));
     const float3 diffuse_response = kd * albedo * occlusion * metadata.w;
-    diffuse_gi = ray_diffuse ? max(gi_sample.rgb, 0.0) * diffuse_response : 0.0;
-    diffuse_environment = ray_diffuse ? 0.0 : raster_diffuse_irradiance * ray_ambient_occlusion * diffuse_response;
+    diffuse_gi = max(gi_sample.rgb, 0.0) * diffuse_response * gi_reliability;
+    diffuse_environment = raster_diffuse_irradiance * ray_ambient_occlusion * diffuse_response * (1.0 - gi_reliability);
     specular_environment = specular * fresnel * ray_ambient_occlusion * metadata.w;
     // The ray buffers are scene-linear radiance. Reconstructed hits already
     // include the lights and environment that illuminated the previous frame.
     return diffuse_gi + diffuse_environment + specular_environment;
 }
 
-float3 vice_environment_source_1(
-    float3 model_position,
-    float3 normal,
-    float3 reflection_direction,
-    float3 f0,
-    float3 albedo,
-    float metallic_value,
-    float normal_view,
-    float roughness_value,
-    float occlusion
-) {
-    const float4 metadata = environment_secondary_metadata;
-    [branch] if (metadata.x == 0.0 || metadata.w == 0.0) return 0.0;
-    const float3 projected = vice_box_project_direction(
-        model_position, reflection_direction, environment_probe_from_model_1,
-        environment_probe_half_extents_1, environment_probe_rotation_1
-    );
-    const float3 diffuse_irradiance = environment_irradiance_1.Sample(
-        environment_sampler, vice_environment_uv(normal, metadata.y)
-    ).rgb / VICE_PI;
-    const float3 specular = environment_specular_1.SampleLevel(
-        environment_sampler, vice_environment_uv(projected, metadata.y),
-        saturate(roughness_value) * metadata.z
-    ).rgb;
-    const float2 brdf = environment_brdf_1.Sample(
-        environment_sampler, float2(saturate(normal_view), saturate(roughness_value))
-    ).rg;
-    const float3 fresnel = f0 * brdf.x + brdf.y;
-    const float3 kd = (1.0 - f0) * (1.0 - saturate(metallic_value));
-    const float3 diffuse = diffuse_irradiance * kd * albedo * occlusion;
-    return (diffuse + specular * fresnel) * metadata.x * metadata.w;
+float vice_local_probe_weight(float3 position, float4x4 probe_from_frame,
+                              float4 half_extents_enabled, float blend_distance) {
+    if (half_extents_enabled.w < 0.5) return 0.0;
+    const float3 local = mul(probe_from_frame, float4(position, 1.0)).xyz;
+    const float3 margin = half_extents_enabled.xyz - abs(local);
+    const float edge = min(margin.x, min(margin.y, margin.z));
+    return blend_distance > 0.0 ? saturate(edge / blend_distance) : step(0.0, edge);
 }
 
-float3 vice_environment_source_2(
-    float3 model_position,
-    float3 normal,
-    float3 reflection_direction,
-    float3 f0,
-    float3 albedo,
-    float metallic_value,
-    float normal_view,
-    float roughness_value,
-    float occlusion
+struct ViceProbeLighting {
+    float3 diffuse;
+    float3 specular;
+};
+
+ViceProbeLighting vice_local_probe_lighting(
+    Texture2D<float4> irradiance, Texture2D<float4> radiance, Texture2D<float4> lut,
+    float3 position, float3 normal, float3 reflection_direction,
+    float4x4 probe_from_frame, float4 half_extents_enabled, float4 rotation,
+    float4 metadata, float3 diffuse_response, float3 f0, float nv, float roughness
 ) {
-    const float4 metadata = environment_tertiary_metadata;
-    [branch] if (metadata.x == 0.0 || metadata.w == 0.0) return 0.0;
     const float3 projected = vice_box_project_direction(
-        model_position, reflection_direction, environment_probe_from_model_2,
-        environment_probe_half_extents_2, environment_probe_rotation_2
-    );
-    const float3 diffuse_irradiance = environment_irradiance_2.Sample(
-        environment_sampler, vice_environment_uv(normal, metadata.y)
-    ).rgb / VICE_PI;
-    const float3 specular = environment_specular_2.SampleLevel(
-        environment_sampler, vice_environment_uv(projected, metadata.y),
-        saturate(roughness_value) * metadata.z
-    ).rgb;
-    const float2 brdf = environment_brdf_2.Sample(
-        environment_sampler, float2(saturate(normal_view), saturate(roughness_value))
-    ).rg;
-    const float3 fresnel = f0 * brdf.x + brdf.y;
-    const float3 kd = (1.0 - f0) * (1.0 - saturate(metallic_value));
-    const float3 diffuse = diffuse_irradiance * kd * albedo * occlusion;
-    return (diffuse + specular * fresnel) * metadata.x * metadata.w;
+        position, reflection_direction, probe_from_frame, half_extents_enabled, rotation);
+    const float3 diffuse = irradiance.SampleLevel(
+        environment_sampler, vice_environment_uv(normal, metadata.y), 0.0).rgb * (metadata.x / VICE_PI);
+    const float3 specular = radiance.SampleLevel(
+        environment_sampler, vice_environment_uv(projected, metadata.y), roughness * metadata.z).rgb;
+    const float2 brdf = lut.SampleLevel(environment_sampler, float2(nv, roughness), 0.0).rg;
+    ViceProbeLighting lighting;
+    lighting.diffuse = diffuse * diffuse_response;
+    lighting.specular = specular * (f0 * brdf.x + brdf.y) * metadata.x;
+    return lighting;
 }
 
 float vice_ray_ambient_occlusion_visibility(float2 pixel_position) {
@@ -842,6 +812,11 @@ float4 vice_gpu_pbr_fs(VertexOut input, bool front_face : SV_IsFrontFace) : SV_T
     if (lighting_view == 1) return float4(base_sample.rgb, 1.0);
     if (lighting_view == 2) return float4(normal, 1.0);
     if (lighting_view == 3) return float4(roughness_value, metallic_value, occlusion, 1.0);
+    if (lighting_view == 11) return float4(input.position.zzz, 1.0);
+    if (lighting_view == 13) {
+        return ambient_occlusion_metadata.y >= 0.5
+            ? ray_reflection_radiance_texture.Load(int3(int2(input.position.xy), 0)) : 0.0;
+    }
     if (lighting_view == 9) return float4(ray_ambient_occlusion.xxx, 1.0);
     float3 direct_diffuse = 0.0;
     float3 direct_specular = 0.0;
@@ -883,22 +858,48 @@ float4 vice_gpu_pbr_fs(VertexOut input, bool front_face : SV_IsFrontFace) : SV_T
     if (lighting_view == 5) return float4(direct_specular, 1.0);
     if (lighting_view == 6) return float4(directional_visibility.xxx, 1.0);
     float3 diffuse_gi, diffuse_environment, specular_environment;
-    const float3 global_environment = vice_environment_source_0(
+    vice_environment_source_0(
         input.model_position, normal, reflection_direction, f0, base_sample.rgb, metallic_value,
         normal_view, roughness_value, occlusion, ray_ambient_occlusion, input.position.xy,
         diffuse_gi, diffuse_environment, specular_environment
     );
-    const float3 local_environment = vice_environment_source_1(
-        input.model_position, normal, reflection_direction, f0, base_sample.rgb, metallic_value,
-        normal_view, roughness_value, occlusion
-    ) + vice_environment_source_2(
-        input.model_position, normal, reflection_direction, f0, base_sample.rgb, metallic_value,
-        normal_view, roughness_value, occlusion
-    );
-    const float3 environment = global_environment + local_environment * ray_ambient_occlusion;
+    const float weight_1 = vice_local_probe_weight(input.world_position, environment_probe_from_model_1,
+        environment_probe_half_extents_1, environment_secondary_metadata.w);
+    const float weight_2 = vice_local_probe_weight(input.world_position, environment_probe_from_model_2,
+        environment_probe_half_extents_2, environment_tertiary_metadata.w);
+    const float local_weight = max(weight_1, weight_2);
+    [branch] if (local_weight > 0.0) {
+        const float3 diffuse_response = (1.0 - f0) * (1.0 - metallic_value) * base_sample.rgb * occlusion;
+        float3 diffuse = 0.0;
+        float3 specular = 0.0;
+        [branch] if (weight_1 > 0.0) {
+            const ViceProbeLighting source = vice_local_probe_lighting(
+                environment_irradiance_1, environment_specular_1, environment_brdf_1,
+                input.world_position, normal, reflection_direction, environment_probe_from_model_1,
+                environment_probe_half_extents_1, environment_probe_rotation_1,
+                environment_secondary_metadata, diffuse_response, f0, normal_view, roughness_value);
+            diffuse += weight_1 * source.diffuse;
+            specular += weight_1 * source.specular;
+        }
+        [branch] if (weight_2 > 0.0) {
+            const ViceProbeLighting source = vice_local_probe_lighting(
+                environment_irradiance_2, environment_specular_2, environment_brdf_2,
+                input.world_position, normal, reflection_direction, environment_probe_from_model_2,
+                environment_probe_half_extents_2, environment_probe_rotation_2,
+                environment_tertiary_metadata, diffuse_response, f0, normal_view, roughness_value);
+            diffuse += weight_2 * source.diffuse;
+            specular += weight_2 * source.specular;
+        }
+        const float normalize_weights = 1.0 / (weight_1 + weight_2);
+        diffuse_gi *= 1.0 - local_weight;
+        diffuse_environment = lerp(diffuse_environment, diffuse * normalize_weights, local_weight);
+        specular_environment = lerp(specular_environment, specular * normalize_weights, local_weight);
+    }
+    const float3 environment = diffuse_gi + diffuse_environment + specular_environment;
     if (lighting_view == 7) return float4(diffuse_gi, 1.0);
     if (lighting_view == 8) return float4(diffuse_environment, 1.0);
     if (lighting_view == 10) return float4(specular_environment, 1.0);
+    if (lighting_view == 12) return float4(diffuse_gi + diffuse_environment, 1.0);
 
     float3 emissive = 0.0;
     [branch] if (material.emissive_intensity > 0.0) {

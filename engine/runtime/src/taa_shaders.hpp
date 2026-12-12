@@ -120,6 +120,7 @@ inline constexpr std::string_view taa_hlsl_source = R"(
 cbuffer TaaFrame : register(b0) {
     float4 taa_data0;
     float4 taa_data1;
+    float4 depth_range_tolerance;
 };
 Texture2D<float4> current_color : register(t0);
 Texture2D<float4> history_color : register(t1);
@@ -154,7 +155,8 @@ TaaVertexOut vice_runtime_taa_vs(uint vertex_id : SV_VertexID) {
 float4 vice_runtime_taa_fs(TaaVertexOut input) : SV_Target0 {
     const float2 texel = taa_data0.xy;
     const float base_history_weight = taa_data0.z;
-    const float depth_threshold = taa_data0.w;
+    const float relative_tolerance = taa_data0.w;
+    const float2 depth_range = depth_range_tolerance.xy;
     const bool history_valid = taa_data1.x > 0.5;
     const float motion_rejection = taa_data1.y;
     const float2 uv = input.uv;
@@ -174,12 +176,21 @@ float4 vice_runtime_taa_fs(TaaVertexOut input) : SV_Target0 {
 
     const float current_z = current_depth.SampleLevel(point_sampler, uv, 0.0);
     const float previous_z = previous_depth.SampleLevel(point_sampler, previous_depth_uv, 0.0);
-    const float depth_delta = abs(current_z - previous_z);
-    const float relative_depth_threshold = max(
-        depth_threshold,
-        depth_threshold * 8.0 * max(abs(current_z), abs(previous_z))
-    );
-    if (depth_delta > relative_depth_threshold) return current;
+    // Compare the reprojected surface in metres. Device depth is nearly
+    // flat at distance, where a fixed clip-space threshold accepts walls
+    // behind a just-disoccluded piece of furniture.
+    const bool current_background = current_z >= .999999;
+    const bool previous_background = previous_z >= .999999;
+    if (current_background != previous_background) return current;
+    if (!current_background) {
+        const float numerator = depth_range.x * depth_range.y;
+        const float denominator_scale = depth_range.y - depth_range.x;
+        const float previous_distance = numerator / max(depth_range.y - previous_z * denominator_scale, 1e-5);
+        const float expected_distance = motion.a > 0.5 ? motion.z :
+            numerator / max(depth_range.y - current_z * denominator_scale, 1e-5);
+        const float tolerance = max(depth_range_tolerance.z, relative_tolerance * expected_distance);
+        if (expected_distance <= 0.0 || abs(expected_distance - previous_distance) > tolerance) return current;
+    }
 
     float3 neighborhood_min = current.rgb;
     float3 neighborhood_max = current.rgb;
@@ -225,7 +236,20 @@ float4 vice_runtime_taa_fs(TaaVertexOut input) : SV_Target0 {
     ) / weight_sum;
     const float3 history = clamp(history_color_filtered, neighborhood_min, neighborhood_max);
     const float motion_factor = saturate(1.0 - length(velocity) * motion_rejection);
-    const float history_weight = base_history_weight * motion_factor;
+    float history_weight = base_history_weight * motion_factor;
+    if (depth_range_tolerance.w > 0.5) {
+        // The opaque motion field may reproject the background through a
+        // moving translucent silhouette. Use present and historical coverage
+        // to shorten the lifetime of that mixed history, including trailing
+        // pixels where the current coverage is already zero.
+        const float previous_coverage = history_color.SampleLevel(linear_sampler, history_uv, 0.0).a;
+        const float coverage = saturate(max(current.a, previous_coverage));
+        const float coverage_change = abs(current.a - previous_coverage);
+        const float movement = saturate(length(velocity / texel) * 0.65);
+        const float reactivity = max(0.60 * coverage * movement,
+            coverage_change * (0.35 + 0.65 * movement));
+        history_weight *= 1.0 - saturate(reactivity);
+    }
     return float4(lerp(current.rgb, history, history_weight), current.a);
 }
 )";
@@ -237,6 +261,7 @@ using namespace metal;
 struct TaaFrame {
     float4 taa_data0;
     float4 taa_data1;
+    float4 depth_range_tolerance;
 };
 struct TaaVertexOut {
     float4 position [[position]];
@@ -272,7 +297,8 @@ fragment float4 vice_runtime_taa_fs(
     sampler point_sampler [[sampler(1)]]) {
     const float2 texel = frame.taa_data0.xy;
     const float base_history_weight = frame.taa_data0.z;
-    const float depth_threshold = frame.taa_data0.w;
+    const float relative_tolerance = frame.taa_data0.w;
+    const float2 depth_range = frame.depth_range_tolerance.xy;
     const bool history_valid = frame.taa_data1.x > 0.5;
     const float motion_rejection = frame.taa_data1.y;
     const float2 uv = input.uv;
@@ -292,12 +318,21 @@ fragment float4 vice_runtime_taa_fs(
 
     const float current_z = current_depth.sample(point_sampler, uv);
     const float previous_z = previous_depth.sample(point_sampler, previous_depth_uv);
-    const float depth_delta = abs(current_z - previous_z);
-    const float relative_depth_threshold = max(
-        depth_threshold,
-        depth_threshold * 8.0 * max(abs(current_z), abs(previous_z))
-    );
-    if (depth_delta > relative_depth_threshold) return current;
+    // Compare the reprojected surface in metres. Device depth is nearly
+    // flat at distance, where a fixed clip-space threshold accepts walls
+    // behind a just-disoccluded piece of furniture.
+    const bool current_background = current_z >= .999999;
+    const bool previous_background = previous_z >= .999999;
+    if (current_background != previous_background) return current;
+    if (!current_background) {
+        const float numerator = depth_range.x * depth_range.y;
+        const float denominator_scale = depth_range.y - depth_range.x;
+        const float previous_distance = numerator / max(depth_range.y - previous_z * denominator_scale, 1e-5);
+        const float expected_distance = motion.a > 0.5 ? motion.z :
+            numerator / max(depth_range.y - current_z * denominator_scale, 1e-5);
+        const float tolerance = max(frame.depth_range_tolerance.z, relative_tolerance * expected_distance);
+        if (expected_distance <= 0.0 || abs(expected_distance - previous_distance) > tolerance) return current;
+    }
 
     float3 neighborhood_min = current.rgb;
     float3 neighborhood_max = current.rgb;
@@ -337,7 +372,20 @@ fragment float4 vice_runtime_taa_fs(
     ) / weight_sum;
     const float3 history = clamp(history_color_filtered, neighborhood_min, neighborhood_max);
     const float motion_factor = saturate(1.0 - length(velocity) * motion_rejection);
-    const float history_weight = base_history_weight * motion_factor;
+    float history_weight = base_history_weight * motion_factor;
+    if (frame.depth_range_tolerance.w > 0.5) {
+        // The opaque motion field may reproject the background through a
+        // moving translucent silhouette. Use present and historical coverage
+        // to shorten the lifetime of that mixed history, including trailing
+        // pixels where the current coverage is already zero.
+        const float previous_coverage = history_color.sample(linear_sampler, history_uv).a;
+        const float coverage = metal::saturate(max(current.a, previous_coverage));
+        const float coverage_change = abs(current.a - previous_coverage);
+        const float movement = metal::saturate(length(velocity / texel) * 0.65);
+        const float reactivity = max(0.60 * coverage * movement,
+            coverage_change * (0.35 + 0.65 * movement));
+        history_weight *= 1.0 - metal::saturate(reactivity);
+    }
     return float4(mix(current.rgb, history, history_weight), current.a);
 }
 )";
