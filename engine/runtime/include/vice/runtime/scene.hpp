@@ -310,6 +310,7 @@ struct RuntimeRenderDiagnostics {
     bool reactive_transparency = true;
     bool local_reflection_probes = true;
     bool blended_surfaces = true;
+    bool build_ray_scene = true;
 };
 
 struct RuntimeRenderFrameProfile {

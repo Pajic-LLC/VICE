@@ -1502,6 +1502,7 @@ bool RuntimeSceneRenderer::set_gameplay_review_profile(bool ray_indirect, std::s
     RuntimeRenderDiagnostics options;
     options.ray_reflections = false;
     options.ray_ambient_occlusion = ray_indirect;
+    options.build_ray_scene = ray_indirect;
     set_render_diagnostics(options);
     auto indirect = ray_diffuse_gi_settings();
     indirect.enabled = ray_indirect;

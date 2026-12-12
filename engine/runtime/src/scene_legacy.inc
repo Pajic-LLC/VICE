@@ -3470,44 +3470,48 @@ bool RuntimeSceneRenderer::render_legacy(
 
     const auto opaque_instances = std::span{instances}.first(opaque_count);
 
-    const auto ray_tracing_plan = build_runtime_ray_tracing_scene_plan(
-        opaque_instances,
-        state_->catalog.records(),
-        camera_global_position
-    );
-    if (!ray_tracing_plan) {
-        set_diagnostics(diagnostics, ray_tracing_plan.diagnostics);
-        return false;
-    }
-    const auto ray_tracing_execution = state_->ray_tracing_scene.execute(
-        *state_->device,
-        *commands,
-        ray_tracing_plan,
-        [&](const RuntimeRayTracingBlasKey& key)
-            -> std::optional<RuntimeRayTracingGeometryBinding> {
-            const auto found = state_->meshes.find(key.mesh);
-            if (found == state_->meshes.end() || !found->second.vertices || !found->second.indices) {
-                return std::nullopt;
-            }
-            const auto skin = state_->skinning.find(key.mesh);
-            return RuntimeRayTracingGeometryBinding{
-                .vertex_buffer = found->second.vertices.get(),
-                .vertex_offset = 0U,
-                .vertex_stride = static_cast<std::uint32_t>(sizeof(render::MeshVertex)),
-                .vertex_format = render::VertexFormat::float32x3,
-                .index_buffer = found->second.indices.get(),
-                .index_offset = 0U,
-                .index_format = render::IndexFormat::uint32,
-                .opaque = true,
-                .bind_mesh_fingerprint = skin ? skin->bind_mesh_fingerprint : 0U,
-            };
+    if (render_diagnostics_.build_ray_scene) {
+        const auto ray_tracing_plan = build_runtime_ray_tracing_scene_plan(
+            opaque_instances,
+            state_->catalog.records(),
+            camera_global_position
+        );
+        if (!ray_tracing_plan) {
+            set_diagnostics(diagnostics, ray_tracing_plan.diagnostics);
+            return false;
         }
-    );
-    if (!ray_tracing_execution) {
-        set_diagnostics(diagnostics, ray_tracing_execution.diagnostics);
-        return false;
+        const auto ray_tracing_execution = state_->ray_tracing_scene.execute(
+            *state_->device,
+            *commands,
+            ray_tracing_plan,
+            [&](const RuntimeRayTracingBlasKey& key)
+                -> std::optional<RuntimeRayTracingGeometryBinding> {
+                const auto found = state_->meshes.find(key.mesh);
+                if (found == state_->meshes.end() || !found->second.vertices || !found->second.indices) {
+                    return std::nullopt;
+                }
+                const auto skin = state_->skinning.find(key.mesh);
+                return RuntimeRayTracingGeometryBinding{
+                    .vertex_buffer = found->second.vertices.get(),
+                    .vertex_offset = 0U,
+                    .vertex_stride = static_cast<std::uint32_t>(sizeof(render::MeshVertex)),
+                    .vertex_format = render::VertexFormat::float32x3,
+                    .index_buffer = found->second.indices.get(),
+                    .index_offset = 0U,
+                    .index_format = render::IndexFormat::uint32,
+                    .opaque = true,
+                    .bind_mesh_fingerprint = skin ? skin->bind_mesh_fingerprint : 0U,
+                };
+            }
+        );
+        if (!ray_tracing_execution) {
+            set_diagnostics(diagnostics, ray_tracing_execution.diagnostics);
+            return false;
+        }
+        state_->ray_tracing_counters = ray_tracing_execution.counters;
+    } else {
+        state_->ray_tracing_counters = {};
     }
-    state_->ray_tracing_counters = ray_tracing_execution.counters;
 
     if (instances.size() > std::numeric_limits<std::uint32_t>::max()) {
         set_diagnostics(diagnostics, "Runtime scene instance count exceeds the GPU visibility contract.");
