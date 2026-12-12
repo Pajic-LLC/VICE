@@ -359,8 +359,23 @@ bool System::control_animation_mix(world::PersistentId id, std::uint32_t clip,
     const auto rig = impl_->rigs.find(p->rig);
     if (rig == impl_->rigs.end() || clip >= rig->second.clips.size() ||
         other >= rig->second.clips.size()) return false;
-    if (p->clip != clip) p->time = 0;
-    if (p->blend_clip != other) p->blend_time = 0;
+    const bool promotes_blended_clip = p->blend_weight > 0 && p->blend_clip == clip;
+    const bool keeps_previous_base = p->clip == other;
+    const double base_time = p->time;
+    if (p->clip != clip)
+        p->time = promotes_blended_clip ? p->blend_time : 0;
+    if (p->blend_clip != other) {
+        if (keeps_previous_base) {
+            p->blend_time = base_time;
+        } else if (promotes_blended_clip) {
+            // When a shared gait becomes primary, start the incoming gait
+            // at its corresponding contact phase instead of at heel strike.
+            const auto phase = p->time / rig->second.clips[clip].duration;
+            p->blend_time = phase * rig->second.clips[other].duration;
+        } else {
+            p->blend_time = 0;
+        }
+    }
     p->clip = clip; p->blend_clip = other; p->blend_weight = weight;
     p->rate = rate; p->playing = true; p->looping = true;
     return impl_->world->set_animation(*entity, *p);
