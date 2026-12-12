@@ -291,10 +291,10 @@ def add_scan(f, cache):
         read(primitive["indices"]).reshape(-1, 3))
 
 
-def create(root, name, cache):
+def create(root, name, cache, *, geometric_leaves=False):
     if name == "pavilion":
         from pavilion import create as create_pavilion
-        return create_pavilion(root, cache / "pavilion")
+        return create_pavilion(root, cache / "pavilion", geometric=geometric_leaves)
     if name in ("materials", "hdr"):
         f = Fixture(root, name, (0, 1.38, 5.7), -5, "studio" if name == "materials" else "hdr",
                     exposure=1 if name == "materials" else .45, lights=[sun(-43, 1.2)])

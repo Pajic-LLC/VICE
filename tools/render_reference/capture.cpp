@@ -208,6 +208,7 @@ int capture(char** argv, bool timing_only, bool gameplay) {
             else if (effect == "reflection-history") options.reflection_hit_history = false;
             else if (effect == "ao") options.ray_ambient_occlusion = false;
             else if (effect == "taa") options.temporal_antialiasing = false;
+            else if (effect == "reactive-transparency") options.reactive_transparency = false;
             else if (effect == "blending") options.blended_surfaces = false;
             else if (effect == "gi") gi.enabled = false;
             else if (effect == "gi-history") gi.temporal_history_weight = 0.0F;

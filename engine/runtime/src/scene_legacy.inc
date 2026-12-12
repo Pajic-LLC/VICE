@@ -523,7 +523,7 @@ struct TaaConstants {
     float jitter_delta_uv[2]{};
     float depth_range[2]{};
     float depth_absolute_tolerance = 0.015F;
-    float reserved = 0.0F;
+    float reactive_transparency = 1.0F;
 };
 
 static_assert(sizeof(GpuDefaultFrame) == 64U);
@@ -2323,6 +2323,7 @@ bool RuntimeSceneRenderer::initialize(
     pipeline_desc.vertex_shader = state_->vertex_shader.get();
     pipeline_desc.fragment_shader = state_->fragment_shader.get();
     pipeline_desc.color_format = render::TextureFormat::rgba16_float;
+    pipeline_desc.write_alpha = false;
     pipeline_desc.cull_mode = render::CullMode::none;
     pipeline_desc.depth.format = render::TextureFormat::depth32_float;
     pipeline_desc.depth.test_enabled = true;
@@ -2371,6 +2372,7 @@ bool RuntimeSceneRenderer::initialize(
         gpu_pbr_pipeline_desc.vertex_shader = state_->gpu_pbr_vertex_shader.get();
         gpu_pbr_pipeline_desc.fragment_shader = state_->gpu_pbr_fragment_shader.get();
         gpu_pbr_pipeline_desc.color_format = render::TextureFormat::rgba16_float;
+        gpu_pbr_pipeline_desc.write_alpha = false;
         gpu_pbr_pipeline_desc.cull_mode = render::CullMode::none;
         gpu_pbr_pipeline_desc.depth.format = render::TextureFormat::depth32_float;
         gpu_pbr_pipeline_desc.depth.test_enabled = true;
@@ -2415,6 +2417,7 @@ bool RuntimeSceneRenderer::initialize(
     sky_pipeline_desc.vertex_shader = state_->sky_vertex_shader.get();
     sky_pipeline_desc.fragment_shader = state_->sky_fragment_shader.get();
     sky_pipeline_desc.color_format = render::TextureFormat::rgba16_float;
+    sky_pipeline_desc.write_alpha = false;
     sky_pipeline_desc.cull_mode = render::CullMode::none;
     sky_pipeline_desc.debug_name = "VICE Runtime sky/atmosphere pipeline";
     state_->sky_pipeline = device.create_graphics_pipeline(sky_pipeline_desc);
@@ -4641,7 +4644,8 @@ bool RuntimeSceneRenderer::render_legacy(
     const bool show_panorama = global_environment.background_intensity > 0.0F;
     const auto& sky_pipeline = show_panorama ? state_->panorama_pipeline : state_->sky_pipeline;
     render::RenderPassDesc sky_pass;
-    sky_pass.clear_color = clear_color;
+    // Alpha starts at zero and accumulates only blended scene coverage.
+    sky_pass.clear_color = render::Color{clear_color.red, clear_color.green, clear_color.blue, 0.0F};
     sky_pass.debug_name = "VICE Runtime sky";
     if (!commands->begin_render_pass(*scene_color, sky_pass) ||
         !commands->set_viewport(render::Viewport{
@@ -5451,6 +5455,8 @@ bool RuntimeSceneRenderer::render_legacy(
                     -0.5F * (temporal_frame.jitter.y_ndc - temporal_frame.previous_jitter.y_ndc),
                 },
                 .depth_range = {runtime_camera.camera.near_plane, runtime_camera.camera.far_plane},
+                .reactive_transparency = render_diagnostics_.reactive_transparency && instances.size() > opaque_count
+                    ? 1.0F : 0.0F,
             };
             if (!state_->taa_constants->write(
                     0U,

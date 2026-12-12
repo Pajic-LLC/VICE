@@ -63,7 +63,7 @@ def stone(fixture, cache, name, source, roughness, normal):
                             orm=packed, normal_scale=normal)
 
 
-def asset(fixture, cache, name, placements):
+def asset(fixture, cache, name, placements, *, geometric=False):
     sys.path.insert(0, str(ROOT / "tools/blender_export"))
     from stage_meshes import accessor
 
@@ -79,6 +79,7 @@ def asset(fixture, cache, name, placements):
         return Image.open(folder / doc["images"][texture["source"]]["uri"])
 
     materials = []
+    masks = {}
     for index, item in enumerate(doc["materials"]):
         key = f"{name}_{index}"
         pbr = item["pbrMetallicRoughness"]
@@ -96,7 +97,10 @@ def asset(fixture, cache, name, placements):
                 else:
                     opacity = alpha.convert("L")
                 colored.putalpha(opacity)
-        base = fixture.texture(key + "_color", colored, "srgb", coverage=masked)
+        if masked and geometric:
+            masks[index] = np.asarray(colored.getchannel("A"), dtype="f") / 255
+            colored = colored.convert("RGB")
+        base = fixture.texture(key + "_color", colored, "srgb", coverage=masked and not geometric)
         normal = fixture.texture(key + "_normal", image(item["normalTexture"]).convert("RGB"))
         arm = image(pbr["metallicRoughnessTexture"]).convert("RGB")
         _, rough, metallic = arm.split()
@@ -104,7 +108,7 @@ def asset(fixture, cache, name, placements):
             Image.merge("RGB", (Image.new("L", arm.size, 255), rough, metallic)))
         materials.append(fixture.material(
             key, (1,1,1,1), pbr.get("roughnessFactor", 1), pbr.get("metallicFactor", 1),
-            kind="leaf" if masked else "opaque", diffuse=base, normal=normal,
+            kind="leaf" if masked and not geometric else "opaque", diffuse=base, normal=normal,
             normal_scale=item["normalTexture"].get("scale", 1), orm=packed))
 
     audit = {}
@@ -119,7 +123,15 @@ def asset(fixture, cache, name, placements):
             normals /= np.linalg.norm(normals, axis=1)[:, None]
             uv = read(channels["TEXCOORD_0"])
             triangles = read(part["indices"]).reshape(-1, 3)
-            audit[f'{node["name"]}/{index}'] = {"triangles": len(triangles),
+            source_count = len(triangles)
+            if part["material"] in masks:
+                from leaf_geometry import bake_silhouette
+                data = np.column_stack((positions, normals, uv))
+                data, triangles = bake_silhouette(data, triangles, masks[part["material"]])
+                positions, normals, uv = data[:, :3], data[:, 3:6], data[:, 6:]
+                normals /= np.linalg.norm(normals, axis=1)[:, None]
+            audit[f'{node["name"]}/{index}'] = {"source_triangles": source_count,
+                                              "triangles": len(triangles),
                                               "placed_triangles": len(triangles) * len(placements)}
             for i, (point, yaw, scale) in enumerate(placements):
                 angle = radians(yaw)
@@ -134,7 +146,7 @@ def slab(fixture, name, material, lo, hi, uv_meters):
     fixture.boxes(name, material, [(lo, hi)], uv_meters=uv_meters)
 
 
-def create(root, cache):
+def create(root, cache, geometric=False):
     fetch(cache)
     f = Fixture(root, "pavilion", (.12,1.64,6.15), -4, "day", fov=48,
                 exposure=.83, lights=[sun(-51, 3.7, (1,.966,.921))])
@@ -194,7 +206,7 @@ def create(root, cache):
                                     ((.27,0,-6.4),55,.86)],
         "modern_coffee_table_01": [((.89,0,-1.24),-68,1.0)],
     }
-    audit = {name: asset(f, cache, name, places) for name, places in scans.items()}
+    audit = {name: asset(f, cache, name, places, geometric=geometric) for name, places in scans.items()}
     write(root / "source-triangles.json", json.dumps(audit, indent=2) + "\n")
     f.regions = {"soffit": [.31,.08,.50,.16], "sidewall": [.04,.26,.15,.48],
                  "glazing": [.77,.36,.93,.57], "paving": [.41,.81,.62,.94],

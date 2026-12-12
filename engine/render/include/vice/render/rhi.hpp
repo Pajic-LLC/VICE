@@ -534,6 +534,7 @@ struct GraphicsPipelineDesc {
     CullMode cull_mode = CullMode::back;
     FrontFace front_face = FrontFace::counter_clockwise;
     BlendMode blend = BlendMode::opaque;
+    bool write_alpha = true;
     DepthStateDesc depth{};
     std::span<const VertexBufferLayoutDesc> vertex_buffers;
     std::string_view debug_name;

@@ -236,7 +236,20 @@ float4 vice_runtime_taa_fs(TaaVertexOut input) : SV_Target0 {
     ) / weight_sum;
     const float3 history = clamp(history_color_filtered, neighborhood_min, neighborhood_max);
     const float motion_factor = saturate(1.0 - length(velocity) * motion_rejection);
-    const float history_weight = base_history_weight * motion_factor;
+    float history_weight = base_history_weight * motion_factor;
+    if (depth_range_tolerance.w > 0.5) {
+        // The opaque motion field may reproject the background through a
+        // moving translucent silhouette. Use present and historical coverage
+        // to shorten the lifetime of that mixed history, including trailing
+        // pixels where the current coverage is already zero.
+        const float previous_coverage = history_color.SampleLevel(linear_sampler, history_uv, 0.0).a;
+        const float coverage = saturate(max(current.a, previous_coverage));
+        const float coverage_change = abs(current.a - previous_coverage);
+        const float movement = saturate(length(velocity / texel) * 0.65);
+        const float reactivity = max(0.60 * coverage * movement,
+            coverage_change * (0.35 + 0.65 * movement));
+        history_weight *= 1.0 - saturate(reactivity);
+    }
     return float4(lerp(current.rgb, history, history_weight), current.a);
 }
 )";
@@ -359,7 +372,20 @@ fragment float4 vice_runtime_taa_fs(
     ) / weight_sum;
     const float3 history = clamp(history_color_filtered, neighborhood_min, neighborhood_max);
     const float motion_factor = saturate(1.0 - length(velocity) * motion_rejection);
-    const float history_weight = base_history_weight * motion_factor;
+    float history_weight = base_history_weight * motion_factor;
+    if (frame.depth_range_tolerance.w > 0.5) {
+        // The opaque motion field may reproject the background through a
+        // moving translucent silhouette. Use present and historical coverage
+        // to shorten the lifetime of that mixed history, including trailing
+        // pixels where the current coverage is already zero.
+        const float previous_coverage = history_color.sample(linear_sampler, history_uv).a;
+        const float coverage = metal::saturate(max(current.a, previous_coverage));
+        const float coverage_change = abs(current.a - previous_coverage);
+        const float movement = metal::saturate(length(velocity / texel) * 0.65);
+        const float reactivity = max(0.60 * coverage * movement,
+            coverage_change * (0.35 + 0.65 * movement));
+        history_weight *= 1.0 - metal::saturate(reactivity);
+    }
     return float4(mix(current.rgb, history, history_weight), current.a);
 }
 )";

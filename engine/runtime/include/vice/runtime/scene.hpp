@@ -304,6 +304,7 @@ struct RuntimeRenderDiagnostics {
     bool reflection_hit_history = true;
     bool ray_ambient_occlusion = true;
     bool temporal_antialiasing = true;
+    bool reactive_transparency = true;
     bool blended_surfaces = true;
 };
 

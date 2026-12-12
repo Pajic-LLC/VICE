@@ -128,13 +128,15 @@ def main():
     parser.add_argument("--scan-cache", type=Path)
     parser.add_argument("--pavilion-probe", action="store_true",
                         help="bake and bind a view-independent Cycles reflection volume for the pavilion")
+    parser.add_argument("--pavilion-geometric-leaves", action="store_true",
+                        help="bake masked leaf outlines into real geometry in the pavilion control")
     parser.add_argument("--save-pavilion-blend", action="store_true",
                         help="save the editable, packed pavilion reference scene")
     parser.add_argument("--baseline", type=Path)
     parser.add_argument("--check-performance", action="store_true")
     parser.add_argument("--analytic-only", action="store_true")
     args = parser.parse_args()
-    if (args.pavilion_probe or args.save_pavilion_blend) and (
+    if (args.pavilion_probe or args.save_pavilion_blend or args.pavilion_geometric_leaves) and (
             args.scene != ["pavilion"] or args.generate_only or args.analytic_only):
         parser.error("Pavilion-specific options require --scene pavilion and a native render")
     if args.check_performance and not args.baseline:
@@ -174,7 +176,8 @@ def main():
         for name in args.scene or SCENES:
             print(f"Rendering {name}", flush=True)
             root = output / name
-            fixture = create(root, name, args.scan_cache or output / "scan-source")
+            fixture = create(root, name, args.scan_cache or output / "scan-source",
+                             geometric_leaves=args.pavilion_geometric_leaves)
             if name == "pavilion":
                 invoke([args.blender, "--background", "--factory-startup", "--python-exit-code", 1,
                         "--python", TOOL / "finish_pavilion.py", "--", root],

@@ -36,6 +36,24 @@ The pavilion remains below the visual gate. The captures show a dark, sparse int
 
 [Native VICE](evidence/pavilion/vice-native.png), [Blender Cycles](evidence/pavilion/blender-cycles.png), [native camera translation](evidence/pavilion/vice-camera-motion.png), [sky-only control](evidence/pavilion/vice-sky-only.png), [capture measurements](evidence/pavilion/measurements.json).
 
+## Foliage coverage and shadow controls
+
+VICE accumulates blended coverage in the alpha channel of its scene-linear HDR target. Opaque scene passes write only RGB. TAA reads current and reprojected coverage to lower color-history weight where the blended layer and the opaque motion field disagree. The treatment also sees trailing pixels with historical coverage. It uses one extra history sample in mixed frames and leaves tone mapping unchanged. Offscreen isolation accepts `VICE_REFERENCE_DISABLE=reactive-transparency`. [Reactive mask background](https://gpuopen.com/download/AMD_FidelityFX_Super_Resolution_3-Overview_and_Integration.pdf).
+
+With the same camera, art, executable and 24 native frames at 1280×720, this reduced the foreground plant's motion error against the 2× native control from 0.00600 to 0.00499 scene-linear luma. The whole-frame result changed from 0.00355 to 0.00345. Raw HDR captured 133,971 covered pixels at the sampled moving frame and zero in the opaque-only control. A separate 40-frame run measured 23.95 ms median with the reactive resolve and 23.05 ms with the resolve disabled. The control includes differences from native ray sampling. Its values cannot establish exact transparency motion or photorealism. [Same pose with the coverage resolve disabled](evidence/foliage/control-motion.png), [enabled](evidence/foliage/reactive-motion.png).
+
+Append `--pavilion-geometric-leaves` to the pavilion command to bake opacity contours into indexed leaf geometry. Only mixed regions of the UV atlas subdivide. The rest reuse the original triangles. Cycles and VICE read the resulting same outlines. The variant uses opaque indexed PBR and changes leaf transmission. It exists as a control for the shadow path and its costs.
+
+| 1280×720 on M2 Pro, 60 warm frames | Masked foliage | Baked outlines |
+| --- | ---: | ---: |
+| Placed triangles in the four plants' leaf meshes | 427,600 | 2,784,892 |
+| Frames with active directional rays | 0 | 60 |
+| Median render time | 23.36 ms | 31.61 ms |
+| p95 render time | 26.55 ms | 34.02 ms |
+| Metal allocation | 0.83 GiB | 1.59 GiB |
+
+The contour bake makes the shadow-path dependency measurable. Its triangle, time and memory costs leave it as an opt-in test. Masked plants still choose cascades by default. Accurate coverage in ray shadows, separate transparent motion, convincing foliage shading and glass remain open. The latest Redland smoke walked 22.7 metres on the changed runtime. The pavilion still falls short of the visual gate. [Baked-outline motion capture](evidence/foliage/geometric-leaves-motion.png), [measurements](evidence/foliage/measurements.json).
+
 ## Architecture audit
 
 | Stage | What VICE does today | What's needed for production fidelity |

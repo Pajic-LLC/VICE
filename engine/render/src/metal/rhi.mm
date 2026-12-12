@@ -3039,6 +3039,10 @@ public:
         if (desc.color_format != TextureFormat::undefined) {
             auto* color_attachment = native_desc.colorAttachments[0];
             color_attachment.pixelFormat = pixel_format(desc.color_format);
+            if (!desc.write_alpha) {
+                color_attachment.writeMask = MTLColorWriteMaskRed |
+                    MTLColorWriteMaskGreen | MTLColorWriteMaskBlue;
+            }
             if (desc.blend == BlendMode::alpha) {
                 color_attachment.blendingEnabled = YES;
                 color_attachment.sourceRGBBlendFactor = MTLBlendFactorSourceAlpha;
