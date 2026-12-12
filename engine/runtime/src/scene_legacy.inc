@@ -1386,10 +1386,13 @@ std::vector<RuntimeReflectionProbe> collect_runtime_reflection_probes(const worl
         if (!entity.spatial_state.has_value() || !entity.reflection_probe.has_value() ||
             !entity.reflection_probe->enabled) continue;
         std::optional<world::ResourceId> environment;
+        std::optional<world::ResourceId> sky_environment;
         for (const auto& reference : entity.resource_references) {
             if (reference.role == world::ResourceRole::reflection_environment && reference.resource.valid()) {
                 environment = reference.resource;
-                break;
+            }
+            if (reference.role == world::ResourceRole::sky_environment && reference.resource.valid()) {
+                sky_environment = reference.resource;
             }
         }
         if (!environment.has_value()) continue;
@@ -1399,6 +1402,7 @@ std::vector<RuntimeReflectionProbe> collect_runtime_reflection_probes(const worl
             .environment = *environment,
             .position = entity.spatial_state->global_position,
             .authored = entity.authored_transform.value_or(world::AuthoredTransform{}),
+            .sky_environment = sky_environment,
         });
     }
     return probes;
@@ -3099,7 +3103,7 @@ bool RuntimeSceneRenderer::render_legacy(
         set_diagnostics(diagnostics, resident_scene_build.diagnostics);
         return false;
     }
-    const auto& resident_scene = resident_scene_build.scene;
+    auto& resident_scene = resident_scene_build.scene;
     auto resource_residency_build = build_runtime_render_resource_residency(
         resident_scene,
         state_->catalog,
@@ -3374,7 +3378,11 @@ bool RuntimeSceneRenderer::render_legacy(
     const auto point_shadow_views = runtime_point_shadow_views(
         camera_global_position, runtime_lights, &point_receivers
     );
-    const auto& reflection_probes = resident_scene.reflection_probes;
+    auto& reflection_probes = resident_scene.reflection_probes;
+    std::erase_if(reflection_probes, [&](const RuntimeReflectionProbe& probe) {
+        return !render_diagnostics_.local_reflection_probes ||
+            (probe.sky_environment && *probe.sky_environment != global_environment.resource_id);
+    });
     for (const auto& probe : reflection_probes) {
         const auto binding = state_->environment.binding(probe.environment);
         if (!binding.available || binding.scope != render::EnvironmentScope::local_probe) {
@@ -5150,10 +5158,15 @@ bool RuntimeSceneRenderer::render_legacy(
             };
             std::array<WeightedEnvironment, runtime_local_reflection_probe_count + 1U> storage{};
             std::size_t environment_count = 0U;
-            const auto blend = select_runtime_reflection_probes(
-                instance.spatial.global_position,
-                reflection_probes
-            );
+            // Blender assemblies often keep their origin at the district
+            // datum, far from a storefront's actual glass. Select at the
+            // transformed surface bounds in the camera-relative frame.
+            const world::GlobalPosition surface_center{
+                camera_global_position.x + sphere.center.x,
+                camera_global_position.y + sphere.center.y,
+                camera_global_position.z + sphere.center.z,
+            };
+            const auto blend = select_runtime_reflection_probes(surface_center, reflection_probes);
             for (std::size_t probe_index = 0U; probe_index < blend.local_environments.size(); ++probe_index) {
                 if (!blend.local_environments[probe_index].has_value() || blend.local_weights[probe_index] <= 0.0F) continue;
                 const auto local = state_->environment.binding(*blend.local_environments[probe_index]);

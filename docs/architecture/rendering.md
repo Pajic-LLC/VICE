@@ -264,3 +264,17 @@ transmission for lights on the opposite side of the blade. Light range,
 spot cones and shadow visibility apply to both sides. The leaf still writes
 opaque depth and casts the usual geometry shadow. Transmitted light is
 evaluated at the leaf surface.
+
+## Sky-matched local radiance
+
+A reflection-probe entity can also reference a `sky_environment`. Its local
+radiance is eligible when that resource matches the active global sky.
+Unqualified probes are available under any sky. This allows a clear-day
+capture to leave the reflection and irradiance selection as a game switches
+to an overcast or evening look. The direct forward path selects probe weights
+at the world bounds of each shaded draw, including glass exported with its
+pivot at the district origin. A fixed radiance capture represents one
+lighting state and remains distinct from dynamic scene transport.
+
+Use `VICE_REFERENCE_DISABLE=local-probes` in a native reference capture to
+compare the same scene and exposure against the global path.

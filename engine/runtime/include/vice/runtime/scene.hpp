@@ -139,6 +139,9 @@ struct RuntimeReflectionProbe {
     world::ResourceId environment{};
     world::GlobalPosition position{};
     world::AuthoredTransform authored{};
+    // Optional lighting profile. This lets a daylight bake leave the scene
+    // when the viewing camera switches to a different sky.
+    std::optional<world::ResourceId> sky_environment;
 };
 
 struct RuntimeReflectionBlend {
@@ -305,6 +308,7 @@ struct RuntimeRenderDiagnostics {
     bool ray_ambient_occlusion = true;
     bool temporal_antialiasing = true;
     bool reactive_transparency = true;
+    bool local_reflection_probes = true;
     bool blended_surfaces = true;
 };
 

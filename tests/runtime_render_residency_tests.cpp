@@ -63,6 +63,8 @@ int main() {
 
     const world::ResourceId mesh_resource{required_id("81000000-0000-4000-8000-000000000001")};
     const world::ResourceId environment_resource{required_id("81000000-0000-4000-8000-000000000002")};
+    const world::ResourceId sky_resource{required_id("81000000-0000-4000-8000-000000000003")};
+    require(world_state.create_resource(sky_resource).has_value(), "sky resource registers");
     require(world_state.create_resource(mesh_resource).has_value(), "mesh resource registers");
     require(world_state.create_resource(environment_resource).has_value(), "environment resource registers");
 
@@ -128,6 +130,10 @@ int main() {
             .role = world::ResourceRole::reflection_environment,
             .resource = environment_resource,
         }), "probe environment reference");
+        require(world_state.set_resource_reference(*entity, world::ResourceReference{
+            .role = world::ResourceRole::sky_environment,
+            .resource = sky_resource,
+        }), "probe sky profile reference");
     };
     add_probe(reduced_probe_id, reduced_region);
     add_probe(inactive_probe_id, inactive_region);
@@ -163,6 +169,8 @@ int main() {
     require(build.scene.reflection_probes.size() == 1U &&
         build.scene.reflection_probes[0].entity == reduced_probe_id,
         "inactive local reflection probe is filtered");
+    require(build.scene.reflection_probes[0].sky_environment == sky_resource,
+        "resident probes retain their sky profile independently of the local radiance");
     require(runtime::primary_camera_view(world_state, 16.0F / 9.0F).has_value(),
         "primary camera remains authoritative in an inactive region");
 
