@@ -108,7 +108,8 @@ bool RuntimeRayDiffuseGiPipeline::dispatch(
         input.environment_rotation_radians,
         static_cast<std::uint32_t>(input.temporal.frame_index % runtime_ray_diffuse_gi_sample_period),
         max_distance,
-        input.settings.surface_bias
+        input.settings.surface_bias,
+        input.settings.interleaved_sampling
     );
     if (!trace_constants.has_value()) {
         set_diagnostics(diagnostics, "Runtime diffuse-GI trace constants are invalid.");

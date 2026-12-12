@@ -115,18 +115,30 @@ float3 vice_cosine_hemisphere_direction(float3 normal, uint2 pixel) {
 }
 
 [numthreads(8, 8, 1)]
-void vice_ray_diffuse_gi_cs(uint3 dispatch_thread_id : SV_DispatchThreadID) {
+void vice_ray_diffuse_gi_interleaved_cs(uint3 dispatch_thread_id : SV_DispatchThreadID) {
     const uint width = (uint)target_size_jitter.x;
     const uint height = (uint)target_size_jitter.y;
-    const uint2 pixel = dispatch_thread_id.xy;
-    if (pixel.x >= width || pixel.y >= height) return;
+    const bool interleaved = environment_parameters.z >= 0.5;
+    const uint2 pair = uint2(dispatch_thread_id.x * (interleaved ? 2u : 1u), dispatch_thread_id.y);
+    if (pair.x >= width || pair.y >= height) return;
 
+    // Give each lane one ray, with alternate pixels traced on consecutive
+    // frames. Keep full-size outputs for the shared hit history and denoiser.
+    const uint frame_index = (uint)trace_parameters.z;
+    const bool has_partner = interleaved && pair.x + 1u < width;
+    const uint phase = has_partner ? ((pair.y ^ frame_index) & 1u) : 0u;
+    const uint2 pixel = pair + uint2(phase, 0u);
     const uint linear_index = pixel.y * width + pixel.x;
     DiffuseGiHit hit;
     hit.world_position = float3(0.0, 0.0, 0.0);
     hit.instance_id_plus_one = 0u;
     DiffuseGiHits[linear_index] = hit;
     DiffuseGiRadiance[pixel] = float4(0.0, 0.0, 0.0, 0.0);
+    if (has_partner) {
+        const uint2 untraced = pair + uint2(phase ^ 1u, 0u);
+        DiffuseGiHits[untraced.y * width + untraced.x] = hit;
+        DiffuseGiRadiance[untraced] = 0.0;
+    }
 
     const float device_depth = CameraDepth.Load(int3(pixel, 0));
     if (device_depth < 0.0 || device_depth >= VICE_BACKGROUND_DEPTH ||

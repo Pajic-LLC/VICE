@@ -18,6 +18,8 @@ struct RuntimeRayDiffuseGiSettings final {
     float surface_bias = runtime_ray_diffuse_gi_default_surface_bias;
     std::uint32_t spatial_kernel_radius = runtime_ray_diffuse_gi_default_spatial_kernel_radius;
     float temporal_history_weight = runtime_ray_diffuse_gi_default_temporal_history_weight;
+    // Conserves ray work at the cost of more variance on some surfaces.
+    bool interleaved_sampling = false;
 
     friend bool operator==(const RuntimeRayDiffuseGiSettings&, const RuntimeRayDiffuseGiSettings&) = default;
 };

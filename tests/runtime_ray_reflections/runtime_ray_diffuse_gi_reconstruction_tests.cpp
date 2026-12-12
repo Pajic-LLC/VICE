@@ -101,7 +101,9 @@ int main() {
           std::string::npos);
     CHECK(denoise_shader.find("total_weight = weight_sum + unresolved_weight") != std::string::npos);
     CHECK(denoise_shader.find("dot(center_normal, neighbor_normal)") != std::string::npos);
-    CHECK(denoise_shader.find("max(filtered, 0.0)") != std::string::npos);
+    CHECK(denoise_shader.find("max(weighted_radiance / total_weight, 0.0)") != std::string::npos);
+    CHECK(denoise_shader.find("if (total_weight <= 0.000001)") != std::string::npos);
+    CHECK(denoise_shader.find("center_radiance.a == 0.0") == std::string::npos);
     CHECK(denoise_shader.find("saturate(center_radiance.a)") != std::string::npos);
 
     const std::string temporal_shader = read_text(VICE_RAY_DIFFUSE_GI_TEMPORAL_SHADER_SOURCE);

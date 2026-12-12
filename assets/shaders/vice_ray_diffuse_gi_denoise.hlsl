@@ -69,8 +69,8 @@ void vice_ray_diffuse_gi_denoise_cs(uint3 dispatch_id : SV_DispatchThreadID) {
 
     const float4 center_radiance = DiffuseGiRadiance.Load(int3(pixel, 0));
     const float center_device_depth = CameraDepth.Load(int3(pixel, 0));
-    if (center_device_depth >= VICE_GI_BACKGROUND_DEPTH || center_radiance.a == 0.0) {
-        FilteredDiffuseGi[pixel] = float4(max(center_radiance.rgb, 0.0), saturate(center_radiance.a));
+    if (center_device_depth >= VICE_GI_BACKGROUND_DEPTH) {
+        FilteredDiffuseGi[pixel] = 0.0;
         return;
     }
 
@@ -132,8 +132,11 @@ void vice_ray_diffuse_gi_denoise_cs(uint3 dispatch_id : SV_DispatchThreadID) {
         weighted_radiance += unresolved_weight * (bounce_radiance / bounce_weight);
     }
     const float total_weight = weight_sum + unresolved_weight;
-    const float3 filtered = total_weight > 0.000001
-        ? weighted_radiance / total_weight
-        : max(center_radiance.rgb, 0.0);
-    FilteredDiffuseGi[pixel] = float4(max(filtered, 0.0), 1.0);
+    // A narrow or newly visible surface may have no compatible traced
+    // neighbors. Leave it invalid so lighting can use its irradiance fallback.
+    if (total_weight <= 0.000001) {
+        FilteredDiffuseGi[pixel] = float4(max(center_radiance.rgb, 0.0), saturate(center_radiance.a));
+        return;
+    }
+    FilteredDiffuseGi[pixel] = float4(max(weighted_radiance / total_weight, 0.0), 1.0);
 }

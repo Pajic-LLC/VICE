@@ -197,6 +197,11 @@ int capture(char** argv, bool timing_only, bool gameplay) {
         throw std::runtime_error(diagnostics);
     }
 
+    if (std::getenv("VICE_REFERENCE_GI_INTERLEAVE") != nullptr) {
+        auto gi = renderer.ray_diffuse_gi_settings();
+        gi.interleaved_sampling = true;
+        require(renderer.set_ray_diffuse_gi_settings(gi, &diagnostics), diagnostics);
+    }
     if (const char* effects = std::getenv("VICE_REFERENCE_DISABLE")) {
         runtime::RuntimeRenderDiagnostics options;
         auto gi = renderer.ray_diffuse_gi_settings();
