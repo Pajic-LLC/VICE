@@ -345,6 +345,12 @@ int run_native_game(
         log(LogLevel::error, "VICE Runtime could not initialize the scene: " + scene_diagnostics);
         return 1;
     }
+    if (config.review_profile != ApplicationConfig::ReviewProfile::standard &&
+        !scene_renderer.set_gameplay_review_profile(
+            config.review_profile == ApplicationConfig::ReviewProfile::balanced, &scene_diagnostics)) {
+        log(LogLevel::error, "VICE Runtime could not configure review rendering: " + scene_diagnostics);
+        return 1;
+    }
     if (!scene_renderer.set_exposure(config.exposure, &scene_diagnostics)) {
         log(LogLevel::error, "VICE Runtime could not configure exposure: " + scene_diagnostics);
         return 1;

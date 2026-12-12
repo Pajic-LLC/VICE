@@ -389,6 +389,8 @@ public:
         std::string* diagnostics = nullptr
     );
 
+    // Stable shadow maps and local probes remain active in both review profiles.
+    [[nodiscard]] bool set_gameplay_review_profile(bool ray_indirect, std::string* diagnostics);
     [[nodiscard]] bool set_ray_diffuse_gi_settings(
         RuntimeRayDiffuseGiSettings settings,
         std::string* diagnostics = nullptr

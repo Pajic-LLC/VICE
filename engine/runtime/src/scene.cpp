@@ -1497,6 +1497,18 @@ void RuntimeSceneRenderer::set_directional_shadow_mode(
     directional_shadow_telemetry_.requested_mode = mode;
 }
 
+bool RuntimeSceneRenderer::set_gameplay_review_profile(bool ray_indirect, std::string* diagnostics) {
+    set_directional_shadow_mode(RuntimeDirectionalShadowMode::cascaded);
+    RuntimeRenderDiagnostics options;
+    options.ray_reflections = false;
+    options.ray_ambient_occlusion = ray_indirect;
+    set_render_diagnostics(options);
+    auto indirect = ray_diffuse_gi_settings();
+    indirect.enabled = ray_indirect;
+    indirect.interleaved_sampling = ray_indirect;
+    return set_ray_diffuse_gi_settings(indirect,diagnostics);
+}
+
 RuntimeDirectionalShadowMode RuntimeSceneRenderer::directional_shadow_mode() const noexcept {
     return directional_shadow_mode_;
 }

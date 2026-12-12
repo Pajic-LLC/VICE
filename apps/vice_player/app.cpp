@@ -1,3 +1,4 @@
+#include <cstdlib>
 #include <vice/runtime/dade.hpp>
 #include <vice/runtime/debug.hpp>
 #include <vice/runtime/checkpoint.hpp>
@@ -307,10 +308,24 @@ int main(const int argc, char** argv) {
         );
     }
 
+    vice::runtime::ApplicationConfig configuration;
+    if (const char* profile = std::getenv("VICE_GAMEPLAY_RENDER_PROFILE")) {
+        const std::string_view requested{profile};
+        if (requested == "balanced")
+            configuration.review_profile = vice::runtime::ApplicationConfig::ReviewProfile::balanced;
+        else if (requested == "probes")
+            configuration.review_profile = vice::runtime::ApplicationConfig::ReviewProfile::probes;
+    }
+    if (const char* size = std::getenv("VICE_GAMEPLAY_WINDOW")) {
+        if (std::string_view{size} == "1080p") {
+            configuration.width = 1920;
+            configuration.height = 1080;
+        }
+    }
     return vice::runtime::run_native_game(
         *loaded.project,
         *game,
-        {},
+        configuration,
         observer.get()
     );
 }

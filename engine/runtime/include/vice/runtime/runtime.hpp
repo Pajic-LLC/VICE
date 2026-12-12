@@ -130,6 +130,8 @@ struct ApplicationConfig {
     bool resizable = true;
     render::Color clear_color{0.035F, 0.045F, 0.065F, 1.0F};
     float exposure = 1.0F;
+    enum class ReviewProfile { standard, balanced, probes };
+    ReviewProfile review_profile = ReviewProfile::standard;
 };
 
 [[nodiscard]] int run_native_game(

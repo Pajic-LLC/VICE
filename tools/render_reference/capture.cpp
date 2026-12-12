@@ -6,8 +6,11 @@
 #include <vice/runtime/module_loader.hpp>
 #endif
 #include <vice/runtime/scene.hpp>
+#include <vice/world/snapshot_file.hpp>
 
+#include <algorithm>
 #include <charconv>
+#include <iomanip>
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
@@ -60,9 +63,12 @@ void write_image(render::Texture* texture, const fs::path& path, bool hdr) {
                      static_cast<std::streamsize>(pixels.size()));
     } else {
         output << "P6\n" << texture->width() << ' ' << texture->height() << "\n255\n";
-        for (std::size_t i = 0; i < pixels.size(); i += 4U) {
-            output.write(reinterpret_cast<const char*>(pixels.data() + i), 3);
+        std::vector<std::byte> rgb(pixels.size()/4U*3U);
+        for (std::size_t i = 0, j = 0; i < pixels.size(); i += 4U, j += 3U) {
+            std::copy_n(pixels.data()+i,3U,rgb.data()+j);
         }
+        output.write(reinterpret_cast<const char*>(rgb.data()),
+                     static_cast<std::streamsize>(rgb.size()));
     }
     output.close();
     require(output.good(), "Could not write " + path.string());
@@ -122,8 +128,11 @@ public:
     }
 
     void advance(render::Color& color) {
+        advance_until(tick_+ticks_per_frame_,color,nullptr);
+    }
+
+    void advance_until(unsigned end, render::Color& color, std::ofstream* audio) {
         constexpr double timestep = 1.0 / 120.0;
-        const auto end = tick_ + ticks_per_frame_;
         for (; tick_ < end; ++tick_) {
             while (next_ < input_.size() && input_[next_].tick == tick_) {
                 lifecycle_->event(input_[next_++].event);
@@ -131,6 +140,12 @@ public:
             require(world_.advance_world_clock(timestep), "Could not advance game world");
             lifecycle_->update(timestep);
             require(physics_.step(&diagnostics_), diagnostics_);
+            if (audio) {
+                const auto samples = presentation_.render_audio(400U);
+                require(samples.size()==800U, "Runtime stereo mixer did not supply a full audio block");
+                audio->write(reinterpret_cast<const char*>(samples.data()),
+                             static_cast<std::streamsize>(samples.size()*sizeof(float)));
+            }
             require(presentation_.advance(timestep, &diagnostics_), diagnostics_);
         }
         lifecycle_->frame(color);
@@ -197,6 +212,11 @@ int capture(char** argv, bool timing_only, bool gameplay) {
         throw std::runtime_error(diagnostics);
     }
 
+    if (const char* profile = std::getenv("VICE_GAMEPLAY_RENDER_PROFILE")) {
+        const std::string_view requested{profile};
+        require(requested=="balanced" || requested=="probes","Invalid gameplay render profile");
+        require(renderer.set_gameplay_review_profile(requested=="balanced",&diagnostics),diagnostics);
+    }
     if (std::getenv("VICE_REFERENCE_GI_INTERLEAVE") != nullptr) {
         auto gi = renderer.ray_diffuse_gi_settings();
         gi.interleaved_sampling = true;
@@ -259,10 +279,30 @@ int capture(char** argv, bool timing_only, bool gameplay) {
         "resident_instances,virtual_instances,cluster_candidates,legacy_color_draws,hiz_used,frustum_survivors,hiz_survivors,"
         "blas_builds,blas_refits,tlas_builds,tlas_refits,tlas_reuses,"
         "resident_objects,frustum_objects,hiz_objects,shadow_cascades_rendered,shadow_cascades_reused\n";
+    const char* realtime_setting = std::getenv("VICE_REFERENCE_REALTIME_SECONDS");
+    const unsigned seconds = realtime_setting ? number<unsigned>(realtime_setting) : 0U;
+    require(!realtime_setting || (gameplay && !timing_only && seconds>=1U && seconds<=120U),
+            "Real-time capture requires gameplay and a duration in [1,120]");
+    std::ofstream audio, timing;
+    if (seconds) {
+        audio.open(directory/"audio.f32le", std::ios::binary);
+        timing.open(directory/"capture-time.csv");
+        require(audio.good() && timing.good(),"Could not open the real-time capture tracks");
+        timing << "frame,seconds,tick\n" << std::fixed << std::setprecision(6);
+    }
+    const auto origin = std::chrono::steady_clock::now();
     for (unsigned i = 0; i < count; ++i) {
         const auto update_start = std::chrono::steady_clock::now();
 #if defined(VICE_REFERENCE_GAMEPLAY)
-        if (game) game->advance(clear_color);
+        if (game && seconds) {
+            const double clock = std::chrono::duration<double>(update_start-origin).count();
+            const auto tick = std::min(seconds*120U, static_cast<unsigned>(clock*120.0));
+            game->advance_until(tick,clear_color,&audio);
+            if (tick == seconds*120U) break;
+            timing << i << ',' << clock << ',' << tick << '\n';
+        } else if (game) {
+            game->advance(clear_color);
+        }
 #endif
         if (!gameplay) {
             auto pose = *base_pose;
@@ -336,6 +376,13 @@ int capture(char** argv, bool timing_only, bool gameplay) {
     }
     stats.close();
     require(stats.good(), "Could not write capture telemetry");
+    if (seconds) {
+        audio.close();
+        timing.close();
+        require(audio.good() && timing.good(), "Could not write capture audio and timestamps");
+        require(world::save_world_snapshot(directory/"final.vworldc", world.snapshot(),
+                                           &diagnostics), diagnostics);
+    }
     return 0;
 }
 
