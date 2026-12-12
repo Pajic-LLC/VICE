@@ -110,7 +110,9 @@ int main() {
     CHECK(temporal_shader.find("abs(motion.z - previous_distance)") != std::string::npos);
     CHECK(temporal_shader.find("neighborhood_min") != std::string::npos);
     CHECK(temporal_shader.find("neighborhood_max") != std::string::npos);
-    CHECK(temporal_shader.find("history_sample.a <= 0.0") != std::string::npos);
+    CHECK(temporal_shader.find("tap_sample.a <= 0.0") != std::string::npos);
+    CHECK(temporal_shader.find("history_sum / history_support") != std::string::npos);
+    CHECK(temporal_shader.find("history_support < 0.5") != std::string::npos);
     CHECK(temporal_shader.find("length(velocity) * rejection_parameters.y") != std::string::npos);
     CHECK(temporal_shader.find("float4(resolved, count)") != std::string::npos);
 

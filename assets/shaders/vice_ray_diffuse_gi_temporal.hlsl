@@ -42,22 +42,42 @@ void vice_ray_diffuse_gi_temporal_cs(uint3 dispatch_id : SV_DispatchThreadID) {
         return;
     }
 
-    const uint2 history_pixel = min(
-        uint2(history_uv * float2(target_size)),
-        target_size - 1u
-    );
-    const float previous_z = PreviousDepth.Load(int3(history_pixel, 0));
+    const float2 history_position = history_uv * float2(target_size) - 0.5;
+    const int2 history_base = int2(floor(history_position));
+    const float2 fraction = frac(history_position);
     const float near_plane = rejection_parameters.z;
     const float far_plane = rejection_parameters.w;
-    const float previous_distance = near_plane * far_plane /
-        max(far_plane - previous_z * (far_plane - near_plane), near_plane);
-    // Motion Z carries the expected previous view distance for this exact surface.
-    // Device-depth differences alone admit effectively unrelated distant faces.
-    if (previous_z >= VICE_GI_BACKGROUND_DEPTH ||
-        abs(motion.z - previous_distance) > rejection_parameters.x * motion.z) {
+    float4 history_sum = 0.0;
+    float history_support = 0.0;
+    // Reconstruct the subpixel history footprint using only samples on the
+    // reprojected surface. This avoids rounding jumps and cross-edge bleeding.
+    [unroll]
+    for (int y = 0; y <= 1; ++y) {
+        [unroll]
+        for (int x = 0; x <= 1; ++x) {
+            const int2 tap = history_base + int2(x, y);
+            const float weight = (x == 0 ? 1.0 - fraction.x : fraction.x) *
+                                 (y == 0 ? 1.0 - fraction.y : fraction.y);
+            if (weight <= 0.0 || any(tap < 0) || any(tap >= int2(target_size))) continue;
+
+            const float previous_z = PreviousDepth.Load(int3(tap, 0));
+            const float previous_distance = near_plane * far_plane /
+                max(far_plane - previous_z * (far_plane - near_plane), near_plane);
+            // Motion Z carries the expected previous view distance.
+            if (previous_z >= VICE_GI_BACKGROUND_DEPTH ||
+                abs(motion.z - previous_distance) > rejection_parameters.x * motion.z) continue;
+
+            const float4 tap_sample = HistoryDiffuseGi.Load(int3(tap, 0));
+            if (tap_sample.a <= 0.0) continue;
+            history_sum += tap_sample * weight;
+            history_support += weight;
+        }
+    }
+    if (history_support < 0.5) {
         ResolvedDiffuseGi[pixel] = float4(current, current_alpha);
         return;
     }
+    const float4 history_sample = history_sum / history_support;
 
     float3 neighborhood_min = current;
     float3 neighborhood_max = current;
@@ -78,12 +98,6 @@ void vice_ray_diffuse_gi_temporal_cs(uint3 dispatch_id : SV_DispatchThreadID) {
         }
     }
 
-    const float4 history_sample = HistoryDiffuseGi.Load(int3(history_pixel, 0));
-    if (history_sample.a <= 0.0) {
-        ResolvedDiffuseGi[pixel] = float4(current, current_alpha);
-        return;
-    }
-
     const float motion_pixels = length(velocity * float2(target_size));
     // At rest the local extrema of this one noisy sample are not valid bounds
     // for the accumulated estimate. Reintroduce clamping for moving history.
@@ -92,7 +106,10 @@ void vice_ray_diffuse_gi_temporal_cs(uint3 dispatch_id : SV_DispatchThreadID) {
     const float3 history = lerp(prior, clipped, saturate((motion_pixels - 1.5) * 0.25));
     const float motion_factor = saturate(1.0 - length(velocity) * rejection_parameters.y);
     const float cap = min(64.0, rcp(max(1.0 - target_size_history.w, 0.015625)));
-    const float retained_samples = min(history_sample.a, cap - 1.0) * motion_factor;
+    // Motion lowers the accumulation budget rather than discarding a fraction
+    // of every already-validated sample at every frame of continuous motion.
+    const float retained_samples = min(history_sample.a * history_support,
+                                       max(cap * motion_factor - 1.0, 0.0));
     const float count = 1.0 + retained_samples;
     const float3 resolved = max(lerp(current, history, retained_samples / count), 0.0);
     ResolvedDiffuseGi[pixel] = float4(resolved, count);

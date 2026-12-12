@@ -42,7 +42,7 @@ make_runtime_ray_diffuse_gi_temporal_constants(
     std::uint32_t width,
     std::uint32_t height,
     bool history_valid,
-    float base_history_weight = 0.975F,
+    float base_history_weight = 0.984375F,
     float relative_depth_threshold = 0.025F,
     float motion_rejection = 32.0F,
     float near_plane = 0.05F,

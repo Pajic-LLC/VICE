@@ -10,7 +10,7 @@ namespace vice::runtime {
 class RuntimeSceneRenderer;
 
 inline constexpr std::uint32_t runtime_ray_diffuse_gi_default_spatial_kernel_radius = 2U;
-inline constexpr float runtime_ray_diffuse_gi_default_temporal_history_weight = 0.975F;
+inline constexpr float runtime_ray_diffuse_gi_default_temporal_history_weight = 0.984375F;
 
 struct RuntimeRayDiffuseGiSettings final {
     bool enabled = true;
