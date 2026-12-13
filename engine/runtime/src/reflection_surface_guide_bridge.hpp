@@ -119,6 +119,8 @@ inline void runtime_ray_diffuse_gi_publish_gpu_pbr(
     std::string* diagnostics = nullptr
 ) noexcept;
 
+class RuntimeMaterialLibrary;
+
 [[nodiscard]] bool runtime_ray_diffuse_gi_after_surface_guide(
     const RuntimeSceneRenderer* owner,
     bool has_gpu_pbr_receivers,
@@ -130,6 +132,8 @@ inline void runtime_ray_diffuse_gi_publish_gpu_pbr(
     render::Texture* surface_guide,
     render::Texture* previous_scene_color,
     RuntimeRayTracingSceneExecutor* ray_scene,
+    std::span<const RenderMeshInstance> instances,
+    const RuntimeMaterialLibrary& materials,
     const RuntimeCameraView& camera,
     float jitter_x_ndc,
     float jitter_y_ndc,
@@ -345,6 +349,8 @@ inline void runtime_ray_diffuse_gi_publish_gpu_pbr(
             ::vice::runtime::detail::runtime_reflection_surface_guide_texture(this), \
             previous_scene_color, \
             &state_->ray_tracing_scene, \
+            instances, \
+            state_->materials, \
             runtime_camera, \
             jitter.x_ndc, \
             jitter.y_ndc, \

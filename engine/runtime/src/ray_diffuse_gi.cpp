@@ -52,6 +52,12 @@ constexpr render::ShaderBindingKey gi_scene_indices_binding{
     .space = 0U,
     .array_element = 0U,
 };
+constexpr render::ShaderBindingKey gi_scene_emission_binding{
+    .register_class = render::ShaderRegisterClass::shader_resource,
+    .binding = 5U,
+    .space = 0U,
+    .array_element = 0U,
+};
 constexpr render::ShaderBindingKey gi_environment_sampler_binding{
     .register_class = render::ShaderRegisterClass::sampler,
     .binding = 0U,
@@ -219,11 +225,14 @@ struct RuntimeRayDiffuseGiPass::State {
     std::unique_ptr<render::Buffer> constants;
     std::unique_ptr<render::Texture> radiance;
     std::unique_ptr<render::Buffer> hits;
+    std::unique_ptr<render::Buffer> emission;
+    std::unique_ptr<render::Buffer> emission_upload;
     std::uint32_t group_size_x = 0U;
     std::uint32_t group_size_y = 0U;
     std::uint32_t width = 0U;
     std::uint32_t height = 0U;
     bool supports_interleaved_dispatch = false;
+    bool supports_emission = false;
     bool available = false;
 };
 
@@ -247,11 +256,14 @@ bool RuntimeRayDiffuseGiPass::initialize(
     state_->constants.reset();
     state_->radiance.reset();
     state_->hits.reset();
+    state_->emission.reset();
+    state_->emission_upload.reset();
     state_->width = 0U;
     state_->height = 0U;
     state_->group_size_x = 0U;
     state_->group_size_y = 0U;
     state_->supports_interleaved_dispatch = false;
+    state_->supports_emission = false;
     state_->available = false;
 
     if (!device.capabilities().ray_tracing || shader_manifest.empty()) {
@@ -287,7 +299,9 @@ bool RuntimeRayDiffuseGiPass::initialize(
     state_->group_size_x = cooked.compute_thread_group_size->x;
     state_->group_size_y = cooked.compute_thread_group_size->y;
     // Earlier cooked kernels expect one invocation for each output pixel.
-    state_->supports_interleaved_dispatch = cooked.entry_point == "vice_ray_diffuse_gi_interleaved_cs";
+    state_->supports_emission = cooked.entry_point == "vice_ray_diffuse_gi_emission_cs";
+    state_->supports_interleaved_dispatch = state_->supports_emission ||
+        cooked.entry_point == "vice_ray_diffuse_gi_interleaved_cs";
     state_->shader = std::move(cooked.module);
     state_->pipeline = std::move(pipeline);
     state_->constants = std::move(constants);
@@ -366,7 +380,8 @@ bool RuntimeRayDiffuseGiPass::dispatch(
     render::Texture& environment_specular,
     render::Sampler& environment_sampler,
     const RuntimeRayDiffuseGiConstants& constants,
-    std::string* const diagnostics
+    std::string* const diagnostics,
+    std::span<const std::array<float, 4>> emission
 ) {
     if (state_ == nullptr || !state_->available || state_->pipeline == nullptr ||
         state_->constants == nullptr || state_->radiance == nullptr || state_->hits == nullptr ||
@@ -407,6 +422,34 @@ bool RuntimeRayDiffuseGiPass::dispatch(
         .size = state_->hits->size(),
         .structure_stride = sizeof(RuntimeRayDiffuseGiHit),
     };
+    render::BufferViewDesc emission_view{};
+    if (state_->supports_emission) {
+        constexpr std::array<float, 4> dark{};
+        if (emission.empty()) emission = std::span{&dark, 1U};
+        const auto bytes = std::as_bytes(emission);
+        if (state_->emission == nullptr || state_->emission_upload == nullptr ||
+            state_->emission->size() < bytes.size()) {
+            state_->emission = state_->device->create_buffer({
+                .size = bytes.size(),
+                .usage = render::BufferUsage::storage | render::BufferUsage::copy_destination,
+                .memory = render::MemoryLocation::gpu_only,
+                .debug_name = "VICE Runtime authored diffuse-GI emission",
+            });
+            state_->emission_upload = state_->device->create_buffer({
+                .size = bytes.size(),
+                .usage = render::BufferUsage::copy_source,
+                .memory = render::MemoryLocation::cpu_to_gpu,
+                .debug_name = "VICE Runtime authored diffuse-GI emission upload",
+            });
+        }
+        if (state_->emission == nullptr || state_->emission_upload == nullptr ||
+            !state_->emission_upload->write(0U, bytes) ||
+            !commands.copy_buffer(*state_->emission_upload, 0U, *state_->emission, 0U, bytes.size())) {
+            set_diagnostics(diagnostics, "VICE Runtime could not upload world-space emitter radiance.");
+            return false;
+        }
+        emission_view = {.size = bytes.size(), .structure_stride = sizeof(dark)};
+    }
     const auto trace_width = state_->supports_interleaved_dispatch && constants.environment_parameters[2] >= 0.5F
         ? state_->width / 2U + state_->width % 2U : state_->width;
     if (!state_->constants->write(0U, std::as_bytes(std::span{&constants, 1})) ||
@@ -425,6 +468,9 @@ bool RuntimeRayDiffuseGiPass::dispatch(
             scene_instance_indices,
             scene_index_view
         ) ||
+        (state_->supports_emission && !commands.set_compute_buffer(
+            gi_scene_emission_binding, *state_->emission, emission_view
+        )) ||
         !commands.set_compute_sampler(gi_environment_sampler_binding, environment_sampler) ||
         !commands.set_compute_storage_texture(gi_radiance_binding, *state_->radiance) ||
         !commands.set_compute_storage_buffer(gi_hits_binding, *state_->hits, hit_view) ||

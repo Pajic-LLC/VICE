@@ -125,7 +125,8 @@ bool RuntimeRayDiffuseGiPipeline::dispatch(
             *input.environment_specular,
             *input.environment_sampler,
             *trace_constants,
-            diagnostics
+            diagnostics,
+            input.emission
         )) {
         return false;
     }

@@ -143,8 +143,8 @@ void test_shader_contract() {
     require(shader.find("CommittedInstanceID()") != std::string::npos && shader.find("CommittedRayT()") != std::string::npos, "ray-reflection shader must preserve committed identity and hit distance");
     require(shader.find("SurfaceGuide.Load") != std::string::npos && shader.find("vice_decode_octahedral_normal") != std::string::npos, "ray origin/direction must consume the authoritative reflection surface guide");
     require(shader.find("roughness > trace_parameters.z") != std::string::npos, "reflection ray eligibility must consume authored roughness");
-    require(shader.find("EnvironmentSpecular.SampleLevel") != std::string::npos, "ray hits and misses must have an explicit environment-specular fallback");
-    require(shader.find("ReflectionRadiance[pixel] = float4(fallback_radiance, confidence)") != std::string::npos, "raw reflection alpha must carry the roughness-dependent confidence");
+    require(shader.find("EnvironmentSpecular.SampleLevel") != std::string::npos, "open reflection rays must sample the prefiltered environment");
+    require(shader.find("ReflectionRadiance[pixel] = float4(sky_radiance, confidence)") != std::string::npos, "raw reflection alpha must carry the roughness-dependent confidence");
     require(shader.find("reflection_weight") == std::string::npos && shader.find(".rgb * environment_parameters.x") == std::string::npos, "raw reflection radiance must remain composition-neutral and leave BRDF/intensity to PBR");
     require(shader.find("RWStructuredBuffer<ReflectionHit>") != std::string::npos, "committed hit position and exact identity must use a structured GPU buffer");
 }
@@ -159,7 +159,7 @@ void test_history_shader_contract() {
     require(shader.find("current_to_previous_origin") != std::string::npos && shader.find("hit.world_position + current_to_previous_origin.xyz") != std::string::npos, "history resolve must rebase current-camera-relative hits into the previous camera frame");
     require(
         shader.find("current_radiance.a < 0.0 ? 2.0 : current_radiance.a") != std::string::npos &&
-            shader.find("ReflectionRadiance[pixel] = float4(max(history_radiance, 0.0), confidence)") !=
+            shader.find("ReflectionRadiance[pixel] = float4(max(history_radiance, max(lower_bound, 0.0)), confidence)") !=
                 std::string::npos,
         "validated hits must preserve the positive reflection mask and separately mark resolved diffuse bounces"
     );

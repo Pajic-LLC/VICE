@@ -30,6 +30,7 @@ struct RuntimeRayDiffuseGiPipelineInput final {
     render::AccelerationStructure* scene_tlas = nullptr;
     render::Buffer* scene_instance_indices = nullptr;
     std::uint32_t scene_instance_index_count = 0U;
+    std::span<const std::array<float, 4>> emission{};
     render::Texture* environment_specular = nullptr;
     render::Sampler* environment_sampler = nullptr;
     RuntimeRayDiffuseGiCamera camera{};

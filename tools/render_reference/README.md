@@ -127,3 +127,61 @@ The versioned baseline caps selected HDR and temporal errors and limits drift in
 ## Pavilion quality gate
 
 Use [PAVILION.md](PAVILION.md) for the full native pavilion workflow, matched lighting controls, asset audit and renderer architecture review.
+
+## Progressive cooked-scene reference
+
+Build the CPU reference beside the real-time Metal capture. Both open the
+same cooked runtime project and content directory. The progressive tool reads
+the World camera, authored lights and mesh instances, the cooked material
+textures, and the top level of the selected cooked HDR panorama. It traverses
+the geometry independently of Metal or D3D12. The integrator samples glossy
+and diffuse scattering, combines environment and scattering samples with
+multiple importance sampling, and accumulates scene-linear radiance. It
+uses no temporal history, exposure or display transform.
+
+```sh
+cmake --build --preset release --target vice_cli vice_render_reference vice_trace_reference
+build/release/tools/render_reference/vice_trace_reference \
+  "$MANIFEST" "$CONTENT" /absolute/path/to/new-samples 1920 1080 48 8 12 8
+```
+
+The numeric arguments after the output path are width, height, samples per
+pixel, maximum depth, checkpoint interval and CPU threads. A checkpoint
+stores the cumulative beauty estimate. Final files use RGB float32 with
+a single ASCII header of width, height and samples, then tightly packed RGB
+rows. Direct diffuse and specular are the first surface's light connections.
+Indirect lobes are classified by the first scattering event. The
+via-transmission buffer attributes energy from any sampled path that crossed
+a supported pane. It overlaps the beauty lobes. Sky visibility reports a
+cosine-distributed hemispherical open-sky test when looking at an opaque
+receiver. It measures a different quantity than short-range ray AO.
+
+Current support covers static indexed opaque PBR and smooth
+plane-parallel legacy glass panes with neutral extinction. Directional
+lights and VICE's range-limited point light model are supported. The tracer
+samples base texture resolution and uses cooked HDR texels. It samples
+emissive triangles by area and emission strength, and combines those samples
+with BSDF continuation. Full glTF transmission and volumes
+require cooked optical parameters. Dynamic skinning, arbitrary shader
+graphs, mip footprints, spot lights and participating media require further
+work. Unsupported material pipeline variants are rejected. Compare results
+at several sample counts before treating noisy interior pixels as ground
+truth. Independent Blender output remains the external reference.
+
+Pass `--passes` to external_cycles.py for named scene-linear Cycles layers
+in a multilayer EXR. The `--opaque` variant sets Principled transmission to
+zero while retaining the original geometry, textures and camera. Use
+`--frames` and `--step` for fixed world-X translations on the same path as
+VICE's capture tool.
+
+Use `--disable-emission NAME` to measure the transport contribution of a
+named imported emitter while holding the rest of the Cycles scene fixed.
+This is an ablation control. The VICE reference reads the original cooked
+emissive textures and factors.
+
+The real-time diffuse GI trace reads exact constant emission for indexed PBR
+hits with a uniform one-texel emissive map. This part of incoming radiance is
+available without a previous frame. The history pass can retain a brighter
+verified hit rather than adding its emission again. Textured emission,
+reflected hit radiance and higher-bounce cache updates still require a
+material-aware world-space solution.

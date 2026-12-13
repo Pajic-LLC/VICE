@@ -17,6 +17,7 @@ Texture2D<float> CameraDepth : register(t1, space0);
 Texture2D<float4> SurfaceGuide : register(t2, space0);
 Texture2D<float4> EnvironmentSpecular : register(t3, space0);
 StructuredBuffer<uint> SceneInstanceIndices : register(t4, space0);
+StructuredBuffer<float4> SceneEmission : register(t5, space0);
 SamplerState EnvironmentSampler : register(s0, space0);
 RWTexture2D<float4> DiffuseGiRadiance : register(u0, space0);
 
@@ -115,7 +116,7 @@ float3 vice_cosine_hemisphere_direction(float3 normal, uint2 pixel) {
 }
 
 [numthreads(8, 8, 1)]
-void vice_ray_diffuse_gi_interleaved_cs(uint3 dispatch_thread_id : SV_DispatchThreadID) {
+void vice_ray_diffuse_gi_emission_cs(uint3 dispatch_thread_id : SV_DispatchThreadID) {
     const uint width = (uint)target_size_jitter.x;
     const uint height = (uint)target_size_jitter.y;
     const bool interleaved = environment_parameters.z >= 0.5;
@@ -185,6 +186,16 @@ void vice_ray_diffuse_gi_interleaved_cs(uint3 dispatch_thread_id : SV_DispatchTh
 
     const uint scene_instance_index = SceneInstanceIndices[tlas_instance_index];
     if (scene_instance_index == VICE_INVALID_SCENE_INSTANCE) return;
+
+    uint emission_count, emission_stride;
+    SceneEmission.GetDimensions(emission_count, emission_stride);
+    if (emission_stride == 16u && scene_instance_index < emission_count) {
+        const float4 source = SceneEmission[scene_instance_index];
+        // Authored radiance at this hit is available even after a camera cut
+        // or when the emitter has never appeared in the camera frustum.
+        if (source.a > 0.0)
+            DiffuseGiRadiance[pixel] = float4(source.rgb, 2.0);
+    }
 
     hit.world_position = ray.Origin + ray.Direction * hit_t;
     hit.instance_id_plus_one = scene_instance_index + 1u;

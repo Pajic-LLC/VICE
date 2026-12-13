@@ -305,7 +305,7 @@ if(TARGET vice_shader_cooker)
       NAME vice_runtime_ray_diffuse_gi_shader
       INPUT "${PROJECT_SOURCE_DIR}/assets/shaders/vice_ray_diffuse_gi.hlsl"
       OUTPUT "${_vice_runtime_ray_diffuse_gi_output}"
-      ENTRY vice_ray_diffuse_gi_interleaved_cs
+      ENTRY vice_ray_diffuse_gi_emission_cs
       STAGE compute
       TARGET "${_vice_runtime_ray_shadow_target}"
       SHADER_MODEL 6.6
@@ -373,7 +373,7 @@ if(VICE_BUILD_LAB)
   add_subdirectory(apps/vice_lab)
 endif()
 
-if(APPLE AND VICE_BUILD_TOOLS)
+if(VICE_BUILD_TOOLS)
   add_subdirectory(tools/render_reference)
 endif()
 

@@ -256,6 +256,10 @@ if(TARGET vice_runtime_ray_reflections_shader)
     NAME vice_runtime_ray_reflection_backend_execution_tests
     COMMAND vice_runtime_ray_reflection_backend_execution_tests
   )
+  add_test(
+    NAME vice_runtime_ray_reflection_backend_open_sky_tests
+    COMMAND vice_runtime_ray_reflection_backend_execution_tests --open-ray
+  )
 
   if(TARGET vice_runtime_ray_diffuse_gi_shader)
     add_executable(
@@ -291,6 +295,10 @@ if(TARGET vice_runtime_ray_reflections_shader)
     add_test(
       NAME vice_runtime_ray_diffuse_gi_backend_open_sky_tests
       COMMAND vice_runtime_ray_diffuse_gi_backend_execution_tests --miss
+    )
+    add_test(
+      NAME vice_runtime_ray_diffuse_gi_backend_emission_tests
+      COMMAND vice_runtime_ray_diffuse_gi_backend_execution_tests --emission
     )
   endif()
 

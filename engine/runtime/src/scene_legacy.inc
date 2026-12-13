@@ -3464,7 +3464,9 @@ bool RuntimeSceneRenderer::render_legacy(
         detail::runtime_ray_ambient_occlusion_needs_camera_depth_prepass() ||
         detail::runtime_reflection_surface_guide_needs_camera_depth_prepass(state_->device);
     auto runtime_lights = authored_lights;
-    if (runtime_lights.empty()) {
+    // An authored HDR environment supplies its own illumination. Keep the
+    // preview light for worlds without lighting inputs.
+    if (runtime_lights.empty() && !global_environment.available) {
         runtime_lights.push_back(RuntimeLight{
             .light = world::Light{
                 .type = world::LightType::directional,

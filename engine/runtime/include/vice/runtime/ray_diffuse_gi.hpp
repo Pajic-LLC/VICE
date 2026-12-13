@@ -5,10 +5,12 @@
 #include <vice/runtime/ray_reflections.hpp>
 #include <vice/runtime/ray_scene_hit.hpp>
 
+#include <array>
 #include <cstdint>
 #include <filesystem>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 
 namespace vice::runtime {
@@ -86,7 +88,8 @@ public:
         render::Texture& environment_specular,
         render::Sampler& environment_sampler,
         const RuntimeRayDiffuseGiConstants& constants,
-        std::string* diagnostics = nullptr
+        std::string* diagnostics = nullptr,
+        std::span<const std::array<float, 4>> emission = {}
     );
 
     [[nodiscard]] bool available() const noexcept;

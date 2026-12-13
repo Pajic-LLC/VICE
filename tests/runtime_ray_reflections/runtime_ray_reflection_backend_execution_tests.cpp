@@ -44,7 +44,7 @@ namespace {
 
 } // namespace
 
-int main() {
+int main([[maybe_unused]] int argc, [[maybe_unused]] char** argv) {
 #if !defined(VICE_RUNTIME_RAY_REFLECTIONS_MANIFEST) || \
     !defined(VICE_RUNTIME_RAY_REFLECTION_VALIDATION_READBACK_MANIFEST)
     return 0;
@@ -269,6 +269,7 @@ int main() {
         sizeof(environment_pixel)
     ));
 
+    const bool open_ray = argc == 2 && std::string_view{argv[1]} == "--open-ray";
     constexpr float depth = 9.0F / 9.9F;
     auto depth_commands = device->create_command_list();
     CHECK(depth_commands != nullptr);
@@ -294,7 +295,7 @@ int main() {
         0.5F,
         0.0F,
         0.0F,
-        9.0F,
+        open_ray ? 0.1F : 9.0F,
         0.01F,
         0.85F
     );
@@ -451,29 +452,33 @@ int main() {
         0U,
         std::as_writable_bytes(std::span{&hit, 1U})
     ));
-    CHECK(hit.instance_id_plus_one == authoritative_scene_index + 1U);
-    CHECK(std::isfinite(hit.world_position[0]));
-    CHECK(std::isfinite(hit.world_position[1]));
-    CHECK(std::isfinite(hit.world_position[2]));
-    CHECK(hit.world_position[0] > 0.9F && hit.world_position[0] < 1.1F);
-    CHECK(std::abs(hit.world_position[1]) < 0.1F);
-    CHECK(hit.world_position[2] < -0.8F && hit.world_position[2] > -1.2F);
+    if (open_ray) {
+        CHECK(hit.instance_id_plus_one == 0U);
+    } else {
+        CHECK(hit.instance_id_plus_one == authoritative_scene_index + 1U);
+        CHECK(std::isfinite(hit.world_position[0]));
+        CHECK(std::isfinite(hit.world_position[1]));
+        CHECK(std::isfinite(hit.world_position[2]));
+        CHECK(hit.world_position[0] > 0.9F && hit.world_position[0] < 1.1F);
+        CHECK(std::abs(hit.world_position[1]) < 0.1F);
+        CHECK(hit.world_position[2] < -0.8F && hit.world_position[2] > -1.2F);
+    }
 
     std::array<float, 4> reflected_radiance{};
     CHECK(radiance_readback->read(
         0U,
         std::as_writable_bytes(std::span{reflected_radiance})
     ));
-    CHECK(near(reflected_radiance[0], 0.125F));
-    CHECK(near(reflected_radiance[1], 0.25F));
-    CHECK(near(reflected_radiance[2], 0.5F));
+    CHECK(near(reflected_radiance[0], open_ray ? 0.125F : 0.0F));
+    CHECK(near(reflected_radiance[1], open_ray ? 0.25F : 0.0F));
+    CHECK(near(reflected_radiance[2], open_ray ? 0.5F : 0.0F));
     CHECK(near(reflected_radiance[3], 1.0F));
     CHECK(device->wait_idle());
 
     std::cout << "Executed production reflection shader on "
               << backend_name(device->backend())
               << " with authoritative scene index " << authoritative_scene_index
-              << " and finite environment replacement radiance.\n";
+              << (open_ray ? " with visible sky.\n" : " with blocked sky.\n");
     return 0;
 #endif
 }

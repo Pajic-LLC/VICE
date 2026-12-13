@@ -75,6 +75,7 @@ int main([[maybe_unused]] const int argc, [[maybe_unused]] char** argv) {
     using namespace vice::render;
     using namespace vice::runtime;
     const bool expect_hit = argc < 2 || std::string_view{argv[1]} != "--miss";
+    const bool emitting = argc == 2 && std::string_view{argv[1]} == "--emission";
 
     std::ifstream input{VICE_RUNTIME_RAY_DIFFUSE_GI_MANIFEST, std::ios::binary};
     CHECK(input.good());
@@ -85,7 +86,7 @@ int main([[maybe_unused]] const int argc, [[maybe_unused]] char** argv) {
     const CookedShaderManifest manifest = parse_cooked_shader_manifest(json);
     CHECK(manifest.valid);
     CHECK(manifest.stage == ShaderStage::compute);
-    CHECK(manifest.entry_point == "vice_ray_diffuse_gi_interleaved_cs");
+    CHECK(manifest.entry_point == "vice_ray_diffuse_gi_emission_cs");
     CHECK(manifest.compute_thread_group_size.has_value());
     CHECK(manifest.compute_thread_group_size->x > 0U);
     CHECK(manifest.compute_thread_group_size->y > 0U);
@@ -400,6 +401,22 @@ int main([[maybe_unused]] const int argc, [[maybe_unused]] char** argv) {
         std::as_bytes(std::span{&*constants, 1U})
     ));
 
+    constexpr std::array<float, 4> authored_emission{1.0F, 0.5F, 0.25F, 1.0F};
+    std::vector<std::array<float, 4>> emission(authoritative_scene_index + 1U);
+    if (emitting) emission[authoritative_scene_index] = authored_emission;
+    const auto bytes = std::as_bytes(std::span{emission});
+    auto emission_upload = device->create_buffer({
+        .size = bytes.size(), .usage = BufferUsage::copy_source, .memory = MemoryLocation::cpu_to_gpu,
+        .debug_name = "Diffuse GI validation emission upload",
+    });
+    auto emission_buffer = device->create_buffer({
+        .size = bytes.size(), .usage = BufferUsage::storage | BufferUsage::copy_destination,
+        .memory = MemoryLocation::gpu_only,
+        .debug_name = "Diffuse GI validation emission",
+    });
+    CHECK(emission_buffer != nullptr);
+    CHECK(emission_upload != nullptr && emission_upload->write(0U, bytes));
+
     auto commands = device->create_command_list();
     CHECK(commands != nullptr);
     CHECK(commands->copy_buffer(*vertex_upload, 0U, *vertices, 0U, vertex_bytes));
@@ -411,6 +428,7 @@ int main([[maybe_unused]] const int argc, [[maybe_unused]] char** argv) {
         0U,
         sizeof(authoritative_scene_index)
     ));
+    CHECK(commands->copy_buffer(*emission_upload, 0U, *emission_buffer, 0U, bytes.size()));
     CHECK(build_acceleration_structure(*commands, *blas, blas_desc));
     CHECK(build_acceleration_structure(*commands, *tlas, tlas_desc));
     // A settled frame queries acceleration structures built by an earlier submission.
@@ -450,6 +468,11 @@ int main([[maybe_unused]] const int argc, [[maybe_unused]] char** argv) {
             .size = sizeof(authoritative_scene_index),
             .structure_stride = sizeof(std::uint32_t),
         }
+    ));
+    CHECK(commands->set_compute_buffer(
+        binding(ShaderRegisterClass::shader_resource, 5U),
+        *emission_buffer,
+        BufferViewDesc{.size = bytes.size(), .structure_stride = sizeof(authored_emission)}
     ));
     CHECK(commands->set_compute_sampler(
         binding(ShaderRegisterClass::sampler, 0U),
@@ -538,9 +561,9 @@ int main([[maybe_unused]] const int argc, [[maybe_unused]] char** argv) {
     const std::array expected_sky = expect_hit ? std::array{0.0F, 0.0F, 0.0F}
                                               : std::array{0.125F, 0.25F, 0.5F};
     for (std::size_t channel = 0U; channel < expected_sky.size(); ++channel) {
-        CHECK(near(diffuse_radiance[channel], expected_sky[channel]));
+        CHECK(near(diffuse_radiance[channel], emitting ? authored_emission[channel] : expected_sky[channel]));
     }
-    CHECK(near(diffuse_radiance[3], expect_hit ? -1.0F : 1.0F));
+    CHECK(near(diffuse_radiance[3], emitting ? 2.0F : (expect_hit ? -1.0F : 1.0F)));
     CHECK(device->wait_idle());
 
     std::cout << "Executed production diffuse-GI shader on "

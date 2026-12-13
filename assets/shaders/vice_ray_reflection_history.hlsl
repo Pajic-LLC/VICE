@@ -91,5 +91,8 @@ void vice_ray_reflection_history_cs(uint3 dispatch_thread_id : SV_DispatchThread
     // A negative input denotes an unresolved diffuse-GI hit. Resolved bounces
     // are kept distinct from sky samples until spatial reconstruction.
     const float confidence = current_radiance.a < 0.0 ? 2.0 : current_radiance.a;
-    ReflectionRadiance[pixel] = float4(max(history_radiance, 0.0), confidence);
+    // Known emission is a lower bound on hit radiance. History may contain
+    // reflected light as well, so combine by a bound rather than adding it.
+    const float3 lower_bound = current_radiance.a > 1.0 ? current_radiance.rgb : 0.0;
+    ReflectionRadiance[pixel] = float4(max(history_radiance, max(lower_bound, 0.0)), confidence);
 }

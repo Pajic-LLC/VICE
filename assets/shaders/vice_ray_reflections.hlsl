@@ -108,11 +108,10 @@ void vice_ray_reflections_cs(uint3 dispatch_thread_id : SV_DispatchThreadID) {
     const float3 reflection_direction = normalize(reflect(-view_direction, normal));
     if (dot(reflection_direction, normal) <= 0.00001) return;
 
-    const float3 fallback_radiance = vice_environment_fallback(reflection_direction, roughness);
     // A mirror ray does not represent a broad GGX lobe. Favor the prefiltered
     // environment progressively as the surface leaves the near-specular range.
     const float confidence = 1.0 - smoothstep(trace_parameters.z * 0.55, trace_parameters.z, roughness);
-    ReflectionRadiance[pixel] = float4(fallback_radiance, confidence);
+    if (confidence <= 0.0) return;
 
     RayDesc ray;
     ray.Origin = world_position + normal * trace_parameters.y;
@@ -125,7 +124,15 @@ void vice_ray_reflections_cs(uint3 dispatch_thread_id : SV_DispatchThreadID) {
     while (query.Proceed()) {
     }
 
-    if (query.CommittedStatus() != COMMITTED_TRIANGLE_HIT) return;
+    if (query.CommittedStatus() != COMMITTED_TRIANGLE_HIT) {
+        const float3 sky_radiance = vice_environment_fallback(reflection_direction, roughness);
+        ReflectionRadiance[pixel] = float4(sky_radiance, confidence);
+        return;
+    }
+
+    // An opaque blocker terminates the sky path. Hit history can fill the
+    // reflected radiance when the hit has a verified source.
+    ReflectionRadiance[pixel] = float4(0.0, 0.0, 0.0, confidence);
 
     // Keep the authored 24-bit custom identity channel intact for deterministic identity/debugging,
     // but address Runtime scene data only through the TLAS array index plus VICE's authoritative map.

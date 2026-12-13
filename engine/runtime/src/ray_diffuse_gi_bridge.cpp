@@ -1,10 +1,13 @@
 #include "builtin_shader_paths.hpp"
+#include "material_pipeline.hpp"
 #include "ray_diffuse_gi_pipeline.hpp"
 #include "reflection_surface_guide_bridge.hpp"
 
+#include <cmath>
 #include <limits>
 #include <memory>
 #include <string>
+#include <unordered_map>
 
 namespace vice::runtime::detail {
 namespace {
@@ -73,6 +76,43 @@ void prepare_runtime_ray_diffuse_gi_scene_state(
     return true;
 }
 
+std::vector<std::array<float, 4>> constant_emission(
+    std::span<const RenderMeshInstance> instances,
+    const RuntimeMaterialLibrary& library
+) {
+    std::unordered_map<world::ResourceId, std::array<float, 4>, world::ResourceIdHash> emitters;
+    for (const auto& material : library.catalog().records()) {
+        const auto& asset = material.asset;
+        const auto& color = asset.emissive_color;
+        if (!render::render_material_uses_gpu_scene_pbr(asset.version) ||
+            asset.emissive_intensity <= 0.0F || (color.red == 0 && color.green == 0 && color.blue == 0)) {
+            continue;
+        }
+        const auto* texture = library.texture_catalog().find({world::PersistentId{asset.emissive_texture}});
+        if (texture == nullptr || texture->asset.width != 1 || texture->asset.height != 1) continue;
+        const auto texel = render::texture_mip_rgba8(texture->asset, 0);
+        if (texel.size() != 4) continue;
+        auto linear = [&](std::size_t channel) {
+            const float value = static_cast<float>(std::to_integer<unsigned>(texel[channel])) / 255.0F;
+            if (texture->asset.color_space == render::TextureColorSpace::linear) return value;
+            return value <= 0.04045F ? value / 12.92F : std::pow((value + 0.055F) / 1.055F, 2.4F);
+        };
+        const float r = color.red * asset.emissive_intensity * linear(0);
+        const float g = color.green * asset.emissive_intensity * linear(1);
+        const float b = color.blue * asset.emissive_intensity * linear(2);
+        if (r > 0 || g > 0 || b > 0) emitters.emplace(material.resource_id, std::array{r, g, b, 1.0F});
+    }
+    if (emitters.empty()) return {};
+
+    std::vector<std::array<float, 4>> emission(instances.size());
+    for (std::size_t i = 0; i < instances.size(); ++i) {
+        if (!instances[i].material) continue;
+        const auto found = emitters.find(*instances[i].material);
+        if (found != emitters.end()) emission[i] = found->second;
+    }
+    return emission;
+}
+
 } // namespace
 
 RuntimeRayDiffuseGiTelemetry runtime_ray_diffuse_gi_telemetry_snapshot(
@@ -97,6 +137,8 @@ bool runtime_ray_diffuse_gi_after_surface_guide(
     render::Texture* const surface_guide,
     render::Texture* const previous_scene_color,
     RuntimeRayTracingSceneExecutor* const ray_scene,
+    const std::span<const RenderMeshInstance> instances,
+    const RuntimeMaterialLibrary& materials,
     const RuntimeCameraView& camera,
     const float jitter_x_ndc,
     const float jitter_y_ndc,
@@ -203,6 +245,7 @@ bool runtime_ray_diffuse_gi_after_surface_guide(
     };
     auto gi_temporal = temporal;
     gi_temporal.history_valid = contiguous_history;
+    const auto emission = constant_emission(instances, materials);
     const RuntimeRayDiffuseGiPipelineInput input{
         .commands = &commands,
         .current_depth = current_depth,
@@ -213,6 +256,7 @@ bool runtime_ray_diffuse_gi_after_surface_guide(
         .scene_tlas = tlas,
         .scene_instance_indices = scene_index_buffer,
         .scene_instance_index_count = static_cast<std::uint32_t>(scene_indices.size()),
+        .emission = emission,
         .environment_specular = environment.specular,
         .environment_sampler = environment.sampler,
         .camera = ray_camera,
