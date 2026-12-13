@@ -205,18 +205,27 @@ int capture(char** argv, bool timing_only, bool gameplay) {
     const bool profile_legacy_forward = std::getenv("VICE_LEGACY_FORWARD_PROFILE") != nullptr;
     if (profile_legacy_forward) renderer.enable_legacy_forward_profile();
     std::string diagnostics;
+    runtime::ApplicationConfig presentation;
+    presentation.exposure = exposure;
+    presentation.adapt_exposure = gameplay;
+    const char* profile = std::getenv("VICE_GAMEPLAY_RENDER_PROFILE");
+    if (profile) {
+        const auto selected = runtime::parse_review_profile(profile);
+        require(selected.has_value(), "Invalid VICE gameplay rendering profile");
+        presentation.review_profile = *selected;
+    }
     if (!renderer.initialize(*device, target->format(), loaded.project->cooked_content_root, &diagnostics) ||
-        !renderer.set_exposure(exposure, &diagnostics) ||
-        !renderer.set_vignette(0.0F, &diagnostics) ||
-        !renderer.set_bloom(1.0F, 0.5F, 0.0F, &diagnostics)) {
+        !runtime::configure_gameplay_renderer(renderer, presentation, &diagnostics)) {
         throw std::runtime_error(diagnostics);
     }
-
-    if (const char* profile = std::getenv("VICE_GAMEPLAY_RENDER_PROFILE")) {
-        const std::string_view requested{profile};
-        require(requested=="balanced" || requested=="probes","Invalid gameplay render profile");
-        require(renderer.set_gameplay_review_profile(requested=="balanced",&diagnostics),diagnostics);
+    // Static radiometric fixtures calibrate against a display transform with no
+    // post effects. Gameplay evidence retains the native player's defaults.
+    if (!gameplay && (!renderer.set_vignette(0.0F, &diagnostics) ||
+        !renderer.set_bloom(1.0F, 0.5F, 0.0F, &diagnostics))) {
+        throw std::runtime_error(diagnostics);
     }
+    if (gameplay) std::cout << "VICE gameplay capture contract: 2\n";
+    std::cout << "Presentation profile: " << runtime::review_profile_name(presentation.review_profile) << '\n';
     if (std::getenv("VICE_REFERENCE_GI_INTERLEAVE") != nullptr) {
         auto gi = renderer.ray_diffuse_gi_settings();
         gi.interleaved_sampling = true;
@@ -248,7 +257,7 @@ int capture(char** argv, bool timing_only, bool gameplay) {
         require(renderer.set_ray_diffuse_gi_settings(gi, &diagnostics), diagnostics);
     }
 
-    render::Color clear_color{0, 0, 0, 1};
+    render::Color clear_color = gameplay ? presentation.clear_color : render::Color{0, 0, 0, 1};
 #if defined(VICE_REFERENCE_GAMEPLAY)
     std::unique_ptr<GameplayCapture> game;
     if (gameplay) {
@@ -278,7 +287,8 @@ int capture(char** argv, bool timing_only, bool gameplay) {
         "geometry_bytes,texture_bytes,geometry_resources,texture_resources,ray_scene_bytes,ray_instances,game_update_ms,camera_x,camera_y,camera_z,world_ticks,"
         "resident_instances,virtual_instances,cluster_candidates,legacy_color_draws,hiz_used,frustum_survivors,hiz_survivors,"
         "blas_builds,blas_refits,tlas_builds,tlas_refits,tlas_reuses,"
-        "resident_objects,frustum_objects,hiz_objects,shadow_cascades_rendered,shadow_cascades_reused\n";
+        "resident_objects,frustum_objects,hiz_objects,shadow_cascades_rendered,shadow_cascades_reused,"
+        "camera_qx,camera_qy,camera_qz,camera_qw,camera_sky,presentation_profile\n";
     const char* realtime_setting = std::getenv("VICE_REFERENCE_REALTIME_SECONDS");
     const unsigned seconds = realtime_setting ? number<unsigned>(realtime_setting) : 0U;
     require(!realtime_setting || (gameplay && !timing_only && seconds>=1U && seconds<=120U),
@@ -336,6 +346,8 @@ int capture(char** argv, bool timing_only, bool gameplay) {
             return value ? std::to_string(*value) : std::string{};
         };
         const auto& ray = ray_scene.last_successful_execution;
+        const auto rotation = world.authored_transform(*camera).value_or(world::AuthoredTransform{}).rotation;
+        const auto sky = world.resource_reference(*camera, world::ResourceRole::sky_environment);
         stats << ',' << x << ',' << y << ',' << z << ',' << world.world_clock().ticks
             << ',' << profile.resident_instances << ',' << profile.virtual_instances
             << ',' << profile.cluster_candidates << ',' << profile.legacy_color_draws
@@ -345,7 +357,10 @@ int capture(char** argv, bool timing_only, bool gameplay) {
             << ',' << ray.tlas_builds << ',' << ray.tlas_refits << ',' << ray.tlas_reuses
             << ',' << counter(profile.resident_objects) << ',' << counter(profile.frustum_objects)
             << ',' << counter(profile.hiz_objects) << ',' << profile.directional_shadow_cascades_rendered
-            << ',' << profile.directional_shadow_cascades_reused << '\n';
+            << ',' << profile.directional_shadow_cascades_reused
+            << ',' << rotation.x << ',' << rotation.y << ',' << rotation.z << ',' << rotation.w
+            << ',' << (sky ? sky->value.to_string() : std::string{})
+            << ',' << runtime::review_profile_name(presentation.review_profile) << '\n';
         if (profile_legacy_forward) {
             for (const auto& submission : renderer.legacy_forward_profile()) {
                 legacy_stats << i << ',' << submission.mesh.value.to_string()

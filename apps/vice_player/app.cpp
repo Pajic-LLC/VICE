@@ -310,11 +310,12 @@ int main(const int argc, char** argv) {
 
     vice::runtime::ApplicationConfig configuration;
     if (const char* profile = std::getenv("VICE_GAMEPLAY_RENDER_PROFILE")) {
-        const std::string_view requested{profile};
-        if (requested == "balanced")
-            configuration.review_profile = vice::runtime::ApplicationConfig::ReviewProfile::balanced;
-        else if (requested == "probes")
-            configuration.review_profile = vice::runtime::ApplicationConfig::ReviewProfile::probes;
+        const auto requested = vice::runtime::parse_review_profile(profile);
+        if (!requested) {
+            std::cerr << "Invalid VICE gameplay rendering profile: " << profile << '\n';
+            return 1;
+        }
+        configuration.review_profile = *requested;
     }
     if (const char* size = std::getenv("VICE_GAMEPLAY_WINDOW")) {
         if (std::string_view{size} == "1080p") {

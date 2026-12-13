@@ -263,6 +263,33 @@ bool reset_project_physics(world::World& world, const std::filesystem::path& coo
     return false;
 #endif
 }
+std::optional<ApplicationConfig::ReviewProfile> parse_review_profile(std::string_view name) noexcept {
+    using Profile = ApplicationConfig::ReviewProfile;
+    if (name == "standard") return Profile::standard;
+    if (name == "balanced") return Profile::balanced;
+    if (name == "probes") return Profile::probes;
+    return std::nullopt;
+}
+
+std::string_view review_profile_name(ApplicationConfig::ReviewProfile profile) noexcept {
+    using Profile = ApplicationConfig::ReviewProfile;
+    switch (profile) {
+    case Profile::standard: return "standard";
+    case Profile::balanced: return "balanced";
+    case Profile::probes: return "probes";
+    }
+    return "unknown";
+}
+
+bool configure_gameplay_renderer(RuntimeSceneRenderer& renderer, const ApplicationConfig& config,
+                                 std::string* diagnostics) {
+    using Profile = ApplicationConfig::ReviewProfile;
+    renderer.set_adaptive_exposure(config.adapt_exposure);
+    return renderer.set_exposure(config.exposure, diagnostics) &&
+        (config.review_profile == Profile::standard ||
+         renderer.set_gameplay_review_profile(config.review_profile == Profile::balanced, diagnostics));
+}
+
 int run_native_game(
     LoadedProject& runtime_project,
     GameModule& module,
@@ -345,16 +372,11 @@ int run_native_game(
         log(LogLevel::error, "VICE Runtime could not initialize the scene: " + scene_diagnostics);
         return 1;
     }
-    if (config.review_profile != ApplicationConfig::ReviewProfile::standard &&
-        !scene_renderer.set_gameplay_review_profile(
-            config.review_profile == ApplicationConfig::ReviewProfile::balanced, &scene_diagnostics)) {
-        log(LogLevel::error, "VICE Runtime could not configure review rendering: " + scene_diagnostics);
+    if (!configure_gameplay_renderer(scene_renderer, config, &scene_diagnostics)) {
+        log(LogLevel::error, "VICE Runtime could not configure gameplay rendering: " + scene_diagnostics);
         return 1;
     }
-    if (!scene_renderer.set_exposure(config.exposure, &scene_diagnostics)) {
-        log(LogLevel::error, "VICE Runtime could not configure exposure: " + scene_diagnostics);
-        return 1;
-    }
+    log(LogLevel::info, "Presentation profile: " + std::string{review_profile_name(config.review_profile)});
 
     log(
         LogLevel::info,

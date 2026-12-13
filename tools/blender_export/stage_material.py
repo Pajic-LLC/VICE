@@ -160,14 +160,25 @@ def stage(bundle, assets, name, mapping):
     return path
 
 
+def validate_material_ids(mapping):
+    names = {}
+    for material, entry in mapping.items():
+        identifier = UUID(entry["id"])
+        if identifier in names:
+            raise ValueError(f"Material ID {identifier} is shared by {names[identifier]!r} and {material!r}")
+        names[identifier] = material
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("bundle", type=Path)
     parser.add_argument("assets", type=Path)
     parser.add_argument("mapping", type=Path, help="JSON object keyed by authored Blender material name")
     args = parser.parse_args()
-    for material, mapping in json.loads(args.mapping.read_text(encoding="utf-8")).items():
-        print(stage(args.bundle, args.assets, material, mapping))
+    mapping = json.loads(args.mapping.read_text(encoding="utf-8"))
+    validate_material_ids(mapping)
+    for material, binding in mapping.items():
+        print(stage(args.bundle, args.assets, material, binding))
 
 
 if __name__ == "__main__":

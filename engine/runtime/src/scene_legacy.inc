@@ -374,6 +374,13 @@ constexpr render::ShaderBindingKey tone_map_scene_texture_binding{
     .array_element = 0,
 };
 
+constexpr render::ShaderBindingKey exposure_texture_binding{
+    .register_class = render::ShaderRegisterClass::shader_resource,
+    .binding = 1,
+    .space = 0,
+    .array_element = 0,
+};
+
 constexpr render::ShaderBindingKey tone_map_sampler_binding{
     .register_class = render::ShaderRegisterClass::sampler,
     .binding = 0,
@@ -392,6 +399,13 @@ static constexpr std::array tone_map_fragment_resources{
     render::ShaderResourceBindingDesc{
         .register_class = render::ShaderRegisterClass::shader_resource,
         .binding = 0,
+        .space = 0,
+        .count = 1,
+        .unbounded = false,
+    },
+    render::ShaderResourceBindingDesc{
+        .register_class = render::ShaderRegisterClass::shader_resource,
+        .binding = 1,
         .space = 0,
         .count = 1,
         .unbounded = false,
@@ -641,6 +655,7 @@ cbuffer ToneMapFrame : register(b0) {
     float4 tone_map_data;
 };
 Texture2D<float4> scene_color : register(t0);
+Texture2D<float4> exposure_history : register(t1);
 SamplerState scene_sampler : register(s0);
 struct ToneMapVertexOut {
     float4 position : SV_Position;
@@ -676,8 +691,33 @@ float vice_linear_to_srgb_channel(float value) {
         ? value * 12.92
         : 1.055 * pow(value, 1.0 / 2.4) - 0.055;
 }
+// Runs on a single pixel before tone mapping. Center weighting avoids sky
+// and fixture fringes steering the view, while log luminance preserves the
+// influence of dark shopfronts and closes up smoothly on bright streets.
+float4 vice_runtime_meter_fs(ToneMapVertexOut input) : SV_Target0 {
+    if (tone_map_data.z < 0.5) return 1.0;
+    float sum = 0.0;
+    float weights = 0.0;
+    for (int y = 0; y < 7; ++y) {
+        for (int x = 0; x < 7; ++x) {
+            const float2 p = (float2(x,y) - 3.0) / 3.0;
+            const float2 uv = 0.5 + p * float2(0.40, 0.34);
+            const float weight = exp(-dot(p,p) * 0.8);
+            const float3 rgb = scene_color.SampleLevel(scene_sampler, uv, 0.0).rgb;
+            const float luma = dot(max(rgb,0.0),float3(0.2126,0.7152,0.0722));
+            sum += log2(clamp(luma,0.025,3.0)) * weight;
+            weights += weight;
+        }
+    }
+    const float target = clamp(0.19 / exp2(sum / weights), 0.62, 1.72);
+    if (tone_map_data.y < 0.5) return float4(target,0,0,1);
+    const float previous = exposure_history.Load(int3(0,0,0)).x;
+    const float rate = target < previous ? 3.2 : 1.2;
+    const float adapted = lerp(previous,target,1.0-exp(-rate*tone_map_data.x));
+    return float4(adapted,0,0,1);
+}
 float4 vice_runtime_tonemap_fs(ToneMapVertexOut input) : SV_Target0 {
-    float3 hdr = max(scene_color.Sample(scene_sampler, input.uv).rgb * tone_map_data.x, 0.0);
+    float3 hdr = max(scene_color.Sample(scene_sampler, input.uv).rgb * (tone_map_data.x * exposure_history.Load(int3(0,0,0)).x), 0.0);
     const float2 centered = input.uv * 2.0 - 1.0;
     const float radius_squared = dot(centered, centered);
     const float vignette = 1.0 - saturate(tone_map_data.y) *
@@ -733,12 +773,40 @@ float vice_linear_to_srgb_channel(float value) {
         ? value * 12.92
         : 1.055 * pow(value, 1.0 / 2.4) - 0.055;
 }
+fragment float4 vice_runtime_meter_fs(
+    ToneMapVertexOut input [[stage_in]],
+    constant ToneMapFrame& frame [[buffer(0)]],
+    texture2d<float> scene_color [[texture(0)]],
+    texture2d<float> exposure_history [[texture(1)]],
+    sampler scene_sampler [[sampler(0)]]) {
+    if (frame.tone_map_data.z < 0.5f) return 1.0f;
+    float sum = 0.0f;
+    float weights = 0.0f;
+    for (int y = 0; y < 7; ++y) {
+        for (int x = 0; x < 7; ++x) {
+            const float2 p = (float2(x,y) - 3.0f) / 3.0f;
+            const float2 uv = 0.5f + p * float2(0.40f, 0.34f);
+            const float weight = exp(-dot(p,p) * 0.8f);
+            const float3 rgb = scene_color.sample(scene_sampler,uv,level(0.0f)).rgb;
+            const float luma = dot(max(rgb,0.0f),float3(0.2126f,0.7152f,0.0722f));
+            sum += log2(clamp(luma,0.025f,3.0f)) * weight;
+            weights += weight;
+        }
+    }
+    const float target = clamp(0.19f / exp2(sum / weights),0.62f,1.72f);
+    if (frame.tone_map_data.y < 0.5f) return float4(target,0,0,1);
+    const float previous = exposure_history.read(uint2(0)).x;
+    const float rate = target < previous ? 3.2f : 1.2f;
+    const float adapted = mix(previous,target,1.0f-exp(-rate*frame.tone_map_data.x));
+    return float4(adapted,0,0,1);
+}
 fragment float4 vice_runtime_tonemap_fs(
     ToneMapVertexOut input [[stage_in]],
     constant ToneMapFrame& frame [[buffer(0)]],
     texture2d<float> scene_color [[texture(0)]],
+    texture2d<float> exposure_history [[texture(1)]],
     sampler scene_sampler [[sampler(0)]]) {
-    float3 hdr = max(scene_color.sample(scene_sampler, input.uv).rgb * frame.tone_map_data.x, 0.0);
+    float3 hdr = max(scene_color.sample(scene_sampler, input.uv).rgb * (frame.tone_map_data.x * exposure_history.read(uint2(0)).x), 0.0);
     const float2 centered = input.uv * 2.0 - 1.0;
     const float radius_squared = dot(centered, centered);
     const float vignette = 1.0 - clamp(frame.tone_map_data.y, 0.0, 1.0) *
@@ -2131,6 +2199,13 @@ struct RuntimeSceneRenderer::State {
     std::unique_ptr<render::GraphicsPipeline> tone_map_pipeline;
     std::unique_ptr<render::Sampler> tone_map_sampler;
     std::unique_ptr<render::Buffer> tone_map_constants;
+    std::unique_ptr<render::ShaderModule> exposure_meter_shader;
+    std::unique_ptr<render::GraphicsPipeline> exposure_meter_pipeline;
+    std::unique_ptr<render::Buffer> exposure_meter_constants;
+    std::array<std::unique_ptr<render::Texture>,2> exposure_history;
+    std::optional<std::uint64_t> exposure_tick;
+    std::size_t exposure_write_index = 0;
+    bool adapt_exposure = false;
     std::unique_ptr<render::ShaderModule> gpu_shadow_vertex_shader;
     std::unique_ptr<render::GraphicsPipeline> gpu_shadow_pipeline;
     std::unique_ptr<render::ShaderModule> masked_shadow_vertex_shader;
@@ -2693,6 +2768,31 @@ bool RuntimeSceneRenderer::initialize(
         return false;
     }
 
+    auto meter_fragment_desc = tone_fragment_desc;
+    meter_fragment_desc.entry_point = "vice_runtime_meter_fs";
+    meter_fragment_desc.debug_name = "VICE Runtime exposure meter fragment";
+    state_->exposure_meter_shader = device.create_shader_module(meter_fragment_desc);
+    auto meter_pipeline_desc = tone_pipeline_desc;
+    meter_pipeline_desc.fragment_shader = state_->exposure_meter_shader.get();
+    meter_pipeline_desc.color_format = render::TextureFormat::rgba16_float;
+    meter_pipeline_desc.debug_name = "VICE Runtime exposure meter pipeline";
+    if (state_->exposure_meter_shader)
+        state_->exposure_meter_pipeline = device.create_graphics_pipeline(meter_pipeline_desc);
+    state_->exposure_meter_constants = create_tone_map_constant_buffer(device);
+    for (auto& history : state_->exposure_history) {
+        history = device.create_texture({
+            .width = 1U, .height = 1U,
+            .format = render::TextureFormat::rgba16_float,
+            .usage = render::TextureUsage::color_attachment | render::TextureUsage::sampled,
+            .debug_name = "VICE Runtime exposure history",
+        });
+    }
+    if (!state_->exposure_meter_pipeline || !state_->exposure_meter_constants ||
+        !state_->exposure_history[0] || !state_->exposure_history[1]) {
+        set_diagnostics(diagnostics, "VICE Runtime could not create exposure metering resources.");
+        return false;
+    }
+
     render::ShaderModuleDesc gpu_shadow_vertex_desc;
     gpu_shadow_vertex_desc.stage = render::ShaderStage::vertex;
     gpu_shadow_vertex_desc.language = vertex_desc.language;
@@ -2946,6 +3046,12 @@ bool RuntimeSceneRenderer::resize(
     if (diagnostics != nullptr) diagnostics->clear();
     return true;
 }
+
+void RuntimeSceneRenderer::set_adaptive_exposure(bool enabled) noexcept {
+    state_->adapt_exposure = enabled;
+    state_->exposure_tick.reset();
+}
+
 
 bool RuntimeSceneRenderer::set_exposure(
     const float exposure,
@@ -3370,7 +3476,16 @@ bool RuntimeSceneRenderer::render_legacy(
             .direction = {-0.431934F, -0.863868F, -0.259161F},
         });
     }
-    const RuntimeAtmosphereFrame atmosphere = runtime_atmosphere_frame(runtime_lights);
+    auto atmosphere = runtime_atmosphere_frame(runtime_lights);
+    if (global_environment.available && std::none_of(runtime_lights.begin(), runtime_lights.end(),
+            [](const RuntimeLight& light) {
+                return light.light.enabled && light.light.type == world::LightType::directional &&
+                       light.light.intensity > 0.0F;
+            })) {
+        // A panorama is authoritative at night. The procedural fallback sun
+        // is reserved for worlds without an authored sky.
+        atmosphere.sun_intensity = 0.0F;
+    }
     const auto point_receivers = runtime_visibility_frustum(
         runtime_camera.forward, runtime_camera.up, runtime_camera.camera.vertical_fov_radians,
         runtime_camera.aspect_ratio, runtime_camera.camera.near_plane, runtime_camera.camera.far_plane
@@ -5638,6 +5753,33 @@ bool RuntimeSceneRenderer::render_legacy(
                 set_diagnostics(diagnostics, "VICE Runtime post-process plan has an invalid tone-map pass.");
                 return false;
             }
+            auto& metered = *state_->exposure_history[state_->exposure_write_index];
+            const auto tick = world.world_clock().ticks;
+            const bool continuous = state_->exposure_tick && tick >= *state_->exposure_tick;
+            const float elapsed = continuous ? std::min(0.25F,static_cast<float>(
+                static_cast<double>(tick - *state_->exposure_tick) /
+                static_cast<double>(world::world_ticks_per_second))) : 0.0F;
+            const std::array meter_parameters{elapsed,continuous ? 1.0F : 0.0F,
+                                               state_->adapt_exposure ? 1.0F : 0.0F,0.0F};
+            render::RenderPassDesc meter_pass;
+            meter_pass.clear_color = render::Color{1,0,0,1};
+            if (!state_->exposure_meter_constants->write(0U,std::as_bytes(std::span{meter_parameters})) ||
+                !commands->begin_render_pass(metered,meter_pass) ||
+                !commands->set_viewport(render::Viewport{.width = 1, .height = 1}) ||
+                !commands->set_scissor_rect(render::ScissorRect{.width = 1, .height = 1}) ||
+                !commands->set_graphics_pipeline(*state_->exposure_meter_pipeline) ||
+                !commands->set_graphics_constant_buffer(tone_map_constants_binding,
+                    *state_->exposure_meter_constants,0U,sizeof(ToneMapConstants)) ||
+                !commands->set_graphics_texture(tone_map_scene_texture_binding,*state_->scene_color) ||
+                !commands->set_graphics_texture(exposure_texture_binding,
+                    *state_->exposure_history[1U-state_->exposure_write_index]) ||
+                !commands->set_graphics_sampler(tone_map_sampler_binding,*state_->tone_map_sampler) ||
+                !commands->draw(3U) || !commands->end_render_pass()) {
+                set_diagnostics(diagnostics, "VICE Runtime could not meter HDR scene luminance.");
+                return false;
+            }
+            state_->exposure_tick = tick;
+            state_->exposure_write_index = 1U-state_->exposure_write_index;
             render::RenderPassDesc presentation_pass;
             presentation_pass.clear_color = render::Color{0.0F, 0.0F, 0.0F, 1.0F};
             const bool began = target != nullptr
@@ -5663,6 +5805,7 @@ bool RuntimeSceneRenderer::render_legacy(
                     tone_map_scene_texture_binding,
                     *working_color
                 ) ||
+                !commands->set_graphics_texture(exposure_texture_binding,metered) ||
                 !commands->set_graphics_sampler(
                     tone_map_sampler_binding,
                     *state_->tone_map_sampler

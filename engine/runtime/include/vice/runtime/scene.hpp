@@ -368,6 +368,7 @@ public:
         std::string* diagnostics = nullptr
     );
 
+    void set_adaptive_exposure(bool enabled) noexcept;
     [[nodiscard]] bool set_exposure(
         float exposure,
         std::string* diagnostics = nullptr
