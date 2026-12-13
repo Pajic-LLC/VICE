@@ -71,7 +71,7 @@ def analytic(args, output, env):
                                  directory / "cook.log", env)
         for name, view in views.items():
             target = directory / name
-            capture(args.capture, manifest, content, target, (129,129), args.warmup, 1, 0, 1, view)
+            capture(args.capture, manifest, content, target, (129,129), args.warmup, 1, 0, 1, view, env=env)
             check(target / "0-raw.rgba16f", name)
             results[name] = "pass"
     return results
@@ -113,6 +113,17 @@ def baseline_failures(report, baseline, check_performance=False):
     return failures
 
 
+def frame_budget_failures(scenes, target_fps):
+    maximum_ms = 1000 / target_fps
+    failures = []
+    for name, scene in scenes.items():
+        measured = scene["steady_state"]["p95_render_ms"]
+        if not math.isfinite(measured) or not 0 < measured <= maximum_ms:
+            failures.append({"scene": name, "p95_render_ms": measured,
+                             "max_p95_render_ms": maximum_ms})
+    return failures
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, required=True)
@@ -133,6 +144,7 @@ def main():
     parser.add_argument("--save-pavilion-blend", action="store_true",
                         help="save the editable, packed pavilion reference scene")
     parser.add_argument("--baseline", type=Path)
+    parser.add_argument("--target-fps", type=float, help="Fail if steady-state render p95 exceeds one frame")
     parser.add_argument("--check-performance", action="store_true")
     parser.add_argument("--analytic-only", action="store_true")
     args = parser.parse_args()
@@ -143,8 +155,13 @@ def main():
         parser.error("--check-performance requires --baseline")
     if min(*args.size, args.samples, args.warmup) < 1:
         parser.error("Size, sample count and warmup must be positive")
-    if (args.generate_only or args.analytic_only) and args.baseline:
-        parser.error("--baseline requires scene rendering")
+    if args.target_fps is not None:
+        if not math.isfinite(args.target_fps) or args.target_fps <= 0:
+            parser.error("--target-fps must be finite and positive")
+        if not math.isfinite(1000 / args.target_fps):
+            parser.error("--target-fps is outside the supported range")
+    if (args.generate_only or args.analytic_only) and (args.baseline or args.target_fps is not None):
+        parser.error("--baseline and --target-fps require scene rendering")
     if args.generate_only and args.analytic_only:
         parser.error("Choose either --generate-only or --analytic-only")
     if not args.generate_only and not (args.vice and args.capture):
@@ -231,6 +248,9 @@ def main():
     if args.baseline:
         baseline = json.loads(args.baseline.read_text())
         report["failures"].extend(baseline_failures(report, baseline, args.check_performance))
+    if args.target_fps is not None:
+        report["frame_budget"] = {"target_fps": args.target_fps, "max_p95_render_ms": 1000 / args.target_fps}
+        report["failures"].extend(frame_budget_failures(report["scenes"], args.target_fps))
     write(output / "report.json", json.dumps(report, indent=2, allow_nan=False) + "\n")
     if report["failures"]:
         raise SystemExit(f"Reference checks failed. See {output / 'report.json'}")

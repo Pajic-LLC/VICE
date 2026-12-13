@@ -158,7 +158,9 @@ def mesh(scene, obj, mat, assets):
         uv.uv.foreach_set("vector", np.array([(v[9], 1-v[10]) for v in vertices],
                                               dtype=np.float32)[indices].ravel())
     data.materials.append(mat)
-    scene.collection.objects.link(bpy.data.objects.new(name, data))
+    instance = bpy.data.objects.new(obj.get("name", name), data)
+    instance.location = axis(obj.get("position", (0, 0, 0)))
+    scene.collection.objects.link(instance)
 
 
 def orient(obj, pitch):

@@ -738,8 +738,10 @@ float3 vice_environment_source_0(
     ).rgb * metadata.x;
     const float3 specular = vice_runtime_reflection_specular(pixel_position, raster_specular);
     const float2 brdf = vice_sample_brdf_lut(environment_brdf_0, normal_view, roughness_value);
-    const float3 fresnel = f0 * brdf.x + brdf.y;
-    const float3 kd = (1.0 - f0) * (1.0 - saturate(metallic_value));
+    // The split-sum LUT is directional specular reflectance under unit
+    // radiance. Allocate only the remaining energy to the diffuse lobe.
+    const float3 fresnel = saturate(f0 * brdf.x + brdf.y);
+    const float3 kd = (1.0 - fresnel) * (1.0 - saturate(metallic_value));
     const float3 diffuse_response = kd * albedo * occlusion * metadata.w;
     diffuse_gi = max(gi_sample.rgb, 0.0) * diffuse_response * gi_reliability;
     diffuse_environment = raster_diffuse_irradiance * ray_ambient_occlusion * diffuse_response * (1.0 - gi_reliability);
@@ -777,8 +779,9 @@ ViceProbeLighting vice_local_probe_lighting(
         environment_sampler, vice_environment_uv(projected, metadata.y), roughness * metadata.z).rgb;
     const float2 brdf = vice_sample_brdf_lut(lut, nv, roughness);
     ViceProbeLighting lighting;
-    lighting.diffuse = diffuse * diffuse_response;
-    lighting.specular = specular * (f0 * brdf.x + brdf.y) * metadata.x;
+    const float3 fresnel = saturate(f0 * brdf.x + brdf.y);
+    lighting.diffuse = diffuse * (1.0 - fresnel) * diffuse_response;
+    lighting.specular = specular * fresnel * metadata.x;
     return lighting;
 }
 
@@ -888,7 +891,7 @@ float4 vice_gpu_pbr_fs(VertexOut input, bool front_face : SV_IsFrontFace) : SV_T
         environment_probe_half_extents_2, environment_tertiary_metadata.w);
     const float local_weight = max(weight_1, weight_2);
     [branch] if (local_weight > 0.0) {
-        const float3 diffuse_response = (1.0 - f0) * (1.0 - metallic_value) * base_sample.rgb * occlusion;
+        const float3 diffuse_response = (1.0 - metallic_value) * base_sample.rgb * occlusion;
         float3 diffuse = 0.0;
         float3 specular = 0.0;
         [branch] if (weight_1 > 0.0) {

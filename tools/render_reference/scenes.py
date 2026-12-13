@@ -141,13 +141,21 @@ class Fixture:
               "sampler linear linear linear repeat repeat repeat 8\n")
         return name
 
-    def mesh(self, name, material, vertices, triangles, depth=None):
+    def mesh(self, name, material, vertices, triangles, depth=None, *, position=(0, 0, 0)):
         path = self.assets / "meshes" / f"{name}.vmesh"
         with path.open("w", encoding="utf-8") as output:
             output.write(f'vice-mesh-source 2\nname {name}\nid {uid("mesh/" + name)}\nvirtual_geometry {self.geometry}\n')
             np.savetxt(output, vertices, fmt="vertex " + " ".join(["%.9g"] * 11))
             np.savetxt(output, triangles, fmt="triangle %d %d %d")
-        self.objects.append(dict(mesh=name, material=material, depth=depth))
+        self.instance(name, name, material, position, depth)
+
+    def instance(self, name, mesh, material, position, depth=None):
+        instance = dict(mesh=mesh, material=material, depth=depth)
+        if name != mesh:
+            instance["name"] = name
+        if any(position):
+            instance["position"] = tuple(position)
+        self.objects.append(instance)
 
     def quad(self, name, material, points, *, tint=(1, 1, 1), uv_scale=1, depth=None):
         p = np.asarray(points)
@@ -207,12 +215,15 @@ class Fixture:
         camera = f"{values(self.camera)} 1 transform {values(rotation(self.pitch))}"
         rows = ["vice-world-source 1", "region 1 10 0 0 0 0 0 0 full none"]
         rows.extend(f'resource {uid("mat/" + name)}' for name in self.materials)
-        rows.extend(f'resource {uid("mesh/" + obj["mesh"])}' for obj in self.objects)
+        rows.extend(f'resource {uid("mesh/" + mesh)}' for mesh in
+                    dict.fromkeys(obj["mesh"] for obj in self.objects))
         rows.append(f'entity {uid("camera")} spatial {camera} camera perspective {self.fov} {self.near} {self.far} primary')
         for obj in self.objects:
             mesh, material = obj["mesh"], obj["material"]
-            rows.append(f'entity {uid("object/" + mesh)} spatial 0 0 0 1 resource render_mesh '
-                        f'{uid("mesh/" + mesh)} resource render_material {uid("mat/" + material)}')
+            rows.append(f'entity {uid("object/" + obj.get("name", mesh))} '
+                        f'spatial {values(obj.get("position", (0, 0, 0)))} 1 '
+                        f'resource render_mesh {uid("mesh/" + mesh)} '
+                        f'resource render_material {uid("mat/" + material)}')
         for i, light in enumerate(self.lights):
             rows.append(f'entity {uid("light/" + str(i))} spatial 0 0 0 1 transform '
                         f'{values(rotation(light["pitch"]))} light directional '

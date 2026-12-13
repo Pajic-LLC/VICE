@@ -1,16 +1,19 @@
 #include <vice/render/virtual_geometry_proxy.hpp>
 
+#include <meshoptimizer.h>
+
 #include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <iterator>
 #include <limits>
 #include <map>
 #include <optional>
-#include <set>
 #include <span>
 #include <string>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -21,19 +24,13 @@ using Triangle = std::array<std::uint32_t, 3U>;
 using Edge = std::array<std::uint32_t, 2U>;
 
 struct Topology {
-    std::map<Edge, std::uint32_t> edge_counts;
-    std::set<std::uint32_t> boundary_vertices;
+    std::vector<Edge> boundary;
     bool manifold = true;
-};
-
-struct EdgeCandidate {
-    Edge edge{};
-    double length_squared = 0.0;
 };
 
 struct SimplifiedGeometry {
     std::vector<Triangle> triangles;
-    double direct_error = 0.0;
+    float direct_error = 0.0F;
 };
 
 [[nodiscard]] bool finite_vertex(const MeshVertex& vertex) noexcept {
@@ -81,214 +78,90 @@ struct SimplifiedGeometry {
     return a < b ? Edge{a, b} : Edge{b, a};
 }
 
-[[nodiscard]] Triangle triangle_key(Triangle triangle) noexcept {
-    std::sort(triangle.begin(), triangle.end());
-    return triangle;
-}
-
-[[nodiscard]] double edge_length_squared(
-    const std::span<const MeshVertex> vertices,
-    const Edge edge
-) noexcept {
-    const auto& a = vertices[edge[0]].position;
-    const auto& b = vertices[edge[1]].position;
-    double result = 0.0;
-    for (std::size_t axis = 0U; axis < 3U; ++axis) {
-        const double delta = static_cast<double>(a[axis]) - b[axis];
-        result += delta * delta;
-    }
-    return result;
-}
-
 [[nodiscard]] Topology build_topology(const std::span<const Triangle> triangles) {
-    Topology topology;
+    // Compare exact boundary edges, including seams introduced by split vertices.
+    std::vector<Edge> edges;
+    edges.reserve(triangles.size() * 3U);
     for (const auto& triangle : triangles) {
-        const std::array<Edge, 3U> edges{
-            make_edge(triangle[0], triangle[1]),
-            make_edge(triangle[1], triangle[2]),
-            make_edge(triangle[2], triangle[0]),
-        };
-        for (const auto edge : edges) {
-            auto& count = topology.edge_counts[edge];
-            ++count;
-            if (count > 2U) topology.manifold = false;
-        }
+        edges.push_back(make_edge(triangle[0], triangle[1]));
+        edges.push_back(make_edge(triangle[1], triangle[2]));
+        edges.push_back(make_edge(triangle[2], triangle[0]));
     }
-    for (const auto& [edge, count] : topology.edge_counts) {
-        if (count == 1U) {
-            topology.boundary_vertices.insert(edge[0]);
-            topology.boundary_vertices.insert(edge[1]);
-        }
+    std::sort(edges.begin(), edges.end());
+
+    Topology topology;
+    for (std::size_t first = 0U; first < edges.size();) {
+        std::size_t end = first + 1U;
+        while (end < edges.size() && edges[end] == edges[first]) ++end;
+        if (end - first == 1U) topology.boundary.push_back(edges[first]);
+        if (end - first > 2U) topology.manifold = false;
+        first = end;
     }
     return topology;
 }
 
-[[nodiscard]] bool orientation_preserved(
-    const Triangle& before,
-    const Triangle& after,
-    const std::span<const MeshVertex> vertices
-) noexcept {
-    const auto normal = [&](const Triangle& triangle) {
-        std::array<double, 3U> result{};
-        const auto& a = vertices[triangle[0]].position;
-        const auto& b = vertices[triangle[1]].position;
-        const auto& c = vertices[triangle[2]].position;
-        const double abx = static_cast<double>(b[0]) - a[0];
-        const double aby = static_cast<double>(b[1]) - a[1];
-        const double abz = static_cast<double>(b[2]) - a[2];
-        const double acx = static_cast<double>(c[0]) - a[0];
-        const double acy = static_cast<double>(c[1]) - a[1];
-        const double acz = static_cast<double>(c[2]) - a[2];
-        result[0] = aby * acz - abz * acy;
-        result[1] = abz * acx - abx * acz;
-        result[2] = abx * acy - aby * acx;
-        return result;
-    };
-
-    const auto before_normal = normal(before);
-    const auto after_normal = normal(after);
-    const double before_length_squared =
-        before_normal[0] * before_normal[0] +
-        before_normal[1] * before_normal[1] +
-        before_normal[2] * before_normal[2];
-    const double after_length_squared =
-        after_normal[0] * after_normal[0] +
-        after_normal[1] * after_normal[1] +
-        after_normal[2] * after_normal[2];
-    if (!std::isfinite(before_length_squared) || !std::isfinite(after_length_squared)) {
-        return false;
-    }
-    constexpr double area_epsilon = 1.0e-20;
-    if (before_length_squared <= area_epsilon) return true;
-    if (after_length_squared <= area_epsilon) return false;
-    const double dot =
-        before_normal[0] * after_normal[0] +
-        before_normal[1] * after_normal[1] +
-        before_normal[2] * after_normal[2];
-    return std::isfinite(dot) && dot > 0.0;
-}
-
-[[nodiscard]] std::optional<std::vector<Triangle>> collapse_edge(
-    const std::span<const Triangle> triangles,
-    const std::span<const MeshVertex> vertices,
-    const Edge edge,
-    const std::set<std::uint32_t>& expected_boundary
-) {
-    const std::uint32_t keep = edge[0];
-    const std::uint32_t remove = edge[1];
-    std::vector<Triangle> collapsed;
-    collapsed.reserve(triangles.size());
-    std::set<Triangle> seen;
-
-    for (const auto& triangle : triangles) {
-        Triangle replacement = triangle;
-        bool changed = false;
-        for (auto& index : replacement) {
-            if (index == remove) {
-                index = keep;
-                changed = true;
-            }
-        }
-        if (replacement[0] == replacement[1] || replacement[1] == replacement[2] ||
-            replacement[0] == replacement[2]) {
-            continue;
-        }
-        if (changed && !orientation_preserved(triangle, replacement, vertices)) {
-            return std::nullopt;
-        }
-        const auto key = triangle_key(replacement);
-        if (!seen.insert(key).second) continue;
-        collapsed.push_back(replacement);
-    }
-
-    if (collapsed.empty() || collapsed.size() >= triangles.size()) return std::nullopt;
-    const auto topology = build_topology(collapsed);
-    if (!topology.manifold || topology.boundary_vertices != expected_boundary) {
-        return std::nullopt;
-    }
-    return collapsed;
-}
-
-[[nodiscard]] std::optional<SimplifiedGeometry> simplify_triangles(
+[[nodiscard]] SimplifiedGeometry simplify_triangles(
     const std::span<const MeshVertex> vertices,
     const std::span<const Triangle> source_triangles
 ) {
-    if (source_triangles.empty()) return std::nullopt;
+    SimplifiedGeometry original{.triangles = {source_triangles.begin(), source_triangles.end()}};
+    const auto source_topology = build_topology(source_triangles);
+    if (!source_topology.manifold) return original;
+
+    // Compact the node's vertices before simplification. A small node in a large
+    // source mesh should allocate scratch in proportion to its own geometry.
+    std::unordered_map<std::uint32_t, unsigned int> local_indices;
+    std::vector<std::uint32_t> source_indices;
+    std::vector<float> positions;
+    std::vector<float> attributes;
+    std::vector<unsigned int> indices;
+    indices.reserve(source_triangles.size() * 3U);
+    for (const auto& triangle : source_triangles) {
+        for (const std::uint32_t source : triangle) {
+            const auto [entry, inserted] =
+                local_indices.try_emplace(source, static_cast<unsigned int>(source_indices.size()));
+            indices.push_back(entry->second);
+            if (!inserted) continue;
+            source_indices.push_back(source);
+            const auto& vertex = vertices[source];
+            positions.insert(positions.end(), std::begin(vertex.position), std::end(vertex.position));
+            attributes.insert(attributes.end(), std::begin(vertex.normal), std::end(vertex.normal));
+            attributes.insert(attributes.end(), std::begin(vertex.uv), std::end(vertex.uv));
+            attributes.insert(attributes.end(), std::begin(vertex.color), std::end(vertex.color));
+        }
+    }
+
+    constexpr std::array weights{0.5F, 0.5F, 0.5F, 1.0F, 1.0F, 0.25F, 0.25F, 0.25F};
+    constexpr std::size_t position_stride = 3U * sizeof(float);
+    constexpr float relative_error_budget = 0.01F;
+    const std::size_t target_triangle_count =
+        (source_triangles.size() + virtual_geometry_proxy_triangle_divisor - 1U) /
+        virtual_geometry_proxy_triangle_divisor;
+    std::vector<unsigned int> reduced(indices.size());
+    float relative_error = 0.0F;
+    const std::size_t count = meshopt_simplifyWithAttributes(
+        reduced.data(), indices.data(), indices.size(), positions.data(), source_indices.size(),
+        position_stride, attributes.data(), weights.size() * sizeof(float), weights.data(),
+        weights.size(), nullptr, target_triangle_count * 3U, relative_error_budget,
+        meshopt_SimplifyLockBorder, &relative_error
+    );
+    if (count == 0U || count >= indices.size()) return original;
 
     SimplifiedGeometry simplified;
-    simplified.triangles.assign(source_triangles.begin(), source_triangles.end());
-    std::map<std::uint32_t, double> cluster_errors;
-    for (const auto& triangle : simplified.triangles) {
-        for (const auto index : triangle) cluster_errors.try_emplace(index, 0.0);
-    }
-
-    const std::size_t target_triangle_count = std::max<std::size_t>(
-        1U,
-        (simplified.triangles.size() + virtual_geometry_proxy_triangle_divisor - 1U) /
-            virtual_geometry_proxy_triangle_divisor
-    );
-
-    while (simplified.triangles.size() > target_triangle_count) {
-        const auto topology = build_topology(simplified.triangles);
-        if (!topology.manifold) break;
-
-        std::vector<EdgeCandidate> candidates;
-        candidates.reserve(topology.edge_counts.size());
-        for (const auto& [edge, count] : topology.edge_counts) {
-            if (count != 2U || topology.boundary_vertices.contains(edge[0]) ||
-                topology.boundary_vertices.contains(edge[1])) {
-                continue;
-            }
-            const double length_squared = edge_length_squared(vertices, edge);
-            if (!std::isfinite(length_squared) || length_squared < 0.0) {
-                return std::nullopt;
-            }
-            candidates.push_back(EdgeCandidate{.edge = edge, .length_squared = length_squared});
-        }
-        std::sort(
-            candidates.begin(),
-            candidates.end(),
-            [](const EdgeCandidate& lhs, const EdgeCandidate& rhs) {
-                if (lhs.length_squared != rhs.length_squared) {
-                    return lhs.length_squared < rhs.length_squared;
-                }
-                return lhs.edge < rhs.edge;
-            }
+    simplified.triangles.reserve(count / 3U);
+    for (std::size_t i = 0U; i < count; i += 3U) {
+        simplified.triangles.push_back(
+            {source_indices[reduced[i]], source_indices[reduced[i + 1U]], source_indices[reduced[i + 2U]]}
         );
-
-        bool made_progress = false;
-        for (const auto& candidate : candidates) {
-            const auto collapsed = collapse_edge(
-                simplified.triangles,
-                vertices,
-                candidate.edge,
-                topology.boundary_vertices
-            );
-            if (!collapsed.has_value()) continue;
-
-            const auto keep = candidate.edge[0];
-            const auto remove = candidate.edge[1];
-            const auto keep_error = cluster_errors.find(keep);
-            const auto remove_error = cluster_errors.find(remove);
-            if (keep_error == cluster_errors.end() || remove_error == cluster_errors.end()) {
-                return std::nullopt;
-            }
-            const double edge_length = std::sqrt(candidate.length_squared);
-            const double merged_error = std::max(
-                keep_error->second,
-                remove_error->second + edge_length
-            );
-            if (!std::isfinite(merged_error)) return std::nullopt;
-            keep_error->second = merged_error;
-            cluster_errors.erase(remove_error);
-            simplified.direct_error = std::max(simplified.direct_error, merged_error);
-            simplified.triangles = std::move(*collapsed);
-            made_progress = true;
-            break;
-        }
-        if (!made_progress) break;
     }
+    const auto proxy_topology = build_topology(simplified.triangles);
+    if (!proxy_topology.manifold || proxy_topology.boundary != source_topology.boundary) return original;
 
+    // The simplifier measures normalized quadric error. Convert to mesh units
+    // and retain a nonzero LOD threshold for changed, even perfectly planar, proxies.
+    const float scale = meshopt_simplifyScale(positions.data(), source_indices.size(), position_stride);
+    simplified.direct_error = std::max(relative_error, relative_error_budget) * scale;
+    if (!std::isfinite(simplified.direct_error) || simplified.direct_error <= 0.0F) return original;
     return simplified;
 }
 
@@ -543,20 +416,14 @@ struct SimplifiedGeometry {
         return std::nullopt;
     }
     const auto simplified = simplify_triangles(vertices, source_triangles);
-    if (!simplified.has_value() || simplified->triangles.empty() ||
-        !std::isfinite(simplified->direct_error) || simplified->direct_error < 0.0 ||
-        simplified->direct_error > std::numeric_limits<float>::max()) {
-        return std::nullopt;
-    }
-
     VirtualGeometryProxyMesh proxy;
     proxy.node_index = node_index;
     proxy.source_triangle_count = static_cast<std::uint32_t>(source_triangles.size());
-    proxy.direct_geometric_error = static_cast<float>(simplified->direct_error);
-    proxy.indices.reserve(simplified->triangles.size() * 3U);
+    proxy.direct_geometric_error = simplified.direct_error;
+    proxy.indices.reserve(simplified.triangles.size() * 3U);
 
     std::map<std::uint32_t, std::uint32_t> local_indices;
-    for (const auto& triangle : simplified->triangles) {
+    for (const auto& triangle : simplified.triangles) {
         for (const auto global_index : triangle) {
             auto found = local_indices.find(global_index);
             if (found == local_indices.end()) {
@@ -603,7 +470,7 @@ VirtualGeometryProxyBuildResult build_virtual_geometry_proxies(
         const auto& node = hierarchy.nodes[node_index];
         if (node.child_count == 0U) continue;
         const auto source_triangles = extract_node_triangles(geometry, page_table, node);
-        const auto proxy = make_proxy(
+        auto proxy = make_proxy(
             static_cast<std::uint32_t>(node_index),
             vertices,
             source_triangles
@@ -613,7 +480,7 @@ VirtualGeometryProxyBuildResult build_virtual_geometry_proxies(
             return result;
         }
         direct_errors[node_index] = proxy->direct_geometric_error;
-        proxy_set.proxies.push_back(*proxy);
+        proxy_set.proxies.push_back(std::move(*proxy));
     }
 
     for (std::size_t reverse = proxy_set.hierarchy.nodes.size(); reverse > 0U; --reverse) {

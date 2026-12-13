@@ -231,12 +231,16 @@ def stage(path, output, name, camera=None, allow_lossy=False, pose=None, unit_sc
     materials = {}
     bounds = []
     geometry = []
+    mesh_resources = {}
     for node_index, node, model in walk(doc):
         if "mesh" not in node:
             continue
         if "EXT_mesh_gpu_instancing" in node.get("extensions", {}):
             raise ValueError("Instanced glTF accessors require a dedicated intake path")
         linear = model[:3, :3]
+        translation = model[:3, 3] * unit_scale
+        if not np.isfinite(model).all() or not np.isfinite(translation).all():
+            raise ValueError("Non-finite glTF node transform")
         normal_matrix = np.linalg.inv(linear)
         reverse = np.linalg.det(linear) < 0
         for primitive_index, primitive in enumerate(doc["meshes"][node["mesh"]]["primitives"]):
@@ -248,15 +252,26 @@ def stage(path, output, name, camera=None, allow_lossy=False, pose=None, unit_sc
                 materials[key] = stage_material(fixture, asset, key, mat, losses)
             material, coordinates, mapped = materials[key]
             uv_set, uv_offset, uv_scale, uv_angle = coordinates
+            mesh = f"node{node_index}_prim{primitive_index}"
+            # Share a resource when only placement changes. Keep the linear
+            # transform baked so mirrored winding, inverse-transpose normals,
+            # and hierarchy shear retain the existing exact behavior.
+            resource_key = (node["mesh"], primitive_index, tuple(linear.flat))
+            if resource_key in mesh_resources:
+                source, chunks, local_low, local_high = mesh_resources[resource_key]
+                for start, resource in chunks:
+                    fixture.instance(f"{mesh}_{start}", resource, material, translation)
+                geometry.append({**source, "name": mesh})
+                bounds.extend((local_low + translation, local_high + translation))
+                continue
             attributes = primitive["attributes"]
-            position = (asset.accessor(attributes["POSITION"]) @ linear.T + model[:3, 3]) * unit_scale
+            position = (asset.accessor(attributes["POSITION"]) @ linear.T) * unit_scale
             indices = asset.accessor(primitive["indices"]) if "indices" in primitive else np.arange(len(position))
             faces = indices.reshape(-1, 3)
             if faces.size == 0 or faces.max() >= len(position) or faces.min() < 0:
                 raise ValueError("Invalid triangle indices")
             if reverse:
                 faces = faces[:, [0, 2, 1]]
-            mesh = f"node{node_index}_prim{primitive_index}"
             if "NORMAL" in attributes:
                 normal = asset.accessor(attributes["NORMAL"]) @ normal_matrix
             else:
@@ -286,15 +301,21 @@ def stage(path, output, name, camera=None, allow_lossy=False, pose=None, unit_sc
                 if reverse:
                     tangent[:, 3] *= -1
             inspection = primitive_integrity(position, normal, uv, faces, tangent, mapped)
-            geometry.append({"name": mesh, "material": material, "vertices": len(position),
-                             "triangles": len(faces), **inspection})
+            source = {"name": mesh, "resource": mesh, "material": material, "vertices": len(position),
+                      "triangles": len(faces), **inspection}
+            geometry.append(source)
+            chunks = []
             for start in range(0, len(faces), 500_000):
                 chunk = faces[start:start + 500_000]
                 used, compact = np.unique(chunk, return_inverse=True)
-                fixture.mesh(f"{mesh}_{start}", material,
+                resource = f"{mesh}_{start}"
+                fixture.mesh(resource, material,
                              np.column_stack((position[used], color[used, :3], normal[used], uv[used])),
-                             compact.reshape(-1, 3))
-            bounds.extend((position.min(0), position.max(0)))
+                             compact.reshape(-1, 3), position=translation)
+                chunks.append((start, resource))
+            local_low, local_high = position.min(0), position.max(0)
+            mesh_resources[resource_key] = (source, chunks, local_low, local_high)
+            bounds.extend((local_low + translation, local_high + translation))
     if not geometry:
         raise ValueError("No renderable glTF geometry")
     low, high = np.min(bounds, axis=0), np.max(bounds, axis=0)
@@ -304,7 +325,11 @@ def stage(path, output, name, camera=None, allow_lossy=False, pose=None, unit_sc
     distance = .59 * max(width, height) / tan(radians(fixture.fov / 2))
     fixture.camera = tuple(camera) if camera else (float(center[0]), float(center[1]), float(high[2]+distance))
     report = {"source": str(asset.path), "source_sha256": asset.hashes, "material_losses": sorted(losses),
-              "geometry_mode": geometry_mode, "geometry": geometry, "bounds": [low.tolist(), high.tolist()]}
+              "geometry_mode": geometry_mode, "geometry": geometry,
+              "mesh_resources": sum(len(chunks) for _, chunks, _, _ in mesh_resources.values()),
+              "placed_triangles": sum(item["triangles"] for item in geometry),
+              "unique_triangles": sum(source["triangles"] for source, _, _, _ in mesh_resources.values()),
+              "bounds": [low.tolist(), high.tolist()]}
     (output / "admission.json").write_text(json.dumps(report, indent=2) + "\n")
     if losses and not allow_lossy:
         raise ValueError("Asset has unsupported features. See admission.json")

@@ -1,3 +1,13 @@
+include(FetchContent)
+# MIT-licensed, used for topology- and attribute-aware virtual geometry cooking.
+FetchContent_Declare(
+  meshoptimizer
+  URL https://codeload.github.com/zeux/meshoptimizer/tar.gz/refs/tags/v0.25
+  URL_HASH SHA256=68b2fef4e4eaad98e00c657c1e7f8982a7176e61dd7efdeaec67a025b8519be9
+  EXCLUDE_FROM_ALL
+)
+FetchContent_MakeAvailable(meshoptimizer)
+
 add_library(vice_render STATIC)
 add_library(VICE::Render ALIAS vice_render)
 
@@ -29,7 +39,7 @@ target_sources(
     src/virtual_geometry_proxy.cpp
     src/virtual_texture_archive.cpp
 )
-target_link_libraries(vice_render PUBLIC VICE::Core VICE::Platform)
+target_link_libraries(vice_render PUBLIC VICE::Core VICE::Platform PRIVATE meshoptimizer)
 target_compile_features(vice_render PUBLIC cxx_std_23)
 vice_enable_warnings(vice_render)
 

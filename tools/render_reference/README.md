@@ -4,7 +4,7 @@ The suite cooks small fixtures through the ordinary VICE project pipeline and re
 
 ## Run the suite
 
-Use macOS with a hardware Metal device, DXC, Metal Shader Converter, Blender 4.5.2 LTS and Python 3.9 or later. From the VICE root, configure a Release build with `VICE_BUILD_PLAYER` and `VICE_BUILD_TOOLS` enabled. Set `VICE_DXC_EXECUTABLE` and `VICE_METAL_SHADER_CONVERTER_EXECUTABLE` at configure time if they are outside your search path.
+Use macOS with a hardware Metal device, DXC, Metal Shader Converter, Blender 4.5.2 LTS and Python 3.11 or later. From the VICE root, configure a Release build with `VICE_BUILD_PLAYER` and `VICE_BUILD_TOOLS` enabled. Set `VICE_DXC_EXECUTABLE` and `VICE_METAL_SHADER_CONVERTER_EXECUTABLE` at configure time if they are outside your search path.
 
 ```sh
 cmake --preset release
@@ -21,7 +21,32 @@ build/reference-python/bin/python tools/render_reference/run.py \
 
 Use a new output directory for each run. `--scan-cache` points to a reusable SHA-256-verified cache for the Poly Haven scan. `--scene cornell --scene temporal` runs a subset, including the analytic lighting guards. `--analytic-only` runs the original normal-incidence Fresnel, direct diffuse and direct specular fixtures. On machines without native Metal capture, `--generate-only` writes all nine authored fixtures for validation and review. Hosted CI runs fixture generation and tests the report and threshold logic. The native and Cycles image gates run on a Metal workstation.
 
+The M2 Pro engineering target is 1920 × 1080 output at 60 FPS. Add
+`--size 1920 1080 --target-fps 60` to a fresh run to gate steady-state
+capture-render p95 at 16.67 ms. Qualify the same budget with windowed
+presentation and fixed-input gameplay on a representative district.
+
 The checked-in profile uses 320 × 180, 64 fixed-seed CPU Cycles samples per pose, 32 native history warmup frames and 12 translation poses for the temporal sequence. Use `--size` and `--samples` for higher-resolution or lower-variance investigations and capture a matching baseline before comparing results. Every native frame uses the authored clock and explicit exposure. The display check sets bloom and vignette strength to zero, compares presentation to the fitted VICE curve followed by sRGB encoding and leaves scene-linear comparisons unaffected. There is no denoising on the Cycles reference. Keep raw and temporally resolved output when reviewing thin detail.
+
+### Native radiometric regressions
+
+Configure `VICE_RENDER_REFERENCE_PYTHON` with the interpreter from the reference
+environment to enable the native Metal CTest. It cooks the analytic controls
+through the ordinary player content pipeline. It checks direct diffuse and
+specular response, the water Fresnel term, the split-sum LUT endpoint, and
+unit-radiance tests for the indexed, forward and probe materials. The white
+dielectric checks grazing-angle energy. The colored metal checks that the
+shader applies the metal's base color once.
+
+```sh
+cmake --preset release -DVICE_RENDER_REFERENCE_PYTHON="$PWD/build/reference-python/bin/python"
+cmake --build --preset release --target vice_cli vice_render_reference
+ctest --preset release -R vice_native_render_math_tests
+```
+
+For failure evidence, invoke `native_regressions.py` with `--vice`, `--capture`
+and `--output` pointing to a new directory. Use `--shaders` to repeat the furnace
+controls with another revision's material shaders.
 
 ## Fixture catalog
 

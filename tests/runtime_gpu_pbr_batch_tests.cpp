@@ -92,14 +92,14 @@ void require_close(const Color3 actual, const Color3 expected, const std::string
 ) {
     const float clamped_metallic = std::clamp(metallic, 0.0F, 1.0F);
     const Color3 fresnel{
-        f0.r * brdf_x + brdf_y,
-        f0.g * brdf_x + brdf_y,
-        f0.b * brdf_x + brdf_y,
+        std::clamp(f0.r * brdf_x + brdf_y, 0.0F, 1.0F),
+        std::clamp(f0.g * brdf_x + brdf_y, 0.0F, 1.0F),
+        std::clamp(f0.b * brdf_x + brdf_y, 0.0F, 1.0F),
     };
     const Color3 kd{
-        (1.0F - f0.r) * (1.0F - clamped_metallic),
-        (1.0F - f0.g) * (1.0F - clamped_metallic),
-        (1.0F - f0.b) * (1.0F - clamped_metallic),
+        (1.0F - fresnel.r) * (1.0F - clamped_metallic),
+        (1.0F - fresnel.g) * (1.0F - clamped_metallic),
+        (1.0F - fresnel.b) * (1.0F - clamped_metallic),
     };
     return EnvironmentLobes{
         .diffuse = multiply(multiply(multiply(diffuse_irradiance, kd), albedo), occlusion),
@@ -128,7 +128,7 @@ void validate_environment_energy_reference_cases() {
     );
     require_close(
         dielectric.diffuse,
-        Color3{0.6912F, 0.1008F, 0.0288F},
+        Color3{0.67968F, 0.09912F, 0.02832F},
         "dielectric diffuse must apply albedo and the non-metal energy split exactly once"
     );
     require_close(
@@ -261,9 +261,9 @@ void validate_environment_shader_contract() {
     const std::string_view shader = shader_storage;
 
     constexpr std::string_view fresnel_contract =
-        "const float3 fresnel = f0 * brdf.x + brdf.y;";
+        "const float3 fresnel = saturate(f0 * brdf.x + brdf.y);";
     constexpr std::string_view kd_contract =
-        "const float3 kd = (1.0 - f0) * (1.0 - saturate(metallic_value));";
+        "const float3 kd = (1.0 - fresnel) * (1.0 - saturate(metallic_value));";
     constexpr std::string_view diffuse_contract =
         "const float3 diffuse = diffuse_irradiance * kd * albedo * occlusion;";
     constexpr std::string_view composition_contract =
@@ -280,9 +280,13 @@ void validate_environment_shader_contract() {
     );
 
     const auto direct_shader = read_text_file(gpu_pbr_shader_path().parent_path() / "vice_surface_v3.hlsl");
-    require(count_occurrences(direct_shader, kd_contract) == 3U &&
-            count_occurrences(direct_shader, diffuse_contract) == 3U &&
-            count_occurrences(direct_shader, composition_contract) == 3U,
+    const auto direct_environment = source_block(
+        direct_shader, "float3 vice_environment_source_0(", "float3 fresnel_schlick("
+    );
+    require(count_occurrences(direct_environment, fresnel_contract) == 3U &&
+            count_occurrences(direct_environment, kd_contract) == 3U &&
+            count_occurrences(direct_environment, diffuse_contract) == 3U &&
+            count_occurrences(direct_environment, composition_contract) == 3U,
         "direct PBR global and local probes must follow the same tested IBL energy contract");
     require(direct_shader.find("environment * base_sample.rgb") == std::string::npos &&
             direct_shader.find("surface = environment * ray_ao + direct_diffuse + direct_specular + emissive") != std::string::npos,
@@ -313,15 +317,16 @@ void validate_environment_shader_contract() {
     );
     require(
         source_0.find(fresnel_contract) != std::string_view::npos &&
-            local_lighting.find("specular * (f0 * brdf.x + brdf.y) * metadata.x") != std::string_view::npos,
+            local_lighting.find(fresnel_contract) != std::string_view::npos &&
+            local_lighting.find("specular * fresnel * metadata.x") != std::string_view::npos,
         "global and local environment specular must use the same Fresnel/BRDF response"
     );
     require(
         source_0.find(kd_contract) != std::string_view::npos &&
             source_0.find("diffuse_response = kd * albedo * occlusion * metadata.w") != std::string_view::npos &&
-            local_blend.find("(1.0 - f0) * (1.0 - metallic_value) * base_sample.rgb * occlusion") !=
+            local_blend.find("(1.0 - metallic_value) * base_sample.rgb * occlusion") !=
                 std::string_view::npos &&
-            local_lighting.find("lighting.diffuse = diffuse * diffuse_response;") != std::string_view::npos &&
+            local_lighting.find("lighting.diffuse = diffuse * (1.0 - fresnel) * diffuse_response;") != std::string_view::npos &&
             count_occurrences(local_blend, "vice_local_probe_lighting(") == 2U,
         "global and local diffuse IBL must use the non-metal energy split and apply albedo once"
     );

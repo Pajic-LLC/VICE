@@ -202,6 +202,7 @@ float3 vice_environment_source_0(
     float3 normal,
     float3 reflection_direction,
     float3 f0,
+    float3 diffuse_color,
     float normal_view,
     float roughness_value,
     float occlusion
@@ -224,8 +225,9 @@ float3 vice_environment_source_0(
         saturate(roughness_value) * metadata.z
     ).rgb;
     const float2 brdf = vice_sample_brdf_lut(environment_brdf_0, normal_view, roughness_value);
-    const float3 fresnel = f0 * brdf.x + brdf.y;
-    return (diffuse * (1.0 - f0) * occlusion + specular * fresnel) * metadata.x * metadata.w;
+    const float3 fresnel = saturate(f0 * brdf.x + brdf.y);
+    const float3 diffuse_response = diffuse_color * (1.0 - fresnel) * (occlusion / VICE_PI);
+    return (diffuse * diffuse_response + specular * fresnel) * metadata.x * metadata.w;
 }
 
 float3 vice_environment_source_1(
@@ -233,6 +235,7 @@ float3 vice_environment_source_1(
     float3 normal,
     float3 reflection_direction,
     float3 f0,
+    float3 diffuse_color,
     float normal_view,
     float roughness_value,
     float occlusion
@@ -252,8 +255,9 @@ float3 vice_environment_source_1(
         saturate(roughness_value) * metadata.z
     ).rgb;
     const float2 brdf = vice_sample_brdf_lut(environment_brdf_1, normal_view, roughness_value);
-    const float3 fresnel = f0 * brdf.x + brdf.y;
-    return (diffuse * (1.0 - f0) * occlusion + specular * fresnel) * metadata.x * metadata.w;
+    const float3 fresnel = saturate(f0 * brdf.x + brdf.y);
+    const float3 diffuse_response = diffuse_color * (1.0 - fresnel) * (occlusion / VICE_PI);
+    return (diffuse * diffuse_response + specular * fresnel) * metadata.x * metadata.w;
 }
 
 float3 vice_environment_source_2(
@@ -261,6 +265,7 @@ float3 vice_environment_source_2(
     float3 normal,
     float3 reflection_direction,
     float3 f0,
+    float3 diffuse_color,
     float normal_view,
     float roughness_value,
     float occlusion
@@ -280,8 +285,9 @@ float3 vice_environment_source_2(
         saturate(roughness_value) * metadata.z
     ).rgb;
     const float2 brdf = vice_sample_brdf_lut(environment_brdf_2, normal_view, roughness_value);
-    const float3 fresnel = f0 * brdf.x + brdf.y;
-    return (diffuse * (1.0 - f0) * occlusion + specular * fresnel) * metadata.x * metadata.w;
+    const float3 fresnel = saturate(f0 * brdf.x + brdf.y);
+    const float3 diffuse_response = diffuse_color * (1.0 - fresnel) * (occlusion / VICE_PI);
+    return (diffuse * diffuse_response + specular * fresnel) * metadata.x * metadata.w;
 }
 
 float4 vice_probe_surface_fs(VertexOut input) : SV_Target0 {
@@ -296,19 +302,20 @@ float4 vice_probe_surface_fs(VertexOut input) : SV_Target0 {
     const float occlusion = saturate(orm.r);
     const float3 f0 = lerp(float3(0.04, 0.04, 0.04), base_sample.rgb, metallic_value);
     const float3 reflection_direction = reflect(-view_direction, normal);
+    const float3 diffuse_color = base_sample.rgb * (1.0 - metallic_value);
 
     float3 environment = vice_environment_source_0(
-        input.model_position, normal, reflection_direction, f0, normal_view, roughness_value, occlusion
+        input.model_position, normal, reflection_direction, f0, diffuse_color, normal_view, roughness_value, occlusion
     );
     environment += vice_environment_source_1(
-        input.model_position, normal, reflection_direction, f0, normal_view, roughness_value, occlusion
+        input.model_position, normal, reflection_direction, f0, diffuse_color, normal_view, roughness_value, occlusion
     );
     environment += vice_environment_source_2(
-        input.model_position, normal, reflection_direction, f0, normal_view, roughness_value, occlusion
+        input.model_position, normal, reflection_direction, f0, diffuse_color, normal_view, roughness_value, occlusion
     );
 
     const float3 emissive = emissive_sample * emissive_color.rgb * emissive_intensity;
-    float3 surface = environment * base_sample.rgb + emissive;
+    float3 surface = environment + emissive;
     if (atmosphere_secondary.z >= 0.5) {
         const float3 camera_relative = mul(
             atmosphere_camera_from_model,

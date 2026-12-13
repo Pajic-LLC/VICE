@@ -8,7 +8,7 @@ from pathlib import Path
 import numpy as np
 
 from metrics import color_error, crop, display, hdr, temporal
-from run import baseline_failures
+from run import baseline_failures, frame_budget_failures
 
 
 class ReferenceMetricsTest(unittest.TestCase):
@@ -37,6 +37,11 @@ class ReferenceMetricsTest(unittest.TestCase):
             np.testing.assert_array_equal(hdr(capture, 1, 1), [[[0, 2, 0]]])
         with self.assertRaises(ValueError):
             crop(np.zeros((2, 2, 3)), [0, 0, 1.5, 1])
+
+    def test_frame_budget_checks_p95_for_each_scene(self):
+        scenes = {"under": {"steady_state": {"p95_render_ms": 16.6}},
+                  "over": {"steady_state": {"p95_render_ms": 16.7}}}
+        self.assertEqual([entry["scene"] for entry in frame_budget_failures(scenes, 60)], ["over"])
 
     def test_gate_rejects_changed_inputs_and_regression(self):
         identity = {"profile": {"samples": 64}, "blender": "Blender 4.5.2"}

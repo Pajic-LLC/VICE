@@ -283,8 +283,8 @@ float3 vice_environment_source_0(
         saturate(roughness_value) * metadata.z
     ).rgb;
     const float2 brdf = vice_sample_brdf_lut(environment_brdf_0, normal_view, roughness_value);
-    const float3 fresnel = f0 * brdf.x + brdf.y;
-    const float3 kd = (1.0 - f0) * (1.0 - saturate(metallic_value));
+    const float3 fresnel = saturate(f0 * brdf.x + brdf.y);
+    const float3 kd = (1.0 - fresnel) * (1.0 - saturate(metallic_value));
     const float3 diffuse = diffuse_irradiance * kd * albedo * occlusion;
     return (diffuse + specular * fresnel) * metadata.x * metadata.w;
 }
@@ -315,8 +315,8 @@ float3 vice_environment_source_1(
         saturate(roughness_value) * metadata.z
     ).rgb;
     const float2 brdf = vice_sample_brdf_lut(environment_brdf_1, normal_view, roughness_value);
-    const float3 fresnel = f0 * brdf.x + brdf.y;
-    const float3 kd = (1.0 - f0) * (1.0 - saturate(metallic_value));
+    const float3 fresnel = saturate(f0 * brdf.x + brdf.y);
+    const float3 kd = (1.0 - fresnel) * (1.0 - saturate(metallic_value));
     const float3 diffuse = diffuse_irradiance * kd * albedo * occlusion;
     return (diffuse + specular * fresnel) * metadata.x * metadata.w;
 }
@@ -347,8 +347,8 @@ float3 vice_environment_source_2(
         saturate(roughness_value) * metadata.z
     ).rgb;
     const float2 brdf = vice_sample_brdf_lut(environment_brdf_2, normal_view, roughness_value);
-    const float3 fresnel = f0 * brdf.x + brdf.y;
-    const float3 kd = (1.0 - f0) * (1.0 - saturate(metallic_value));
+    const float3 fresnel = saturate(f0 * brdf.x + brdf.y);
+    const float3 kd = (1.0 - fresnel) * (1.0 - saturate(metallic_value));
     const float3 diffuse = diffuse_irradiance * kd * albedo * occlusion;
     return (diffuse + specular * fresnel) * metadata.x * metadata.w;
 }

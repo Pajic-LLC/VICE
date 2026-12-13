@@ -8,6 +8,8 @@
 #include <limits>
 #include <optional>
 #include <span>
+#include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace vice::runtime {
@@ -19,11 +21,6 @@ namespace {
 
 [[nodiscard]] bool resource_less(const world::ResourceId& left, const world::ResourceId& right) noexcept {
     return persistent_less(left.value, right.value);
-}
-
-[[nodiscard]] const CookedMeshRecord* find_mesh(const std::span<const CookedMeshRecord> meshes, const world::ResourceId resource) noexcept {
-    const auto found = std::find_if(meshes.begin(), meshes.end(), [&](const auto& mesh) { return mesh.resource_id == resource; });
-    return found == meshes.end() ? nullptr : &*found;
 }
 
 [[nodiscard]] bool valid_mesh_for_ray_tracing(const CookedMeshRecord& mesh) noexcept {
@@ -112,50 +109,48 @@ RuntimeRayTracingScenePlan build_plan(
 
     std::vector<world::ResourceId> resources;
     resources.reserve(instances.size());
-    for (const auto* instance : ordered_instances) {
-        if (std::find(resources.begin(), resources.end(), instance->mesh) == resources.end()) resources.push_back(instance->mesh);
-    }
+    for (const auto* instance : ordered_instances) resources.push_back(instance->mesh);
     std::sort(resources.begin(), resources.end(), resource_less);
+    resources.erase(std::unique(resources.begin(), resources.end()), resources.end());
 
+    std::unordered_map<world::ResourceId, const CookedMeshRecord*, world::ResourceIdHash> meshes_by_id;
+    meshes_by_id.reserve(meshes.size());
+    for (const auto& mesh : meshes) meshes_by_id.try_emplace(mesh.resource_id, &mesh);
+
+    std::unordered_map<world::ResourceId, std::uint32_t, world::ResourceIdHash> blas_indices;
+    blas_indices.reserve(resources.size());
     result.blases.reserve(resources.size());
-    // A BLAS is shared by every instance of its mesh. Validate the index stream
-    // once per distinct mesh, before any instance refers to the plan.
+    // A BLAS is shared by every instance of its mesh. Validate each index
+    // stream once before any instance refers to the plan.
     for (const auto resource : resources) {
-        const auto* mesh = find_mesh(meshes, resource);
-        if (mesh == nullptr) {
+        const auto entry = meshes_by_id.find(resource);
+        if (entry == meshes_by_id.end()) {
             result.diagnostics = "Runtime ray tracing scene could not resolve mesh `" + resource.value.to_string() + "`.";
             result.blases.clear();
             return result;
         }
-        if (!valid_mesh_for_ray_tracing(*mesh)) {
+        const auto& mesh = *entry->second;
+        if (!valid_mesh_for_ray_tracing(mesh)) {
             result.diagnostics = "Runtime ray tracing scene rejected malformed mesh `" + resource.value.to_string() + "`.";
             result.blases.clear();
             return result;
         }
-        result.blases.push_back(RuntimeRayTracingBlasPlan{.key = blas_key(*mesh)});
+        blas_indices.emplace(resource, static_cast<std::uint32_t>(result.blases.size()));
+        result.blases.push_back(RuntimeRayTracingBlasPlan{.key = blas_key(mesh)});
     }
 
-    std::vector<std::uint32_t> used_ids;
+    std::unordered_set<std::uint32_t> used_ids;
     used_ids.reserve(ordered_instances.size());
     result.instances.reserve(ordered_instances.size());
     result.scene_instance_indices.reserve(ordered_instances.size());
     for (const auto* instance : ordered_instances) {
-        const auto blas = std::find_if(result.blases.begin(), result.blases.end(), [&](const auto& candidate) {
-            return candidate.key.mesh == instance->mesh;
-        });
-        if (blas == result.blases.end()) {
-            result.diagnostics = "Runtime ray tracing instance could not resolve its planned BLAS.";
-            result.blases.clear(); result.instances.clear(); result.scene_instance_indices.clear(); return result;
-        }
-
         std::uint32_t instance_id = instance_hash24(*instance);
-        while (std::find(used_ids.begin(), used_ids.end(), instance_id) != used_ids.end()) {
+        while (!used_ids.insert(instance_id).second) {
             instance_id = instance_id == render::acceleration_structure_instance_id_max ? 0U : instance_id + 1U;
         }
-        used_ids.push_back(instance_id);
 
         result.instances.push_back(RuntimeRayTracingInstancePlan{.entity = instance->entity, .instance_id = instance_id,
-            .blas_index = static_cast<std::uint32_t>(blas - result.blases.begin()), .transform = portable_transform(*instance, origin)});
+            .blas_index = blas_indices.at(instance->mesh), .transform = portable_transform(*instance, origin)});
         result.scene_instance_indices.push_back(static_cast<std::uint32_t>(instance - instances.data()));
     }
 

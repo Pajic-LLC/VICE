@@ -11,24 +11,30 @@ from run import capture, cook
 from scenes import Fixture
 
 
-def validate(directory, vice, executable, shader=None):
+def unit_environment(directory):
+    with (directory / "sky.hdr").open("wb") as output:
+        output.write(b"#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y 8 +X 16\n")
+        for _ in range(8):
+            output.write(bytes((2, 2, 0, 16, 144, 128, 144, 128, 144, 128, 144, 129)))
+
+
+def validate(directory, vice, executable, shader=None, env=None):
     directory.mkdir(parents=True)
     fixture = Fixture(directory, "dielectric-lut-endpoint", (0, 0, 3), 0, "black")
     fixture.quad("dielectric", fixture.material("dielectric", (0, 0, 0, 1), 0),
                  [(-2,-2,0), (2,-2,0), (2,2,0), (-2,2,0)])
     fixture.finish()
-    # Linear unit radiance in all directions. For a smooth IOR=1.5 dielectric
-    # at normal incidence the reflected radiance is ((1.5-1)/(1.5+1))².
-    with (fixture.assets / "environment/sky.hdr").open("wb") as output:
-        output.write(b"#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y 8 +X 16\n")
-        for _ in range(8):
-            output.write(bytes((2, 2, 0, 16, 144, 128, 144, 128, 144, 128, 144, 129)))
+    # Unit incident radiance yields the normal-incidence Fresnel term at the eye.
+    unit_environment(fixture.assets / "environment")
     if shader:
         target = fixture.assets / "shaders/vice_gpu_pbr_surface.hlsl"
         target.write_bytes(shader.read_bytes())
-    manifest, content = cook(vice, directory / "reference.viceproj", directory / "cook.log")
+    if env is None:
+        env = {**os.environ, "VICE_REFERENCE_DISABLE": "taa,ao,gi,reflections",
+               "VICE_GAMEPLAY_RENDER_PROFILE": "standard"}
+    manifest, content = cook(vice, directory / "reference.viceproj", directory / "cook.log", env)
     capture(executable, manifest, content, directory / "native", (129,129), 8, 1, 0, 1,
-            view=10, env={**os.environ, "VICE_REFERENCE_DISABLE": "taa,ao,gi,reflections"})
+            view=10, env=env)
     return hdr(directory / "native/0-raw.rgba16f", 129, 129)[64,64]
 
 

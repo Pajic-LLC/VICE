@@ -220,6 +220,27 @@ RuntimeRayTracingExecutionResult RuntimeRayTracingSceneExecutor::execute(
         return result;
     }
 
+    // The static scene is the common case. Skip native instance descriptors,
+    // BLAS searches and shared-pointer churn when all keys and transforms match.
+    const bool same_blas_keys = std::equal(
+        plan.blases.begin(), plan.blases.end(), previous_blas_keys_.begin(), previous_blas_keys_.end(),
+        [](const auto& plan_entry, const auto& key) { return plan_entry.key == key; }
+    );
+    if (tlas_ != nullptr && same_blas_keys && previous_instances_ == plan.instances) {
+        if (!record_scene_instance_map_copy(commands, pending_scene_map, result.diagnostics)) {
+            return result;
+        }
+        if (pending_scene_map.changed) {
+            active_scene_instance_indices_ = plan.scene_instance_indices;
+            active_scene_instance_index_upload_ = std::move(pending_scene_map.upload);
+            active_scene_instance_index_buffer_ = std::move(pending_scene_map.storage);
+        }
+        result.counters.blas_reuses = static_cast<std::uint32_t>(plan.blases.size());
+        ++result.counters.tlas_reuses;
+        refresh_telemetry(true, result.counters);
+        return result;
+    }
+
     std::vector<CachedBlas> next_blases;
     next_blases.reserve(plan.blases.size());
 
@@ -367,23 +388,6 @@ RuntimeRayTracingExecutionResult RuntimeRayTracingSceneExecutor::execute(
         previous_instances_,
         plan.instances
     );
-    if (topology_matches && previous_instances_ == plan.instances) {
-        if (!record_scene_instance_map_copy(commands, pending_scene_map, result.diagnostics)) {
-            return result;
-        }
-        blases_ = std::move(next_blases);
-        previous_blas_keys_ = current_blas_keys;
-        previous_instances_ = plan.instances;
-        if (pending_scene_map.changed) {
-            active_scene_instance_indices_ = plan.scene_instance_indices;
-            active_scene_instance_index_upload_ = std::move(pending_scene_map.upload);
-            active_scene_instance_index_buffer_ = std::move(pending_scene_map.storage);
-        }
-        ++result.counters.tlas_reuses;
-        refresh_telemetry(true, result.counters);
-        return result;
-    }
-
     render::AccelerationStructureBuildSizes tlas_sizes{};
     if (!render::query_acceleration_structure_build_sizes(device, tlas_desc, tlas_sizes)) {
         result.diagnostics = "Runtime ray tracing could not query TLAS build sizes.";

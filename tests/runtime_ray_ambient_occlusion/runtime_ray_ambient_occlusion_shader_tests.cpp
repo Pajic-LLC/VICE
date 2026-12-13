@@ -90,7 +90,9 @@ int main() {
     CHECK(gpu_pbr_source.find("register(t25, space2)") != std::string::npos);
     CHECK(gpu_pbr_source.find("ambient_occlusion_metadata.x < 0.5") != std::string::npos);
     CHECK(gpu_pbr_source.find("raster_diffuse_irradiance * ray_ambient_occlusion") != std::string::npos);
-    CHECK(gpu_pbr_source.find("global_environment + local_environment * ray_ambient_occlusion") != std::string::npos);
+    CHECK(gpu_pbr_source.find("specular * fresnel * ray_ambient_occlusion") != std::string::npos);
+    CHECK(gpu_pbr_source.find("diffuse_gi = max(gi_sample.rgb, 0.0) * diffuse_response * gi_reliability;") !=
+          std::string::npos);
     CHECK(gpu_pbr_source.find("environment *= ray_ambient_occlusion") == std::string::npos);
     CHECK(gpu_pbr_source.find("0.035 * occlusion * ray_ambient_occlusion") == std::string::npos);
     CHECK(gpu_pbr_source.find("ray_ambient_occlusion * evaluate_light") == std::string::npos);

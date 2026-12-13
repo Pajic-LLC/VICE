@@ -31,7 +31,12 @@ diagnostics and known material losses. By default an unsupported material
 binding prevents the project manifest from being emitted. Use
 `--allow-lossy` to produce a diagnostic view with the recorded fallback.
 Geometry is restricted to dense accessor streams, static triangles and a
-single runtime UV and sampler configuration per material. A common
+single runtime UV and sampler configuration per material. Static nodes that
+share a primitive and linear transform reuse one cooked mesh. Their positions
+are kept on World entities. The receipt includes unique and placed triangle
+counts. Different linear transforms are baked into separate resources to
+preserve shear and mirrored winding. `EXT_mesh_gpu_instancing` still requires
+support for its instance accessors. A common
 `KHR_texture_transform` is applied to the staged UVs. A transformed normal
 basis still requires verification. `--unit-scale` scales both render
 inputs and is useful for samples authored at miniature dimensions.
