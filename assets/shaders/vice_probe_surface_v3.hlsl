@@ -100,6 +100,17 @@ float3 vice_rotate_quaternion(float3 value, float4 rotation) {
     return value + 2.0 * cross(rotation.xyz, cross(rotation.xyz, value) + rotation.w * value);
 }
 
+// The panorama wraps in U, but the BRDF table has unrelated endpoints.
+// Clamp to texel centers before filtering so grazing and head-on samples
+// cannot mix across that seam.
+float2 vice_sample_brdf_lut(Texture2D<float4> lut, float normal_view, float roughness) {
+    uint width, height;
+    lut.GetDimensions(width, height);
+    const float2 half_texel = 0.5 / float2(width, height);
+    const float2 uv = clamp(float2(normal_view, roughness), half_texel, 1.0 - half_texel);
+    return lut.SampleLevel(environment_sampler, uv, 0.0).rg;
+}
+
 float2 vice_environment_uv(float3 direction, float rotation_radians) {
     direction = normalize(direction);
     const float longitude = atan2(direction.z, direction.x) + rotation_radians;
@@ -212,10 +223,7 @@ float3 vice_environment_source_0(
         vice_environment_uv(projected, metadata.y),
         saturate(roughness_value) * metadata.z
     ).rgb;
-    const float2 brdf = environment_brdf_0.Sample(
-        environment_sampler,
-        float2(saturate(normal_view), saturate(roughness_value))
-    ).rg;
+    const float2 brdf = vice_sample_brdf_lut(environment_brdf_0, normal_view, roughness_value);
     const float3 fresnel = f0 * brdf.x + brdf.y;
     return (diffuse * (1.0 - f0) * occlusion + specular * fresnel) * metadata.x * metadata.w;
 }
@@ -243,7 +251,7 @@ float3 vice_environment_source_1(
         vice_environment_uv(projected, metadata.y),
         saturate(roughness_value) * metadata.z
     ).rgb;
-    const float2 brdf = environment_brdf_1.Sample(environment_sampler, float2(saturate(normal_view), saturate(roughness_value))).rg;
+    const float2 brdf = vice_sample_brdf_lut(environment_brdf_1, normal_view, roughness_value);
     const float3 fresnel = f0 * brdf.x + brdf.y;
     return (diffuse * (1.0 - f0) * occlusion + specular * fresnel) * metadata.x * metadata.w;
 }
@@ -271,7 +279,7 @@ float3 vice_environment_source_2(
         vice_environment_uv(projected, metadata.y),
         saturate(roughness_value) * metadata.z
     ).rgb;
-    const float2 brdf = environment_brdf_2.Sample(environment_sampler, float2(saturate(normal_view), saturate(roughness_value))).rg;
+    const float2 brdf = vice_sample_brdf_lut(environment_brdf_2, normal_view, roughness_value);
     const float3 fresnel = f0 * brdf.x + brdf.y;
     return (diffuse * (1.0 - f0) * occlusion + specular * fresnel) * metadata.x * metadata.w;
 }

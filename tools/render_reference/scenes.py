@@ -93,7 +93,9 @@ class Fixture:
     sky: str
     fov: float = 44
     far: float = 150
+    near: float = .04
     exposure: float = 1
+    geometry: str = "dense"
     lights: list = field(default_factory=list)
     regions: dict = field(default_factory=dict)
     materials: dict = field(default_factory=dict)
@@ -142,7 +144,7 @@ class Fixture:
     def mesh(self, name, material, vertices, triangles, depth=None):
         path = self.assets / "meshes" / f"{name}.vmesh"
         with path.open("w", encoding="utf-8") as output:
-            output.write(f'vice-mesh-source 2\nname {name}\nid {uid("mesh/" + name)}\nvirtual_geometry dense\n')
+            output.write(f'vice-mesh-source 2\nname {name}\nid {uid("mesh/" + name)}\nvirtual_geometry {self.geometry}\n')
             np.savetxt(output, vertices, fmt="vertex " + " ".join(["%.9g"] * 11))
             np.savetxt(output, triangles, fmt="triangle %d %d %d")
         self.objects.append(dict(mesh=name, material=material, depth=depth))
@@ -206,7 +208,7 @@ class Fixture:
         rows = ["vice-world-source 1", "region 1 10 0 0 0 0 0 0 full none"]
         rows.extend(f'resource {uid("mat/" + name)}' for name in self.materials)
         rows.extend(f'resource {uid("mesh/" + obj["mesh"])}' for obj in self.objects)
-        rows.append(f'entity {uid("camera")} spatial {camera} camera perspective {self.fov} .04 {self.far} primary')
+        rows.append(f'entity {uid("camera")} spatial {camera} camera perspective {self.fov} {self.near} {self.far} primary')
         for obj in self.objects:
             mesh, material = obj["mesh"], obj["material"]
             rows.append(f'entity {uid("object/" + mesh)} spatial 0 0 0 1 resource render_mesh '
@@ -221,7 +223,7 @@ class Fixture:
               'startup_world "worlds/scene.vworld"\n')
         write(self.root / "scene.json", json.dumps(
             dict(version=1, name=self.name, camera=self.camera, pitch=self.pitch, fov=self.fov,
-                 near=.04, far=self.far, exposure=self.exposure, lights=self.lights,
+                 near=self.near, far=self.far, exposure=self.exposure, lights=self.lights,
                  materials=self.materials, objects=self.objects, regions=self.regions), indent=2) + "\n")
 
 
