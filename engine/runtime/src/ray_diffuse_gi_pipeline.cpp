@@ -137,7 +137,7 @@ bool RuntimeRayDiffuseGiPipeline::dispatch(
         return false;
     }
 
-    const auto history_constants = make_runtime_ray_hit_radiance_history_constants(
+    auto history_constants = make_runtime_ray_hit_radiance_history_constants(
         input.temporal.previous_unjittered_view_projection,
         input.width,
         input.height,
@@ -149,6 +149,7 @@ bool RuntimeRayDiffuseGiPipeline::dispatch(
         set_diagnostics(diagnostics, "Runtime diffuse-GI hit-radiance history constants are invalid.");
         return false;
     }
+    history_constants->current_to_previous_origin[3] = 1.0F;
     if (!hit_history_.dispatch(
             *input.commands,
             *raw_radiance,

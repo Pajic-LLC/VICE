@@ -346,14 +346,19 @@ float3 vice_environment_source_2(
 }
 
 float distribution_ggx(float3 normal, float3 half_vector, float alpha) {
-    const float alpha_squared = alpha * alpha;
     const float normal_half = saturate(dot(normal, half_vector));
-    const float denominator = normal_half * normal_half * (alpha_squared - 1.0) + 1.0;
-    return alpha_squared / max(3.14159265 * denominator * denominator, 0.0001);
+    const float cosine_squared = normal_half * normal_half;
+    const float denominator = (1.0 - cosine_squared) + (alpha * alpha) * cosine_squared;
+    const float peak = alpha / max(denominator, 1e-8);
+    return (peak * peak) / VICE_PI;
 }
 
-float geometry_schlick_ggx(float normal_view, float k) {
-    return normal_view / max(normal_view * (1.0 - k) + k, 0.0001);
+// Height-correlated Smith GGX visibility includes the BRDF denominator.
+float visibility_smith_ggx(float normal_view, float normal_light, float alpha) {
+    const float alpha_squared = alpha * alpha;
+    const float view_term = normal_light * sqrt(lerp(normal_view * normal_view, 1.0, alpha_squared));
+    const float light_term = normal_view * sqrt(lerp(normal_light * normal_light, 1.0, alpha_squared));
+    return 0.5 / max(view_term + light_term, 1e-5);
 }
 
 float3 fresnel_schlick(float cosine, float3 f0) {
@@ -608,23 +613,16 @@ float3 evaluate_light(
     const float3 f0 = lerp(float3(0.04, 0.04, 0.04), albedo, saturate(metallic_value));
     const float3 fresnel = fresnel_schlick(half_view, f0);
     const float distribution = distribution_ggx(normal, half_vector, alpha);
-    const float geometry_k = ((clamped_roughness + 1.0) * (clamped_roughness + 1.0)) / 8.0;
-    const float geometry = geometry_schlick_ggx(normal_view, geometry_k) *
-        geometry_schlick_ggx(normal_light, geometry_k);
-    const float3 specular = distribution * geometry * fresnel /
-        max(4.0 * normal_view * normal_light, 0.0001);
+    const float3 specular = distribution * visibility_smith_ggx(normal_view, normal_light, alpha) * fresnel;
     const float3 kd = (1.0 - fresnel) * (1.0 - saturate(metallic_value));
     float3 diffuse = max(kd * albedo - leaf_transmission, 0.0) / VICE_PI;
     reflected_specular = specular;
     if (coat_weight > 0.0) {
         const float3 dielectric = float3(.04, .04, .04);
         const float coat_alpha = coat_roughness * coat_roughness;
-        const float coat_k = (coat_roughness + 1.0) * (coat_roughness + 1.0) / 8.0;
-        const float coat_geometry = geometry_schlick_ggx(normal_view, coat_k) *
-                                    geometry_schlick_ggx(normal_light, coat_k);
         const float3 coat_specular = distribution_ggx(normal, half_vector, coat_alpha) *
-            coat_geometry * fresnel_schlick(half_view, dielectric) /
-            max(4.0 * normal_view * normal_light, 0.0001);
+            visibility_smith_ggx(normal_view, normal_light, coat_alpha) *
+            fresnel_schlick(half_view, dielectric);
         const float coat_transmission = (1.0 - fresnel_schlick(normal_view, dielectric).x) *
                                         (1.0 - fresnel_schlick(normal_light, dielectric).x);
         const float coat_attenuation = lerp(1.0, coat_transmission, coat_weight);
@@ -764,53 +762,57 @@ float4 vice_surface_fs(VertexOut input) : SV_Target0 {
         orm_texture.Sample(material_sampler, input.uv), vice_surface_normal(input, true));
 }
 
-// A thin dielectric approximation for an architectural pane. Use the
-// forward blend to transmit the opaque scene, and sample prefiltered probes
-// for reflection. Back surfaces of closed pane meshes do not blend again.
+// A plane-parallel dielectric slab. The forward pass transmits the scene
+// directly behind the pane and adds box-projected environment reflection.
 float4 vice_architectural_glass_fs(VertexOut input, bool front_face : SV_IsFrontFace) : SV_Target0 {
     if (!front_face) discard;
     const float4 tint = vice_sample_base_color(input);
     const float3 normal = vice_surface_normal(input, true);
     const float3 eye = normalize(camera_position.xyz - input.world_position);
     const float cosine = saturate(dot(normal, eye));
+    const float ior = 1.5;
+    const float refracted_cosine = sqrt(1.0 - (1.0 - cosine * cosine) / (ior * ior));
+    const float s = (cosine - ior * refracted_cosine) / (cosine + ior * refracted_cosine);
+    const float p = (ior * cosine - refracted_cosine) / (ior * cosine + refracted_cosine);
+    const float interface_reflectance = 0.5 * (s * s + p * p);
+
+    // The legacy alpha channel supplies neutral single-pass extinction.
+    // Repeated internal reflections sum to a geometric series.
+    const float medium_transmission = pow(1.0 - saturate(tint.a), rcp(refracted_cosine));
+    const float internal_bounce = interface_reflectance * medium_transmission;
+    const float through = 1.0 - interface_reflectance;
+    const float transmission = through * through * medium_transmission /
+        max(1.0 - internal_bounce * internal_bounce, 1e-5);
+    const float slab_reflectance = interface_reflectance + transmission * internal_bounce;
+    const float coverage = max(1.0 - transmission, 1e-5);
+
     const float surface_roughness = saturate(roughness * orm_texture.Sample(material_sampler, input.uv).g);
-    const float3 reflection_direction = reflect(-eye, normal);
-    const float3 f0 = float3(.04, .04, .04);
-    const float reflectance = fresnel_schlick(cosine, f0).r;
-    const float attenuation = (1.0 - reflectance) * tint.a;
-    const float coverage = max(reflectance + attenuation, 1e-5);
     const uint inspection = (uint)ambient_occlusion_metadata.w;
     if (inspection == 1) return float4(tint.rgb, coverage);
     if (inspection == 2) return float4(normal, coverage);
     if (inspection == 3) return float4(surface_roughness, 0.0, 1.0, coverage);
     if (inspection == 11) return float4(input.position.zzz, coverage);
+    if (inspection != 0 && inspection != 8 && inspection != 10)
+        return float4(0.0, 0.0, 0.0, coverage);
 
-    const float3 reflection =
-        vice_environment_source_0(input.model_position, normal, reflection_direction,
-            f0, 0.0, 0.0, cosine, surface_roughness, 1.0) +
-        vice_environment_source_1(input.model_position, normal, reflection_direction,
-            f0, 0.0, 0.0, cosine, surface_roughness, 1.0) +
-        vice_environment_source_2(input.model_position, normal, reflection_direction,
-            f0, 0.0, 0.0, cosine, surface_roughness, 1.0);
-    if (inspection == 10) return float4(reflection / coverage, coverage);
-    if (inspection != 0) return float4(0.0, 0.0, 0.0, coverage);
-
-    // The tint represents a small scattered fraction, lit by the same
-    // environments as the pane. Keep pure transmission in the blend weight.
-    const float3 scatter = (
-        environment_irradiance_0.Sample(environment_sampler,
-            vice_environment_uv(normal, environment_metadata.y)).rgb *
-            environment_metadata.x * environment_metadata.w +
-        environment_irradiance_1.Sample(environment_sampler,
-            vice_environment_uv(normal, environment_secondary_metadata.y)).rgb *
-            environment_secondary_metadata.x * environment_secondary_metadata.w +
-        environment_irradiance_2.Sample(environment_sampler,
-            vice_environment_uv(normal, environment_tertiary_metadata.y)).rgb *
-            environment_tertiary_metadata.x * environment_tertiary_metadata.w
-    ) / VICE_PI;
-    const float3 emission = emissive_texture.Sample(material_sampler, input.uv).rgb *
-        emissive_color.rgb * emissive_intensity;
-    return float4((reflection + attenuation * tint.rgb * scatter) / coverage + emission, coverage);
+    const float3 direction = reflect(-eye, normal);
+    // Approximate the slab's split-sum lobe with its normal-incidence
+    // reflectance. Correct it to the transport term at the actual view angle.
+    const float slab_f0 = 2.0 * 0.04 / (1.0 + 0.04);
+    const float3 f0 = slab_f0.xxx;
+    const float3 reference_albedo = inspection == 8 ? 1.0 : 0.0;
+    const float3 reflected =
+        vice_environment_source_0(input.model_position, normal, direction,
+            f0, reference_albedo, 0.0, cosine, surface_roughness, 1.0) +
+        vice_environment_source_1(input.model_position, normal, direction,
+            f0, reference_albedo, 0.0, cosine, surface_roughness, 1.0) +
+        vice_environment_source_2(input.model_position, normal, direction,
+            f0, reference_albedo, 0.0, cosine, surface_roughness, 1.0);
+    if (inspection == 8) return float4(reflected / coverage, coverage);
+    const float3 reflection = reflected * (slab_reflectance / fresnel_schlick(cosine, f0).r);
+    const float3 emission = inspection == 0 ? emissive_texture.Sample(material_sampler, input.uv).rgb *
+        emissive_color.rgb * emissive_intensity : 0.0;
+    return float4((reflection + emission) / coverage, coverage);
 }
 
 float4 vice_thin_foliage_fs(VertexOut input, bool front_face : SV_IsFrontFace) : SV_Target0 {

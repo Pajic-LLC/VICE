@@ -31,8 +31,13 @@ bool vice_history_depth_matches(float3 previous_ndc, float previous_depth, float
 bool vice_history_sample(uint2 history_pixel, float3 previous_ndc, float depth_threshold, out float3 radiance) {
     const float previous_depth = PreviousDepth.Load(int3(history_pixel, 0));
     if (!vice_history_depth_matches(previous_ndc, previous_depth, depth_threshold)) return false;
-    radiance = PreviousSceneColor.Load(int3(history_pixel, 0)).rgb;
-    return vice_finite3(radiance);
+    // Ray hits identify opaque geometry. The history alpha records any
+    // glass or foliage composited over it, whose radiance belongs to a
+    // separate surface despite matching the opaque depth.
+    const float4 sample = PreviousSceneColor.Load(int3(history_pixel, 0));
+    radiance = sample.rgb;
+    return (current_to_previous_origin.w < 0.5 || sample.a <= (1.0 / 255.0)) &&
+        vice_finite3(radiance);
 }
 
 [numthreads(8, 8, 1)]

@@ -22,8 +22,7 @@ void vice_ray_diffuse_gi_temporal_cs(uint3 dispatch_id : SV_DispatchThreadID) {
     const float3 current = max(current_sample.rgb, 0.0);
     const float current_alpha = saturate(current_sample.a);
     const float center_depth = CurrentDepth.Load(int3(pixel, 0));
-    if (center_depth >= VICE_GI_BACKGROUND_DEPTH || current_alpha <= 0.0 ||
-        target_size_history.z < 0.5) {
+    if (center_depth >= VICE_GI_BACKGROUND_DEPTH || target_size_history.z < 0.5) {
         ResolvedDiffuseGi[pixel] = float4(current, current_alpha);
         return;
     }
@@ -78,6 +77,10 @@ void vice_ray_diffuse_gi_temporal_cs(uint3 dispatch_id : SV_DispatchThreadID) {
         return;
     }
     const float4 history_sample = history_sum / history_support;
+    if (current_alpha <= 0.0) {
+        ResolvedDiffuseGi[pixel] = float4(history_sample.rgb, history_sample.a * history_support * .75);
+        return;
+    }
 
     float3 neighborhood_min = current;
     float3 neighborhood_max = current;
@@ -90,6 +93,10 @@ void vice_ray_diffuse_gi_temporal_cs(uint3 dispatch_id : SV_DispatchThreadID) {
                 int2(0, 0),
                 int2(target_size) - 1
             );
+            const float sample_depth = CurrentDepth.Load(int3(sample_pixel, 0));
+            const float depth_scale = far_plane - center_depth * (far_plane - near_plane);
+            if (abs(sample_depth - center_depth) * (far_plane - near_plane) >
+                rejection_parameters.x * depth_scale) continue;
             const float4 sample = CurrentDiffuseGi.Load(int3(sample_pixel, 0));
             if (sample.a <= 0.0) continue;
             const float3 sample_radiance = max(sample.rgb, 0.0);
@@ -109,8 +116,8 @@ void vice_ray_diffuse_gi_temporal_cs(uint3 dispatch_id : SV_DispatchThreadID) {
     // Motion lowers the accumulation budget rather than discarding a fraction
     // of every already-validated sample at every frame of continuous motion.
     const float retained_samples = min(history_sample.a * history_support,
-                                       max(cap * motion_factor - 1.0, 0.0));
-    const float count = 1.0 + retained_samples;
+                                       max(cap * motion_factor - current_alpha, 0.0));
+    const float count = current_alpha + retained_samples;
     const float3 resolved = max(lerp(current, history, retained_samples / count), 0.0);
     ResolvedDiffuseGi[pixel] = float4(resolved, count);
 }

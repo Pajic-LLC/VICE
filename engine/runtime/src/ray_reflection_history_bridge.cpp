@@ -84,7 +84,7 @@ bool runtime_ray_reflection_history_after_trace(
         return true;
     }
 
-    const auto constants = make_runtime_ray_reflection_history_constants(
+    auto constants = make_runtime_ray_reflection_history_constants(
         temporal.previous_unjittered_view_projection,
         metrics.drawable_width,
         metrics.drawable_height,
@@ -100,6 +100,7 @@ bool runtime_ray_reflection_history_after_trace(
         return false;
     }
 
+    constants->current_to_previous_origin[3] = 1.0F;
     return state.pass->dispatch(
         commands,
         *reflection_radiance,

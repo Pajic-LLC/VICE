@@ -337,14 +337,19 @@ float4 vice_sample_material_texture(
     return lerp(lower_sample, upper, frac(mip));
 }
 float distribution_ggx(float3 normal, float3 half_vector, float alpha) {
-    const float alpha_squared = alpha * alpha;
     const float normal_half = saturate(dot(normal, half_vector));
-    const float denominator = normal_half * normal_half * (alpha_squared - 1.0) + 1.0;
-    return alpha_squared / max(VICE_PI * denominator * denominator, 0.0001);
+    const float cosine_squared = normal_half * normal_half;
+    const float denominator = (1.0 - cosine_squared) + (alpha * alpha) * cosine_squared;
+    const float peak = alpha / max(denominator, 1e-8);
+    return (peak * peak) / VICE_PI;
 }
 
-float geometry_schlick_ggx(float normal_view, float k) {
-    return normal_view / max(normal_view * (1.0 - k) + k, 0.0001);
+// Height-correlated Smith GGX visibility includes the BRDF denominator.
+float visibility_smith_ggx(float normal_view, float normal_light, float alpha) {
+    const float alpha_squared = alpha * alpha;
+    const float view_term = normal_light * sqrt(lerp(normal_view * normal_view, 1.0, alpha_squared));
+    const float light_term = normal_view * sqrt(lerp(normal_light * normal_light, 1.0, alpha_squared));
+    return 0.5 / max(view_term + light_term, 1e-5);
 }
 
 float3 fresnel_schlick(float cosine, float3 f0) {
@@ -621,11 +626,7 @@ float3 evaluate_light(
     const float3 f0 = lerp(float3(0.04, 0.04, 0.04), albedo, saturate(metallic_value));
     const float3 fresnel = fresnel_schlick(half_view, f0);
     const float distribution = distribution_ggx(normal, half_vector, alpha);
-    const float geometry_k = ((clamped_roughness + 1.0) * (clamped_roughness + 1.0)) / 8.0;
-    const float geometry = geometry_schlick_ggx(normal_view, geometry_k) *
-        geometry_schlick_ggx(normal_light, geometry_k);
-    const float3 specular = distribution * geometry * fresnel /
-        max(4.0 * normal_view * normal_light, 0.0001);
+    const float3 specular = distribution * visibility_smith_ggx(normal_view, normal_light, alpha) * fresnel;
     const float3 kd = (1.0 - fresnel) * (1.0 - saturate(metallic_value));
     const float3 diffuse = kd * albedo / VICE_PI;
     const float3 radiance = light.color_intensity.rgb * light.color_intensity.w * attenuation;
@@ -638,7 +639,8 @@ float3 vice_surface_normal(
     ViceGpuMaterialRecord material,
     float2 uv_dx,
     float2 uv_dy,
-    bool front_face
+    bool front_face,
+    out float normal_variance
 ) {
     // Orient the geometric normal before building the tangent frame so
     // either winding of a two-sided surface uses the visible side.
@@ -654,6 +656,11 @@ float3 vice_surface_normal(
         uv_dx,
         uv_dy
     ).xyz * 2.0 - 1.0;
+    // The length of a filtered tangent-space normal falls as its directions
+    // diverge. Preserve that lost variation in the specular lobe.
+    const float length_squared = saturate(dot(sampled_normal, sampled_normal));
+    normal_variance = saturate((1.0 - length_squared) *
+                               material.normal_scale * material.normal_scale);
     const float3 position_dx = ddx(input.world_position);
     const float3 position_dy = ddy(input.world_position);
     const float determinant = uv_dx.x * uv_dy.y - uv_dx.y * uv_dy.x;
@@ -798,10 +805,13 @@ float4 vice_gpu_pbr_fs(VertexOut input, bool front_face : SV_IsFrontFace) : SV_T
         uv_dx,
         uv_dy
     );
-    const float3 normal = vice_surface_normal(input, material, uv_dx, uv_dy, front_face);
+    float normal_variance;
+    const float3 normal = vice_surface_normal(input, material, uv_dx, uv_dy, front_face, normal_variance);
     const float3 view_direction = normalize(camera_position.xyz - input.world_position);
     const float normal_view = saturate(dot(normal, view_direction));
-    const float roughness_value = saturate(material.roughness * orm.g);
+    const float roughness = saturate(material.roughness * orm.g);
+    const float alpha = roughness * roughness;
+    const float roughness_value = sqrt(sqrt(saturate(alpha * alpha + normal_variance)));
     const float metallic_value = saturate(material.metallic * orm.b);
     const float occlusion = saturate(orm.r);
     const float ray_ambient_occlusion = vice_ray_ambient_occlusion_visibility(input.position.xy);

@@ -76,3 +76,21 @@ contains `regions` keyed by name with pixel bounds `[x0,y0,x1,y1]`, and
 0–1. Available metrics are `mae`, `p95_pixel`, `max_pixel`, and
 `fraction_over_5_levels`. Repeat at the same sample indices on a held
 camera and on the same scripted camera path.
+
+## Admission for new static production assets
+
+Stage an isolated dry run before integrating a model into a World. Supply the
+asset's source hash and license with the project material mapping. Pass
+`--strict-geometry` to `stage_meshes.py` to reject zero-area geometry, zero
+normals, collapsed normal-map UVs, absent tangent evidence and differences
+between authored and runtime tangent frames. The report includes per-primitive
+diagnostics when staging legacy content without the strict flag. Blender 4.5
+retains the positive-V bitangent sign in its exported tangents, so the audit
+converts that sign for its 1−V interchange UVs before measuring the difference.
+
+Approve the cooked asset in the native renderer next to its offline reference
+with the same lens, light, texture color spaces and exposure. Use motion to
+review alpha edges, normal-map seams and texture minification. An asset that
+uses several UV charts, layered material graphs or animated deformation may
+need a different intake path. Static geometry admission does not supply those
+features.

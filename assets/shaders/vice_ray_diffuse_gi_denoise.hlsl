@@ -83,6 +83,7 @@ void vice_ray_diffuse_gi_denoise_cs(uint3 dispatch_id : SV_DispatchThreadID) {
     float3 bounce_radiance = 0.0;
     float bounce_weight = 0.0;
     float unresolved_weight = 0.0;
+    float resolved_support = 0.0;
 
     [loop]
     for (int y = -radius; y <= radius; ++y) {
@@ -117,6 +118,7 @@ void vice_ray_diffuse_gi_denoise_cs(uint3 dispatch_id : SV_DispatchThreadID) {
             const float3 radiance = max(neighbor_radiance.rgb, 0.0);
             const float luminance = dot(radiance, float3(0.2126, 0.7152, 0.0722));
             const float robust_weight = weight / (1.0 + luminance);
+            resolved_support += weight;
             weighted_radiance += radiance * robust_weight;
             weight_sum += robust_weight;
             if (neighbor_radiance.a > 1.0) {
@@ -138,5 +140,9 @@ void vice_ray_diffuse_gi_denoise_cs(uint3 dispatch_id : SV_DispatchThreadID) {
         FilteredDiffuseGi[pixel] = float4(max(center_radiance.rgb, 0.0), saturate(center_radiance.a));
         return;
     }
-    FilteredDiffuseGi[pixel] = float4(max(weighted_radiance / total_weight, 0.0), 1.0);
+    // Inferred and unresolved neighbors do not provide independent temporal
+    // evidence. Keep their spatial estimate separate from its confidence.
+    const float confidence = resolved_support /
+        max(resolved_support + unresolved_weight, 1e-5);
+    FilteredDiffuseGi[pixel] = float4(max(weighted_radiance / total_weight, 0.0), confidence);
 }
