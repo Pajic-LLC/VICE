@@ -99,8 +99,9 @@ def compare(spec, baseline_path, candidate_path):
 
     result = {}
     failures = []
-    if budget := spec.get("max_p95_render_ms"):
-        if not isfinite(budget) or budget <= 0:
+    if "max_p95_render_ms" in spec:
+        budget = spec["max_p95_render_ms"]
+        if not isinstance(budget, (int, float)) or isinstance(budget, bool) or not isfinite(budget) or budget <= 0:
             raise ValueError("Invalid 95th-percentile render time budget")
         for route in sorted({view["route"] for view in spec["views"].values()}):
             elapsed = candidate.get("timings", {}).get(route, {}).get("p95_render_ms")

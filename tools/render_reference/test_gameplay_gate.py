@@ -52,6 +52,17 @@ class GameplayGateTest(unittest.TestCase):
     def test_same_native_frame_passes(self):
         self.assertTrue(compare(self.spec,self.capture("ref"),self.capture("new"))["ok"])
 
+    def test_p95_budget_requires_measured_timing_and_rejects_slow_routes(self):
+        self.spec["max_p95_render_ms"] = 33.33
+        baseline, candidate = self.capture("ref"), self.capture("new")
+        self.assertIn("walk: missing valid P95 render time", compare(self.spec, baseline, candidate)["failures"])
+        receipt_path = candidate / "capture.json"
+        receipt = json.loads(receipt_path.read_text())
+        for elapsed, accepted in ((41.0, False), (33.0, True)):
+            receipt["timings"] = {"walk": {"p95_render_ms": elapsed}}
+            receipt_path.write_text(json.dumps(receipt))
+            self.assertEqual(compare(self.spec, baseline, candidate)["ok"], accepted)
+
     def test_small_storefront_regression_fails_region(self):
         report = compare(self.spec,self.capture("ref"),self.capture("new",painted=True))
         self.assertFalse(report["ok"])
