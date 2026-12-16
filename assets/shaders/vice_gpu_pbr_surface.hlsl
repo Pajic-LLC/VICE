@@ -721,10 +721,11 @@ float3 vice_environment_source_0(
     // the prefiltered environment and AO provide a steady diffuse estimate
     // until the stochastic bounce has enough information to replace it.
     const float gi_reliability = smoothstep(2.0, 18.0, gi_sample.a);
+    // Traced visibility is directional. Only attenuate the untraced fallback.
     const float3 raster_specular = environment_specular_0.SampleLevel(
         environment_sampler, vice_environment_uv(projected, metadata.y),
         saturate(roughness_value) * metadata.z
-    ).rgb * metadata.x;
+    ).rgb * metadata.x * ray_ambient_occlusion;
     const float3 specular = vice_runtime_reflection_specular(pixel_position, raster_specular);
     const float2 brdf = environment_brdf_0.Sample(
         environment_sampler, float2(saturate(normal_view), saturate(roughness_value))
@@ -734,7 +735,7 @@ float3 vice_environment_source_0(
     const float3 diffuse_response = kd * albedo * occlusion * metadata.w;
     diffuse_gi = max(gi_sample.rgb, 0.0) * diffuse_response * gi_reliability;
     diffuse_environment = raster_diffuse_irradiance * ray_ambient_occlusion * diffuse_response * (1.0 - gi_reliability);
-    specular_environment = specular * fresnel * ray_ambient_occlusion * metadata.w;
+    specular_environment = specular * fresnel * metadata.w;
     // The ray buffers are scene-linear radiance. Reconstructed hits already
     // include the lights and environment that illuminated the previous frame.
     return diffuse_gi + diffuse_environment + specular_environment;
