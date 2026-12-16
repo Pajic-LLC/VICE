@@ -37,7 +37,43 @@ def furnace(root, args, env, shader, fragment, color, metallic, degrees):
     return hdr(root / "native/0-raw.rgba16f", 129, 129)[64, 64]
 
 
+def mirror_visibility(root, args):
+    """A side wall blocks the hemisphere but leaves the central mirror rays clear."""
+    env = {**os.environ, "VICE_REFERENCE_DISABLE": "taa,gi,ray-shadows",
+           "VICE_GAMEPLAY_RENDER_PROFILE": "standard"}
+    fixture = Fixture(root, "directional visibility", (0, 0, 3), 0, "black")
+    fixture.quad("mirror", fixture.material("mirror", (1, 1, 1, 1), 0, 1),
+                 [(-2, -2, 0), (2, -2, 0), (2, 2, 0), (-2, 2, 0)])
+    fixture.boxes("baffle", fixture.material("baffle", (0, 0, 0, 1)),
+                  [((.1, -2, 0), (.2, 2, .8))])
+    fixture.lights.append(sun(intensity=0))
+    fixture.finish()
+    unit_environment(fixture.assets / "environment")
+    if args.shaders:
+        shader = "vice_gpu_pbr_surface.hlsl"
+        (fixture.assets / "shaders" / shader).write_bytes((args.shaders / shader).read_bytes())
+    manifest, content = cook(args.vice, root / "reference.viceproj", root / "cook.log", env)
+
+    def region(name, view, disable=""):
+        settings = {**env, "VICE_REFERENCE_DISABLE": env["VICE_REFERENCE_DISABLE"] + disable}
+        capture(args.capture, manifest, content, root / name, (129, 129), 8, 1, 0, 1, view, env=settings)
+        return hdr(root / name / "0-raw.rgba16f", 129, 129)[32:96, 60:66]
+
+    ao = region("ao", 9)
+    ray = region("ray", 13)
+    specular = region("specular", 10)
+    fallback = region("fallback", 10, ",reflections")
+    print(f"Mirror visibility: AO {ao.mean():.4f}, ray {ray.mean():.4f}, "
+          f"specular {specular.mean():.4f}, fallback {fallback.mean():.4f}", flush=True)
+    if not 0 < ao.mean() < .95:
+        raise AssertionError("The side wall must partially occlude the measured region")
+    np.testing.assert_allclose(ray, 1, atol=.01, rtol=0)
+    np.testing.assert_allclose(specular, 1, atol=.01, rtol=0)
+    np.testing.assert_allclose(fallback, ao, atol=.01, rtol=0)
+
+
 def verify(root, args):
+    mirror_visibility(root / "mirror-visibility", args)
     environment = {**os.environ, "VICE_REFERENCE_DISABLE": "taa,ao,gi,reflections,ray-shadows",
                    "VICE_GAMEPLAY_RENDER_PROFILE": "standard"}
     analytic(args, root, environment)
