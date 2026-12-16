@@ -319,6 +319,7 @@ int main(const int argc, char** argv) {
     }
     if (const char* size = std::getenv("VICE_GAMEPLAY_WINDOW")) {
         if (std::string_view{size} == "1080p") {
+            configuration.size_in_pixels = true;
             configuration.width = 1920;
             configuration.height = 1080;
         }

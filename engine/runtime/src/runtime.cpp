@@ -341,6 +341,7 @@ int run_native_game(
 
     platform::WindowDesc window_desc;
     window_desc.title = runtime_project.manifest.game_name;
+    window_desc.size_in_pixels = config.size_in_pixels;
     window_desc.width = config.width;
     window_desc.height = config.height;
     window_desc.resizable = config.resizable;

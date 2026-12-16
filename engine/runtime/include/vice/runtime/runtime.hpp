@@ -134,6 +134,7 @@ struct ApplicationConfig {
     bool adapt_exposure = true;
     enum class ReviewProfile { standard, balanced, probes };
     ReviewProfile review_profile = ReviewProfile::standard;
+    bool size_in_pixels = false;
 };
 
 class RuntimeSceneRenderer;

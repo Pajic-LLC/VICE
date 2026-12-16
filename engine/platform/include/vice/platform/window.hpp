@@ -17,6 +17,7 @@ struct WindowDesc {
     std::uint32_t height = 720;
     bool resizable = true;
     bool visible = true;
+    bool size_in_pixels = false;
 };
 
 class Window {

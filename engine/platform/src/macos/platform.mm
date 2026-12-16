@@ -290,6 +290,10 @@ public:
             [window setReleasedWhenClosed:NO];
             [window setTitle:make_ns_string(desc.title)];
             [window setAcceptsMouseMovedEvents:YES];
+            if (desc.size_in_pixels) {
+                const NSRect points = [[window contentView] convertRectFromBacking:content_rect];
+                [window setContentSize:points.size];
+            }
             [window center];
 
             register_window(window, id);
