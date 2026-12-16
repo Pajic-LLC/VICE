@@ -1,3 +1,4 @@
+#include <vice/runtime/gameplay_clock.hpp>
 #include <vice/runtime/profile.hpp>
 
 #include <cstdlib>
@@ -17,6 +18,16 @@ void require(const bool condition, const std::string_view message) {
 
 int main() {
     using namespace vice::runtime;
+
+    using namespace std::chrono_literals;
+    GameplayClock clock;
+    require(clock.consume(212ms) == 25, "slow frame advances full physics and control interval");
+    require(clock.consume(38ms) == 5, "fractional time survives frame boundaries");
+    require(clock.consume(800ms) == 30, "pause catch-up is bounded");
+    require(clock.consume(-1ms) == 0, "negative interval ignored");
+    unsigned ticks = 0;
+    for (int i = 0; i < 1000; ++i) ticks += clock.consume(1ms);
+    require(ticks == 120, "fast cadence does not overstep or lose time");
 
     RuntimeProfileHistory history;
     require(history.size() == 0U, "new history empty");

@@ -1,3 +1,4 @@
+#include <vice/runtime/gameplay_clock.hpp>
 #include <vice/runtime/runtime.hpp>
 #if defined(VICE_REFERENCE_GAMEPLAY)
 #include <vice/jobs/jobs.hpp>
@@ -132,7 +133,7 @@ public:
     }
 
     void advance_until(unsigned end, render::Color& color, std::ofstream* audio) {
-        constexpr double timestep = 1.0 / 120.0;
+        constexpr double timestep = runtime::GameplayClock::seconds_per_tick;
         for (; tick_ < end; ++tick_) {
             while (next_ < input_.size() && input_[next_].tick == tick_) {
                 lifecycle_->event(input_[next_++].event);

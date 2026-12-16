@@ -1,3 +1,4 @@
+#include <vice/runtime/gameplay_clock.hpp>
 #include <vice/runtime/runtime.hpp>
 #include <vice/presentation/system.hpp>
 #if defined(VICE_RUNTIME_AUTHORED_PHYSICS)
@@ -462,12 +463,15 @@ int run_native_game(
     if (const char* path = std::getenv("VICE_RUNTIME_TRACE"); path && *path) {
         trace.open(path, std::ios::out | std::ios::noreplace);
         if (!trace) log(LogLevel::error, "Cannot create a new runtime trace file.");
-        else trace << "frame,profile,width,height,wall_ms,sim_ms,update_ms,render_wall_ms,gpu_ms,device_bytes\n";
+        else trace << "frame,profile,width,height,wall_ms,sim_ms,update_ms,render_wall_ms,gpu_ms,device_bytes,fixed_ticks,discarded_ms,clock_ms\n";
     }
     double hud_elapsed = 0;
     auto previous_end = core::monotonic_now();
     bool continuous = false;
     core::FrameClock clock;
+#if defined(VICE_RUNTIME_AUTHORED_PHYSICS)
+    GameplayClock gameplay_clock;
+#endif
     int exit_code = 0;
 
     while (running) {
@@ -501,22 +505,42 @@ int run_native_game(
         last_frame_seconds = clock.delta_seconds();
 
         const auto update_begin = std::chrono::steady_clock::now();
-        if(!runtime_project.world->advance_world_clock(delta_seconds)){log(LogLevel::error,"World clock advance failed.");exit_code=1;break;}
-        lifecycle.update(delta_seconds);
+        unsigned ticks = 1;
+        double step_seconds = delta_seconds;
+        bool fixed = false;
 #if defined(VICE_RUNTIME_AUTHORED_PHYSICS)
         if (physics) {
-            std::string physics_diagnostics;
-            if (!physics->advance(delta_seconds, &physics_diagnostics)) {
-                log(LogLevel::error, "Authored physics update failed: " + physics_diagnostics);
-                running = false;
+            fixed = true;
+            ticks = gameplay_clock.consume(std::chrono::duration_cast<std::chrono::nanoseconds>(clock.delta()));
+            step_seconds = GameplayClock::seconds_per_tick;
+        }
+#endif
+        // Match the gameplay capture order. A slow render must never advance
+        // animation and vehicle controls farther than the physics simulation.
+        for (unsigned tick = 0; tick < ticks; ++tick) {
+            if (!runtime_project.world->advance_world_clock(step_seconds)) {
+                log(LogLevel::error, "World clock advance failed.");
+                exit_code = 1;
+                break;
+            }
+            lifecycle.update(step_seconds);
+#if defined(VICE_RUNTIME_AUTHORED_PHYSICS)
+            if (physics) {
+                std::string physics_diagnostics;
+                if (!physics->step(&physics_diagnostics)) {
+                    log(LogLevel::error, "Authored physics update failed: " + physics_diagnostics);
+                    exit_code = 1;
+                    break;
+                }
+            }
+#endif
+            if (!presentation_service.advance(step_seconds, &presentation_diagnostics)) {
+                log(LogLevel::error, "Presentation update failed: " + presentation_diagnostics);
                 exit_code = 1;
                 break;
             }
         }
-#endif
-        if(!presentation_service.advance(delta_seconds,&presentation_diagnostics)) {
-            log(LogLevel::error,"Presentation update failed: "+presentation_diagnostics);running=false;exit_code=1;break;
-        }
+        if (exit_code != 0) break;
         render::Color clear_color = config.clear_color;
         lifecycle.frame(clear_color);
         const auto render_begin = std::chrono::steady_clock::now();
@@ -557,9 +581,11 @@ int run_native_game(
                 hud_elapsed += interval;
                 if (trace.is_open()) {
                     trace << frame_index << ',' << profile << ',' << metrics.drawable_width << ','
-                          << metrics.drawable_height << ',' << interval * 1000 << ',' << delta_seconds * 1000
+                          << metrics.drawable_height << ',' << interval * 1000 << ',' << ticks * step_seconds * 1000
                           << ',' << last_update_seconds * 1000 << ',' << last_render_seconds * 1000
-                          << ',' << gpu_ms << ',' << bytes << '\n';
+                          << ',' << gpu_ms << ',' << bytes << ',' << (fixed ? ticks : 0)
+                          << ',' << (last_frame_seconds - delta_seconds) * 1000
+                          << ',' << last_frame_seconds * 1000 << '\n';
                 }
                 if (hud_elapsed >= 0.5) {
                     hud_elapsed = 0;
