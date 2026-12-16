@@ -1,3 +1,4 @@
+#include "content_budget.hpp"
 #include "audio_output.hpp"
 #include <algorithm>
 #include <cmath>
@@ -110,18 +111,16 @@ bool System::reset(world::World &w, const std::filesystem::path &root, std::stri
         std::filesystem::recursive_directory_iterator it(
             root, std::filesystem::directory_options::skip_permission_denied, error),
             end;
-        std::uintmax_t asset_bytes = 0;
-        std::size_t asset_count = 0;
+        ContentBudget budget;
         for (; !error && it != end; it.increment(error)) {
             if (!it->is_regular_file() || it->is_symlink())
                 continue;
             const auto ext = it->path().extension();
             if (ext == ".vrigc" || ext == ".vpcmc") {
                 const auto bytes = it->file_size(error);
-                if (error || bytes > 64 * 1024 * 1024 - asset_bytes || ++asset_count > 512)
+                if (error || !budget.admit(ext == ".vrigc", bytes))
                     return fail(d,
-                                "Cooked presentation asset budget exceeded (64 MiB, 512 files).");
-                asset_bytes += bytes;
+                                "Cooked presentation asset budget exceeded (64 MiB rigs, 64 MiB PCM, 512 files total).");
             }
             if (ext == ".vrigc") {
                 auto rig = read_rig(it->path(), d);
