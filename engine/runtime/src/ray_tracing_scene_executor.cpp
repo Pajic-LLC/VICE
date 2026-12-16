@@ -268,8 +268,11 @@ RuntimeRayTracingExecutionResult RuntimeRayTracingSceneExecutor::execute(
         const std::array geometries{geometry};
         const render::AccelerationStructureBuildDesc build_desc{
             .type = render::AccelerationStructureType::bottom_level,
-            .flags = render::AccelerationStructureBuildFlags::allow_update |
-                render::AccelerationStructureBuildFlags::prefer_fast_trace,
+            // Only deformed bind meshes can pass the refit checks above.
+            .flags = binding->bind_mesh_fingerprint == 0U
+                ? render::AccelerationStructureBuildFlags::prefer_fast_trace
+                : render::AccelerationStructureBuildFlags::allow_update |
+                  render::AccelerationStructureBuildFlags::prefer_fast_trace,
             .geometries = geometries,
             .instances = {},
         };
