@@ -219,6 +219,7 @@ public:
     [[nodiscard]] bool visible() const noexcept override;
 
     void set_title(std::string_view title) override;
+    void set_debug_overlay(std::string_view text) override;
     void show() override;
     void hide() override;
 
@@ -227,6 +228,7 @@ private:
 
     MacPlatformServices* platform_ = nullptr;
     WindowId id_ = invalid_window_id;
+    NSTextField* overlay_ = nil;
     NSWindow* window_ = nil;
     VICEWindowDelegate* delegate_ = nil;
 };
@@ -511,6 +513,25 @@ void MacWindow::set_title(const std::string_view title) {
         if (window_ != nil) {
             [window_ setTitle:make_ns_string(title)];
         }
+    }
+}
+
+void MacWindow::set_debug_overlay(const std::string_view text) {
+    @autoreleasepool {
+        NSView* view = [window_ contentView];
+        if (view == nil) return;
+        if (overlay_ == nil) {
+            overlay_ = [NSTextField labelWithString:@""];
+            overlay_.font = [NSFont monospacedSystemFontOfSize:12 weight:NSFontWeightMedium];
+            overlay_.textColor = [NSColor whiteColor];
+            overlay_.backgroundColor = [NSColor colorWithWhite:0.035 alpha:0.88];
+            overlay_.drawsBackground = YES;
+            overlay_.autoresizingMask = NSViewMinYMargin | NSViewMaxXMargin;
+            [view addSubview:overlay_];
+        }
+        overlay_.stringValue = make_ns_string(text);
+        [overlay_ sizeToFit];
+        [overlay_ setFrameOrigin:NSMakePoint(12, NSHeight(view.bounds)-NSHeight(overlay_.frame)-12)];
     }
 }
 

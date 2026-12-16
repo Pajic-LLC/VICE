@@ -17,6 +17,11 @@
 #include <chrono>
 #include <filesystem>
 #include <string>
+#include <vice/runtime/profile.hpp>
+#include <cstdlib>
+#include <fstream>
+#include <iomanip>
+#include <sstream>
 #include <thread>
 #include <type_traits>
 #include <utility>
@@ -449,6 +454,18 @@ int run_native_game(
     };
     observe(RuntimeExecutionState::starting, 0.0, 0.0, 0.0);
 
+    const auto* hud_flag = std::getenv("VICE_RUNTIME_HUD");
+    const bool hud = hud_flag && std::string_view{hud_flag} == "1";
+    RuntimeProfileHistory history;
+    std::ofstream trace;
+    if (const char* path = std::getenv("VICE_RUNTIME_TRACE"); path && *path) {
+        trace.open(path, std::ios::out | std::ios::noreplace);
+        if (!trace) log(LogLevel::error, "Cannot create a new runtime trace file.");
+        else trace << "frame,profile,width,height,wall_ms,sim_ms,update_ms,render_wall_ms,gpu_ms,device_bytes\n";
+    }
+    double hud_elapsed = 0;
+    auto previous_end = core::monotonic_now();
+    bool continuous = false;
     core::FrameClock clock;
     int exit_code = 0;
 
@@ -459,6 +476,8 @@ int run_native_game(
             const auto decision = classify_event(event, window->id());
             if (decision.quit) running = false;
             if (decision.resize.has_value()) {
+                continuous = false;
+                history.clear();
                 metrics = *decision.resize;
                 drawable = metrics.drawable_width > 0U && metrics.drawable_height > 0U;
                 if (drawable && (!render_device->wait_idle() || !swapchain->resize(metrics) ||
@@ -478,7 +497,7 @@ int run_native_game(
 
         clock.tick();
         const double delta_seconds = std::min(clock.delta_seconds(), 0.25);
-        last_frame_seconds = delta_seconds;
+        last_frame_seconds = clock.delta_seconds();
 
         const auto update_begin = std::chrono::steady_clock::now();
         if(!runtime_project.world->advance_world_clock(delta_seconds)){log(LogLevel::error,"World clock advance failed.");exit_code=1;break;}
@@ -502,6 +521,8 @@ int run_native_game(
         const auto render_begin = std::chrono::steady_clock::now();
         last_update_seconds = std::chrono::duration<double>(render_begin - update_begin).count();
 
+        const bool instrument = hud || trace.is_open();
+        const double gpu_start = instrument ? render_device->submitted_gpu_seconds() : 0;
         if (drawable && !scene_renderer.render(
                 *runtime_project.world,
                 *swapchain,
@@ -521,9 +542,48 @@ int run_native_game(
         last_render_seconds = std::chrono::duration<double>(render_end - render_begin).count();
 
         ++frame_index;
+        if (instrument && drawable && running) {
+            const auto end = core::monotonic_now();
+            const double interval = std::chrono::duration<double>(end - previous_end).count();
+            previous_end = end;
+            const double gpu_ms = 1000 * (render_device->submitted_gpu_seconds() - gpu_start);
+            const auto bytes = render_device->allocated_memory_bytes();
+            const auto profile = review_profile_name(config.review_profile);
+            // Completion-to-completion intervals include event handling, sleep and stalls.
+            // The first frame after startup or resize has no comparable predecessor.
+            if (continuous) {
+                history.push({frame_index, interval, last_update_seconds, last_render_seconds});
+                hud_elapsed += interval;
+                if (trace.is_open()) {
+                    trace << frame_index << ',' << profile << ',' << metrics.drawable_width << ','
+                          << metrics.drawable_height << ',' << interval * 1000 << ',' << delta_seconds * 1000
+                          << ',' << last_update_seconds * 1000 << ',' << last_render_seconds * 1000
+                          << ',' << gpu_ms << ',' << bytes << '\n';
+                }
+                if (hud_elapsed >= 0.5) {
+                    hud_elapsed = 0;
+                    if (trace.is_open()) trace.flush();
+                    if (hud) {
+                        const auto cadence = measure_cadence(history.snapshot());
+                        std::ostringstream label;
+                        label << std::fixed << std::setprecision(1) << " VICE  /  " << profile
+                              << "  " << metrics.drawable_width << 'x' << metrics.drawable_height
+                              << "   " << cadence.frames_per_second << " FPS   P95 "
+                              << cadence.p95_seconds * 1000 << " ms   n=" << history.size()
+                              << "\n Update " << last_update_seconds * 1000 << " ms   Render "
+                              << last_render_seconds * 1000 << " ms   GPU ";
+                        if (gpu_ms > 0) label << gpu_ms << " ms";
+                        else label << "n/a";
+                        if (bytes) label << "   Device " << bytes / 1048576U << " MiB ";
+                        window->set_debug_overlay(label.str());
+                    }
+                }
+            }
+        }
+        continuous = drawable && running;
         observe(
             RuntimeExecutionState::running,
-            delta_seconds,
+            last_frame_seconds,
             last_update_seconds,
             last_render_seconds
         );

@@ -56,5 +56,12 @@ int main() {
     history.clear();
     require(history.size() == 0U, "clear history");
     require(history.snapshot().count == 0U, "clear snapshot");
+    require(measure_cadence(history.snapshot()).frames_per_second == 0, "empty cadence");
+    for (unsigned i = 0; i < 18; ++i) history.push({i, 0.015625});
+    history.push({19, 0.5});
+    history.push({20, 1.0});
+    const auto cadence = measure_cadence(history.snapshot());
+    require(cadence.p95_seconds == 0.5, "nearest rank includes unclamped stalls");
+    require(cadence.frames_per_second == 20.0 / (18 * 0.015625 + 1.5), "elapsed time weighted");
     return 0;
 }

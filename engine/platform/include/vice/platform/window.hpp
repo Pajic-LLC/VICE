@@ -28,6 +28,8 @@ public:
     [[nodiscard]] virtual bool visible() const noexcept = 0;
 
     virtual void set_title(std::string_view title) = 0;
+    // Native developer HUD. Platforms without a compositor use the title bar.
+    virtual void set_debug_overlay(std::string_view text) { set_title(text); }
     virtual void show() = 0;
     virtual void hide() = 0;
 
