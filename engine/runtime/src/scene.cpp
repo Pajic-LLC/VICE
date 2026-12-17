@@ -63,6 +63,7 @@ struct RuntimeRayAmbientOcclusionRenderContext {
     render::Buffer* direct_frame = nullptr;
     std::uint64_t direct_frame_offset = 0U;
     RuntimeRayAmbientOcclusionConstants constants{};
+    unsigned sample_phase = 0;
     std::string* diagnostics = nullptr;
     bool enabled = false;
     bool camera_depth_active = false;
@@ -426,6 +427,10 @@ bool runtime_ray_ambient_occlusion_after_begin_depth(
     }
 
     context->constants = *constants;
+    // Missing samples require the spatial reconstruction pass. Without it
+    // trace all pixels, including on devices lacking the filter pipeline.
+    if (context->denoise_pass && context->denoise_pass->available())
+        context->constants.ao_parameters[3] = static_cast<float>(context->sample_phase);
     context->constants_ready = true;
     return true;
 }
@@ -549,6 +554,10 @@ bool runtime_ray_ambient_occlusion_after_end_render_pass(
                 &denoise_diagnostics
             ) && context->denoise_pass->visibility() != nullptr) {
             context->denoised_visibility_ready = true;
+        } else if (context->constants.ao_parameters[3] > 0.0F) {
+            if (context->diagnostics)
+                *context->diagnostics = "Interleaved AO reconstruction failed. " + denoise_diagnostics;
+            return false;
         }
     }
     if (context->pbr_frame != nullptr) {
@@ -1650,6 +1659,8 @@ bool RuntimeSceneRenderer::render_frame(
     detail::RuntimeRayAmbientOcclusionRenderContext ambient_occlusion_context{
         .pbr_frame = state_->gpu_pbr_frame.get(),
         .cascade_shadow = state_->shadow_maps[0].get(),
+        .sample_phase = render_diagnostics_.interleaved_occlusion
+            ? 1U + static_cast<unsigned>(state_->temporal_history.completed_frames() & 1U) : 0U,
         .diagnostics = diagnostics,
         .enabled = ray_tracing_supported && render_diagnostics_.ray_ambient_occlusion,
     };

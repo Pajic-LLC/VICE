@@ -272,6 +272,7 @@ bool reset_project_physics(world::World& world, const std::filesystem::path& coo
 std::optional<ApplicationConfig::ReviewProfile> parse_review_profile(std::string_view name) noexcept {
     using Profile = ApplicationConfig::ReviewProfile;
     if (name == "standard") return Profile::standard;
+    if (name == "interleaved") return Profile::interleaved;
     if (name == "balanced") return Profile::balanced;
     if (name == "probes") return Profile::probes;
     return std::nullopt;
@@ -281,6 +282,7 @@ std::string_view review_profile_name(ApplicationConfig::ReviewProfile profile) n
     using Profile = ApplicationConfig::ReviewProfile;
     switch (profile) {
     case Profile::standard: return "standard";
+    case Profile::interleaved: return "interleaved";
     case Profile::balanced: return "balanced";
     case Profile::probes: return "probes";
     }
@@ -291,9 +293,17 @@ bool configure_gameplay_renderer(RuntimeSceneRenderer& renderer, const Applicati
                                  std::string* diagnostics) {
     using Profile = ApplicationConfig::ReviewProfile;
     renderer.set_adaptive_exposure(config.adapt_exposure);
-    return renderer.set_exposure(config.exposure, diagnostics) &&
-        (config.review_profile == Profile::standard ||
-         renderer.set_gameplay_review_profile(config.review_profile == Profile::balanced, diagnostics));
+    if (!renderer.set_exposure(config.exposure, diagnostics)) return false;
+    if (config.review_profile == Profile::balanced || config.review_profile == Profile::probes)
+        return renderer.set_gameplay_review_profile(config.review_profile == Profile::balanced, diagnostics);
+
+    const bool alternating = config.review_profile == Profile::interleaved;
+    renderer.set_directional_shadow_mode(RuntimeDirectionalShadowMode::automatic);
+    renderer.set_render_diagnostics(RuntimeRenderDiagnostics{.interleaved_occlusion = alternating});
+    auto gi = renderer.ray_diffuse_gi_settings();
+    gi.enabled = true;
+    gi.interleaved_sampling = alternating;
+    return renderer.set_ray_diffuse_gi_settings(gi, diagnostics);
 }
 
 int run_native_game(

@@ -233,7 +233,7 @@ int capture(char** argv, bool timing_only, bool gameplay) {
         require(renderer.set_ray_diffuse_gi_settings(gi, &diagnostics), diagnostics);
     }
     if (const char* effects = std::getenv("VICE_REFERENCE_DISABLE")) {
-        runtime::RuntimeRenderDiagnostics options;
+        auto options = renderer.render_diagnostics();
         auto gi = renderer.ray_diffuse_gi_settings();
         std::string_view list{effects};
         while (!list.empty()) {
@@ -374,6 +374,10 @@ int capture(char** argv, bool timing_only, bool gameplay) {
         if (timing_only) continue;
         const auto prefix = std::to_string(i);
         if (gameplay) {
+            if (std::getenv("VICE_GAMEPLAY_LINEAR") != nullptr) {
+                write_image(renderer.raw_scene_color(), directory / (prefix + "-raw.rgba16f"), true);
+                write_image(renderer.resolved_scene_color(), directory / (prefix + "-resolved.rgba16f"), true);
+            }
             write_image(target.get(), directory / (prefix + "-display.ppm"), false);
             continue;
         }

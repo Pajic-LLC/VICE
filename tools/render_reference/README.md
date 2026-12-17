@@ -102,3 +102,36 @@ The versioned baseline caps selected HDR and temporal errors and limits drift in
 ## Pavilion quality gate
 
 Use [PAVILION.md](PAVILION.md) for the full native pavilion workflow, matched lighting controls, asset audit and renderer architecture review.
+
+### Comparing full and alternating gameplay samples
+
+The optional `VICE_GAMEPLAY_RENDER_PROFILE=interleaved` keeps the standard
+shadow, reflection, resolution and post-processing settings. GI and AO trace
+opposite checkerboard phases. Each traces half the eligible receivers per
+frame plus the unpaired column for odd widths. AO stores negative values
+for missing samples in R32F and removes them from the spatial filter's
+denominator. The fallback for an isolated unsupported pixel is open visibility.
+Missing AO filter support selects full AO sampling. Use matching player and
+cooked kernels. Standard remains the default.
+
+For matched gameplay comparisons, use the same staged project, content,
+executable and input tape. Set CAPTURE to vice_render_reference. Use the
+Python dependencies in this directory's requirements file.
+
+```sh
+for profile in standard interleaved; do
+    mkdir "$profile" || exit 1
+    VICE_GAMEPLAY_LINEAR=1 VICE_GAMEPLAY_RENDER_PROFILE="$profile" \
+        "$CAPTURE" "$MANIFEST" "$CONTENT" "$profile" 1920 1080 12 18 0 1 0 \
+        --gameplay "$TAPE" 120 || exit 1
+done
+python3 compare_gameplay_profiles.py standard interleaved > comparison.json
+```
+
+This samples 18 one-second checkpoints. Use a smaller tick stride for
+adjacent-frame tests. The report rejects changed sky, camera, world time,
+ray instance count or directional ray state. Raw and resolved errors use
+scene-linear RGB. Display errors use 8-bit code values. Change error measures
+the mean absolute difference between the two luma changes at each pixel.
+These are differences relative to standard, not ground-truth errors.
+Keep native window timings separate from capture and image readback.
