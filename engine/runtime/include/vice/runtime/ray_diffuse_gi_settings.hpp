@@ -20,6 +20,7 @@ struct RuntimeRayDiffuseGiSettings final {
     float temporal_history_weight = runtime_ray_diffuse_gi_default_temporal_history_weight;
     // Conserves ray work at the cost of more variance on some surfaces.
     bool interleaved_sampling = false;
+    bool quarter_sampling = false;
 
     friend bool operator==(const RuntimeRayDiffuseGiSettings&, const RuntimeRayDiffuseGiSettings&) = default;
 };

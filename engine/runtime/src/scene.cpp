@@ -538,11 +538,15 @@ bool runtime_ray_ambient_occlusion_after_end_render_pass(
     context->visibility_ready = true;
     context->denoised_visibility_ready = false;
     if (context->denoise_pass != nullptr && context->denoise_pass->available()) {
+        // Restore spatial support for sparse 2x2 samples without widening
+        // the depth gate across silhouettes.
+        const bool quarter = context->constants.ao_parameters[3] >= 3.0F;
         const auto denoise_constants = make_runtime_ray_ambient_occlusion_denoise_constants(
             static_cast<std::uint32_t>(context->constants.target_size_jitter[0]),
             static_cast<std::uint32_t>(context->constants.target_size_jitter[1]),
             context->constants.camera_position_near[3],
-            context->constants.camera_forward_far[3]
+            context->constants.camera_forward_far[3],
+            0.02F, quarter ? 1.8F : 1.25F, quarter ? 3U : 2U
         );
         std::string denoise_diagnostics;
         if (denoise_constants.has_value() &&
@@ -1516,6 +1520,7 @@ bool RuntimeSceneRenderer::set_gameplay_review_profile(bool ray_indirect, std::s
     auto indirect = ray_diffuse_gi_settings();
     indirect.enabled = ray_indirect;
     indirect.interleaved_sampling = ray_indirect;
+    indirect.quarter_sampling = false;
     return set_ray_diffuse_gi_settings(indirect,diagnostics);
 }
 
@@ -1659,7 +1664,10 @@ bool RuntimeSceneRenderer::render_frame(
     detail::RuntimeRayAmbientOcclusionRenderContext ambient_occlusion_context{
         .pbr_frame = state_->gpu_pbr_frame.get(),
         .cascade_shadow = state_->shadow_maps[0].get(),
-        .sample_phase = render_diagnostics_.interleaved_occlusion
+        // 0 full, 1..2 checkerboard, 3..6 rotating quads.
+        .sample_phase = render_diagnostics_.quarter_occlusion
+            ? 3U + static_cast<unsigned>(state_->temporal_history.completed_frames() & 3U)
+            : render_diagnostics_.interleaved_occlusion
             ? 1U + static_cast<unsigned>(state_->temporal_history.completed_frames() & 1U) : 0U,
         .diagnostics = diagnostics,
         .enabled = ray_tracing_supported && render_diagnostics_.ray_ambient_occlusion,

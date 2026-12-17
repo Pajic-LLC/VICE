@@ -135,3 +135,28 @@ scene-linear RGB. Display errors use 8-bit code values. Change error measures
 the mean absolute difference between the two luma changes at each pixel.
 These are differences relative to standard, not ground-truth errors.
 Keep native window timings separate from capture and image readback.
+
+### Quarter sampling and detail checks
+
+Set `VICE_GAMEPLAY_RENDER_PROFILE=quarter` with the matching player and cooked
+kernels. Each 2×2 block sends one diffuse ray and one AO ray on opposite
+corners, rotating over four frames. Partial blocks clamp the selection per
+axis. Missing AO taps are excluded from the wider 7×7 bilateral filter.
+Sun visibility, reflections, surface shading and output remain full size.
+This mode trades temporal stability and fine indirect detail for GPU time.
+
+Run both comparisons with temporary capture storage. Only CSV and JSON
+measurements survive a completed sweep. Use a fresh output directory.
+
+```sh
+python3 gameplay_sweep.py "$CAPTURE" "$MANIFEST" "$CONTENT" "$TAPE" motion
+python3 gameplay_sweep.py "$CAPTURE" "$MANIFEST" "$CONTENT" "$TAPE" route \
+    --warmup 12 --frames 18 --stride 120
+```
+
+The default motion sweep advances 20 fixed ticks per image. This simulates
+a 6 Hz sampling interval at 120 Hz physics. It does not measure player FPS.
+Display edge RMSE compares horizontal and vertical luma differences where
+the standard frame changes by at least 16 codes between adjacent pixels.
+No qualifying edges yields null. This supplements full-image and center
+errors and does not establish physical accuracy.

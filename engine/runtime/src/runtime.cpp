@@ -273,6 +273,7 @@ bool reset_project_physics(world::World& world, const std::filesystem::path& coo
 std::optional<ApplicationConfig::ReviewProfile> parse_review_profile(std::string_view name) noexcept {
     using Profile = ApplicationConfig::ReviewProfile;
     if (name == "standard") return Profile::standard;
+    if (name == "quarter") return Profile::quarter;
     if (name == "interleaved") return Profile::interleaved;
     if (name == "balanced") return Profile::balanced;
     if (name == "probes") return Profile::probes;
@@ -283,6 +284,7 @@ std::string_view review_profile_name(ApplicationConfig::ReviewProfile profile) n
     using Profile = ApplicationConfig::ReviewProfile;
     switch (profile) {
     case Profile::standard: return "standard";
+    case Profile::quarter: return "quarter";
     case Profile::interleaved: return "interleaved";
     case Profile::balanced: return "balanced";
     case Profile::probes: return "probes";
@@ -299,11 +301,14 @@ bool configure_gameplay_renderer(RuntimeSceneRenderer& renderer, const Applicati
         return renderer.set_gameplay_review_profile(config.review_profile == Profile::balanced, diagnostics);
 
     const bool alternating = config.review_profile == Profile::interleaved;
+    const bool quarter = config.review_profile == Profile::quarter;
     renderer.set_directional_shadow_mode(RuntimeDirectionalShadowMode::automatic);
-    renderer.set_render_diagnostics(RuntimeRenderDiagnostics{.interleaved_occlusion = alternating});
+    renderer.set_render_diagnostics(RuntimeRenderDiagnostics{
+        .interleaved_occlusion = alternating, .quarter_occlusion = quarter});
     auto gi = renderer.ray_diffuse_gi_settings();
     gi.enabled = true;
     gi.interleaved_sampling = alternating;
+    gi.quarter_sampling = quarter;
     return renderer.set_ray_diffuse_gi_settings(gi, diagnostics);
 }
 

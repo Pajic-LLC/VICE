@@ -132,7 +132,7 @@ struct ApplicationConfig {
     render::Color clear_color{0.035F, 0.045F, 0.065F, 1.0F};
     float exposure = 1.0F;
     bool adapt_exposure = true;
-    enum class ReviewProfile { standard, balanced, probes, interleaved };
+    enum class ReviewProfile { standard, balanced, probes, interleaved, quarter };
     ReviewProfile review_profile = ReviewProfile::standard;
     bool size_in_pixels = false;
 };

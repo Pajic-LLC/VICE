@@ -119,7 +119,8 @@ void vice_ray_diffuse_gi_interleaved_cs(uint3 dispatch_thread_id : SV_DispatchTh
     const uint width = (uint)target_size_jitter.x;
     const uint height = (uint)target_size_jitter.y;
     const bool interleaved = environment_parameters.z >= 0.5;
-    const uint2 pair = uint2(dispatch_thread_id.x * (interleaved ? 2u : 1u), dispatch_thread_id.y);
+    const bool quarter = environment_parameters.z >= 1.5;
+    const uint2 pair = dispatch_thread_id.xy * uint2(interleaved ? 2u : 1u, quarter ? 2u : 1u);
     if (pair.x >= width || pair.y >= height) return;
 
     // Give each lane one ray, with alternate pixels traced on consecutive
@@ -127,7 +128,10 @@ void vice_ray_diffuse_gi_interleaved_cs(uint3 dispatch_thread_id : SV_DispatchTh
     const uint frame_index = (uint)trace_parameters.z;
     const bool has_partner = interleaved && pair.x + 1u < width;
     const uint phase = has_partner ? ((pair.y ^ frame_index) & 1u) : 0u;
-    const uint2 pixel = pair + uint2(phase, 0u);
+    // Visit diagonals first. Partial tiles clamp each axis independently.
+    const bool second_row = quarter && pair.y + 1u < height;
+    const uint row = second_row ? ((frame_index ^ (frame_index >> 1u)) & 1u) : 0u;
+    const uint2 pixel = pair + uint2(phase, row);
     const uint linear_index = pixel.y * width + pixel.x;
     DiffuseGiHit hit;
     hit.world_position = float3(0.0, 0.0, 0.0);
@@ -135,11 +139,20 @@ void vice_ray_diffuse_gi_interleaved_cs(uint3 dispatch_thread_id : SV_DispatchTh
     DiffuseGiHits[linear_index] = hit;
     DiffuseGiRadiance[pixel] = float4(0.0, 0.0, 0.0, 0.0);
     if (has_partner) {
-        const uint2 untraced = pair + uint2(phase ^ 1u, 0u);
+        const uint2 untraced = uint2(pixel.x ^ 1u, pixel.y);
         DiffuseGiHits[untraced.y * width + untraced.x] = hit;
         DiffuseGiRadiance[untraced] = 0.0;
     }
 
+    if (second_row) {
+        const uint2 other = uint2(pair.x, pixel.y ^ 1u);
+        DiffuseGiHits[other.y * width + other.x] = hit;
+        DiffuseGiRadiance[other] = 0.0;
+        if (has_partner) {
+            DiffuseGiHits[other.y * width + other.x + 1u] = hit;
+            DiffuseGiRadiance[other + uint2(1u, 0u)] = 0.0;
+        }
+    }
     const float device_depth = CameraDepth.Load(int3(pixel, 0));
     if (device_depth < 0.0 || device_depth >= VICE_BACKGROUND_DEPTH ||
         environment_parameters.w < 0.5) return;

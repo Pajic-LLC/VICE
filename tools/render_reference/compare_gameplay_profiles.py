@@ -29,8 +29,20 @@ def paired(a, b):
             raise ValueError(f"Frame {a['frame']} differs in {key}")
 
 
-def compare(reference, candidate):
-    a, b = rows(reference, 'standard'), rows(candidate, 'interleaved')
+def edge_error(reference_luma, delta_luma):
+    """Measure lost or displaced detail on the same standard-image edges."""
+    count = 0
+    squared = 0.0
+    for axis in (0, 1):
+        edges = np.abs(np.diff(reference_luma, axis=axis)) >= 16.0
+        errors = np.diff(delta_luma, axis=axis)[edges]
+        count += errors.size
+        squared += float(np.sum(errors ** 2, dtype=np.float64))
+    return dict(edge_count=count, edge_rmse=float(np.sqrt(squared/count)) if count else None)
+
+
+def compare(reference, candidate, profile="interleaved"):
+    a, b = rows(reference, 'standard'), rows(candidate, profile)
     if len(a) != len(b):
         raise ValueError('Frame counts differ')
     with Image.open(reference / '0-display.ppm') as image:
@@ -48,12 +60,16 @@ def compare(reference, candidate):
                     if image.size != (width, height):
                         raise ValueError('Display dimensions differ')
                     return np.asarray(image, dtype=np.float32)
-            delta = read(candidate) - read(reference)
+            baseline = read(reference)
+            delta = read(candidate) - baseline
             luma = delta @ LUMINANCE
             frame[layer] = dict(rgb_rmse=float(np.sqrt(np.mean(delta**2))),
                                 peak=float(np.abs(delta).max()),
                                 luma_bias=float(luma.mean()),
                                 center_rmse=float(np.sqrt(np.mean(crop(delta, (.25,.25,.75,.75))**2))))
+            if layer == 'display':
+                frame[layer].update(edge_error(baseline @ LUMINANCE, luma))
+                frame[layer]['p99_abs_luma'] = float(np.percentile(np.abs(luma), 99))
             if layer in previous:
                 frame[layer]['change_error'] = float(np.mean(np.abs(luma-previous[layer])))
             previous[layer] = luma
@@ -66,6 +82,7 @@ def compare(reference, candidate):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('standard', type=Path)
-    parser.add_argument('interleaved', type=Path)
+    parser.add_argument('candidate', type=Path)
+    parser.add_argument('--profile', choices=['interleaved', 'quarter'], default='interleaved')
     args = parser.parse_args()
-    print(json.dumps(compare(args.standard, args.interleaved), indent=2, allow_nan=False))
+    print(json.dumps(compare(args.standard, args.candidate, args.profile), indent=2, allow_nan=False))

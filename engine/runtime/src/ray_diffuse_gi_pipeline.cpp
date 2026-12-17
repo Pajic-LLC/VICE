@@ -100,7 +100,7 @@ bool RuntimeRayDiffuseGiPipeline::dispatch(
         return false;
     }
 
-    const auto trace_constants = make_runtime_ray_diffuse_gi_constants(
+    auto trace_constants = make_runtime_ray_diffuse_gi_constants(
         input.camera,
         input.width,
         input.height,
@@ -115,6 +115,7 @@ bool RuntimeRayDiffuseGiPipeline::dispatch(
         set_diagnostics(diagnostics, "Runtime diffuse-GI trace constants are invalid.");
         return false;
     }
+    if (input.settings.quarter_sampling) trace_constants->environment_parameters[2] = 2.0F;
     if (!trace_.dispatch(
             *input.commands,
             *input.current_depth,

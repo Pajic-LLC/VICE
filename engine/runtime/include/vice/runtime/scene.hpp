@@ -312,6 +312,7 @@ struct RuntimeRenderDiagnostics {
     bool blended_surfaces = true;
     bool build_ray_scene = true;
     bool interleaved_occlusion = false;
+    bool quarter_occlusion = false;
 };
 
 struct RuntimeRenderFrameProfile {
