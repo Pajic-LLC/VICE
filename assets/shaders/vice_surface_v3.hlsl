@@ -764,8 +764,7 @@ float4 vice_surface_fs(VertexOut input) : SV_Target0 {
 
 // A plane-parallel dielectric slab. The forward pass transmits the scene
 // directly behind the pane and adds box-projected environment reflection.
-float4 vice_architectural_glass_fs(VertexOut input, bool front_face : SV_IsFrontFace) : SV_Target0 {
-    if (!front_face) discard;
+float4 vice_shade_glass_slab(VertexOut input, bool room_surface, bool room_mapped, float3 room_radiance) {
     const float4 tint = vice_sample_base_color(input);
     const float3 normal = vice_surface_normal(input, true);
     const float3 eye = normalize(camera_position.xyz - input.world_position);
@@ -810,9 +809,105 @@ float4 vice_architectural_glass_fs(VertexOut input, bool front_face : SV_IsFront
             f0, reference_albedo, 0.0, cosine, surface_roughness, 1.0);
     if (inspection == 8) return float4(reflected / coverage, coverage);
     const float3 reflection = reflected * (slab_reflectance / fresnel_schlick(cosine, f0).r);
-    const float3 emission = inspection == 0 ? emissive_texture.Sample(material_sampler, input.uv).rgb *
-        emissive_color.rgb * emissive_intensity : 0.0;
+    if (room_mapped && inspection == 0) {
+        // The room is behind the pane. Its nonnegative radiance replaces the
+        // background, attenuated by the same slab transport as real glazing.
+        return float4(reflection + transmission * tint.rgb * room_radiance, 1.0);
+    }
+    const float3 emission = inspection == 0 && !room_surface ?
+        emissive_texture.Sample(material_sampler, input.uv).rgb * emissive_color.rgb * emissive_intensity : 0.0;
     return float4((reflection + emission) / coverage, coverage);
+}
+
+float4 vice_architectural_glass_fs(VertexOut input, bool front_face : SV_IsFrontFace) : SV_Target0 {
+    if (!front_face) discard;
+    return vice_shade_glass_slab(input, false, false, 0.0);
+}
+
+// Each front-facing quad supplies one chart with u across the pane
+// and v from ceiling (0) to floor (1). No scene rays or extra geometry.
+bool vice_window_room_hit(VertexOut input, out float3 hit, out float footprint, out float2 room_shape) {
+    hit = 0.5;
+    room_shape = 1.0;
+    const float2 uv_dx = ddx(input.uv);
+    const float2 uv_dy = ddy(input.uv);
+    footprint = max(length(uv_dx), length(uv_dy));
+    const float3 p_dx = ddx(input.world_position);
+    const float3 p_dy = ddy(input.world_position);
+    const float determinant = uv_dx.x * uv_dy.y - uv_dx.y * uv_dy.x;
+    if (abs(determinant) < 1e-10 || abs(determinant) <= 1e-4 * length(uv_dx) * length(uv_dy) ||
+        any(input.uv < -0.001) || any(input.uv > 1.001))
+        return false;
+
+    const float3 tangent = (p_dx * uv_dy.y - p_dy * uv_dx.y) / determinant;
+    const float3 bitangent = (p_dy * uv_dx.x - p_dx * uv_dy.x) / determinant;
+    const float width = length(tangent);
+    const float height = length(bitangent);
+    if (width < 0.001 || height < 0.001 || abs(dot(tangent, bitangent)) > 0.10 * width * height)
+        return false;
+
+    const float3 inward = normalize(input.world_position - camera_position.xyz);
+    const float facing = -dot(inward, normalize(input.world_normal));
+    if (facing < 0.03) return false;
+
+    // The source cooker encodes depth / width in the otherwise unused metallic
+    // slot of this dedicated version-5 fragment. Geometry normal, not micro
+    // normal, defines the room; reflections still use the normal texture.
+    room_shape = float2(height / width, lerp(0.25, 4.0, saturate(metallic)));
+    const float depth = width * room_shape.y;
+    const float3 ray = float3(dot(inward, tangent) / (width * width),
+                             dot(inward, bitangent) / (height * height), facing / depth);
+    const float2 start = saturate(input.uv);
+    const float2 exits = lerp(-start, 1.0 - start, step(0.0, ray.xy));
+    const float2 signs = lerp(float2(-1.0, -1.0), float2(1.0, 1.0), step(0.0, ray.xy));
+    const float2 side_distances = exits / (signs * max(abs(ray.xy), 1e-7));
+    // A parallel axis has no exit, including if it lies right on the pane edge.
+    const float back = rcp(ray.z);
+    const float t = min(back, min(abs(ray.x) < 1e-7 ? back : side_distances.x,
+                                  abs(ray.y) < 1e-7 ? back : side_distances.y));
+    hit = saturate(float3(start, 0.0) + ray * t);
+    return true;
+}
+
+float3 vice_window_room_radiance(float3 hit, float footprint, float2 room_shape) {
+    // Hash only a stable material seed, never the camera, UV or frame number.
+    uint seed = (uint)round(saturate(emissive_color.a) * 65535.0);
+    seed = (seed ^ 0x9E3779B9u) * 0x85EBCA6Bu;
+    seed ^= seed >> 13u;
+    const float tint = float(seed & 255u) / 255.0;
+    const float light = ((seed >> 8u) & 3u) == 0u ? 0.07 : lerp(0.75, 1.0, tint);
+    const float detail = 1.0 - smoothstep(0.025, 0.15, footprint);
+
+    const bool floor = hit.y > 0.999;
+    const bool ceiling = hit.y < 0.001;
+    const float shade = floor ? 0.34 : (ceiling ? 0.72 : lerp(0.56, 0.82, hit.z));
+    const float2 lamp = (hit.xz - float2(lerp(0.43, 0.57, tint), 0.56)) * float2(1.8, 3.6);
+    const float ceiling_glow = ceiling ? 1.0 - smoothstep(0.16, 0.30, dot(lamp, lamp)) : 0.0;
+    const float near_edge = min(min(hit.x, 1.0 - hit.x), min(hit.y, 1.0 - hit.y));
+    const float back_corner = hit.z > 0.999 ? lerp(0.68, 1.0, smoothstep(0.0, 0.15, near_edge)) : 1.0;
+    const float3 from_center = float3(hit.x - 0.5, (0.5 - hit.y) * room_shape.x, (hit.z - 0.5) * room_shape.y);
+    const float2 panorama_uv = vice_environment_uv(from_center, 0.0);
+    // A 1x1 white texture is the default. Explicit LOD keeps pano seams and
+    // box-face transitions from producing unbounded screen gradients.
+    uint pano_width, pano_height;
+    emissive_texture.GetDimensions(pano_width, pano_height);
+    const float lod = max(0.0, log2(max(1.0, footprint * float(max(pano_width, pano_height)))));
+    const float3 panorama = emissive_texture.SampleLevel(material_sampler, panorama_uv, lod).rgb;
+    const float room = lerp(0.61, shade * back_corner + 0.44 * ceiling_glow, detail);
+    return room * light * panorama * emissive_color.rgb * emissive_intensity;
+}
+
+float4 vice_window_room_fs(VertexOut input, bool front_face : SV_IsFrontFace) : SV_Target0 {
+    if (!front_face) discard;
+    float3 hit;
+    float footprint;
+    float2 room_shape;
+    if (!vice_window_room_hit(input, hit, footprint, room_shape)) {
+        // Malformed charts and extreme grazing angles still get valid optical
+        // glazing. A room panorama is not an emissive mask for this fallback.
+        return vice_shade_glass_slab(input, true, false, 0.0);
+    }
+    return vice_shade_glass_slab(input, true, true, vice_window_room_radiance(hit, footprint, room_shape));
 }
 
 float4 vice_thin_foliage_fs(VertexOut input, bool front_face : SV_IsFrontFace) : SV_Target0 {
