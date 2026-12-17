@@ -14,7 +14,7 @@ def sweep(args):
     # Prevent inherited diagnostic overrides from silently changing the workload.
     env = {k: v for k, v in os.environ.items() if k not in (
         'VICE_REFERENCE_DISABLE', 'VICE_REFERENCE_GI_INTERLEAVE',
-        'VICE_METAL_PASS_PROFILE', 'VICE_LEGACY_FORWARD_PROFILE')}
+        'VICE_WORLD_RADIANCE', 'VICE_METAL_PASS_PROFILE', 'VICE_LEGACY_FORWARD_PROFILE')}
     env['VICE_GAMEPLAY_LINEAR'] = '1'
     args.output.mkdir(parents=True, exist_ok=False)
     with tempfile.TemporaryDirectory(dir=args.output) as scratch:

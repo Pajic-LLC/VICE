@@ -160,3 +160,44 @@ Display edge RMSE compares horizontal and vertical luma differences where
 the standard frame changes by at least 16 codes between adjacent pixels.
 No qualifying edges yields null. This supplements full-image and center
 errors and does not establish physical accuracy.
+
+### World lighting experiments
+
+The point shadow cache is on by default. It compares the projection and
+visible light-relative mesh transforms, geometry generations and draw ranges
+for each face. Failed submissions invalidate affected faces. To measure reuse,
+capture once with VICE_REFERENCE_DISABLE=point-shadow-cache and once with the
+variable unset. Compare point_faces_rendered and point_faces_reused in
+frames.csv. An empty face must clear when its last caster leaves.
+
+The optional world-space bounce experiment needs the new world trace and
+history kernels from the same build. Set VICE_WORLD_RADIANCE=1 at process
+startup to opt in. Default GI and reflection dispatches use their existing
+kernels and allocate no cache. The experiment still traces the same rays.
+It can supply missing diffuse hit radiance when screen reprojection fails.
+It cannot replace direct lighting, evaluate unseen light sources or guarantee
+view-independent diffuse shading.
+
+Two alternating 131072-slot GPU banks consume 8 MiB. Each cell spans 6.25 cm.
+A successful opaque reprojection can seed one sample per hash slot using an
+atomic first-writer election. On the next frame the current hit is rebased
+into that bank's camera-relative coordinates. A surface tag combines the
+persistent instance ID, triangle and side. The stored tag must match and
+positions must be within 4 cm. Cached values expire after one frame and never
+seed another entry. History invalidation clears the table before reuse.
+Winners can vary with GPU scheduling. Hash aliasing, moving geometry,
+changing local illumination and view-dependent history are limitations.
+Keep this path opt-in pending independent reference checks.
+
+For a fixed profile, use two new capture directories and the same input tape.
+Do not enable pass-level profiling while collecting cadence measurements.
+
+```sh
+for mode in 0 1; do
+    mkdir "world-$mode" || exit 1
+    VICE_GAMEPLAY_LINEAR=1 VICE_GAMEPLAY_RENDER_PROFILE=interleaved VICE_WORLD_RADIANCE="$mode" \
+        "$CAPTURE" "$MANIFEST" "$CONTENT" "world-$mode" 1920 1080 12 18 0 1 0 \
+        --gameplay "$TAPE" 120 || exit 1
+done
+python3 compare_gameplay_profiles.py world-0 world-1 --reference-profile interleaved --profile interleaved
+```

@@ -41,8 +41,8 @@ def edge_error(reference_luma, delta_luma):
     return dict(edge_count=count, edge_rmse=float(np.sqrt(squared/count)) if count else None)
 
 
-def compare(reference, candidate, profile="interleaved"):
-    a, b = rows(reference, 'standard'), rows(candidate, profile)
+def compare(reference, candidate, profile="interleaved", reference_profile="standard"):
+    a, b = rows(reference, reference_profile), rows(candidate, profile)
     if len(a) != len(b):
         raise ValueError('Frame counts differ')
     with Image.open(reference / '0-display.ppm') as image:
@@ -63,7 +63,8 @@ def compare(reference, candidate, profile="interleaved"):
             baseline = read(reference)
             delta = read(candidate) - baseline
             luma = delta @ LUMINANCE
-            frame[layer] = dict(rgb_rmse=float(np.sqrt(np.mean(delta**2))),
+            frame[layer] = dict(changed_pixels=int(np.count_nonzero(np.any(delta != 0, axis=2))),
+                                rgb_rmse=float(np.sqrt(np.mean(delta**2))),
                                 peak=float(np.abs(delta).max()),
                                 luma_bias=float(luma.mean()),
                                 center_rmse=float(np.sqrt(np.mean(crop(delta, (.25,.25,.75,.75))**2))))
@@ -74,15 +75,18 @@ def compare(reference, candidate, profile="interleaved"):
                 frame[layer]['change_error'] = float(np.mean(np.abs(luma-previous[layer])))
             previous[layer] = luma
         frames.append(frame)
+    labels = ('reference', 'candidate') if profile == reference_profile else (reference_profile, profile)
     return {'size': [width, height], 'frames': frames,
-            'median_gpu_ms': {data[0]['presentation_profile']:
-                              statistics.median(float(r['gpu_ms']) for r in data) for data in (a, b)}}
+            'median_gpu_ms': {key: statistics.median(float(r['gpu_ms']) for r in data)
+                              for key, data in zip(labels, (a, b))}}
 
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('standard', type=Path)
+    parser.add_argument('reference', type=Path)
+    profiles = ['standard', 'interleaved', 'quarter']
+    parser.add_argument('--reference-profile', choices=profiles, default='standard')
     parser.add_argument('candidate', type=Path)
-    parser.add_argument('--profile', choices=['interleaved', 'quarter'], default='interleaved')
+    parser.add_argument('--profile', choices=profiles, default='interleaved')
     args = parser.parse_args()
-    print(json.dumps(compare(args.standard, args.candidate, args.profile), indent=2, allow_nan=False))
+    print(json.dumps(compare(args.reference, args.candidate, args.profile, args.reference_profile), indent=2, allow_nan=False))
