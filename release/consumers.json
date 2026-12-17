@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "repository": "Pajic-LLC/VICE",
+  "consumers": [
+    {
+      "repository": "leonpajicc/ProjectHialeah",
+      "branch": "main",
+      "lock_path": "vice.lock.json",
+      "workflow": ".github/workflows/foundation.yml"
+    }
+  ]
+}
