@@ -12,6 +12,13 @@ Check the architecture notes in `docs/architecture/` and the decisions in `docs/
 
 A change needs an ADR when it creates a long-lived constraint that will be expensive to reverse. Examples include public APIs, persistent file formats, renderer boundaries, threading rules, coordinate systems, platform requirements, and third-party dependencies that become part of the engine architecture.
 
+## Shared engine changes
+
+Shared runtime, renderer, shader, cooking and content-format changes belong in
+VICE. Keep game content and tuning in the consumer's repository. Stage reusable
+changes from VICE at an immutable commit and use the
+[engine sync process](docs/engine-sync.md) for test-gated publication and game pins.
+
 ## Code rules
 
 - Use C++23 for engine code.

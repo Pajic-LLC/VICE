@@ -1,0 +1,25 @@
+name: Validated engine channel
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  validate-engine-channel:
+    name: Validate engine channel
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: python3 -m unittest discover -s scripts -p 'test_check_engine_channel.py'
+      - run: python3 scripts/check_engine_channel.py --check-engine --check-public-evidence
+        env:
+          GH_TOKEN: ${{ github.token }}
