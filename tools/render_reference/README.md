@@ -204,15 +204,15 @@ python3 compare_gameplay_profiles.py world-0 world-1 --reference-profile interle
 
 ### Fixed gameplay camera for matched material review
 
-Set `VICE_REFERENCE_FIXED_CAMERA` to seven space-separated numbers:
-`x y z qx qy qz qw`, where position is VICE world space and rotation is a
-unit quaternion. Use the normal fixed-tick `--gameplay` tape for each
+Set `VICE_REFERENCE_FIXED_CAMERA` to ten space-separated numbers:
+`x y z qx qy qz qw vertical_fov_degrees near far`. Position is VICE world
+space, rotation is a unit quaternion, and lens values are validated. Use the normal fixed-tick `--gameplay` tape for each
 authored sky, a zero camera step and positive explicit exposure. The
 capture keeps gameplay lights and materials, locks exposure adaptation
 off, and restores the authored gameplay camera after drawing. Realtime
 capture and the player do not use this diagnostic.
 
-The executable reports `VICE fixed camera and exposure contract: 1`
+The executable reports `VICE fixed camera and exposure contract: 2`
 and records the requested pose in each rendered frame's CSV alongside
 the active sky and offscreen timings. With `VICE_GAMEPLAY_LINEAR=1`, keep
 display and linear buffers as distinct evidence. These samples are not
