@@ -74,9 +74,15 @@ int main([[maybe_unused]] const int argc, [[maybe_unused]] char** argv) {
     using namespace vice;
     using namespace vice::render;
     using namespace vice::runtime;
-    const bool expect_hit = argc < 2 || std::string_view{argv[1]} != "--miss";
+    bool reuse = false;
+    const char* manifest_path = VICE_RUNTIME_RAY_DIFFUSE_GI_MANIFEST;
+#ifdef VICE_RUNTIME_WORLD_RAY_REUSE_MANIFEST
+    reuse = argc >= 2 && std::string_view{argv[1]} == "--reuse";
+    if (reuse) manifest_path = VICE_RUNTIME_WORLD_RAY_REUSE_MANIFEST;
+#endif
+    const bool expect_hit = !reuse && (argc < 2 || std::string_view{argv[1]} != "--miss");
 
-    std::ifstream input{VICE_RUNTIME_RAY_DIFFUSE_GI_MANIFEST, std::ios::binary};
+    std::ifstream input{manifest_path, std::ios::binary};
     CHECK(input.good());
     const std::string json{
         std::istreambuf_iterator<char>{input},
@@ -85,7 +91,7 @@ int main([[maybe_unused]] const int argc, [[maybe_unused]] char** argv) {
     const CookedShaderManifest manifest = parse_cooked_shader_manifest(json);
     CHECK(manifest.valid);
     CHECK(manifest.stage == ShaderStage::compute);
-    CHECK(manifest.entry_point == "vice_ray_diffuse_gi_interleaved_cs");
+    CHECK(manifest.entry_point == (reuse ? "vice_world_ray_reuse_cs" : "vice_ray_diffuse_gi_interleaved_cs"));
     CHECK(manifest.compute_thread_group_size.has_value());
     CHECK(manifest.compute_thread_group_size->x > 0U);
     CHECK(manifest.compute_thread_group_size->y > 0U);
@@ -121,7 +127,7 @@ int main([[maybe_unused]] const int argc, [[maybe_unused]] char** argv) {
         return 0;
     }
 
-    auto cooked_shader = load_cooked_shader(*device, VICE_RUNTIME_RAY_DIFFUSE_GI_MANIFEST);
+    auto cooked_shader = load_cooked_shader(*device, manifest_path);
     CHECK(cooked_shader);
     CHECK(cooked_shader.compute_thread_group_size.has_value());
     auto pipeline = device->create_compute_pipeline(ComputePipelineDesc{
@@ -417,133 +423,189 @@ int main([[maybe_unused]] const int argc, [[maybe_unused]] char** argv) {
     const auto build_submission = device->submit(std::move(commands));
     CHECK(build_submission != invalid_submission);
     CHECK(device->wait_for_submission(build_submission));
-    commands = device->create_command_list();
-    CHECK(commands != nullptr);
-    CHECK(commands->set_compute_pipeline(*pipeline));
-    CHECK(commands->set_compute_constant_buffer(
-        binding(ShaderRegisterClass::constant_buffer, 0U),
-        *constant_buffer,
-        0U,
-        sizeof(RuntimeRayDiffuseGiConstants)
-    ));
-    CHECK(commands->set_compute_acceleration_structure(
-        binding(ShaderRegisterClass::shader_resource, 0U),
-        *tlas
-    ));
-    CHECK(commands->set_compute_texture(
-        binding(ShaderRegisterClass::shader_resource, 1U),
-        *camera_depth
-    ));
-    CHECK(commands->set_compute_texture(
-        binding(ShaderRegisterClass::shader_resource, 2U),
-        *surface_guide
-    ));
-    CHECK(commands->set_compute_texture(
-        binding(ShaderRegisterClass::shader_resource, 3U),
-        *environment
-    ));
-    CHECK(commands->set_compute_buffer(
-        binding(ShaderRegisterClass::shader_resource, 4U),
-        *scene_indices,
-        BufferViewDesc{
-            .offset = 0U,
-            .size = sizeof(authoritative_scene_index),
-            .structure_stride = sizeof(std::uint32_t),
-        }
-    ));
-    CHECK(commands->set_compute_sampler(
-        binding(ShaderRegisterClass::sampler, 0U),
-        *sampler
-    ));
-    CHECK(commands->set_compute_storage_texture(
-        binding(ShaderRegisterClass::unordered_access, 0U),
-        *radiance
-    ));
-    CHECK(commands->set_compute_storage_buffer(
-        binding(ShaderRegisterClass::unordered_access, 1U),
-        *hits,
-        BufferViewDesc{
-            .offset = 0U,
-            .size = sizeof(RuntimeRayDiffuseGiHit),
-            .structure_stride = sizeof(RuntimeRayDiffuseGiHit),
-        }
-    ));
-    CHECK(commands->dispatch(ComputeDispatchDesc{
-        .group_count_x = 1U,
-        .group_count_y = 1U,
-        .group_count_z = 1U,
-    }));
-
-    CHECK(commands->set_compute_pipeline(*readback_pipeline));
-    CHECK(commands->set_compute_texture(
-        binding(ShaderRegisterClass::shader_resource, 0U),
-        *radiance
-    ));
-    CHECK(commands->set_compute_storage_buffer(
-        binding(ShaderRegisterClass::unordered_access, 0U),
-        *radiance_probe,
-        BufferViewDesc{
-            .offset = 0U,
-            .size = 4U * sizeof(float),
-            .structure_stride = 4U * sizeof(float),
-        }
-    ));
-    CHECK(commands->dispatch(ComputeDispatchDesc{
-        .group_count_x = 1U,
-        .group_count_y = 1U,
-        .group_count_z = 1U,
-    }));
-    CHECK(commands->copy_buffer(
-        *hits,
-        0U,
-        *hit_readback,
-        0U,
-        sizeof(RuntimeRayDiffuseGiHit)
-    ));
-    CHECK(commands->copy_buffer(
-        *radiance_probe,
-        0U,
-        *radiance_readback,
-        0U,
-        4U * sizeof(float)
-    ));
-
-    const SubmissionId submission = device->submit(std::move(commands));
-    CHECK(submission != invalid_submission);
-    CHECK(device->wait_for_submission(submission));
-
-    RuntimeRayDiffuseGiHit hit{};
-    CHECK(hit_readback->read(
-        0U,
-        std::as_writable_bytes(std::span{&hit, 1U})
-    ));
-    CHECK(hit.instance_id_plus_one == (expect_hit ? authoritative_scene_index + 1U : 0U));
-    if (expect_hit) {
-        const math::Vec3 committed_position{
-            hit.world_position[0], hit.world_position[1], hit.world_position[2]
-        };
-        const math::Vec3 center_delta = subtracted(committed_position, target_center);
-        CHECK(std::sqrt(math::dot(center_delta, center_delta)) < 0.1F);
+    // One-pixel static sky: reusing an exact miss must preserve raw radiance,
+    // count no ray, and never seed another frame. Invalidation restores traversal.
+    constexpr std::uint32_t cache_stride = 32U;
+    constexpr std::uint32_t cache_size = 2U * 131072U * cache_stride;
+    constexpr std::uint32_t counts_size = 2U * sizeof(std::uint32_t);
+    std::unique_ptr<Buffer> reuse_cb, reuse_cache, reuse_counts, reuse_readback;
+    if (reuse) {
+        reuse_cb = device->create_buffer(BufferDesc{
+            .size = 4U * sizeof(std::uint32_t),
+            .usage = BufferUsage::uniform, .memory = MemoryLocation::cpu_to_gpu,
+        });
+        reuse_cache = device->create_buffer(BufferDesc{
+            .size = cache_size, .usage = BufferUsage::storage, .memory = MemoryLocation::gpu_only,
+        });
+        reuse_counts = device->create_buffer(BufferDesc{
+            .size = counts_size, .usage = BufferUsage::storage | BufferUsage::copy_source,
+            .memory = MemoryLocation::gpu_only,
+        });
+        reuse_readback = device->create_buffer(BufferDesc{
+            .size = counts_size, .usage = BufferUsage::copy_destination, .memory = MemoryLocation::gpu_to_cpu,
+        });
+        CHECK(reuse_cb && reuse_cache && reuse_counts && reuse_readback);
     }
 
-    std::array<float, 4> diffuse_radiance{};
-    CHECK(radiance_readback->read(
-        0U,
-        std::as_writable_bytes(std::span{diffuse_radiance})
-    ));
-    for (std::size_t channel = 0U; channel < 3U; ++channel) {
-        CHECK(std::isfinite(diffuse_radiance[channel]));
-        CHECK(diffuse_radiance[channel] >= 0.0F);
+    std::array<float, 4U> first_radiance{};
+    for (std::uint32_t test_epoch = 1U; test_epoch <= (reuse ? 8U : 1U); ++test_epoch) {
+        const bool hit_expected = expect_hit || (reuse && test_epoch >= 7U);
+        if (reuse) {
+            auto frame = *constants;
+            // Same sample sequence in every fixture frame. Frame five also falls in
+            // the half of the pixel schedule eligible to skip a validated miss.
+            frame.trace_parameters[2] = 5.0F;
+            frame.trace_parameters[0] = hit_expected ? 9.0F : target_distance * 0.5F;
+            CHECK(constant_buffer->write(0U, std::as_bytes(std::span{&frame, 1U})));
+        }
+        commands = device->create_command_list();
+        CHECK(commands != nullptr);
+        CHECK(commands->set_compute_pipeline(*pipeline));
+        if (reuse) {
+            const std::uint32_t flags = test_epoch == 5U ? 1U : (test_epoch == 7U ? 2U : 0U);
+            const std::array controls{test_epoch, flags, 1U, 1U};
+            CHECK(reuse_cb->write(0U, std::as_bytes(std::span{controls})));
+            CHECK(commands->set_compute_constant_buffer(
+                binding(ShaderRegisterClass::constant_buffer, 1U), *reuse_cb, 0U, sizeof(controls)));
+            CHECK(commands->set_compute_storage_buffer(binding(ShaderRegisterClass::unordered_access, 2U),
+                *reuse_cache, {.offset = 0U, .size = cache_size, .structure_stride = cache_stride}));
+            CHECK(commands->set_compute_storage_buffer(binding(ShaderRegisterClass::unordered_access, 3U),
+                *reuse_counts, {.offset = 0U, .size = counts_size, .structure_stride = counts_size}));
+        }
+        CHECK(commands->set_compute_constant_buffer(
+            binding(ShaderRegisterClass::constant_buffer, 0U),
+            *constant_buffer,
+            0U,
+            sizeof(RuntimeRayDiffuseGiConstants)
+        ));
+        CHECK(commands->set_compute_acceleration_structure(
+            binding(ShaderRegisterClass::shader_resource, 0U),
+            *tlas
+        ));
+        CHECK(commands->set_compute_texture(
+            binding(ShaderRegisterClass::shader_resource, 1U),
+            *camera_depth
+        ));
+        CHECK(commands->set_compute_texture(
+            binding(ShaderRegisterClass::shader_resource, 2U),
+            *surface_guide
+        ));
+        CHECK(commands->set_compute_texture(
+            binding(ShaderRegisterClass::shader_resource, 3U),
+            *environment
+        ));
+        CHECK(commands->set_compute_buffer(
+            binding(ShaderRegisterClass::shader_resource, 4U),
+            *scene_indices,
+            BufferViewDesc{
+                .offset = 0U,
+                .size = sizeof(authoritative_scene_index),
+                .structure_stride = sizeof(std::uint32_t),
+            }
+        ));
+        CHECK(commands->set_compute_sampler(
+            binding(ShaderRegisterClass::sampler, 0U),
+            *sampler
+        ));
+        CHECK(commands->set_compute_storage_texture(
+            binding(ShaderRegisterClass::unordered_access, 0U),
+            *radiance
+        ));
+        CHECK(commands->set_compute_storage_buffer(
+            binding(ShaderRegisterClass::unordered_access, 1U),
+            *hits,
+            BufferViewDesc{
+                .offset = 0U,
+                .size = sizeof(RuntimeRayDiffuseGiHit),
+                .structure_stride = sizeof(RuntimeRayDiffuseGiHit),
+            }
+        ));
+        CHECK(commands->dispatch(ComputeDispatchDesc{
+            .group_count_x = 1U,
+            .group_count_y = 1U,
+            .group_count_z = 1U,
+        }));
+
+        CHECK(commands->set_compute_pipeline(*readback_pipeline));
+        CHECK(commands->set_compute_texture(
+            binding(ShaderRegisterClass::shader_resource, 0U),
+            *radiance
+        ));
+        CHECK(commands->set_compute_storage_buffer(
+            binding(ShaderRegisterClass::unordered_access, 0U),
+            *radiance_probe,
+            BufferViewDesc{
+                .offset = 0U,
+                .size = 4U * sizeof(float),
+                .structure_stride = 4U * sizeof(float),
+            }
+        ));
+        CHECK(commands->dispatch(ComputeDispatchDesc{
+            .group_count_x = 1U,
+            .group_count_y = 1U,
+            .group_count_z = 1U,
+        }));
+        CHECK(commands->copy_buffer(
+            *hits,
+            0U,
+            *hit_readback,
+            0U,
+            sizeof(RuntimeRayDiffuseGiHit)
+        ));
+        CHECK(commands->copy_buffer(
+            *radiance_probe,
+            0U,
+            *radiance_readback,
+            0U,
+            4U * sizeof(float)
+        ));
+
+        if (reuse) CHECK(commands->copy_buffer(*reuse_counts, 0U, *reuse_readback, 0U, counts_size));
+        const SubmissionId submission = device->submit(std::move(commands));
+        CHECK(submission != invalid_submission);
+        CHECK(device->wait_for_submission(submission));
+
+        RuntimeRayDiffuseGiHit hit{};
+        CHECK(hit_readback->read(
+            0U,
+            std::as_writable_bytes(std::span{&hit, 1U})
+        ));
+        CHECK(hit.instance_id_plus_one == (hit_expected ? authoritative_scene_index + 1U : 0U));
+        if (hit_expected) {
+            const math::Vec3 committed_position{
+                hit.world_position[0], hit.world_position[1], hit.world_position[2]
+            };
+            const math::Vec3 center_delta = subtracted(committed_position, target_center);
+            CHECK(std::sqrt(math::dot(center_delta, center_delta)) < 0.1F);
+        }
+
+        std::array<float, 4> diffuse_radiance{};
+        CHECK(radiance_readback->read(
+            0U,
+            std::as_writable_bytes(std::span{diffuse_radiance})
+        ));
+        for (std::size_t channel = 0U; channel < 3U; ++channel) {
+            CHECK(std::isfinite(diffuse_radiance[channel]));
+            CHECK(diffuse_radiance[channel] >= 0.0F);
+        }
+        const std::array expected_sky = hit_expected ? std::array{0.0F, 0.0F, 0.0F}
+                                                  : std::array{0.125F, 0.25F, 0.5F};
+        for (std::size_t channel = 0U; channel < expected_sky.size(); ++channel) {
+            CHECK(near(diffuse_radiance[channel], expected_sky[channel]));
+        }
+        CHECK(near(diffuse_radiance[3], hit_expected ? -1.0F : 1.0F));
+        if (reuse) {
+            std::array<std::uint32_t, 2U> counts{};
+            CHECK(reuse_readback->read(0U, std::as_writable_bytes(std::span{counts})));
+            CHECK(counts[0] == (test_epoch == 3U ? 0U : 1U));
+            CHECK(counts[1] == (test_epoch == 3U ? 1U : 0U));
+            if (test_epoch == 1U) first_radiance = diffuse_radiance;
+            if (test_epoch < 7U) CHECK(first_radiance == diffuse_radiance);
+        }
     }
-    const std::array expected_sky = expect_hit ? std::array{0.0F, 0.0F, 0.0F}
-                                              : std::array{0.125F, 0.25F, 0.5F};
-    for (std::size_t channel = 0U; channel < expected_sky.size(); ++channel) {
-        CHECK(near(diffuse_radiance[channel], expected_sky[channel]));
-    }
-    CHECK(near(diffuse_radiance[3], expect_hit ? -1.0F : 1.0F));
     CHECK(device->wait_idle());
 
-    std::cout << "Executed production diffuse-GI shader on "
+    std::cout << (reuse ? "Executed cache and invalidation fixture on " : "Executed production diffuse-GI shader on ")
               << backend_name(device->backend())
               << (expect_hit ? " with a committed hit and blocked sky radiance.\n"
                              : " with a ray miss and visible sky radiance.\n");

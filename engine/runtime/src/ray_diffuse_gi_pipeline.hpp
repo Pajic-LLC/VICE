@@ -39,6 +39,7 @@ struct RuntimeRayDiffuseGiPipelineInput final {
     float environment_rotation_radians = 0.0F;
     std::uint32_t width = 0U;
     std::uint32_t height = 0U;
+    bool world_ray_scene_stable = false;
 };
 
 class RuntimeRayDiffuseGiPipeline final {

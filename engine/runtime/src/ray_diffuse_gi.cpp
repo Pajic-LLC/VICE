@@ -3,6 +3,11 @@
 #include <vice/render/shader_asset.hpp>
 
 #include <algorithm>
+#include <array>
+#include <cstdio>
+#include <cstdlib>
+#include <string_view>
+#include <vector>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -70,6 +75,20 @@ constexpr render::ShaderBindingKey gi_hits_binding{
     .space = 0U,
     .array_element = 0U,
 };
+
+
+constexpr render::ShaderBindingKey reuse_constants_binding{
+    .register_class = render::ShaderRegisterClass::constant_buffer, .binding = 1U,
+};
+constexpr render::ShaderBindingKey reuse_misses_binding{
+    .register_class = render::ShaderRegisterClass::unordered_access, .binding = 2U,
+};
+constexpr render::ShaderBindingKey reuse_counts_binding{
+    .register_class = render::ShaderRegisterClass::unordered_access, .binding = 3U,
+};
+constexpr std::uint32_t miss_stride = 32U;
+constexpr std::uint32_t miss_bytes = 2U * 131072U * miss_stride;
+constexpr std::uint32_t count_stride = 2U * sizeof(std::uint32_t);
 
 void set_diagnostics(std::string* const diagnostics, std::string message) {
     if (diagnostics != nullptr) *diagnostics = std::move(message);
@@ -224,6 +243,19 @@ struct RuntimeRayDiffuseGiPass::State {
     std::uint32_t width = 0U;
     std::uint32_t height = 0U;
     bool supports_interleaved_dispatch = false;
+    std::unique_ptr<render::Buffer> reuse_constants;
+    std::unique_ptr<render::Buffer> reuse_misses;
+    std::unique_ptr<render::Buffer> reuse_counts;
+    std::unique_ptr<render::Buffer> reuse_readback;
+    std::uint64_t frame_index = 0U;
+    std::uint64_t readback_bytes = 0U;
+    std::uint32_t reuse_epoch = 0U;
+    std::uint32_t reuse_stable_frames = 0U;
+    std::array<float, 2U> previous_range{};
+    bool reuse_forced_trace = false;
+    bool reuse_instrument = false;
+    bool reuse_compatible = false;
+    bool reuse_has_readback = false;
     bool available = false;
 };
 
@@ -247,6 +279,14 @@ bool RuntimeRayDiffuseGiPass::initialize(
     state_->constants.reset();
     state_->radiance.reset();
     state_->hits.reset();
+    state_->reuse_constants.reset();
+    state_->reuse_misses.reset();
+    state_->reuse_counts.reset();
+    state_->reuse_readback.reset();
+    state_->reuse_epoch = 0U;
+    state_->reuse_stable_frames = 0U;
+    state_->reuse_has_readback = false;
+    state_->reuse_compatible = false;
     state_->width = 0U;
     state_->height = 0U;
     state_->group_size_x = 0U;
@@ -284,11 +324,39 @@ bool RuntimeRayDiffuseGiPass::initialize(
         return false;
     }
 
+    const bool world_ray_reuse = cooked.entry_point == "vice_world_ray_reuse_cs";
+    if (world_ray_reuse) {
+        if (cooked.compute_thread_group_size->x != 8U || cooked.compute_thread_group_size->y != 8U) {
+            set_diagnostics(diagnostics, "Unexpected world miss cache shader group size.");
+            return false;
+        }
+        const char* mode = std::getenv("VICE_WORLD_RAY_REUSE");
+        const char* counts = std::getenv("VICE_WORLD_RAY_COUNTERS");
+        state_->reuse_forced_trace = mode && std::string_view(mode) == "trace";
+        state_->reuse_instrument = counts && std::string_view(counts) == "1";
+        state_->reuse_constants = device.create_buffer(render::BufferDesc{
+            .size = sizeof(std::array<std::uint32_t, 4U>),
+            .usage = render::BufferUsage::uniform,
+            .memory = render::MemoryLocation::cpu_to_gpu,
+            .debug_name = "VICE world miss cache constants",
+        });
+        state_->reuse_misses = device.create_buffer(render::BufferDesc{
+            .size = miss_bytes,
+            .usage = render::BufferUsage::storage,
+            .memory = render::MemoryLocation::gpu_only,
+            .debug_name = "VICE world sky miss cache banks",
+        });
+        if (!state_->reuse_constants || !state_->reuse_misses) {
+            set_diagnostics(diagnostics, "Unable to allocate world miss cache resources.");
+            return false;
+        }
+    }
+
     state_->group_size_x = cooked.compute_thread_group_size->x;
     state_->group_size_y = cooked.compute_thread_group_size->y;
     // Earlier cooked kernels expect one invocation for each output pixel.
     state_->supports_interleaved_dispatch = cooked.entry_point == "vice_ray_diffuse_gi_interleaved_cs" ||
-        cooked.entry_point == "vice_world_trace_cs";
+        cooked.entry_point == "vice_world_trace_cs" || world_ray_reuse;
     state_->shader = std::move(cooked.module);
     state_->pipeline = std::move(pipeline);
     state_->constants = std::move(constants);
@@ -324,6 +392,35 @@ bool RuntimeRayDiffuseGiPass::resize(
         return true;
     }
 
+    if (state_->reuse_misses) {
+        // At most one 2-word counter per workgroup (full-size dispatch).
+        const std::uint64_t count_bytes = std::uint64_t(dispatch_groups(width, 8U)) *
+            dispatch_groups(height, 8U) * count_stride;
+        if (count_bytes == 0U || count_bytes / count_stride > std::numeric_limits<std::uint32_t>::max() / 64U) {
+            set_diagnostics(diagnostics, "World miss cache dispatch exceeds index range.");
+            return false;
+        }
+        state_->reuse_counts = state_->device->create_buffer(render::BufferDesc{
+            .size = count_bytes,
+            .usage = render::BufferUsage::storage | render::BufferUsage::copy_source,
+            .memory = render::MemoryLocation::gpu_only,
+            .debug_name = "VICE world ray workgroup counters",
+        });
+        if (state_->reuse_instrument) {
+            state_->reuse_readback = state_->device->create_buffer(render::BufferDesc{
+                .size = count_bytes,
+                .usage = render::BufferUsage::copy_destination,
+                .memory = render::MemoryLocation::gpu_to_cpu,
+                .debug_name = "VICE world ray counters readback",
+            });
+        }
+        if (!state_->reuse_counts || (state_->reuse_instrument && !state_->reuse_readback)) {
+            set_diagnostics(diagnostics, "Unable to allocate world ray counter buffers.");
+            return false;
+        }
+        state_->reuse_has_readback = false;
+    }
+
     const std::uint64_t pixels = static_cast<std::uint64_t>(width) * static_cast<std::uint64_t>(height);
     if (pixels > std::numeric_limits<std::uint64_t>::max() / sizeof(RuntimeRayDiffuseGiHit)) {
         set_diagnostics(diagnostics, "Runtime diffuse-GI hit buffer size overflows.");
@@ -355,6 +452,31 @@ bool RuntimeRayDiffuseGiPass::resize(
     state_->height = height;
     if (diagnostics != nullptr) diagnostics->clear();
     return true;
+}
+
+void RuntimeRayDiffuseGiPass::begin_world_ray_frame(
+    const std::uint64_t frame_index,
+    const bool compatible
+) {
+    if (!state_ || !state_->reuse_misses) return;
+    if (state_->reuse_has_readback && state_->reuse_readback && state_->device->wait_idle()) {
+        std::vector<std::uint32_t> counts(state_->readback_bytes / sizeof(std::uint32_t));
+        if (state_->reuse_readback->read(0U, std::as_writable_bytes(std::span{counts}))) {
+            std::uint64_t traced = 0U, reused = 0U;
+            for (std::size_t i = 0U; i < counts.size(); i += 2U) {
+                traced += counts[i];
+                reused += counts[i + 1U];
+            }
+            std::fprintf(stderr, "VICE_WORLD_RAY_COUNTERS frame=%llu eligible=%llu traced=%llu reused=%llu\n",
+                static_cast<unsigned long long>(state_->frame_index),
+                static_cast<unsigned long long>(traced + reused),
+                static_cast<unsigned long long>(traced),
+                static_cast<unsigned long long>(reused));
+        }
+    }
+    state_->reuse_has_readback = false;
+    state_->reuse_compatible = compatible && frame_index > 0U && state_->frame_index == frame_index - 1U;
+    state_->frame_index = frame_index;
 }
 
 bool RuntimeRayDiffuseGiPass::dispatch(
@@ -410,6 +532,24 @@ bool RuntimeRayDiffuseGiPass::dispatch(
     };
     const auto trace_width = state_->supports_interleaved_dispatch && constants.environment_parameters[2] >= 0.5F
         ? state_->width / 2U + state_->width % 2U : state_->width;
+    const auto groups_x = dispatch_groups(trace_width, state_->group_size_x);
+    const auto groups_y = dispatch_groups(state_->height, state_->group_size_y);
+    const std::uint64_t count_bytes = std::uint64_t(groups_x) * groups_y * count_stride;
+    std::array<std::uint32_t, 4U> reuse{};
+    if (state_->reuse_misses) {
+        const std::array range{constants.trace_parameters[0], constants.trace_parameters[1]};
+        const bool compatible = state_->reuse_compatible && state_->previous_range == range;
+        state_->previous_range = range;
+        state_->reuse_epoch = state_->reuse_epoch == std::numeric_limits<std::uint32_t>::max()
+            ? 1U : state_->reuse_epoch + 1U;
+        const auto lag = constants.environment_parameters[2] >= 1.5F ? 4U :
+            (constants.environment_parameters[2] >= 0.5F ? 2U : 1U);
+        state_->reuse_stable_frames = compatible && state_->reuse_epoch > 1U
+            ? std::min(state_->reuse_stable_frames + 1U, 4U) : 0U;
+        reuse = {state_->reuse_epoch,
+            state_->reuse_forced_trace ? 1U : (state_->reuse_stable_frames >= lag ? 0U : 2U),
+            groups_x, state_->reuse_instrument ? 1U : 0U};
+    }
     if (!state_->constants->write(0U, std::as_bytes(std::span{&constants, 1})) ||
         !commands.set_compute_pipeline(*state_->pipeline) ||
         !commands.set_compute_constant_buffer(
@@ -429,15 +569,30 @@ bool RuntimeRayDiffuseGiPass::dispatch(
         !commands.set_compute_sampler(gi_environment_sampler_binding, environment_sampler) ||
         !commands.set_compute_storage_texture(gi_radiance_binding, *state_->radiance) ||
         !commands.set_compute_storage_buffer(gi_hits_binding, *state_->hits, hit_view) ||
+        (state_->reuse_misses && (
+            !state_->reuse_constants->write(0U, std::as_bytes(std::span{reuse})) ||
+            !commands.set_compute_constant_buffer(reuse_constants_binding, *state_->reuse_constants, 0U, sizeof(reuse)) ||
+            !commands.set_compute_storage_buffer(reuse_misses_binding, *state_->reuse_misses,
+                {.offset = 0U, .size = miss_bytes, .structure_stride = miss_stride}) ||
+            !commands.set_compute_storage_buffer(reuse_counts_binding, *state_->reuse_counts,
+                {.offset = 0U, .size = count_bytes, .structure_stride = count_stride}))) ||
         !commands.dispatch(render::ComputeDispatchDesc{
-            .group_count_x = dispatch_groups(trace_width, state_->group_size_x),
-            .group_count_y = dispatch_groups(state_->height, state_->group_size_y),
+            .group_count_x = groups_x,
+            .group_count_y = groups_y,
             .group_count_z = 1U,
         })) {
         set_diagnostics(diagnostics, "VICE Runtime could not encode raw diffuse GI.");
         return false;
     }
 
+    if (state_->reuse_instrument) {
+        if (!commands.copy_buffer(*state_->reuse_counts, 0U, *state_->reuse_readback, 0U, count_bytes)) {
+            set_diagnostics(diagnostics, "Unable to record world ray counts readback.");
+            return false;
+        }
+        state_->readback_bytes = count_bytes;
+        state_->reuse_has_readback = true;
+    }
     if (diagnostics != nullptr) diagnostics->clear();
     return true;
 }

@@ -16,6 +16,8 @@ struct RuntimeRayDiffuseGiSceneState final {
     render::Device* device = nullptr;
     std::unique_ptr<RuntimeRayDiffuseGiPipeline> pipeline;
     RuntimeRayDiffuseGiTelemetry telemetry{};
+    RuntimeRayTracingExecutionCounters previous_geometry{};
+    const render::AccelerationStructure* previous_tlas = nullptr;
 };
 
 thread_local RuntimeRayDiffuseGiSceneState runtime_ray_diffuse_gi_scene_state;
@@ -52,6 +54,14 @@ void prepare_runtime_ray_diffuse_gi_scene_state(
 #endif
 #ifdef VICE_RUNTIME_RAY_DIFFUSE_GI_TEMPORAL_MANIFEST
     manifests.temporal = ::vice::runtime::detail::builtin_shader_manifest(VICE_RUNTIME_RAY_DIFFUSE_GI_TEMPORAL_MANIFEST);
+#endif
+#ifdef VICE_WORLD_RAY_REUSE_MANIFEST
+    const char* reuse = std::getenv("VICE_WORLD_RAY_REUSE");
+    if (reuse && (std::string_view(reuse) == "1" || std::string_view(reuse) == "trace")) {
+        manifests.trace = builtin_shader_manifest(VICE_WORLD_RAY_REUSE_MANIFEST);
+        // Never combine this experiment with the post-hit radiance cache.
+        return manifests;
+    }
 #endif
 #if defined(VICE_WORLD_TRACE_MANIFEST) && defined(VICE_WORLD_HISTORY_MANIFEST)
     const char* option = std::getenv("VICE_WORLD_RADIANCE");
@@ -212,6 +222,25 @@ bool runtime_ray_diffuse_gi_after_surface_guide(
     };
     auto gi_temporal = temporal;
     gi_temporal.history_valid = contiguous_history;
+    const auto& geometry = ray_scene->telemetry();
+    const auto& updates = geometry.cumulative;
+    const auto& current_origin = temporal.current_camera_global_position;
+    const auto& previous_origin = temporal.previous_camera_global_position;
+    // Exact camera-relative rays only imply exact world-space rays when the
+    // floating origin is identical. Geometry changes always force real traversal.
+    const bool world_ray_scene_stable =
+        world::finite(current_origin) && current_origin.x == previous_origin.x &&
+        current_origin.y == previous_origin.y && current_origin.z == previous_origin.z &&
+        tlas == state.previous_tlas &&
+        geometry.last_successful_execution.tlas_reuses > 0U &&
+        updates.blas_creates == state.previous_geometry.blas_creates &&
+        updates.blas_rebuilds == state.previous_geometry.blas_rebuilds &&
+        updates.blas_refits == state.previous_geometry.blas_refits &&
+        updates.blas_evictions == state.previous_geometry.blas_evictions &&
+        updates.tlas_builds == state.previous_geometry.tlas_builds &&
+        updates.tlas_refits == state.previous_geometry.tlas_refits;
+    state.previous_tlas = tlas;
+    state.previous_geometry = updates;
     const RuntimeRayDiffuseGiPipelineInput input{
         .commands = &commands,
         .current_depth = current_depth,
@@ -231,6 +260,7 @@ bool runtime_ray_diffuse_gi_after_surface_guide(
         .environment_rotation_radians = environment.rotation_radians,
         .width = metrics.drawable_width,
         .height = metrics.drawable_height,
+        .world_ray_scene_stable = world_ray_scene_stable,
     };
     if (!state.pipeline->dispatch(input, diagnostics)) {
         state.telemetry.fallback_reason = RuntimeRayDiffuseGiFallbackReason::pipeline_failure;

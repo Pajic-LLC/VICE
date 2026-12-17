@@ -116,6 +116,8 @@ bool RuntimeRayDiffuseGiPipeline::dispatch(
         return false;
     }
     if (input.settings.quarter_sampling) trace_constants->environment_parameters[2] = 2.0F;
+    trace_.begin_world_ray_frame(input.temporal.frame_index,
+        input.temporal.history_valid && input.world_ray_scene_stable);
     if (!trace_.dispatch(
             *input.commands,
             *input.current_depth,
