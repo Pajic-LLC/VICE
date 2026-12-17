@@ -1,3 +1,5 @@
+#include "final_frame_capture.hpp"
+
 #include <vice/runtime/gameplay_clock.hpp>
 #include <vice/runtime/runtime.hpp>
 #if defined(VICE_REFERENCE_GAMEPLAY)
@@ -19,6 +21,8 @@
 #include <fstream>
 #include <iostream>
 #include <locale>
+#include <numbers>
+#include <optional>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -50,6 +54,34 @@ float decimal(std::string_view text) {
     require((stream >> std::noskipws >> value) && stream.peek() == std::char_traits<char>::eof() &&
         std::isfinite(value), "Invalid decimal argument");
     return value;
+}
+
+struct FixedCamera {
+    world::GlobalPosition position;
+    world::AuthoredRotation rotation;
+    world::Camera lens;
+};
+
+std::optional<FixedCamera> fixed_camera_from_environment() {
+    const char* value = std::getenv("VICE_REFERENCE_FIXED_CAMERA");
+    if (!value) return std::nullopt;
+    std::istringstream input{value};
+    input.imbue(std::locale::classic());
+    FixedCamera pose{};
+    auto& [x, y, z] = pose.position;
+    auto& [qx, qy, qz, qw] = pose.rotation;
+    float degrees = 0.0F;
+    std::string extra;
+    require(static_cast<bool>(input >> x >> y >> z >> qx >> qy >> qz >> qw >>
+                              degrees >> pose.lens.near_plane >> pose.lens.far_plane) &&
+            !(input >> extra) && world::finite(pose.position) && world::finite(pose.rotation),
+            "VICE_REFERENCE_FIXED_CAMERA requires x y z qx qy qz qw vertical_fov_degrees near far");
+    pose.lens.vertical_fov_radians = degrees * (std::numbers::pi_v<float> / 180.0F);
+    require(world::valid(pose.lens), "VICE_REFERENCE_FIXED_CAMERA has invalid lens settings");
+    const auto length_squared = qx*qx + qy*qy + qz*qz + qw*qw;
+    require(std::abs(length_squared - 1.0F) <= 0.0001F,
+            "VICE_REFERENCE_FIXED_CAMERA requires a unit quaternion");
+    return pose;
 }
 
 void write_image(render::Texture* texture, const fs::path& path, bool hdr) {
@@ -176,11 +208,23 @@ int capture(char** argv, bool timing_only, bool gameplay) {
     const auto count = number<unsigned>(argv[7]);
     const auto step = decimal(argv[8]);
     const auto exposure = decimal(argv[9]);
+    const auto fixed_camera = fixed_camera_from_environment();
+    require(!fixed_camera || (gameplay && step == 0.0F && exposure > 0.0F &&
+            std::getenv("VICE_REFERENCE_REALTIME_SECONDS") == nullptr),
+            "Fixed reference camera requires fixed-tick gameplay, zero camera step and positive exposure");
+
     const auto view = number<unsigned>(argv[10]);
     require(width > 0U && height > 0U && width <= 4096U && height <= 4096U &&
         warmup <= 10000U && count > 0U && count <= 10000U &&
         view <= static_cast<unsigned>(runtime::RuntimeLightingView::ray_reflection_radiance),
         "Capture settings out of range");
+
+    const char* final_setting = std::getenv("VICE_REFERENCE_FINAL_FRAME");
+    const bool final_frame_only = final_setting != nullptr;
+    require(!final_frame_only ||
+        (std::string_view{final_setting} == "1" && gameplay && fixed_camera && !timing_only &&
+        count >= 2U && std::getenv("VICE_REFERENCE_REALTIME_SECONDS") == nullptr),
+        "VICE_REFERENCE_FINAL_FRAME=1 requires an image capture with fixed camera, fixed ticks and at least two frames");
 
     auto loaded = runtime::load_project({.manifest = argv[1], .cooked_cache_root = argv[2]});
     require(loaded.project.has_value(), loaded.diagnostics);
@@ -208,7 +252,7 @@ int capture(char** argv, bool timing_only, bool gameplay) {
     std::string diagnostics;
     runtime::ApplicationConfig presentation;
     presentation.exposure = exposure;
-    presentation.adapt_exposure = gameplay;
+    presentation.adapt_exposure = gameplay && !fixed_camera;
     const char* profile = std::getenv("VICE_GAMEPLAY_RENDER_PROFILE");
     if (profile) {
         const auto selected = runtime::parse_review_profile(profile);
@@ -225,7 +269,9 @@ int capture(char** argv, bool timing_only, bool gameplay) {
         !renderer.set_bloom(1.0F, 0.5F, 0.0F, &diagnostics))) {
         throw std::runtime_error(diagnostics);
     }
+
     if (gameplay) std::cout << "VICE gameplay capture contract: 2\n";
+    if (fixed_camera) std::cout << "VICE fixed camera and exposure contract: 2\n";
     std::cout << "Presentation profile: " << runtime::review_profile_name(presentation.review_profile) << '\n';
     if (std::getenv("VICE_REFERENCE_GI_INTERLEAVE") != nullptr) {
         auto gi = renderer.ray_diffuse_gi_settings();
@@ -271,12 +317,38 @@ int capture(char** argv, bool timing_only, bool gameplay) {
     require(!gameplay, "This VICE build has no authored gameplay physics");
 #endif
     const auto draw = [&] {
-        if (!renderer.render_offscreen(world, *target, clear_color, &diagnostics)) {
-            throw std::runtime_error(diagnostics);
+        if (!fixed_camera) {
+            require(renderer.render_offscreen(world, *target, clear_color, &diagnostics), diagnostics);
+            return;
         }
+        const auto previous_pose = world.spatial_state(*camera);
+        const auto previous_transform = world.authored_transform(*camera);
+        const auto previous_lens = world.camera(*camera);
+        require(previous_pose.has_value() && previous_transform.has_value() && previous_lens.has_value(),
+                "Fixed reference requires an authored gameplay camera transform");
+        auto pose = *previous_pose;
+        pose.global_position = fixed_camera->position;
+        auto transform = *previous_transform;
+        transform.rotation = fixed_camera->rotation;
+        auto lens = fixed_camera->lens;
+        lens.primary = previous_lens->primary;
+        require(world.set_spatial_state(*camera, pose) &&
+                world.set_authored_transform(*camera, transform) &&
+                world.set_camera(*camera, lens), "Could not set fixed capture camera");
+        const bool rendered = renderer.render_offscreen(world, *target, clear_color, &diagnostics);
+        require(world.set_spatial_state(*camera, *previous_pose) &&
+                world.set_authored_transform(*camera, *previous_transform) &&
+                world.set_camera(*camera, *previous_lens), "Could not restore gameplay camera");
+        if (!rendered) throw std::runtime_error(diagnostics);
     };
     for (unsigned i = 0; i < warmup; ++i) draw();
-    renderer.set_lighting_view(static_cast<runtime::RuntimeLightingView>(view));
+    const auto lighting_view = static_cast<runtime::RuntimeLightingView>(view);
+    if (!final_frame_only) {
+        renderer.set_lighting_view(lighting_view);
+    } else {
+        std::cout << "VICE final frame capture contract: 1; frame=" << count - 1U
+                  << "; view=" << view << "; exposure=" << exposure << '\n';
+    }
     std::ofstream stats{directory / "frames.csv"};
     std::ofstream legacy_stats;
     if (profile_legacy_forward) {
@@ -321,6 +393,9 @@ int capture(char** argv, bool timing_only, bool gameplay) {
             pose.global_position.x += step * static_cast<float>(i);
             require(world.set_spatial_state(*camera, pose), "Could not set the capture camera pose");
         }
+        const auto final = reference::final_frame_capture(i, count, view == 0U);
+        if (final_frame_only && final.select_diagnostic_view)
+            renderer.set_lighting_view(lighting_view);
         const auto start = std::chrono::steady_clock::now();
         draw();
         const auto elapsed = std::chrono::duration<double, std::milli>(
@@ -343,12 +418,13 @@ int capture(char** argv, bool timing_only, bool gameplay) {
             << ',' << std::chrono::duration<double, std::milli>(start - update_start).count();
         const auto pose = world.spatial_state(*camera);
         require(pose.has_value(), "Gameplay camera lost its spatial state");
-        const auto [x, y, z] = pose->global_position;
+        const auto [x, y, z] = fixed_camera ? fixed_camera->position : pose->global_position;
         const auto counter = [](const auto value) {
             return value ? std::to_string(*value) : std::string{};
         };
         const auto& ray = ray_scene.last_successful_execution;
-        const auto rotation = world.authored_transform(*camera).value_or(world::AuthoredTransform{}).rotation;
+        const auto rotation = fixed_camera ? fixed_camera->rotation :
+            world.authored_transform(*camera).value_or(world::AuthoredTransform{}).rotation;
         const auto sky = world.resource_reference(*camera, world::ResourceRole::sky_environment);
         stats << ',' << x << ',' << y << ',' << z << ',' << world.world_clock().ticks
             << ',' << profile.resident_instances << ',' << profile.virtual_instances
@@ -373,8 +449,16 @@ int capture(char** argv, bool timing_only, bool gameplay) {
             }
             require(legacy_stats.good(), "Could not write the legacy forward profile");
         }
-        if (timing_only) continue;
+        if (timing_only || (final_frame_only && !final.capture)) continue;
         const auto prefix = std::to_string(i);
+        if (final_frame_only) {
+            write_image(renderer.raw_scene_color(), directory / (prefix + "-raw.rgba16f"), true);
+            if (final.read_display) {
+                write_image(renderer.resolved_scene_color(), directory / (prefix + "-resolved.rgba16f"), true);
+                write_image(target.get(), directory / (prefix + "-display.ppm"), false);
+            }
+            continue;
+        }
         if (gameplay) {
             if (std::getenv("VICE_GAMEPLAY_LINEAR") != nullptr) {
                 write_image(renderer.raw_scene_color(), directory / (prefix + "-raw.rgba16f"), true);
