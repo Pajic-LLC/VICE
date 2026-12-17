@@ -2214,6 +2214,8 @@ struct RuntimeSceneRenderer::State {
     std::unique_ptr<render::Buffer> cascade_caster_indices;
     std::unique_ptr<render::Buffer> cascade_caster_upload;
     std::array<std::unique_ptr<render::Texture>, runtime_shadow_cascade_count> shadow_maps;
+    detail::PointShadowSnapshot point_history{};
+    detail::PointShadowSnapshot point_pending{};
     detail::DirectionalShadowSnapshot directional_shadow_snapshot;
     detail::DirectionalShadowSnapshot next_directional_shadow_snapshot;
     std::vector<std::uint32_t> directional_shadow_caster_indices;
@@ -2272,6 +2274,8 @@ bool RuntimeSceneRenderer::initialize(
     if(!std::filesystem::is_directory(state_->builtin_shader_root,shader_path_error)) state_->builtin_shader_root.clear();
     detail::packaged_shader_root=state_->builtin_shader_root;
     state_->device = &device;
+    state_->point_history = {};
+    state_->point_pending = {};
     state_->directional_shadow_snapshot = {};
     state_->next_directional_shadow_snapshot = {};
     state_->directional_shadow_caster_indices.clear();
@@ -4061,6 +4065,9 @@ bool RuntimeSceneRenderer::render_legacy(
         std::array<std::vector<PointShadowDrawRange>, runtime_point_shadow_face_count>,
         runtime_point_shadow_light_count
     > point_shadow_ranges;
+    for (auto& light : state_->point_pending) {
+        for (auto& face : light) face.casters.clear();
+    }
     std::vector<std::uint32_t> point_shadow_indices;
     if (!gpu_shadow_plan.batches.empty()) {
         for (std::size_t light_slot = 0U; light_slot < point_shadow_views.size(); ++light_slot) {
@@ -4106,6 +4113,15 @@ bool RuntimeSceneRenderer::render_legacy(
                         visible_casters.push_back(sphere.instance_index);
                         ++ranges[gpu_shadow_plan.instance_batches[sphere.instance_index]].count;
                     }
+                }
+                auto& pending = state_->point_pending[light_slot][face_index];
+                for (const auto index : visible_casters) {
+                    const auto& batch = gpu_shadow_plan.batches[gpu_shadow_plan.instance_batches[index]];
+                    const auto& id = instances[index].mesh;
+                    pending.casters.push_back({
+                        id, point_models[index].values, state_->meshes.at(id).source_fingerprint,
+                        batch.index_count, batch.first_index, batch.vertex_offset
+                    });
                 }
                 if (visible_casters.empty()) {
                     ranges.clear();
@@ -4176,6 +4192,16 @@ bool RuntimeSceneRenderer::render_legacy(
             .structure_stride = sizeof(math::Mat4),
         };
         for (std::size_t face_index = 0U; face_index < runtime_point_shadow_face_count; ++face_index) {
+            auto& previous = state_->point_history[light_slot][face_index];
+            auto& pending = state_->point_pending[light_slot][face_index];
+            pending.projection = point_shadow_views[light_slot]->face_view_projections[face_index].values;
+            if (render_diagnostics_.point_shadow_cache && previous.reusable(pending)) {
+                ++frame_profile_.point_shadow_faces_reused;
+                continue;
+            }
+            // A failed encode or submit may have partially overwritten the map.
+            previous.valid = false;
+            ++frame_profile_.point_shadow_faces_rendered;
             if (!commands->begin_depth_render_pass(
                     *state_->point_shadow_maps[light_slot][face_index], 1.0F, true
                 ) || !commands->set_viewport(render::Viewport{
@@ -5861,6 +5887,11 @@ bool RuntimeSceneRenderer::render_legacy(
         return false;
     }
 
+    for (std::size_t slot = 0; slot < point_shadow_views.size(); ++slot) {
+        if (!point_shadow_views[slot]) continue;
+        std::swap(state_->point_history[slot], state_->point_pending[slot]);
+        for (auto& face : state_->point_history[slot]) face.valid = true;
+    }
     if (uses_shadow_cascades) std::swap(state_->directional_shadow_snapshot, next_shadows);
     frame_profile_.submit_seconds = elapsed(submit_start, Clock::now());
     frame_profile_.gpu_seconds = state_->device->submitted_gpu_seconds() - gpu_start;

@@ -245,6 +245,7 @@ int capture(char** argv, bool timing_only, bool gameplay) {
             else if (effect == "taa") options.temporal_antialiasing = false;
             else if (effect == "reactive-transparency") options.reactive_transparency = false;
             else if (effect == "local-probes") options.local_reflection_probes = false;
+            else if (effect == "point-shadow-cache") options.point_shadow_cache = false;
             else if (effect == "blending") options.blended_surfaces = false;
             else if (effect == "gi") gi.enabled = false;
             else if (effect == "gi-history") gi.temporal_history_weight = 0.0F;
@@ -288,7 +289,7 @@ int capture(char** argv, bool timing_only, bool gameplay) {
         "geometry_bytes,texture_bytes,geometry_resources,texture_resources,ray_scene_bytes,ray_instances,game_update_ms,camera_x,camera_y,camera_z,world_ticks,"
         "resident_instances,virtual_instances,cluster_candidates,legacy_color_draws,hiz_used,frustum_survivors,hiz_survivors,"
         "blas_builds,blas_refits,tlas_builds,tlas_refits,tlas_reuses,"
-        "resident_objects,frustum_objects,hiz_objects,shadow_cascades_rendered,shadow_cascades_reused,"
+        "resident_objects,frustum_objects,hiz_objects,shadow_cascades_rendered,shadow_cascades_reused,point_faces_rendered,point_faces_reused,"
         "camera_qx,camera_qy,camera_qz,camera_qw,camera_sky,presentation_profile\n";
     const char* realtime_setting = std::getenv("VICE_REFERENCE_REALTIME_SECONDS");
     const unsigned seconds = realtime_setting ? number<unsigned>(realtime_setting) : 0U;
@@ -359,6 +360,7 @@ int capture(char** argv, bool timing_only, bool gameplay) {
             << ',' << counter(profile.resident_objects) << ',' << counter(profile.frustum_objects)
             << ',' << counter(profile.hiz_objects) << ',' << profile.directional_shadow_cascades_rendered
             << ',' << profile.directional_shadow_cascades_reused
+            << ',' << profile.point_shadow_faces_rendered << ',' << profile.point_shadow_faces_reused
             << ',' << rotation.x << ',' << rotation.y << ',' << rotation.z << ',' << rotation.w
             << ',' << (sky ? sky->value.to_string() : std::string{})
             << ',' << runtime::review_profile_name(presentation.review_profile) << '\n';
