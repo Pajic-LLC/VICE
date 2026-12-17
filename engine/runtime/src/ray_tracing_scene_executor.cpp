@@ -8,6 +8,7 @@
 #include <memory>
 #include <span>
 #include <utility>
+#include <unordered_map>
 #include <vector>
 
 namespace vice::runtime {
@@ -223,30 +224,28 @@ RuntimeRayTracingExecutionResult RuntimeRayTracingSceneExecutor::execute(
     std::vector<CachedBlas> next_blases;
     next_blases.reserve(plan.blases.size());
 
+    // The scene planner supplies unique mesh keys. Use indices so that a
+    // replacement generation is still counted as an eviction of the old one.
+    std::unordered_map<world::ResourceId, std::size_t, world::ResourceIdHash> previous_by_mesh;
+    previous_by_mesh.reserve(blases_.size());
+    for (std::size_t i = 0; i < blases_.size(); ++i) previous_by_mesh.emplace(blases_[i].key.mesh, i);
+    std::vector<bool> retained(blases_.size(), false);
     for (const auto& planned_blas : plan.blases) {
-        const auto exact = std::find_if(blases_.begin(), blases_.end(), [&](const CachedBlas& cached) {
-            return cached.key == planned_blas.key && cached.structure != nullptr;
-        });
-        if (exact != blases_.end()) {
-            next_blases.push_back(*exact);
+        const auto found = previous_by_mesh.find(planned_blas.key.mesh);
+        const auto* previous = found == previous_by_mesh.end() ? nullptr : &blases_[found->second];
+        if (previous && previous->key == planned_blas.key && previous->structure) {
+            next_blases.push_back(*previous);
+            retained[found->second] = true;
             ++result.counters.blas_reuses;
             continue;
         }
-
-        const auto previous = std::find_if(
-            blases_.begin(),
-            blases_.end(),
-            [&](const CachedBlas& cached) {
-                return cached.key.mesh == planned_blas.key.mesh && cached.key != planned_blas.key;
-            }
-        );
 
         const auto binding = geometry_resolver(planned_blas.key);
         if (!binding.has_value()) {
             result.diagnostics = "Runtime ray tracing could not resolve resident geometry for a BLAS plan.";
             return result;
         }
-        const bool replaces_mesh_generation = previous != blases_.end();
+        const bool replaces_mesh_generation = previous != nullptr;
         const bool can_refit = replaces_mesh_generation && previous->structure != nullptr &&
             binding->bind_mesh_fingerprint != 0U && previous->binding == *binding &&
             previous->key.stable_id == planned_blas.key.stable_id &&
@@ -314,13 +313,8 @@ RuntimeRayTracingExecutionResult RuntimeRayTracingSceneExecutor::execute(
         }
     }
 
-    for (const auto& cached : blases_) {
-        const bool retained = std::any_of(
-            next_blases.begin(),
-            next_blases.end(),
-            [&](const CachedBlas& next) { return next.key == cached.key; }
-        );
-        if (!retained) ++result.counters.blas_evictions;
+    for (const bool reused : retained) {
+        if (!reused) ++result.counters.blas_evictions;
     }
 
     const std::vector<RuntimeRayTracingBlasKey> current_blas_keys = blas_keys(plan.blases);
