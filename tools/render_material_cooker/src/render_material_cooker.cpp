@@ -138,6 +138,8 @@ ParseResult parse_source_manifest(const std::string_view source_text) {
     bool emissive_color_seen = false;
     bool emissive_intensity_seen = false;
     bool sampler_seen = false;
+    std::optional<float> room_depth;
+    std::optional<std::uint32_t> room_seed;
     std::istringstream source{std::string{source_text}};
     std::string line;
     std::size_t line_number = 0U;
@@ -330,6 +332,20 @@ ParseResult parse_source_manifest(const std::string_view source_text) {
                 return result;
             }
             emissive_intensity_seen = true;
+        } else if (keyword == "window_room_depth_ratio") {
+            float depth = 0.0F;
+            if (room_depth || !(values >> depth) || !std::isfinite(depth) || depth < .25F || depth > 4.0F) {
+                fail("window room depth ratio must occur once and be in [0.25, 4].");
+                return result;
+            }
+            room_depth = depth;
+        } else if (keyword == "window_room_seed") {
+            std::uint32_t seed = 0U;
+            if (room_seed || !(values >> seed) || seed > 65535U) {
+                fail("window room seed must occur once and be an integer in [0, 65535].");
+                return result;
+            }
+            room_seed = seed;
         } else if (keyword == "sampler") {
             std::string min_filter;
             std::string mag_filter;
@@ -407,6 +423,22 @@ ParseResult parse_source_manifest(const std::string_view source_text) {
             std::string{gpu_scene_pbr_shader_source} + "` / `" +
             std::string{gpu_scene_pbr_vertex_entry} + "` / `" +
             std::string{gpu_scene_pbr_fragment_entry} + "`.";
+        return result;
+    }
+
+    if (parsed.fragment_entry == "vice_window_room_fs") {
+        if (parsed.version != render_material_source_format_version_v5 ||
+            parsed.shader_source.generic_string() != "shaders/vice_surface_v3.hlsl" ||
+            parsed.vertex_entry != "vice_surface_vs" || !room_depth || !room_seed || parsed.metallic != 0.0F) {
+            result.diagnostics = "Window room requires standard v5 forward bindings, depth ratio, seed and metallic 0.";
+            return result;
+        }
+        // Window rooms are dielectrics. Only their dedicated fragment reads
+        // these otherwise-unused values; the v5 cooked binary layout is unchanged.
+        parsed.metallic = (*room_depth - .25F) / 3.75F;
+        parsed.emissive_color.alpha = static_cast<float>(*room_seed) / 65535.0F;
+    } else if (room_depth || room_seed) {
+        result.diagnostics = "Window room fields are only valid for vice_window_room_fs.";
         return result;
     }
 
