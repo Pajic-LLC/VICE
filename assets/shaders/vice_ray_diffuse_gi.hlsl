@@ -114,8 +114,7 @@ float3 vice_cosine_hemisphere_direction(float3 normal, uint2 pixel) {
     return normalize(tangent * local.x + bitangent * local.y + normal * local.z);
 }
 
-[numthreads(8, 8, 1)]
-void vice_ray_diffuse_gi_interleaved_cs(uint3 dispatch_thread_id : SV_DispatchThreadID) {
+void vice_trace_diffuse(uint3 dispatch_thread_id, bool world_cache) {
     const uint width = (uint)target_size_jitter.x;
     const uint height = (uint)target_size_jitter.y;
     const bool interleaved = environment_parameters.z >= 0.5;
@@ -201,5 +200,22 @@ void vice_ray_diffuse_gi_interleaved_cs(uint3 dispatch_thread_id : SV_DispatchTh
 
     hit.world_position = ray.Origin + ray.Direction * hit_t;
     hit.instance_id_plus_one = scene_instance_index + 1u;
+    // The paired world-history variant uses the payload's last word as a
+    // surface tag. Never substitute this payload for the normal scene index.
+    if (world_cache) {
+        const uint side = query.CommittedTriangleFrontFace() ? 0u : 1u;
+        hit.instance_id_plus_one = max(1u, vice_hash_u32(persistent_instance_id) ^
+            vice_hash_u32(query.CommittedPrimitiveIndex() * 2u + side + 0x9e3779b9u));
+    }
     DiffuseGiHits[linear_index] = hit;
+}
+
+[numthreads(8, 8, 1)]
+void vice_ray_diffuse_gi_interleaved_cs(uint3 dispatch_thread_id : SV_DispatchThreadID) {
+    vice_trace_diffuse(dispatch_thread_id, false);
+}
+
+[numthreads(8, 8, 1)]
+void vice_world_trace_cs(uint3 dispatch_thread_id : SV_DispatchThreadID) {
+    vice_trace_diffuse(dispatch_thread_id, true);
 }

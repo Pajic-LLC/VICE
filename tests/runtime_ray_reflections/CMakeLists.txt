@@ -318,6 +318,7 @@ if(TARGET vice_runtime_ray_reflections_shader)
       vice_runtime_ray_reflection_history_backend_execution_tests
       PRIVATE
         VICE_RUNTIME_RAY_REFLECTION_HISTORY_MANIFEST="${VICE_RUNTIME_RAY_REFLECTION_HISTORY_MANIFEST_PATH}"
+        VICE_WORLD_HISTORY_MANIFEST="${CMAKE_BINARY_DIR}/cooked/vice_runtime_world_history/shader.vice.json"
         VICE_RUNTIME_RAY_REFLECTION_VALIDATION_READBACK_MANIFEST="${VICE_RUNTIME_RAY_REFLECTION_VALIDATION_READBACK_MANIFEST_PATH}"
     )
     vice_enable_warnings(vice_runtime_ray_reflection_history_backend_execution_tests)

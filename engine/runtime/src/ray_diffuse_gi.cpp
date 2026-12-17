@@ -287,7 +287,8 @@ bool RuntimeRayDiffuseGiPass::initialize(
     state_->group_size_x = cooked.compute_thread_group_size->x;
     state_->group_size_y = cooked.compute_thread_group_size->y;
     // Earlier cooked kernels expect one invocation for each output pixel.
-    state_->supports_interleaved_dispatch = cooked.entry_point == "vice_ray_diffuse_gi_interleaved_cs";
+    state_->supports_interleaved_dispatch = cooked.entry_point == "vice_ray_diffuse_gi_interleaved_cs" ||
+        cooked.entry_point == "vice_world_trace_cs";
     state_->shader = std::move(cooked.module);
     state_->pipeline = std::move(pipeline);
     state_->constants = std::move(constants);
