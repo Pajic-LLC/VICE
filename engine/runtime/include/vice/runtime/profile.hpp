@@ -24,6 +24,13 @@ struct RuntimeProfileWindow {
     friend bool operator==(const RuntimeProfileWindow&, const RuntimeProfileWindow&) = default;
 };
 
+struct RuntimeCadence {
+    double frames_per_second = 0;
+    double p95_seconds = 0;
+};
+
+[[nodiscard]] RuntimeCadence measure_cadence(const RuntimeProfileWindow& window) noexcept;
+
 class RuntimeProfileHistory final {
 public:
     void push(RuntimeFrameProfileSample sample) noexcept;

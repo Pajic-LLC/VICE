@@ -1,3 +1,4 @@
+#include <vice/runtime/gameplay_clock.hpp>
 #include <vice/runtime/runtime.hpp>
 #if defined(VICE_REFERENCE_GAMEPLAY)
 #include <vice/jobs/jobs.hpp>
@@ -6,8 +7,11 @@
 #include <vice/runtime/module_loader.hpp>
 #endif
 #include <vice/runtime/scene.hpp>
+#include <vice/world/snapshot_file.hpp>
 
+#include <algorithm>
 #include <charconv>
+#include <iomanip>
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
@@ -60,9 +64,12 @@ void write_image(render::Texture* texture, const fs::path& path, bool hdr) {
                      static_cast<std::streamsize>(pixels.size()));
     } else {
         output << "P6\n" << texture->width() << ' ' << texture->height() << "\n255\n";
-        for (std::size_t i = 0; i < pixels.size(); i += 4U) {
-            output.write(reinterpret_cast<const char*>(pixels.data() + i), 3);
+        std::vector<std::byte> rgb(pixels.size()/4U*3U);
+        for (std::size_t i = 0, j = 0; i < pixels.size(); i += 4U, j += 3U) {
+            std::copy_n(pixels.data()+i,3U,rgb.data()+j);
         }
+        output.write(reinterpret_cast<const char*>(rgb.data()),
+                     static_cast<std::streamsize>(rgb.size()));
     }
     output.close();
     require(output.good(), "Could not write " + path.string());
@@ -122,8 +129,11 @@ public:
     }
 
     void advance(render::Color& color) {
-        constexpr double timestep = 1.0 / 120.0;
-        const auto end = tick_ + ticks_per_frame_;
+        advance_until(tick_+ticks_per_frame_,color,nullptr);
+    }
+
+    void advance_until(unsigned end, render::Color& color, std::ofstream* audio) {
+        constexpr double timestep = runtime::GameplayClock::seconds_per_tick;
         for (; tick_ < end; ++tick_) {
             while (next_ < input_.size() && input_[next_].tick == tick_) {
                 lifecycle_->event(input_[next_++].event);
@@ -131,6 +141,12 @@ public:
             require(world_.advance_world_clock(timestep), "Could not advance game world");
             lifecycle_->update(timestep);
             require(physics_.step(&diagnostics_), diagnostics_);
+            if (audio) {
+                const auto samples = presentation_.render_audio(400U);
+                require(samples.size()==800U, "Runtime stereo mixer did not supply a full audio block");
+                audio->write(reinterpret_cast<const char*>(samples.data()),
+                             static_cast<std::streamsize>(samples.size()*sizeof(float)));
+            }
             require(presentation_.advance(timestep, &diagnostics_), diagnostics_);
         }
         lifecycle_->frame(color);
@@ -163,7 +179,7 @@ int capture(char** argv, bool timing_only, bool gameplay) {
     const auto view = number<unsigned>(argv[10]);
     require(width > 0U && height > 0U && width <= 4096U && height <= 4096U &&
         warmup <= 10000U && count > 0U && count <= 10000U &&
-        view <= static_cast<unsigned>(runtime::RuntimeLightingView::specular_environment),
+        view <= static_cast<unsigned>(runtime::RuntimeLightingView::ray_reflection_radiance),
         "Capture settings out of range");
 
     auto loaded = runtime::load_project({.manifest = argv[1], .cooked_cache_root = argv[2]});
@@ -190,14 +206,60 @@ int capture(char** argv, bool timing_only, bool gameplay) {
     const bool profile_legacy_forward = std::getenv("VICE_LEGACY_FORWARD_PROFILE") != nullptr;
     if (profile_legacy_forward) renderer.enable_legacy_forward_profile();
     std::string diagnostics;
+    runtime::ApplicationConfig presentation;
+    presentation.exposure = exposure;
+    presentation.adapt_exposure = gameplay;
+    const char* profile = std::getenv("VICE_GAMEPLAY_RENDER_PROFILE");
+    if (profile) {
+        const auto selected = runtime::parse_review_profile(profile);
+        require(selected.has_value(), "Invalid VICE gameplay rendering profile");
+        presentation.review_profile = *selected;
+    }
     if (!renderer.initialize(*device, target->format(), loaded.project->cooked_content_root, &diagnostics) ||
-        !renderer.set_exposure(exposure, &diagnostics) ||
-        !renderer.set_vignette(0.0F, &diagnostics) ||
-        !renderer.set_bloom(1.0F, 0.5F, 0.0F, &diagnostics)) {
+        !runtime::configure_gameplay_renderer(renderer, presentation, &diagnostics)) {
         throw std::runtime_error(diagnostics);
     }
+    // Static radiometric fixtures calibrate against a display transform with no
+    // post effects. Gameplay evidence retains the native player's defaults.
+    if (!gameplay && (!renderer.set_vignette(0.0F, &diagnostics) ||
+        !renderer.set_bloom(1.0F, 0.5F, 0.0F, &diagnostics))) {
+        throw std::runtime_error(diagnostics);
+    }
+    if (gameplay) std::cout << "VICE gameplay capture contract: 2\n";
+    std::cout << "Presentation profile: " << runtime::review_profile_name(presentation.review_profile) << '\n';
+    if (std::getenv("VICE_REFERENCE_GI_INTERLEAVE") != nullptr) {
+        auto gi = renderer.ray_diffuse_gi_settings();
+        gi.interleaved_sampling = true;
+        require(renderer.set_ray_diffuse_gi_settings(gi, &diagnostics), diagnostics);
+    }
+    if (const char* effects = std::getenv("VICE_REFERENCE_DISABLE")) {
+        auto options = renderer.render_diagnostics();
+        auto gi = renderer.ray_diffuse_gi_settings();
+        std::string_view list{effects};
+        while (!list.empty()) {
+            const auto comma = list.find(',');
+            const auto effect = list.substr(0, comma);
+            if (effect == "reflections") options.ray_reflections = false;
+            else if (effect == "reflection-history") options.reflection_hit_history = false;
+            else if (effect == "ao") options.ray_ambient_occlusion = false;
+            else if (effect == "taa") options.temporal_antialiasing = false;
+            else if (effect == "reactive-transparency") options.reactive_transparency = false;
+            else if (effect == "local-probes") options.local_reflection_probes = false;
+            else if (effect == "point-shadow-cache") options.point_shadow_cache = false;
+            else if (effect == "blending") options.blended_surfaces = false;
+            else if (effect == "gi") gi.enabled = false;
+            else if (effect == "gi-history") gi.temporal_history_weight = 0.0F;
+            else if (effect == "ray-shadows")
+                renderer.set_directional_shadow_mode(runtime::RuntimeDirectionalShadowMode::cascaded);
+            else throw std::runtime_error("Unknown reference isolation setting: " + std::string{effect});
+            if (comma == std::string_view::npos) break;
+            list.remove_prefix(comma + 1);
+        }
+        renderer.set_render_diagnostics(options);
+        require(renderer.set_ray_diffuse_gi_settings(gi, &diagnostics), diagnostics);
+    }
 
-    render::Color clear_color{0, 0, 0, 1};
+    render::Color clear_color = gameplay ? presentation.clear_color : render::Color{0, 0, 0, 1};
 #if defined(VICE_REFERENCE_GAMEPLAY)
     std::unique_ptr<GameplayCapture> game;
     if (gameplay) {
@@ -227,11 +289,32 @@ int capture(char** argv, bool timing_only, bool gameplay) {
         "geometry_bytes,texture_bytes,geometry_resources,texture_resources,ray_scene_bytes,ray_instances,game_update_ms,camera_x,camera_y,camera_z,world_ticks,"
         "resident_instances,virtual_instances,cluster_candidates,legacy_color_draws,hiz_used,frustum_survivors,hiz_survivors,"
         "blas_builds,blas_refits,tlas_builds,tlas_refits,tlas_reuses,"
-        "resident_objects,frustum_objects,hiz_objects,shadow_cascades_rendered,shadow_cascades_reused\n";
+        "resident_objects,frustum_objects,hiz_objects,shadow_cascades_rendered,shadow_cascades_reused,point_faces_rendered,point_faces_reused,"
+        "camera_qx,camera_qy,camera_qz,camera_qw,camera_sky,presentation_profile\n";
+    const char* realtime_setting = std::getenv("VICE_REFERENCE_REALTIME_SECONDS");
+    const unsigned seconds = realtime_setting ? number<unsigned>(realtime_setting) : 0U;
+    require(!realtime_setting || (gameplay && !timing_only && seconds>=1U && seconds<=120U),
+            "Real-time capture requires gameplay and a duration in [1,120]");
+    std::ofstream audio, timing;
+    if (seconds) {
+        audio.open(directory/"audio.f32le", std::ios::binary);
+        timing.open(directory/"capture-time.csv");
+        require(audio.good() && timing.good(),"Could not open the real-time capture tracks");
+        timing << "frame,seconds,tick\n" << std::fixed << std::setprecision(6);
+    }
+    const auto origin = std::chrono::steady_clock::now();
     for (unsigned i = 0; i < count; ++i) {
         const auto update_start = std::chrono::steady_clock::now();
 #if defined(VICE_REFERENCE_GAMEPLAY)
-        if (game) game->advance(clear_color);
+        if (game && seconds) {
+            const double clock = std::chrono::duration<double>(update_start-origin).count();
+            const auto tick = std::min(seconds*120U, static_cast<unsigned>(clock*120.0));
+            game->advance_until(tick,clear_color,&audio);
+            if (tick == seconds*120U) break;
+            timing << i << ',' << clock << ',' << tick << '\n';
+        } else if (game) {
+            game->advance(clear_color);
+        }
 #endif
         if (!gameplay) {
             auto pose = *base_pose;
@@ -265,6 +348,8 @@ int capture(char** argv, bool timing_only, bool gameplay) {
             return value ? std::to_string(*value) : std::string{};
         };
         const auto& ray = ray_scene.last_successful_execution;
+        const auto rotation = world.authored_transform(*camera).value_or(world::AuthoredTransform{}).rotation;
+        const auto sky = world.resource_reference(*camera, world::ResourceRole::sky_environment);
         stats << ',' << x << ',' << y << ',' << z << ',' << world.world_clock().ticks
             << ',' << profile.resident_instances << ',' << profile.virtual_instances
             << ',' << profile.cluster_candidates << ',' << profile.legacy_color_draws
@@ -274,7 +359,11 @@ int capture(char** argv, bool timing_only, bool gameplay) {
             << ',' << ray.tlas_builds << ',' << ray.tlas_refits << ',' << ray.tlas_reuses
             << ',' << counter(profile.resident_objects) << ',' << counter(profile.frustum_objects)
             << ',' << counter(profile.hiz_objects) << ',' << profile.directional_shadow_cascades_rendered
-            << ',' << profile.directional_shadow_cascades_reused << '\n';
+            << ',' << profile.directional_shadow_cascades_reused
+            << ',' << profile.point_shadow_faces_rendered << ',' << profile.point_shadow_faces_reused
+            << ',' << rotation.x << ',' << rotation.y << ',' << rotation.z << ',' << rotation.w
+            << ',' << (sky ? sky->value.to_string() : std::string{})
+            << ',' << runtime::review_profile_name(presentation.review_profile) << '\n';
         if (profile_legacy_forward) {
             for (const auto& submission : renderer.legacy_forward_profile()) {
                 legacy_stats << i << ',' << submission.mesh.value.to_string()
@@ -287,10 +376,21 @@ int capture(char** argv, bool timing_only, bool gameplay) {
         if (timing_only) continue;
         const auto prefix = std::to_string(i);
         if (gameplay) {
+            if (std::getenv("VICE_GAMEPLAY_LINEAR") != nullptr) {
+                write_image(renderer.raw_scene_color(), directory / (prefix + "-raw.rgba16f"), true);
+                write_image(renderer.resolved_scene_color(), directory / (prefix + "-resolved.rgba16f"), true);
+            }
             write_image(target.get(), directory / (prefix + "-display.ppm"), false);
             continue;
         }
         write_image(renderer.raw_scene_color(), directory / (prefix + "-raw.rgba16f"), true);
+        if (i + 1U == count && std::getenv("VICE_REFERENCE_BUFFERS") != nullptr) {
+            write_image(renderer.motion_vector_buffer(), directory / "motion.rgba16f", true);
+            if (auto* guide = renderer.reflection_surface_guide())
+                write_image(guide, directory / "surface-guide.rgba16f", true);
+            if (auto* gi = renderer.diffuse_gi_buffer())
+                write_image(gi, directory / "gi.rgba16f", true);
+        }
         if (view == 0U) {
             write_image(renderer.resolved_scene_color(), directory / (prefix + "-resolved.rgba16f"), true);
             write_image(target.get(), directory / (prefix + "-display.ppm"), false);
@@ -298,6 +398,13 @@ int capture(char** argv, bool timing_only, bool gameplay) {
     }
     stats.close();
     require(stats.good(), "Could not write capture telemetry");
+    if (seconds) {
+        audio.close();
+        timing.close();
+        require(audio.good() && timing.good(), "Could not write capture audio and timestamps");
+        require(world::save_world_snapshot(directory/"final.vworldc", world.snapshot(),
+                                           &diagnostics), diagnostics);
+    }
     return 0;
 }
 

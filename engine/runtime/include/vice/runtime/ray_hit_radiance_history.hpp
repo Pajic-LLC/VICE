@@ -26,6 +26,7 @@ struct RuntimeRayHitRadianceHistoryProjection {
 struct RuntimeRayHitRadianceHistoryConstants {
     math::Mat4 previous_view_projection{};
     float target_size_history[4]{};
+    // XYZ rebases ray hits. W enables rejection of composited coverage in HDR history alpha.
     float current_to_previous_origin[4]{};
 };
 

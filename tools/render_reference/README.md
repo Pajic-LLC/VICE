@@ -39,6 +39,18 @@ The checked-in profile uses 320 × 180, 64 fixed-seed CPU Cycles samples per pos
 
 Cycles uses a Principled dielectric or metal for opaque materials. Its leaf approximates hemispherical reflection and transmission with independent closures, using the same leaf silhouette, texture, authored sun and geometry. VICE's masked raster path uses coverage-preserving mips and falls back to cascades for directional visibility. The panorama is a deterministic diffuse daylight or studio source. The daylight fixture can reveal absent distance cues. It does not provide a calibrated volumetric atmosphere match.
 
+## Architectural isolation
+
+Pass `--scene architectural` for the neutral concrete, steel and glass portico. VICE and Cycles read the same mesh data, camera, HDR sky and authored sun. Use 96 or more Cycles samples for visual comparisons in the shaded bay. Cycles traces the dielectric through the closed glass mesh. VICE uses a thin forward blend with angle-dependent reflection from prefiltered probes.
+
+Set `VICE_REFERENCE_DISABLE` to a comma-separated list of `gi`, `gi-history`, `reflections`, `reflection-history`, `ao`, `ray-shadows`, `taa` and `blending`. The ray-shadow setting selects raster cascades. The TAA setting disables jitter and color history blending. It preserves the color output needed by other passes. Run independent processes at the same camera and exposure. For opaque-only diagnostics, the blend control also removes foliage and water that use the blend path.
+
+Set `VICE_REFERENCE_GI_INTERLEAVE=1` to profile the optional alternating diffuse GI trace on the same cooked inputs. It traces one pixel per horizontal pair, switches the selected pixels per row and frame, and reconstructs through the full-size spatial and temporal buffers. Earlier cooked shader packages continue to trace at full rate. Full-rate tracing is the default because interleaving can increase visible variance on shaded surfaces.
+
+The capture view argument selects linear HDR data. Use 1 for base color, 2 for signed normals, 3 for roughness, metallic and material AO in RGB, 4 and 5 for direct diffuse and specular, 6 for directional visibility, 7 and 8 for ray GI and diffuse environment fallback, 9 for ray AO, 10 for specular lighting, 11 for device depth, 12 for total indirect diffuse on indexed PBR, and 13 for the actual ray reflection buffer. Capture diagnostic views after warming beauty frames. For extra buffers, set `VICE_REFERENCE_BUFFERS=1`. The capture saves final motion vectors, the reflection surface guide and the resolved GI buffer when available. Motion Z stores previous view distance and A identifies valid geometry. Resolved GI alpha stores the effective history sample count. Shading uses prefiltered irradiance and AO as a fallback while newly visible surfaces accumulate enough GI samples.
+
+Use the same render resolution for baseline and candidate captures. The reference capture allocates its opaque depth at 32-bit float and the surface guide, radiance and motion textures at 16-bit float per component. It renders directly to the requested target dimensions.
+
 ## Read a report
 
 `report.json` records authored-input hashes, fixture settings, Blender and VICE revisions, run hardware, linear RGB MAE and RMSE, luminance bias, gradient error, regional material response, shadow visibility and temporal error. Each scene directory keeps the raw linear RGBA16F, resolved linear RGBA16F, Cycles float EXR, native display PPM and review PNGs. The native timing pass records 60 warm frames without readback. Render time includes CPU encoding and synchronous GPU completion. Metal allocation reports current device allocation sampled after each frame. Process peak RSS is reported separately.
@@ -86,3 +98,106 @@ The versioned baseline caps selected HDR and temporal errors and limits drift in
 - The original ray history paired camera-relative TLAS hits with a world-space projection and compared depth differences in nonlinear device units. It could fetch radiance from a different surface. The history now uses a camera-relative projection and a perspective-relative depth test.
 - TAA previously fed projection jitter back into its color history. It now reprojects resolved color using scene motion and keeps the original jittered reprojection for depth validation.
 - Inspect opacity coverage and motion separately from roughness and normal maps. Masked and blended surfaces still lack independent temporal motion/depth, local specular rays still use a mirror direction on rough surfaces, and the diffuse path still relies on screen-visible hit radiance. The tests show these gaps along with foliage transmission, water refraction, and the need for dedicated shadow and atmospheric reference work.
+
+## Pavilion quality gate
+
+Use [PAVILION.md](PAVILION.md) for the full native pavilion workflow, matched lighting controls, asset audit and renderer architecture review.
+
+### Comparing full and alternating gameplay samples
+
+The optional `VICE_GAMEPLAY_RENDER_PROFILE=interleaved` keeps the standard
+shadow, reflection, resolution and post-processing settings. GI and AO trace
+opposite checkerboard phases. Each traces half the eligible receivers per
+frame plus the unpaired column for odd widths. AO stores negative values
+for missing samples in R32F and removes them from the spatial filter's
+denominator. The fallback for an isolated unsupported pixel is open visibility.
+Missing AO filter support selects full AO sampling. Use matching player and
+cooked kernels. Standard remains the default.
+
+For matched gameplay comparisons, use the same staged project, content,
+executable and input tape. Set CAPTURE to vice_render_reference. Use the
+Python dependencies in this directory's requirements file.
+
+```sh
+for profile in standard interleaved; do
+    mkdir "$profile" || exit 1
+    VICE_GAMEPLAY_LINEAR=1 VICE_GAMEPLAY_RENDER_PROFILE="$profile" \
+        "$CAPTURE" "$MANIFEST" "$CONTENT" "$profile" 1920 1080 12 18 0 1 0 \
+        --gameplay "$TAPE" 120 || exit 1
+done
+python3 compare_gameplay_profiles.py standard interleaved > comparison.json
+```
+
+This samples 18 one-second checkpoints. Use a smaller tick stride for
+adjacent-frame tests. The report rejects changed sky, camera, world time,
+ray instance count or directional ray state. Raw and resolved errors use
+scene-linear RGB. Display errors use 8-bit code values. Change error measures
+the mean absolute difference between the two luma changes at each pixel.
+These are differences relative to standard, not ground-truth errors.
+Keep native window timings separate from capture and image readback.
+
+### Quarter sampling and detail checks
+
+Set `VICE_GAMEPLAY_RENDER_PROFILE=quarter` with the matching player and cooked
+kernels. Each 2×2 block sends one diffuse ray and one AO ray on opposite
+corners, rotating over four frames. Partial blocks clamp the selection per
+axis. Missing AO taps are excluded from the wider 7×7 bilateral filter.
+Sun visibility, reflections, surface shading and output remain full size.
+This mode trades temporal stability and fine indirect detail for GPU time.
+
+Run both comparisons with temporary capture storage. Only CSV and JSON
+measurements survive a completed sweep. Use a fresh output directory.
+
+```sh
+python3 gameplay_sweep.py "$CAPTURE" "$MANIFEST" "$CONTENT" "$TAPE" motion
+python3 gameplay_sweep.py "$CAPTURE" "$MANIFEST" "$CONTENT" "$TAPE" route \
+    --warmup 12 --frames 18 --stride 120
+```
+
+The default motion sweep advances 20 fixed ticks per image. This simulates
+a 6 Hz sampling interval at 120 Hz physics. It does not measure player FPS.
+Display edge RMSE compares horizontal and vertical luma differences where
+the standard frame changes by at least 16 codes between adjacent pixels.
+No qualifying edges yields null. This supplements full-image and center
+errors and does not establish physical accuracy.
+
+### World lighting experiments
+
+The point shadow cache is on by default. It compares the projection and
+visible light-relative mesh transforms, geometry generations and draw ranges
+for each face. Failed submissions invalidate affected faces. To measure reuse,
+capture once with VICE_REFERENCE_DISABLE=point-shadow-cache and once with the
+variable unset. Compare point_faces_rendered and point_faces_reused in
+frames.csv. An empty face must clear when its last caster leaves.
+
+The optional world-space bounce experiment needs the new world trace and
+history kernels from the same build. Set VICE_WORLD_RADIANCE=1 at process
+startup to opt in. Default GI and reflection dispatches use their existing
+kernels and allocate no cache. The experiment still traces the same rays.
+It can supply missing diffuse hit radiance when screen reprojection fails.
+It cannot replace direct lighting, evaluate unseen light sources or guarantee
+view-independent diffuse shading.
+
+Two alternating 131072-slot GPU banks consume 8 MiB. Each cell spans 6.25 cm.
+A successful opaque reprojection can seed one sample per hash slot using an
+atomic first-writer election. On the next frame the current hit is rebased
+into that bank's camera-relative coordinates. A surface tag combines the
+persistent instance ID, triangle and side. The stored tag must match and
+positions must be within 4 cm. Cached values expire after one frame and never
+seed another entry. History invalidation clears the table before reuse.
+Winners can vary with GPU scheduling. Hash aliasing, moving geometry,
+changing local illumination and view-dependent history are limitations.
+Keep this path opt-in pending independent reference checks.
+
+For a fixed profile, use two new capture directories and the same input tape.
+Do not enable pass-level profiling while collecting cadence measurements.
+
+```sh
+for mode in 0 1; do
+    mkdir "world-$mode" || exit 1
+    VICE_GAMEPLAY_LINEAR=1 VICE_GAMEPLAY_RENDER_PROFILE=interleaved VICE_WORLD_RADIANCE="$mode" \
+        "$CAPTURE" "$MANIFEST" "$CONTENT" "world-$mode" 1920 1080 12 18 0 1 0 \
+        --gameplay "$TAPE" 120 || exit 1
+done
+python3 compare_gameplay_profiles.py world-0 world-1 --reference-profile interleaved --profile interleaved
+```

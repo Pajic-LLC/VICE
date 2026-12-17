@@ -176,47 +176,92 @@ int main() {
     });
     CHECK(probe != nullptr && readback != nullptr);
 
-    auto commands = device->create_command_list();
-    CHECK(commands != nullptr);
-    CHECK(commands->copy_buffer(*hit_upload, 0U, *hits, 0U, sizeof(committed_hit)));
-    CHECK(history_pass.dispatch(
-        *commands,
-        *radiance,
-        *hits,
-        *previous_color,
-        *previous_depth,
-        *constants,
-        &diagnostics
-    ));
-    CHECK(diagnostics.empty());
-
-    CHECK(commands->set_compute_pipeline(*readback_pipeline));
-    CHECK(commands->set_compute_texture(
-        binding(ShaderRegisterClass::shader_resource, 0U),
-        *radiance
-    ));
-    CHECK(commands->set_compute_storage_buffer(
-        binding(ShaderRegisterClass::unordered_access, 0U),
-        *probe,
-        BufferViewDesc{
-            .offset = 0U,
-            .size = 4U * sizeof(float),
-            .structure_stride = 4U * sizeof(float),
-        }
-    ));
-    CHECK(commands->dispatch({.group_count_x = 1U, .group_count_y = 1U, .group_count_z = 1U}));
-    CHECK(commands->copy_buffer(*probe, 0U, *readback, 0U, 4U * sizeof(float)));
-
-    const SubmissionId submission = device->submit(std::move(commands));
-    CHECK(submission != invalid_submission);
-    CHECK(device->wait_for_submission(submission));
-
     std::array<float, 4> resolved{};
-    CHECK(readback->read(0U, std::as_writable_bytes(std::span{resolved})));
+    auto execute = [&](const RuntimeRayReflectionHistoryConstants& frame) -> int {
+        auto commands = device->create_command_list();
+        CHECK(commands != nullptr);
+        CHECK(commands->copy_buffer(*hit_upload, 0U, *hits, 0U, sizeof(committed_hit)));
+        CHECK(history_pass.dispatch(
+            *commands,
+            *radiance,
+            *hits,
+            *previous_color,
+            *previous_depth,
+            frame,
+            &diagnostics
+        ));
+        CHECK(diagnostics.empty());
+
+        CHECK(commands->set_compute_pipeline(*readback_pipeline));
+        CHECK(commands->set_compute_texture(
+            binding(ShaderRegisterClass::shader_resource, 0U),
+            *radiance
+        ));
+        CHECK(commands->set_compute_storage_buffer(
+            binding(ShaderRegisterClass::unordered_access, 0U),
+            *probe,
+            BufferViewDesc{
+                .offset = 0U,
+                .size = 4U * sizeof(float),
+                .structure_stride = 4U * sizeof(float),
+            }
+        ));
+        CHECK(commands->dispatch({.group_count_x = 1U, .group_count_y = 1U, .group_count_z = 1U}));
+        CHECK(commands->copy_buffer(*probe, 0U, *readback, 0U, 4U * sizeof(float)));
+
+        const SubmissionId submission = device->submit(std::move(commands));
+        CHECK(submission != invalid_submission);
+        CHECK(device->wait_for_submission(submission));
+
+
+        CHECK(readback->read(0U, std::as_writable_bytes(std::span{resolved})));
+        return 0;
+    };
+    CHECK(execute(*constants) == 0);
     CHECK(near(resolved[0], 0.75F));
     CHECK(near(resolved[1], 0.25F));
     CHECK(near(resolved[2], 0.125F));
     CHECK(near(resolved[3], 1.0F));
+    CHECK(device->wait_idle());
+
+    // The first frame initializes the table, the next one seeds it from
+    // opaque scene color. Then force an offscreen reprojection with a
+    // different camera origin. Only a valid world-space hit can recover it.
+    CHECK(history_pass.initialize(*device, VICE_WORLD_HISTORY_MANIFEST, &diagnostics));
+    auto visible = *constants;
+    visible.current_to_previous_origin[3] = 1.0F;
+    auto hidden = visible;
+    hidden.previous_view_projection(0U, 3U) = 10.0F;
+    hidden.current_to_previous_origin[0] = 0.0F;
+    hidden.current_to_previous_origin[1] = 0.0F;
+    hidden.current_to_previous_origin[2] = 0.0F;
+    constexpr std::array<std::uint16_t, 4> opaque{0x3A00U, 0x3400U, 0x3000U, 0U};
+    constexpr std::array<std::uint16_t, 4> missing{0U, 0U, 0U, 0xBC00U};
+    CHECK(previous_color->write_2d(std::as_bytes(std::span{opaque}), sizeof(opaque)));
+    auto run = [&](const auto& frame, float expected) -> int {
+        CHECK(radiance->write_2d(std::as_bytes(std::span{missing}), sizeof(missing)));
+        CHECK(execute(frame) == 0);
+        CHECK(near(resolved[3], expected));
+        CHECK(near(resolved[0], expected > 0.0F ? 0.75F : 0.0F));
+        return 0;
+    };
+    CHECK(run(visible, 2.0F) == 0);
+    CHECK(run(visible, 2.0F) == 0);
+    auto moved = committed_hit;
+    moved.world_position[0] -= 1.0F;
+    hidden.current_to_previous_origin[0] = 1.0F;
+    CHECK(hit_upload->write(0U, std::as_bytes(std::span{&moved, 1U})));
+    CHECK(run(hidden, 2.0F) == 0);
+    CHECK(run(hidden, -1.0F) == 0); // no recursive copying of cached hits
+    CHECK(hit_upload->write(0U, std::as_bytes(std::span{&committed_hit, 1U})));
+    CHECK(run(visible, 2.0F) == 0);
+    ++moved.instance_id_plus_one;
+    CHECK(hit_upload->write(0U, std::as_bytes(std::span{&moved, 1U})));
+    CHECK(run(hidden, -1.0F) == 0);
+    auto cut = visible;
+    cut.target_size_history[2] = 0.0F;
+    CHECK(run(cut, -1.0F) == 0);
+    CHECK(run(hidden, -1.0F) == 0);
     CHECK(device->wait_idle());
 
     std::cout << "Executed production reflection-history reconstruction on "

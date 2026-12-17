@@ -109,7 +109,10 @@ void vice_ray_reflections_cs(uint3 dispatch_thread_id : SV_DispatchThreadID) {
     if (dot(reflection_direction, normal) <= 0.00001) return;
 
     const float3 fallback_radiance = vice_environment_fallback(reflection_direction, roughness);
-    ReflectionRadiance[pixel] = float4(fallback_radiance, 1.0);
+    // A mirror ray does not represent a broad GGX lobe. Favor the prefiltered
+    // environment progressively as the surface leaves the near-specular range.
+    const float confidence = 1.0 - smoothstep(trace_parameters.z * 0.55, trace_parameters.z, roughness);
+    ReflectionRadiance[pixel] = float4(fallback_radiance, confidence);
 
     RayDesc ray;
     ray.Origin = world_position + normal * trace_parameters.y;

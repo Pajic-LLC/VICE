@@ -1,3 +1,4 @@
+#include "content_budget.hpp"
 #include "audio_output.hpp"
 #include <algorithm>
 #include <cmath>
@@ -110,18 +111,16 @@ bool System::reset(world::World &w, const std::filesystem::path &root, std::stri
         std::filesystem::recursive_directory_iterator it(
             root, std::filesystem::directory_options::skip_permission_denied, error),
             end;
-        std::uintmax_t asset_bytes = 0;
-        std::size_t asset_count = 0;
+        ContentBudget budget;
         for (; !error && it != end; it.increment(error)) {
             if (!it->is_regular_file() || it->is_symlink())
                 continue;
             const auto ext = it->path().extension();
             if (ext == ".vrigc" || ext == ".vpcmc") {
                 const auto bytes = it->file_size(error);
-                if (error || bytes > 64 * 1024 * 1024 - asset_bytes || ++asset_count > 512)
+                if (error || !budget.admit(ext == ".vrigc", bytes))
                     return fail(d,
-                                "Cooked presentation asset budget exceeded (64 MiB, 512 files).");
-                asset_bytes += bytes;
+                                "Cooked presentation asset budget exceeded (64 MiB rigs, 64 MiB PCM, 512 files total).");
             }
             if (ext == ".vrigc") {
                 auto rig = read_rig(it->path(), d);
@@ -359,8 +358,23 @@ bool System::control_animation_mix(world::PersistentId id, std::uint32_t clip,
     const auto rig = impl_->rigs.find(p->rig);
     if (rig == impl_->rigs.end() || clip >= rig->second.clips.size() ||
         other >= rig->second.clips.size()) return false;
-    if (p->clip != clip) p->time = 0;
-    if (p->blend_clip != other) p->blend_time = 0;
+    const bool promotes_blended_clip = p->blend_weight > 0 && p->blend_clip == clip;
+    const bool keeps_previous_base = p->clip == other;
+    const double base_time = p->time;
+    if (p->clip != clip)
+        p->time = promotes_blended_clip ? p->blend_time : 0;
+    if (p->blend_clip != other) {
+        if (keeps_previous_base) {
+            p->blend_time = base_time;
+        } else if (promotes_blended_clip) {
+            // When a shared gait becomes primary, start the incoming gait
+            // at its corresponding contact phase instead of at heel strike.
+            const auto phase = p->time / rig->second.clips[clip].duration;
+            p->blend_time = phase * rig->second.clips[other].duration;
+        } else {
+            p->blend_time = 0;
+        }
+    }
     p->clip = clip; p->blend_clip = other; p->blend_weight = weight;
     p->rate = rate; p->playing = true; p->looping = true;
     return impl_->world->set_animation(*entity, *p);

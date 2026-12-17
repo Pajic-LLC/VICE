@@ -1,3 +1,5 @@
+#include <vice/runtime/gameplay_clock.hpp>
+#include <vice/runtime/gameplay_input.hpp>
 #include <vice/runtime/runtime.hpp>
 #include <vice/presentation/system.hpp>
 #if defined(VICE_RUNTIME_AUTHORED_PHYSICS)
@@ -17,6 +19,11 @@
 #include <chrono>
 #include <filesystem>
 #include <string>
+#include <vice/runtime/profile.hpp>
+#include <cstdlib>
+#include <fstream>
+#include <iomanip>
+#include <sstream>
 #include <thread>
 #include <type_traits>
 #include <utility>
@@ -263,6 +270,48 @@ bool reset_project_physics(world::World& world, const std::filesystem::path& coo
     return false;
 #endif
 }
+std::optional<ApplicationConfig::ReviewProfile> parse_review_profile(std::string_view name) noexcept {
+    using Profile = ApplicationConfig::ReviewProfile;
+    if (name == "standard") return Profile::standard;
+    if (name == "quarter") return Profile::quarter;
+    if (name == "interleaved") return Profile::interleaved;
+    if (name == "balanced") return Profile::balanced;
+    if (name == "probes") return Profile::probes;
+    return std::nullopt;
+}
+
+std::string_view review_profile_name(ApplicationConfig::ReviewProfile profile) noexcept {
+    using Profile = ApplicationConfig::ReviewProfile;
+    switch (profile) {
+    case Profile::standard: return "standard";
+    case Profile::quarter: return "quarter";
+    case Profile::interleaved: return "interleaved";
+    case Profile::balanced: return "balanced";
+    case Profile::probes: return "probes";
+    }
+    return "unknown";
+}
+
+bool configure_gameplay_renderer(RuntimeSceneRenderer& renderer, const ApplicationConfig& config,
+                                 std::string* diagnostics) {
+    using Profile = ApplicationConfig::ReviewProfile;
+    renderer.set_adaptive_exposure(config.adapt_exposure);
+    if (!renderer.set_exposure(config.exposure, diagnostics)) return false;
+    if (config.review_profile == Profile::balanced || config.review_profile == Profile::probes)
+        return renderer.set_gameplay_review_profile(config.review_profile == Profile::balanced, diagnostics);
+
+    const bool alternating = config.review_profile == Profile::interleaved;
+    const bool quarter = config.review_profile == Profile::quarter;
+    renderer.set_directional_shadow_mode(RuntimeDirectionalShadowMode::automatic);
+    renderer.set_render_diagnostics(RuntimeRenderDiagnostics{
+        .interleaved_occlusion = alternating, .quarter_occlusion = quarter});
+    auto gi = renderer.ray_diffuse_gi_settings();
+    gi.enabled = true;
+    gi.interleaved_sampling = alternating;
+    gi.quarter_sampling = quarter;
+    return renderer.set_ray_diffuse_gi_settings(gi, diagnostics);
+}
+
 int run_native_game(
     LoadedProject& runtime_project,
     GameModule& module,
@@ -309,6 +358,7 @@ int run_native_game(
 
     platform::WindowDesc window_desc;
     window_desc.title = runtime_project.manifest.game_name;
+    window_desc.size_in_pixels = config.size_in_pixels;
     window_desc.width = config.width;
     window_desc.height = config.height;
     window_desc.resizable = config.resizable;
@@ -345,10 +395,11 @@ int run_native_game(
         log(LogLevel::error, "VICE Runtime could not initialize the scene: " + scene_diagnostics);
         return 1;
     }
-    if (!scene_renderer.set_exposure(config.exposure, &scene_diagnostics)) {
-        log(LogLevel::error, "VICE Runtime could not configure exposure: " + scene_diagnostics);
+    if (!configure_gameplay_renderer(scene_renderer, config, &scene_diagnostics)) {
+        log(LogLevel::error, "VICE Runtime could not configure gameplay rendering: " + scene_diagnostics);
         return 1;
     }
+    log(LogLevel::info, "Presentation profile: " + std::string{review_profile_name(config.review_profile)});
 
     log(
         LogLevel::info,
@@ -421,16 +472,43 @@ int run_native_game(
     };
     observe(RuntimeExecutionState::starting, 0.0, 0.0, 0.0);
 
+    const auto* hud_flag = std::getenv("VICE_RUNTIME_HUD");
+    const bool hud = hud_flag && std::string_view{hud_flag} == "1";
+    RuntimeProfileHistory history;
+    std::ofstream trace;
+    if (const char* path = std::getenv("VICE_RUNTIME_TRACE"); path && *path) {
+        trace.open(path, std::ios::out | std::ios::noreplace);
+        if (!trace) log(LogLevel::error, "Cannot create a new runtime trace file.");
+        else trace << "frame,profile,width,height,wall_ms,sim_ms,update_ms,render_wall_ms,gpu_ms,device_bytes,fixed_ticks,discarded_ms,clock_ms\n";
+    }
+    double hud_elapsed = 0;
+    auto previous_end = core::monotonic_now();
+    bool continuous = false;
     core::FrameClock clock;
+#if defined(VICE_RUNTIME_AUTHORED_PHYSICS)
+    GameplayClock gameplay_clock;
+    GameplayInput gameplay_input;
+    const auto deliver = [&](const platform::Event& input) { lifecycle.event(input); };
+#endif
     int exit_code = 0;
 
     while (running) {
         platform::Event event{platform::QuitRequested{}};
         while (platform_services->poll_event(event)) {
-            lifecycle.event(event);
             const auto decision = classify_event(event, window->id());
+#if defined(VICE_RUNTIME_AUTHORED_PHYSICS)
+            if (physics) {
+                gameplay_input.push(event);
+                if (decision.quit) gameplay_input.deliver_through(core::TimePoint::max(), deliver);
+            } else
+#endif
+            {
+                lifecycle.event(event);
+            }
             if (decision.quit) running = false;
             if (decision.resize.has_value()) {
+                continuous = false;
+                history.clear();
                 metrics = *decision.resize;
                 drawable = metrics.drawable_width > 0U && metrics.drawable_height > 0U;
                 if (drawable && (!render_device->wait_idle() || !swapchain->resize(metrics) ||
@@ -448,32 +526,62 @@ int run_native_game(
         }
         if (!running) break;
 
-        clock.tick();
+        const auto poll_time = core::monotonic_now();
+        clock.tick(poll_time);
         const double delta_seconds = std::min(clock.delta_seconds(), 0.25);
-        last_frame_seconds = delta_seconds;
+        last_frame_seconds = clock.delta_seconds();
 
         const auto update_begin = std::chrono::steady_clock::now();
-        if(!runtime_project.world->advance_world_clock(delta_seconds)){log(LogLevel::error,"World clock advance failed.");exit_code=1;break;}
-        lifecycle.update(delta_seconds);
+        unsigned ticks = 1;
+        double step_seconds = delta_seconds;
+        bool fixed = false;
 #if defined(VICE_RUNTIME_AUTHORED_PHYSICS)
         if (physics) {
-            std::string physics_diagnostics;
-            if (!physics->advance(delta_seconds, &physics_diagnostics)) {
-                log(LogLevel::error, "Authored physics update failed: " + physics_diagnostics);
-                running = false;
+            fixed = true;
+            ticks = gameplay_clock.consume(std::chrono::duration_cast<std::chrono::nanoseconds>(clock.delta()));
+            step_seconds = GameplayClock::seconds_per_tick;
+        }
+#endif
+        // Match the gameplay capture order. A slow render must never advance
+        // animation and vehicle controls farther than the physics simulation.
+        for (unsigned tick = 0; tick < ticks; ++tick) {
+#if defined(VICE_RUNTIME_AUTHORED_PHYSICS)
+            if (fixed) {
+                const auto age = gameplay_clock.tick_age(ticks - tick - 1U);
+                const auto boundary = poll_time - std::chrono::duration_cast<core::TimeDuration>(age);
+                gameplay_input.deliver_through(boundary, deliver);
+            }
+#endif
+            if (!runtime_project.world->advance_world_clock(step_seconds)) {
+                log(LogLevel::error, "World clock advance failed.");
+                exit_code = 1;
+                break;
+            }
+            lifecycle.update(step_seconds);
+#if defined(VICE_RUNTIME_AUTHORED_PHYSICS)
+            if (physics) {
+                std::string physics_diagnostics;
+                if (!physics->step(&physics_diagnostics)) {
+                    log(LogLevel::error, "Authored physics update failed: " + physics_diagnostics);
+                    exit_code = 1;
+                    break;
+                }
+            }
+#endif
+            if (!presentation_service.advance(step_seconds, &presentation_diagnostics)) {
+                log(LogLevel::error, "Presentation update failed: " + presentation_diagnostics);
                 exit_code = 1;
                 break;
             }
         }
-#endif
-        if(!presentation_service.advance(delta_seconds,&presentation_diagnostics)) {
-            log(LogLevel::error,"Presentation update failed: "+presentation_diagnostics);running=false;exit_code=1;break;
-        }
+        if (exit_code != 0) break;
         render::Color clear_color = config.clear_color;
         lifecycle.frame(clear_color);
         const auto render_begin = std::chrono::steady_clock::now();
         last_update_seconds = std::chrono::duration<double>(render_begin - update_begin).count();
 
+        const bool instrument = hud || trace.is_open();
+        const double gpu_start = instrument ? render_device->submitted_gpu_seconds() : 0;
         if (drawable && !scene_renderer.render(
                 *runtime_project.world,
                 *swapchain,
@@ -493,9 +601,50 @@ int run_native_game(
         last_render_seconds = std::chrono::duration<double>(render_end - render_begin).count();
 
         ++frame_index;
+        if (instrument && drawable && running) {
+            const auto end = core::monotonic_now();
+            const double interval = std::chrono::duration<double>(end - previous_end).count();
+            previous_end = end;
+            const double gpu_ms = 1000 * (render_device->submitted_gpu_seconds() - gpu_start);
+            const auto bytes = render_device->allocated_memory_bytes();
+            const auto profile = review_profile_name(config.review_profile);
+            // Completion-to-completion intervals include event handling, sleep and stalls.
+            // The first frame after startup or resize has no comparable predecessor.
+            if (continuous) {
+                history.push({frame_index, interval, last_update_seconds, last_render_seconds});
+                hud_elapsed += interval;
+                if (trace.is_open()) {
+                    trace << frame_index << ',' << profile << ',' << metrics.drawable_width << ','
+                          << metrics.drawable_height << ',' << interval * 1000 << ',' << ticks * step_seconds * 1000
+                          << ',' << last_update_seconds * 1000 << ',' << last_render_seconds * 1000
+                          << ',' << gpu_ms << ',' << bytes << ',' << (fixed ? ticks : 0)
+                          << ',' << (last_frame_seconds - delta_seconds) * 1000
+                          << ',' << last_frame_seconds * 1000 << '\n';
+                }
+                if (hud_elapsed >= 0.5) {
+                    hud_elapsed = 0;
+                    if (trace.is_open()) trace.flush();
+                    if (hud) {
+                        const auto cadence = measure_cadence(history.snapshot());
+                        std::ostringstream label;
+                        label << std::fixed << std::setprecision(1) << " VICE  /  " << profile
+                              << "  " << metrics.drawable_width << 'x' << metrics.drawable_height
+                              << "   " << cadence.frames_per_second << " FPS   P95 "
+                              << cadence.p95_seconds * 1000 << " ms   n=" << history.size()
+                              << "\n Update " << last_update_seconds * 1000 << " ms   Render "
+                              << last_render_seconds * 1000 << " ms   GPU ";
+                        if (gpu_ms > 0) label << gpu_ms << " ms";
+                        else label << "n/a";
+                        if (bytes) label << "   Device " << bytes / 1048576U << " MiB ";
+                        window->set_debug_overlay(label.str());
+                    }
+                }
+            }
+        }
+        continuous = drawable && running;
         observe(
             RuntimeExecutionState::running,
-            delta_seconds,
+            last_frame_seconds,
             last_update_seconds,
             last_render_seconds
         );

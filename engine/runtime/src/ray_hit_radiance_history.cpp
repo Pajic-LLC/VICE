@@ -13,6 +13,13 @@
 namespace vice::runtime {
 namespace {
 
+constexpr render::ShaderBindingKey world_binding{
+    .register_class = render::ShaderRegisterClass::unordered_access,
+    .binding = 1U,
+};
+constexpr std::uint32_t world_stride = 32U;
+constexpr std::uint32_t world_bytes = 2U * 131072U * world_stride;
+
 constexpr float background_depth = 0.999999F;
 
 constexpr render::ShaderBindingKey history_constants_binding{
@@ -160,6 +167,8 @@ struct RuntimeRayHitRadianceHistoryPass::State {
     std::unique_ptr<render::ShaderModule> shader;
     std::unique_ptr<render::ComputePipeline> pipeline;
     std::unique_ptr<render::Buffer> constants;
+    std::unique_ptr<render::Buffer> world;
+    std::uint32_t epoch = 0U;
     std::uint32_t group_size_x = 0U;
     std::uint32_t group_size_y = 0U;
     bool available = false;
@@ -187,6 +196,8 @@ bool RuntimeRayHitRadianceHistoryPass::initialize(
     state_->shader.reset();
     state_->pipeline.reset();
     state_->constants.reset();
+    state_->world.reset();
+    state_->epoch = 0U;
     state_->group_size_x = 0U;
     state_->group_size_y = 0U;
     state_->available = false;
@@ -230,6 +241,18 @@ bool RuntimeRayHitRadianceHistoryPass::initialize(
         return false;
     }
 
+    if (cooked.entry_point == "vice_world_history_cs") {
+        state_->world = device.create_buffer(render::BufferDesc{
+            .size = world_bytes,
+            .usage = render::BufferUsage::storage,
+            .memory = render::MemoryLocation::gpu_only,
+            .debug_name = "VICE world hit radiance",
+        });
+        if (!state_->world) {
+            set_diagnostics(diagnostics, "Unable to allocate world hit radiance banks.");
+            return false;
+        }
+    }
     state_->group_size_x = cooked.compute_thread_group_size->x;
     state_->group_size_y = cooked.compute_thread_group_size->y;
     state_->shader = std::move(cooked.module);
@@ -287,7 +310,15 @@ bool RuntimeRayHitRadianceHistoryPass::dispatch(
         .size = required_hit_bytes,
         .structure_stride = sizeof(RuntimeRaySceneHit),
     };
-    if (!state_->constants->write(0U, std::as_bytes(std::span{&constants, 1})) ||
+    auto frame = constants;
+    if (state_->world) {
+        // The optional kernel encodes a positive valid-history epoch in Z.
+        // Restart before float loses integer precision and after every cut.
+        if (constants.target_size_history[2] < 0.5F) state_->epoch = 0U;
+        else state_->epoch = state_->epoch >= 0x00ffffffU ? 1U : state_->epoch + 1U;
+        frame.target_size_history[2] = static_cast<float>(state_->epoch);
+    }
+    if (!state_->constants->write(0U, std::as_bytes(std::span{&frame, 1})) ||
         !commands.set_compute_pipeline(*state_->pipeline) ||
         !commands.set_compute_constant_buffer(
             history_constants_binding,
@@ -298,6 +329,8 @@ bool RuntimeRayHitRadianceHistoryPass::dispatch(
         !commands.set_compute_texture(history_color_binding, previous_scene_color) ||
         !commands.set_compute_texture(history_depth_binding, previous_depth) ||
         !commands.set_compute_storage_texture(history_radiance_binding, ray_radiance) ||
+        (state_->world && !commands.set_compute_storage_buffer(world_binding, *state_->world,
+            {.offset = 0U, .size = world_bytes, .structure_stride = world_stride})) ||
         !commands.dispatch(render::ComputeDispatchDesc{
             .group_count_x = dispatch_groups(width, state_->group_size_x),
             .group_count_y = dispatch_groups(height, state_->group_size_y),

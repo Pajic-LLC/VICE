@@ -85,7 +85,7 @@ int main([[maybe_unused]] const int argc, [[maybe_unused]] char** argv) {
     const CookedShaderManifest manifest = parse_cooked_shader_manifest(json);
     CHECK(manifest.valid);
     CHECK(manifest.stage == ShaderStage::compute);
-    CHECK(manifest.entry_point == "vice_ray_diffuse_gi_cs");
+    CHECK(manifest.entry_point == "vice_ray_diffuse_gi_interleaved_cs");
     CHECK(manifest.compute_thread_group_size.has_value());
     CHECK(manifest.compute_thread_group_size->x > 0U);
     CHECK(manifest.compute_thread_group_size->y > 0U);

@@ -374,17 +374,15 @@ struct Basis {
     );
 }
 
-[[nodiscard]] float geometry_schlick_ggx(const float ndot, const float roughness) noexcept {
-    const float k = roughness * roughness * 0.5F;
-    return ndot / std::max(ndot * (1.0F - k) + k, 1.0e-5F);
-}
-
-[[nodiscard]] float geometry_smith(
+[[nodiscard]] float visibility_smith_ggx(
     const float ndotv,
     const float ndotl,
-    const float roughness
+    const float alpha
 ) noexcept {
-    return geometry_schlick_ggx(ndotv, roughness) * geometry_schlick_ggx(ndotl, roughness);
+    const float alpha_squared = alpha * alpha;
+    const float view_term = ndotl * std::sqrt(std::lerp(ndotv * ndotv, 1.0F, alpha_squared));
+    const float light_term = ndotv * std::sqrt(std::lerp(ndotl * ndotl, 1.0F, alpha_squared));
+    return 0.5F / std::max(view_term + light_term, 1.0e-5F);
 }
 
 [[nodiscard]] std::uint16_t float_to_half(const float input) noexcept {
@@ -601,8 +599,8 @@ void append_rgba16f(
         const float ndoth = std::max(half_vector.z, 0.0F);
         const float vdoth = std::max(dot(view, half_vector), 0.0F);
         if (ndotl <= 0.0F || ndoth <= 0.0F || ndotv <= 0.0F) continue;
-        const float geometry = geometry_smith(ndotv, ndotl, roughness);
-        const float visibility = geometry * vdoth / std::max(ndoth * ndotv, 1.0e-5F);
+        const float visibility = 4.0F * ndotl * visibility_smith_ggx(ndotv, ndotl, roughness * roughness) *
+            vdoth / std::max(ndoth, 1.0e-5F);
         const float fresnel = std::pow(1.0F - vdoth, 5.0F);
         a += (1.0F - fresnel) * visibility;
         b += fresnel * visibility;
