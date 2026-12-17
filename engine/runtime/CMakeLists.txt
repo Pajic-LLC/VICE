@@ -46,6 +46,7 @@ add_library(
     src/render_residency.cpp
     src/render_streaming.cpp
     src/resource_residency.cpp
+    src/profile.cpp
     src/runtime.cpp
     src/scene.cpp
     src/skinning.cpp
@@ -92,7 +93,6 @@ add_library(
   STATIC
     src/debug.cpp
     src/diagnostics.cpp
-    src/profile.cpp
     src/status.cpp
 )
 add_library(VICE::RuntimeDiagnostics ALIAS vice_runtime_diagnostics)

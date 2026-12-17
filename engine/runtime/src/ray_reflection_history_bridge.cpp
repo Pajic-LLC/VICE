@@ -62,7 +62,8 @@ bool runtime_ray_reflection_history_after_trace(
     const platform::WindowMetrics metrics,
     std::string* const diagnostics
 ) noexcept {
-    if (!temporal.history_valid || owner == nullptr || reflection_radiance == nullptr ||
+    if (!temporal.history_valid || owner == nullptr || !owner->render_diagnostics().reflection_hit_history ||
+        reflection_radiance == nullptr ||
         reflection_hits == nullptr || metrics.drawable_width == 0U ||
         metrics.drawable_height == 0U) {
         if (diagnostics != nullptr) diagnostics->clear();
@@ -83,7 +84,7 @@ bool runtime_ray_reflection_history_after_trace(
         return true;
     }
 
-    const auto constants = make_runtime_ray_reflection_history_constants(
+    auto constants = make_runtime_ray_reflection_history_constants(
         temporal.previous_unjittered_view_projection,
         metrics.drawable_width,
         metrics.drawable_height,
@@ -99,6 +100,7 @@ bool runtime_ray_reflection_history_after_trace(
         return false;
     }
 
+    constants->current_to_previous_origin[3] = 1.0F;
     return state.pass->dispatch(
         commands,
         *reflection_radiance,

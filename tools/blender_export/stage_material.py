@@ -39,7 +39,7 @@ def stage(bundle, assets, name, mapping):
     if unsupported := channels.keys() - supported:
         raise ValueError(f"{name}: unsupported VICE texture mapping {sorted(unsupported)}")
     mode = mapping.get("surface", "opaque")
-    if mode not in {"opaque", "blend", "thin_foliage", "masked_foliage", "water"}:
+    if mode not in {"opaque", "blend", "architectural_glass", "thin_foliage", "masked_foliage", "water"}:
         raise ValueError(f"{name}: unsupported runtime surface {mode}")
     if mode == "opaque" and "alpha" in channels:
         raise ValueError(f"{name}: an alpha channel requires a blended, foliage or water surface")
@@ -130,6 +130,7 @@ def stage(bundle, assets, name, mapping):
     shader, vertex, fragment = {
         "opaque": ("vice_gpu_pbr_surface.hlsl", "vice_gpu_pbr_vs", "vice_gpu_pbr_fs"),
         "blend": ("vice_surface_v3.hlsl", "vice_surface_vs", "vice_surface_fs"),
+        "architectural_glass": ("vice_surface_v3.hlsl", "vice_surface_vs", "vice_architectural_glass_fs"),
         "thin_foliage": ("vice_surface_v3.hlsl", "vice_surface_vs", "vice_thin_foliage_fs"),
         "masked_foliage": ("vice_surface_v3.hlsl", "vice_surface_vs", "vice_masked_foliage_fs"),
         "water": ("vice_surface_v3.hlsl", "vice_surface_vs", "vice_water_surface_fs"),
@@ -159,14 +160,25 @@ def stage(bundle, assets, name, mapping):
     return path
 
 
+def validate_material_ids(mapping):
+    names = {}
+    for material, entry in mapping.items():
+        identifier = UUID(entry["id"])
+        if identifier in names:
+            raise ValueError(f"Material ID {identifier} is shared by {names[identifier]!r} and {material!r}")
+        names[identifier] = material
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("bundle", type=Path)
     parser.add_argument("assets", type=Path)
     parser.add_argument("mapping", type=Path, help="JSON object keyed by authored Blender material name")
     args = parser.parse_args()
-    for material, mapping in json.loads(args.mapping.read_text(encoding="utf-8")).items():
-        print(stage(args.bundle, args.assets, material, mapping))
+    mapping = json.loads(args.mapping.read_text(encoding="utf-8"))
+    validate_material_ids(mapping)
+    for material, binding in mapping.items():
+        print(stage(args.bundle, args.assets, material, binding))
 
 
 if __name__ == "__main__":

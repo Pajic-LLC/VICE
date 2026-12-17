@@ -219,6 +219,7 @@ public:
     [[nodiscard]] bool visible() const noexcept override;
 
     void set_title(std::string_view title) override;
+    void set_debug_overlay(std::string_view text) override;
     void show() override;
     void hide() override;
 
@@ -227,6 +228,7 @@ private:
 
     MacPlatformServices* platform_ = nullptr;
     WindowId id_ = invalid_window_id;
+    NSTextField* overlay_ = nil;
     NSWindow* window_ = nil;
     VICEWindowDelegate* delegate_ = nil;
 };
@@ -288,6 +290,10 @@ public:
             [window setReleasedWhenClosed:NO];
             [window setTitle:make_ns_string(desc.title)];
             [window setAcceptsMouseMovedEvents:YES];
+            if (desc.size_in_pixels) {
+                const NSRect points = [[window contentView] convertRectFromBacking:content_rect];
+                [window setContentSize:points.size];
+            }
             [window center];
 
             register_window(window, id);
@@ -313,8 +319,16 @@ public:
                         break;
                     }
 
+                    // The OS may have queued an entire press/release while the GPU
+                    // was busy. Convert its age into the engine monotonic domain.
+                    const auto first = events_.size();
+                    const double age = [[NSProcessInfo processInfo] systemUptime] - [native_event timestamp];
+                    const auto now = core::monotonic_now();
+                    const auto timestamp = now - std::chrono::duration_cast<core::TimeDuration>(
+                        std::chrono::duration<double>{std::isfinite(age) ? std::clamp(age, 0.0, 1.0) : 0.0});
                     translate_input(native_event);
                     [NSApp sendEvent:native_event];
+                    for (auto i = first; i < events_.size(); ++i) events_[i].timestamp = timestamp;
                     [NSApp updateWindows];
                 }
             }
@@ -511,6 +525,25 @@ void MacWindow::set_title(const std::string_view title) {
         if (window_ != nil) {
             [window_ setTitle:make_ns_string(title)];
         }
+    }
+}
+
+void MacWindow::set_debug_overlay(const std::string_view text) {
+    @autoreleasepool {
+        NSView* view = [window_ contentView];
+        if (view == nil) return;
+        if (overlay_ == nil) {
+            overlay_ = [NSTextField labelWithString:@""];
+            overlay_.font = [NSFont monospacedSystemFontOfSize:12 weight:NSFontWeightMedium];
+            overlay_.textColor = [NSColor whiteColor];
+            overlay_.backgroundColor = [NSColor colorWithWhite:0.035 alpha:0.88];
+            overlay_.drawsBackground = YES;
+            overlay_.autoresizingMask = NSViewMinYMargin | NSViewMaxXMargin;
+            [view addSubview:overlay_];
+        }
+        overlay_.stringValue = make_ns_string(text);
+        [overlay_ sizeToFit];
+        [overlay_ setFrameOrigin:NSMakePoint(12, NSHeight(view.bounds)-NSHeight(overlay_.frame)-12)];
     }
 }
 

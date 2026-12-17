@@ -214,8 +214,14 @@ public:
                     events_.emplace_back(QuitRequested{});
                     continue;
                 }
+                // DWORD subtraction also handles the 32-bit uptime wrap.
+                const auto first = events_.size();
+                const DWORD age = GetTickCount() - message.time;
+                const auto timestamp = core::monotonic_now() -
+                    std::chrono::milliseconds{age <= 1000U ? age : 1000U};
                 TranslateMessage(&message);
                 DispatchMessageW(&message);
+                for (auto i = first; i < events_.size(); ++i) events_[i].timestamp = timestamp;
             }
         }
 

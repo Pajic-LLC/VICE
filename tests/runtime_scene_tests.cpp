@@ -393,6 +393,30 @@ int main() {
         );
     }
 
+    runtime::detail::PointShadowFace face{};
+    require(!face.reusable(face), "an uninitialized point shadow must clear even if empty");
+    face.valid = true;
+    require(face.reusable(face), "a cleared point shadow is reusable");
+    auto changed = face;
+    changed.casters.push_back({{}, math::identity().values, 3U, 6U, 0U, 0});
+    require(!face.reusable(changed), "caster enters a point shadow face");
+    face = changed;
+    require(face.reusable(changed), "same light-relative geometry reuses depth");
+    changed.casters.front().model[12] += 1.0F;
+    require(!face.reusable(changed), "relative motion invalidates depth");
+    changed = face;
+    ++changed.casters.front().geometry_fingerprint;
+    require(!face.reusable(changed), "deformation invalidates depth");
+    changed = face;
+    ++changed.casters.front().first_index;
+    require(!face.reusable(changed), "different subrange invalidates depth");
+    changed = face;
+    changed.projection[0] += 1.0F;
+    require(!face.reusable(changed), "projection change invalidates depth");
+    changed = face;
+    changed.casters.clear();
+    require(!face.reusable(changed), "caster removal invalidates depth");
+
     runtime::detail::DirectionalShadowSnapshot previous;
     previous.valid.fill(true);
     previous.texture_generation = 4U;

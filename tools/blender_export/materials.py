@@ -21,6 +21,35 @@ def properties(owner):
     return {key[5:]: value(owner[key]) for key in owner.keys() if key.startswith("vice_")}
 
 
+def scalar_texture_source(socket):
+    """Read the scalar graph used by Blender's glTF metallic-roughness importer."""
+    if not socket.is_linked:
+        return None
+    link, = socket.links
+    factor = 1.0
+    if link.from_node.type == "MATH" and link.from_node.operation == "MULTIPLY":
+        first, second = link.from_node.inputs[:2]
+        if first.is_linked == second.is_linked or link.from_node.use_clamp:
+            return None
+        linked, constant = (first, second) if first.is_linked else (second, first)
+        factor = constant.default_value
+        link, = linked.links
+    node = link.from_node
+    component = "A" if link.from_socket.name == "Alpha" else "R"
+    if node.type == "SEPARATE_COLOR":
+        channels = {"Red": "R", "Green": "G", "Blue": "B"}
+        if node.mode != "RGB" or link.from_socket.name not in channels or not node.inputs[0].is_linked:
+            return None
+        component = channels[link.from_socket.name]
+        link, = node.inputs[0].links
+        if link.from_socket.name != "Color":
+            return None
+        node = link.from_node
+    if node.type != "TEX_IMAGE" or node.image is None:
+        return None
+    return {"image": node.image.name, "component": component}, factor
+
+
 class Sources:
     def __init__(self, root):
         self.root = root
@@ -141,6 +170,8 @@ class Sources:
                                              and abs(socket.default_value - defaults[key]) > 1e-5):
                     self.warn(name, key, "Author a VICE material mapping for this Principled input.")
                 if key not in standard or key in baked or not socket.is_linked:
+                    continue
+                if key in {"Metallic", "Roughness"} and scalar_texture_source(socket) is not None:
                     continue
                 link = socket.links[0]
                 node = link.from_node

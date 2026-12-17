@@ -139,6 +139,9 @@ struct RuntimeReflectionProbe {
     world::ResourceId environment{};
     world::GlobalPosition position{};
     world::AuthoredTransform authored{};
+    // Optional lighting profile. This lets a daylight bake leave the scene
+    // when the viewing camera switches to a different sky.
+    std::optional<world::ResourceId> sky_environment;
 };
 
 struct RuntimeReflectionBlend {
@@ -293,6 +296,24 @@ enum class RuntimeLightingView : std::uint8_t {
     diffuse_environment = 8,
     ambient_occlusion = 9,
     specular_environment = 10,
+    device_depth = 11,
+    indirect_diffuse = 12,
+    ray_reflection_radiance = 13,
+};
+
+// Offscreen investigation controls. Defaults retain normal runtime rendering.
+struct RuntimeRenderDiagnostics {
+    bool ray_reflections = true;
+    bool reflection_hit_history = true;
+    bool ray_ambient_occlusion = true;
+    bool temporal_antialiasing = true;
+    bool reactive_transparency = true;
+    bool local_reflection_probes = true;
+    bool blended_surfaces = true;
+    bool build_ray_scene = true;
+    bool interleaved_occlusion = false;
+    bool quarter_occlusion = false;
+    bool point_shadow_cache = true;
 };
 
 struct RuntimeRenderFrameProfile {
@@ -311,6 +332,8 @@ struct RuntimeRenderFrameProfile {
     std::size_t legacy_color_draws = 0U;
     std::size_t directional_shadow_cascades_rendered = 0U;
     std::size_t directional_shadow_cascades_reused = 0U;
+    std::size_t point_shadow_faces_rendered = 0U;
+    std::size_t point_shadow_faces_reused = 0U;
     bool hiz_used = false;
     std::optional<std::uint32_t> frustum_survivors;
     std::optional<std::uint32_t> hiz_survivors;
@@ -350,6 +373,7 @@ public:
         std::string* diagnostics = nullptr
     );
 
+    void set_adaptive_exposure(bool enabled) noexcept;
     [[nodiscard]] bool set_exposure(
         float exposure,
         std::string* diagnostics = nullptr
@@ -372,13 +396,17 @@ public:
         std::string* diagnostics = nullptr
     );
 
+    // Stable shadow maps and local probes remain active in both review profiles.
+    [[nodiscard]] bool set_gameplay_review_profile(bool ray_indirect, std::string* diagnostics);
     [[nodiscard]] bool set_ray_diffuse_gi_settings(
         RuntimeRayDiffuseGiSettings settings,
         std::string* diagnostics = nullptr
     );
     [[nodiscard]] RuntimeRayDiffuseGiSettings ray_diffuse_gi_settings() const noexcept;
 
-    void set_lighting_view(const RuntimeLightingView view) noexcept { lighting_view_ = view; }
+    void set_lighting_view(const RuntimeLightingView view) noexcept;
+    void set_render_diagnostics(RuntimeRenderDiagnostics settings) noexcept;
+    [[nodiscard]] RuntimeRenderDiagnostics render_diagnostics() const noexcept { return render_diagnostics_; }
 
     void set_directional_shadow_mode(RuntimeDirectionalShadowMode mode) noexcept;
     [[nodiscard]] RuntimeDirectionalShadowMode directional_shadow_mode() const noexcept;
@@ -394,6 +422,8 @@ public:
     [[nodiscard]] std::vector<SkinningObservation>
     skinning_observations(world::PersistentId endpoint) const;
     [[nodiscard]] render::Texture* reflection_surface_guide() const noexcept;
+    [[nodiscard]] render::Texture* motion_vector_buffer() const noexcept;
+    [[nodiscard]] render::Texture* diffuse_gi_buffer() const noexcept;
     [[nodiscard]] render::Texture* ray_reflection_radiance() const noexcept;
     [[nodiscard]] render::Buffer* ray_reflection_hits() const noexcept;
 
@@ -436,6 +466,7 @@ private:
     struct State;
     std::unique_ptr<State> state_;
     RuntimeRayDiffuseGiSettings ray_diffuse_gi_settings_{};
+    RuntimeRenderDiagnostics render_diagnostics_{};
     RuntimeLightingView lighting_view_ = RuntimeLightingView::beauty;
     RuntimeDirectionalShadowMode directional_shadow_mode_ = RuntimeDirectionalShadowMode::automatic;
     RuntimeRenderFrameProfile frame_profile_{};

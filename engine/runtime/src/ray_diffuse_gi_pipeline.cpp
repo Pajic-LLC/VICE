@@ -100,7 +100,7 @@ bool RuntimeRayDiffuseGiPipeline::dispatch(
         return false;
     }
 
-    const auto trace_constants = make_runtime_ray_diffuse_gi_constants(
+    auto trace_constants = make_runtime_ray_diffuse_gi_constants(
         input.camera,
         input.width,
         input.height,
@@ -108,12 +108,14 @@ bool RuntimeRayDiffuseGiPipeline::dispatch(
         input.environment_rotation_radians,
         static_cast<std::uint32_t>(input.temporal.frame_index % runtime_ray_diffuse_gi_sample_period),
         max_distance,
-        input.settings.surface_bias
+        input.settings.surface_bias,
+        input.settings.interleaved_sampling
     );
     if (!trace_constants.has_value()) {
         set_diagnostics(diagnostics, "Runtime diffuse-GI trace constants are invalid.");
         return false;
     }
+    if (input.settings.quarter_sampling) trace_constants->environment_parameters[2] = 2.0F;
     if (!trace_.dispatch(
             *input.commands,
             *input.current_depth,
@@ -136,7 +138,7 @@ bool RuntimeRayDiffuseGiPipeline::dispatch(
         return false;
     }
 
-    const auto history_constants = make_runtime_ray_hit_radiance_history_constants(
+    auto history_constants = make_runtime_ray_hit_radiance_history_constants(
         input.temporal.previous_unjittered_view_projection,
         input.width,
         input.height,
@@ -148,6 +150,7 @@ bool RuntimeRayDiffuseGiPipeline::dispatch(
         set_diagnostics(diagnostics, "Runtime diffuse-GI hit-radiance history constants are invalid.");
         return false;
     }
+    history_constants->current_to_previous_origin[3] = 1.0F;
     if (!hit_history_.dispatch(
             *input.commands,
             *raw_radiance,
@@ -194,7 +197,11 @@ bool RuntimeRayDiffuseGiPipeline::dispatch(
         input.width,
         input.height,
         input.temporal.history_valid,
-        input.settings.temporal_history_weight
+        input.settings.temporal_history_weight,
+        0.025F,
+        32.0F,
+        input.camera.near_plane,
+        input.camera.far_plane
     );
     if (!temporal_constants.has_value()) {
         set_diagnostics(diagnostics, "Runtime diffuse-GI temporal reconstruction constants are invalid.");

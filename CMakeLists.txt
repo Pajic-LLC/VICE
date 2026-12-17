@@ -286,6 +286,32 @@ if(TARGET vice_shader_cooker)
       METAL_SHADER_CONVERTER "${_vice_runtime_ray_shadow_metal_converter}"
     )
     add_dependencies(vice_runtime vice_runtime_ray_reflection_history_shader)
+    # Distinct kernels keep the optional world cache out of reflection and
+    # default GI dispatches, including the bindings of older staged games.
+    foreach(_pass IN ITEMS trace history)
+      if(_pass STREQUAL "trace")
+        set(_source vice_ray_diffuse_gi)
+      else()
+        set(_source vice_ray_reflection_history)
+      endif()
+      set(_kernel "vice_runtime_world_${_pass}")
+      set(_dir "${CMAKE_BINARY_DIR}/cooked/${_kernel}")
+      vice_add_cooked_shader(
+        NAME ${_kernel}_shader
+        INPUT "${PROJECT_SOURCE_DIR}/assets/shaders/${_source}.hlsl"
+        OUTPUT "${_dir}"
+        ENTRY vice_world_${_pass}_cs
+        STAGE compute
+        TARGET "${_vice_runtime_ray_shadow_target}"
+        SHADER_MODEL 6.6
+        DXC "${_vice_runtime_ray_shadow_dxc}"
+        METAL_SHADER_CONVERTER "${_vice_runtime_ray_shadow_metal_converter}"
+      )
+      add_dependencies(vice_runtime ${_kernel}_shader)
+      string(TOUPPER "${_pass}" _suffix)
+      target_compile_definitions(vice_runtime PRIVATE
+        VICE_WORLD_${_suffix}_MANIFEST="${_dir}/shader.vice.json")
+    endforeach()
     target_compile_definitions(
       vice_runtime
       PRIVATE
@@ -305,7 +331,7 @@ if(TARGET vice_shader_cooker)
       NAME vice_runtime_ray_diffuse_gi_shader
       INPUT "${PROJECT_SOURCE_DIR}/assets/shaders/vice_ray_diffuse_gi.hlsl"
       OUTPUT "${_vice_runtime_ray_diffuse_gi_output}"
-      ENTRY vice_ray_diffuse_gi_cs
+      ENTRY vice_ray_diffuse_gi_interleaved_cs
       STAGE compute
       TARGET "${_vice_runtime_ray_shadow_target}"
       SHADER_MODEL 6.6

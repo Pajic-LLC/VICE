@@ -148,9 +148,27 @@ float3 vice_ao_hemisphere_direction(float3 normal, uint2 pixel) {
 
 [numthreads(8, 8, 1)]
 void vice_ray_ambient_occlusion_cs(uint3 dispatch_thread_id : SV_DispatchThreadID) {
-    const uint2 pixel = dispatch_thread_id.xy;
+    // Phase zero is the full reference path. Compact pairs inside this
+    // kernel so pre-existing full-width host dispatches stay compatible.
+    const uint phase = (uint)ao_parameters.w;
     const uint2 target_size = uint2(target_size_jitter.xy);
+    uint2 pixel = dispatch_thread_id.xy;
+    if (phase != 0u) pixel.x *= 2u;
+    if (phase >= 3u) pixel.y *= 2u;
     if (pixel.x >= target_size.x || pixel.y >= target_size.y) return;
+    if (phase >= 3u && pixel.y + 1u < target_size.y) {
+        const uint frame = phase - 3u;
+        pixel.y += 1u ^ ((frame ^ (frame >> 1u)) & 1u);
+        const uint2 other = uint2(pixel.x, pixel.y ^ 1u);
+        AmbientOcclusionVisibility[other] = -1.0;
+        if (pixel.x + 1u < target_size.x)
+            AmbientOcclusionVisibility[other + uint2(1u, 0u)] = -1.0;
+    }
+    if (phase != 0u && pixel.x + 1u < target_size.x) {
+        // Use the complementary phase to diffuse GI. Odd-width tails always trace.
+        pixel.x += (phase >= 3u ? phase : pixel.y ^ phase) & 1u;
+        AmbientOcclusionVisibility[uint2(pixel.x ^ 1u, pixel.y)] = -1.0;
+    }
 
     float3 world_position;
     float center_depth;
