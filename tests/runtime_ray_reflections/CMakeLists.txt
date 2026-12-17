@@ -265,6 +265,7 @@ if(TARGET vice_runtime_ray_reflections_shader)
     add_dependencies(
       vice_runtime_ray_diffuse_gi_backend_execution_tests
       vice_runtime_ray_diffuse_gi_shader
+      vice_runtime_world_ray_reuse_shader
       vice_runtime_ray_reflection_validation_readback_shader
     )
     target_link_libraries(
@@ -281,6 +282,7 @@ if(TARGET vice_runtime_ray_reflections_shader)
       vice_runtime_ray_diffuse_gi_backend_execution_tests
       PRIVATE
         VICE_RUNTIME_RAY_DIFFUSE_GI_MANIFEST="${VICE_RUNTIME_RAY_DIFFUSE_GI_MANIFEST_PATH}"
+        VICE_RUNTIME_WORLD_RAY_REUSE_MANIFEST="${CMAKE_BINARY_DIR}/cooked/vice_runtime_world_ray_reuse/shader.vice.json"
         VICE_RUNTIME_RAY_REFLECTION_VALIDATION_READBACK_MANIFEST="${VICE_RUNTIME_RAY_REFLECTION_VALIDATION_READBACK_MANIFEST_PATH}"
     )
     vice_enable_warnings(vice_runtime_ray_diffuse_gi_backend_execution_tests)
@@ -291,6 +293,10 @@ if(TARGET vice_runtime_ray_reflections_shader)
     add_test(
       NAME vice_runtime_ray_diffuse_gi_backend_open_sky_tests
       COMMAND vice_runtime_ray_diffuse_gi_backend_execution_tests --miss
+    )
+    add_test(
+      NAME vice_runtime_ray_diffuse_gi_exact_miss_reuse_tests
+      COMMAND vice_runtime_ray_diffuse_gi_backend_execution_tests --reuse
     )
   endif()
 

@@ -201,3 +201,36 @@ for mode in 0 1; do
 done
 python3 compare_gameplay_profiles.py world-0 world-1 --reference-profile interleaved --profile interleaved
 ```
+
+
+### Experimental exact world-space sky misses
+
+Keep `VICE_WORLD_RAY_REUSE` unset in ordinary builds. Candidate `=1` and
+forced traversal `=trace` use the same GI sample sequence, held for eight
+frames to test reuse across the interleaved and quarter sampling schedules.
+The unmodified default sequence is a separate required visual control.
+Both modes use standard screen-hit history, not `VICE_WORLD_RADIANCE`.
+
+The 8 MiB bounded table reuses **only a previously traced sky miss** whose
+ray origin and direction match bit-for-bit, one sampling cycle later.
+Range, floating origin, scene revision and frame continuity must match.
+Eligible lanes are periodically forced to retrace, and reused misses never
+seed new entries. Cache collisions lose opportunities, never substitute
+unrelated lighting. An accepted miss samples the current environment.
+This does not reuse hit radiance or make a claim about absolute lighting
+accuracy. Moving views, TAA jitter and scene movement can leave no matches.
+
+Use `VICE_WORLD_RAY_COUNTERS=1` in a separate untimed run. For each submitted
+frame whose counts are read on the next frame, stderr reports
+`VICE_WORLD_RAY_COUNTERS frame=N eligible=N traced=N reused=N`. Require
+`eligible == traced + reused`, compare equal eligible work in the candidate
+and forced trace, and do not interpret missing lines as zero. The final
+frame typically has no line. This instrumentation waits for GPU completion
+and must be disabled for timing.
+
+Before promotion, require the hardware exact-miss fixture, matched native
+1080p A/B/B/A runs with the same game, movement and host state, and image
+review of native sampling versus both controls. Compare with independently
+rendered linear lighting references where available. No demonstrated
+performance or image-quality gain should be inferred from the implementation
+or a passing synthetic fixture.

@@ -89,6 +89,8 @@ public:
         std::string* diagnostics = nullptr
     );
 
+    // Optional untimed counters read the previous submitted frame.
+    void begin_world_ray_frame(std::uint64_t frame_index, bool compatible);
     [[nodiscard]] bool available() const noexcept;
     [[nodiscard]] render::Texture* radiance() const noexcept;
     [[nodiscard]] render::Buffer* hits() const noexcept;
