@@ -89,8 +89,25 @@ int main() {
     CHECK(!gpu_pbr_source.empty());
     CHECK(gpu_pbr_source.find("register(t25, space2)") != std::string::npos);
     CHECK(gpu_pbr_source.find("ambient_occlusion_metadata.x < 0.5") != std::string::npos);
-    CHECK(gpu_pbr_source.find("raster_diffuse_irradiance * ray_ambient_occlusion") != std::string::npos);
-    CHECK(gpu_pbr_source.find("global_environment + local_environment * ray_ambient_occlusion") != std::string::npos);
+    // Ray AO supplies missing visibility only for the untraced sky fallbacks.
+    CHECK(gpu_pbr_source.find("diffuse_environment = raster_diffuse_irradiance * ray_ambient_occlusion")
+        != std::string::npos);
+    const auto raster = gpu_pbr_source.find("raster_specular = environment_specular_0.SampleLevel(");
+    CHECK(raster != std::string::npos);
+    CHECK(gpu_pbr_source.find("* ray_ambient_occlusion", raster) < gpu_pbr_source.find(';', raster));
+    CHECK(gpu_pbr_source.find("specular = vice_runtime_reflection_specular(pixel_position, raster_specular);")
+        != std::string::npos);
+    CHECK(gpu_pbr_source.find("specular_environment = specular * fresnel * metadata.w;") != std::string::npos);
+    CHECK(gpu_pbr_source.find("diffuse_gi = max(gi_sample.rgb, 0.0) * diffuse_response * gi_reliability;")
+        != std::string::npos);
+
+    // Local probes blend per lobe, not through a second AO pass on the final sum.
+    CHECK(gpu_pbr_source.find("diffuse_environment = lerp(diffuse_environment, diffuse * normalize_weights, local_weight);")
+        != std::string::npos);
+    CHECK(gpu_pbr_source.find("specular_environment = lerp(specular_environment, specular * normalize_weights, local_weight);")
+        != std::string::npos);
+    CHECK(gpu_pbr_source.find("environment = diffuse_gi + diffuse_environment + specular_environment;")
+        != std::string::npos);
     CHECK(gpu_pbr_source.find("environment *= ray_ambient_occlusion") == std::string::npos);
     CHECK(gpu_pbr_source.find("0.035 * occlusion * ray_ambient_occlusion") == std::string::npos);
     CHECK(gpu_pbr_source.find("ray_ambient_occlusion * evaluate_light") == std::string::npos);
