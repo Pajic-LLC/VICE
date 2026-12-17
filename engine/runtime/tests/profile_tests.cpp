@@ -1,3 +1,4 @@
+#include <vice/runtime/gameplay_input.hpp>
 #include <vice/runtime/gameplay_clock.hpp>
 #include <vice/runtime/profile.hpp>
 
@@ -28,6 +29,38 @@ int main() {
     unsigned ticks = 0;
     for (int i = 0; i < 1000; ++i) ticks += clock.consume(1ms);
     require(ticks == 120, "fast cadence does not overstep or lose time");
+
+    // A 50 ms movement inside one slow render must survive as six ticks.
+    // Also replay with fractional, high-refresh and irregular poll intervals.
+    const auto held_ticks = [](std::initializer_list<std::chrono::milliseconds> polls) {
+        GameplayClock stepper;
+        GameplayInput input;
+        vice::core::TimePoint now{};
+        bool down = false;
+        unsigned held = 0;
+        for (const auto duration : polls) {
+            const auto end = now + duration;
+            for (const auto time : {53ms, 103ms}) {
+                const auto at = vice::core::TimePoint{} + time;
+                if (now < at && at <= end)
+                    input.push(vice::platform::Event{vice::platform::KeyEvent{
+                        .key = vice::platform::Key::w, .pressed = time == 53ms}, at});
+            }
+            const unsigned steps = stepper.consume(duration);
+            for (unsigned step = 0; step < steps; ++step) {
+                const auto age = stepper.tick_age(steps - step - 1);
+                input.deliver_through(end - std::chrono::duration_cast<vice::core::TimeDuration>(age),
+                    [&](const auto& event) { down = std::get<vice::platform::KeyEvent>(event.payload).pressed; });
+                held += down ? 1U : 0U;
+            }
+            now = end;
+        }
+        return held;
+    };
+    require(held_ticks({200ms}) == 6, "press and release during one slow frame");
+    require(held_ticks({50ms, 3ms, 2ms, 45ms, 3ms, 97ms}) == 6, "events survive zero-tick frames");
+    require(held_ticks({17ms, 20ms, 24ms, 72ms, 67ms}) == 6, "irregular input cadence");
+    require(held_ticks({800ms}) == 0, "expired tap does not move after a pause");
 
     RuntimeProfileHistory history;
     require(history.size() == 0U, "new history empty");

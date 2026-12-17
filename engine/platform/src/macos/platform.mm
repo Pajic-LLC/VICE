@@ -319,8 +319,16 @@ public:
                         break;
                     }
 
+                    // The OS may have queued an entire press/release while the GPU
+                    // was busy. Convert its age into the engine monotonic domain.
+                    const auto first = events_.size();
+                    const double age = [[NSProcessInfo processInfo] systemUptime] - [native_event timestamp];
+                    const auto now = core::monotonic_now();
+                    const auto timestamp = now - std::chrono::duration_cast<core::TimeDuration>(
+                        std::chrono::duration<double>{std::isfinite(age) ? std::clamp(age, 0.0, 1.0) : 0.0});
                     translate_input(native_event);
                     [NSApp sendEvent:native_event];
+                    for (auto i = first; i < events_.size(); ++i) events_[i].timestamp = timestamp;
                     [NSApp updateWindows];
                 }
             }

@@ -1,4 +1,5 @@
 #include <vice/runtime/gameplay_clock.hpp>
+#include <vice/runtime/gameplay_input.hpp>
 #include <vice/runtime/runtime.hpp>
 #include <vice/presentation/system.hpp>
 #if defined(VICE_RUNTIME_AUTHORED_PHYSICS)
@@ -481,14 +482,24 @@ int run_native_game(
     core::FrameClock clock;
 #if defined(VICE_RUNTIME_AUTHORED_PHYSICS)
     GameplayClock gameplay_clock;
+    GameplayInput gameplay_input;
+    const auto deliver = [&](const platform::Event& input) { lifecycle.event(input); };
 #endif
     int exit_code = 0;
 
     while (running) {
         platform::Event event{platform::QuitRequested{}};
         while (platform_services->poll_event(event)) {
-            lifecycle.event(event);
             const auto decision = classify_event(event, window->id());
+#if defined(VICE_RUNTIME_AUTHORED_PHYSICS)
+            if (physics) {
+                gameplay_input.push(event);
+                if (decision.quit) gameplay_input.deliver_through(core::TimePoint::max(), deliver);
+            } else
+#endif
+            {
+                lifecycle.event(event);
+            }
             if (decision.quit) running = false;
             if (decision.resize.has_value()) {
                 continuous = false;
@@ -510,7 +521,8 @@ int run_native_game(
         }
         if (!running) break;
 
-        clock.tick();
+        const auto poll_time = core::monotonic_now();
+        clock.tick(poll_time);
         const double delta_seconds = std::min(clock.delta_seconds(), 0.25);
         last_frame_seconds = clock.delta_seconds();
 
@@ -528,6 +540,13 @@ int run_native_game(
         // Match the gameplay capture order. A slow render must never advance
         // animation and vehicle controls farther than the physics simulation.
         for (unsigned tick = 0; tick < ticks; ++tick) {
+#if defined(VICE_RUNTIME_AUTHORED_PHYSICS)
+            if (fixed) {
+                const auto age = gameplay_clock.tick_age(ticks - tick - 1U);
+                const auto boundary = poll_time - std::chrono::duration_cast<core::TimeDuration>(age);
+                gameplay_input.deliver_through(boundary, deliver);
+            }
+#endif
             if (!runtime_project.world->advance_world_clock(step_seconds)) {
                 log(LogLevel::error, "World clock advance failed.");
                 exit_code = 1;

@@ -19,6 +19,12 @@ public:
         return ticks;
     }
 
+    // Distance from poll time to a completed tick boundary. This includes
+    // fractional time carried into the next frame, even on a zero-tick poll.
+    [[nodiscard]] constexpr std::chrono::nanoseconds tick_age(unsigned later_ticks) const noexcept {
+        return std::chrono::nanoseconds{(phase_ + 1000000000LL * later_ticks) / 120};
+    }
+
 private:
     std::int64_t phase_ = 0;
 };
