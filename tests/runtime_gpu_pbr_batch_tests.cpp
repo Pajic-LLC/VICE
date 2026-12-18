@@ -327,12 +327,12 @@ void validate_environment_shader_contract() {
     );
     require(
         local_blend.find("1.0 / (weight_1 + weight_2)") != std::string_view::npos &&
-            local_blend.find("diffuse * normalize_weights, local_weight") != std::string_view::npos &&
-            local_blend.find("specular * normalize_weights, local_weight") != std::string_view::npos,
+            local_blend.find("diffuse * (visibility * fallback_weights.x), local_weight") != std::string_view::npos &&
+            local_blend.find("specular * (visibility * fallback_weights.y) - fallback_specular") != std::string_view::npos,
         "overlapping local probes must normalize weights before blending with global light"
     );
     require(
-        source_0.find("vice_runtime_reflection_specular(pixel_position, raster_specular)") !=
+        source_0.find("vice_runtime_reflection_specular(pixel_position, raster_specular, traced_weight)") !=
             std::string_view::npos,
         "RT reflection replacement must remain on the global environment specular source"
     );

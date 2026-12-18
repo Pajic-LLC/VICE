@@ -172,7 +172,7 @@ void test_gpu_pbr_composition_contract() {
     require(shader.find("Texture2D<float4> ray_diffuse_gi_radiance_texture : register(t27, space2);") != std::string::npos, "GPU PBR must expose a backend-neutral diffuse-GI binding after the existing lighting resources");
     require(shader.find("ambient_occlusion_metadata.y < 0.5") != std::string::npos, "GPU PBR must gate RT reflection replacement on current-frame validity");
     require(shader.find("ambient_occlusion_metadata.z >= 0.5") != std::string::npos, "GPU PBR must gate diffuse-GI replacement on a separate current-frame validity marker");
-    require(shader.find("ray_reflection_radiance_texture.Load") != std::string::npos && shader.find("lerp(raster_specular, max(reflection.rgb, 0.0), saturate(reflection.a))") != std::string::npos, "GPU PBR must replace raster specular per pixel instead of adding RT radiance");
+    require(shader.find("ray_reflection_radiance_texture.Load") != std::string::npos && shader.find("traced_weight = saturate(reflection.a);") != std::string::npos && shader.find("lerp(raster_specular, max(reflection.rgb, 0.0), traced_weight)") != std::string::npos, "GPU PBR must replace raster specular per pixel instead of adding RT radiance");
     require(shader.find("ray_diffuse_gi_radiance_texture.Load") != std::string::npos && shader.find("smoothstep(2.0, 18.0, gi_sample.a)") != std::string::npos && shader.find("max(gi_sample.rgb, 0.0) * diffuse_response") != std::string::npos, "diffuse GI must require current-pixel validity and remain composition-neutral until the PBR diffuse lobe");
     const auto source0 = shader.find("float3 vice_environment_source_0(");
     const auto local_probe = shader.find("ViceProbeLighting vice_local_probe_lighting(");
@@ -188,10 +188,26 @@ void test_gpu_pbr_composition_contract() {
     require(shader.find("const float3 raster_diffuse_irradiance = environment_irradiance_0.Sample(") != std::string::npos && shader.find("diffuse_response * gi_reliability") != std::string::npos && shader.find("diffuse_response * (1.0 - gi_reliability)") != std::string::npos, "valid GI must replace source-0 irradiance rather than add another diffuse term");
     require(shader.find("const float3 diffuse_response = kd * albedo * occlusion * metadata.w;") != std::string::npos, "GI must enter before the existing metallic/albedo/occlusion diffuse BRDF contract");
     require(shader.find("+ ray_reflection_radiance_texture") == std::string::npos && shader.find("+ ray_diffuse_gi_radiance_texture") == std::string::npos, "Runtime lighting textures must never be double-counted as additive post-BRDF terms");
-    require(shader.find("diffuse_gi *= 1.0 - local_weight;") != std::string::npos &&
-            shader.find("diffuse_environment = lerp(diffuse_environment,") != std::string::npos &&
-            shader.find("specular_environment = lerp(specular_environment,") != std::string::npos,
-        "the two local lobes replace their weighted share instead of adding a second full irradiance estimate");
+    require(shader.find("diffuse_gi *=") == std::string::npos &&
+            shader.find("fallback_weights = 1.0 - float2(gi_reliability, traced_weight)") != std::string::npos &&
+            shader.find("fallback_specular = raster_specular * fresnel * metadata.w * fallback_weights.y") != std::string::npos &&
+            shader.find("visibility = normalize_weights * ray_ambient_occlusion") != std::string::npos &&
+            shader.find("diffuse * (visibility * fallback_weights.x), local_weight") != std::string::npos &&
+            shader.find("specular * (visibility * fallback_weights.y) - fallback_specular") != std::string::npos,
+        "local probes may replace only the visible, untraced portion of each lobe");
+    for (const float hit : {0.0F, .35F, 1.0F}) {
+        for (const float probe : {0.0F, .2F, 1.0F}) {
+            for (const float ao : {0.0F, .73F, 1.0F}) {
+                const float sky = 3.0F, local = 7.0F, traced = 11.0F;
+                const float fallback = (1.0F - hit) * sky * ao;
+                const float initial = traced * hit + fallback;
+                const float composed = initial + probe * (local * ao * (1.0F - hit) - fallback);
+                const float expected = traced * hit + (1.0F - hit) * ao *
+                    ((1.0F - probe) * sky + probe * local);
+                require(near(composed, expected), "probe replacement lost hit energy or applied visibility twice");
+            }
+        }
+    }
     require(shader.find("max(gi_sample.rgb, 0.0) * diffuse_response * gi_reliability;") != std::string::npos &&
             shader.find("raster_diffuse_irradiance * ray_ambient_occlusion * diffuse_response * (1.0 - gi_reliability);") != std::string::npos,
         "ray AO must attenuate the fallback without attenuating valid traced diffuse GI");

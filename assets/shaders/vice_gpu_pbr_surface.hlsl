@@ -683,12 +683,14 @@ float3 vice_surface_normal(
                      geometric_normal * sampled_normal.z);
 }
 
-float3 vice_runtime_reflection_specular(float2 pixel_position, float3 raster_specular) {
+float3 vice_runtime_reflection_specular(float2 pixel_position, float3 raster_specular, out float traced_weight) {
+    traced_weight = 0.0;
     if (ambient_occlusion_metadata.y < 0.5) return raster_specular;
     const float4 reflection = ray_reflection_radiance_texture.Load(
         int3(int2(pixel_position), 0)
     );
-    return lerp(raster_specular, max(reflection.rgb, 0.0), saturate(reflection.a));
+    traced_weight = saturate(reflection.a);
+    return lerp(raster_specular, max(reflection.rgb, 0.0), traced_weight);
 }
 
 float3 vice_environment_source_0(
@@ -703,7 +705,8 @@ float3 vice_environment_source_0(
     float occlusion,
     float ray_ambient_occlusion,
     float2 pixel_position,
-    out float3 diffuse_gi, out float3 diffuse_environment, out float3 specular_environment
+    out float3 diffuse_gi, out float3 diffuse_environment, out float3 specular_environment,
+    out float2 fallback_weights, out float3 fallback_specular
 ) {
     const float4 metadata = environment_metadata;
     const float3 projected = vice_box_project_direction(
@@ -726,7 +729,9 @@ float3 vice_environment_source_0(
         environment_sampler, vice_environment_uv(projected, metadata.y),
         saturate(roughness_value) * metadata.z
     ).rgb * metadata.x * ray_ambient_occlusion;
-    const float3 specular = vice_runtime_reflection_specular(pixel_position, raster_specular);
+    float traced_weight;
+    const float3 specular = vice_runtime_reflection_specular(pixel_position, raster_specular, traced_weight);
+    fallback_weights = 1.0 - float2(gi_reliability, traced_weight);
     const float2 brdf = environment_brdf_0.Sample(
         environment_sampler, float2(saturate(normal_view), saturate(roughness_value))
     ).rg;
@@ -736,6 +741,7 @@ float3 vice_environment_source_0(
     diffuse_gi = max(gi_sample.rgb, 0.0) * diffuse_response * gi_reliability;
     diffuse_environment = raster_diffuse_irradiance * ray_ambient_occlusion * diffuse_response * (1.0 - gi_reliability);
     specular_environment = specular * fresnel * metadata.w;
+    fallback_specular = raster_specular * fresnel * metadata.w * fallback_weights.y;
     // The ray buffers are scene-linear radiance. Reconstructed hits already
     // include the lights and environment that illuminated the previous frame.
     return diffuse_gi + diffuse_environment + specular_environment;
@@ -869,10 +875,12 @@ float4 vice_gpu_pbr_fs(VertexOut input, bool front_face : SV_IsFrontFace) : SV_T
     if (lighting_view == 5) return float4(direct_specular, 1.0);
     if (lighting_view == 6) return float4(directional_visibility.xxx, 1.0);
     float3 diffuse_gi, diffuse_environment, specular_environment;
+    float2 fallback_weights;
+    float3 fallback_specular;
     vice_environment_source_0(
         input.model_position, normal, reflection_direction, f0, base_sample.rgb, metallic_value,
         normal_view, roughness_value, occlusion, ray_ambient_occlusion, input.position.xy,
-        diffuse_gi, diffuse_environment, specular_environment
+        diffuse_gi, diffuse_environment, specular_environment, fallback_weights, fallback_specular
     );
     const float weight_1 = vice_local_probe_weight(input.world_position, environment_probe_from_model_1,
         environment_probe_half_extents_1, environment_secondary_metadata.w);
@@ -902,9 +910,13 @@ float4 vice_gpu_pbr_fs(VertexOut input, bool front_face : SV_IsFrontFace) : SV_T
             specular += weight_2 * source.specular;
         }
         const float normalize_weights = 1.0 / (weight_1 + weight_2);
-        diffuse_gi *= 1.0 - local_weight;
-        diffuse_environment = lerp(diffuse_environment, diffuse * normalize_weights, local_weight);
-        specular_environment = lerp(specular_environment, specular * normalize_weights, local_weight);
+        // A local probe replaces only the untraced sky. Never cross-fade
+        // away a known surface hit, or remove contact visibility at box edges.
+        const float visibility = normalize_weights * ray_ambient_occlusion;
+        diffuse_environment = lerp(diffuse_environment,
+            diffuse * (visibility * fallback_weights.x), local_weight);
+        specular_environment += local_weight * (
+            specular * (visibility * fallback_weights.y) - fallback_specular);
     }
     const float3 environment = diffuse_gi + diffuse_environment + specular_environment;
     if (lighting_view == 7) return float4(diffuse_gi, 1.0);

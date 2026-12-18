@@ -95,16 +95,16 @@ int main() {
     const auto raster = gpu_pbr_source.find("raster_specular = environment_specular_0.SampleLevel(");
     CHECK(raster != std::string::npos);
     CHECK(gpu_pbr_source.find("* ray_ambient_occlusion", raster) < gpu_pbr_source.find(';', raster));
-    CHECK(gpu_pbr_source.find("specular = vice_runtime_reflection_specular(pixel_position, raster_specular);")
+    CHECK(gpu_pbr_source.find("specular = vice_runtime_reflection_specular(pixel_position, raster_specular, traced_weight);")
         != std::string::npos);
     CHECK(gpu_pbr_source.find("specular_environment = specular * fresnel * metadata.w;") != std::string::npos);
     CHECK(gpu_pbr_source.find("diffuse_gi = max(gi_sample.rgb, 0.0) * diffuse_response * gi_reliability;")
         != std::string::npos);
 
     // Local probes blend per lobe, not through a second AO pass on the final sum.
-    CHECK(gpu_pbr_source.find("diffuse_environment = lerp(diffuse_environment, diffuse * normalize_weights, local_weight);")
+    CHECK(gpu_pbr_source.find("diffuse * (visibility * fallback_weights.x), local_weight);")
         != std::string::npos);
-    CHECK(gpu_pbr_source.find("specular_environment = lerp(specular_environment, specular * normalize_weights, local_weight);")
+    CHECK(gpu_pbr_source.find("specular * (visibility * fallback_weights.y) - fallback_specular);")
         != std::string::npos);
     CHECK(gpu_pbr_source.find("environment = diffuse_gi + diffuse_environment + specular_environment;")
         != std::string::npos);
