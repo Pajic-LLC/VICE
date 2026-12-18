@@ -540,6 +540,7 @@ struct TaaConstants {
     float depth_range[2]{};
     float depth_absolute_tolerance = 0.015F;
     float reactive_transparency = 1.0F;
+    float current_jitter[4]{};
 };
 
 static_assert(sizeof(GpuDefaultFrame) == 64U);
@@ -551,7 +552,7 @@ static_assert(sizeof(ScenePointShadowConstants) == 464U);
 static_assert(sizeof(SceneConstants) == 2272U);
 static_assert(sizeof(GpuPbrSceneConstants) == 2208U);
 static_assert(sizeof(MotionConstants) == 128U);
-static_assert(sizeof(TaaConstants) == 48U);
+static_assert(sizeof(TaaConstants) == 64U);
 
 constexpr std::string_view motion_hlsl_source = R"(
 cbuffer MotionFrame : register(b0) {
@@ -5694,6 +5695,10 @@ bool RuntimeSceneRenderer::render_legacy(
                 .depth_range = {runtime_camera.camera.near_plane, runtime_camera.camera.far_plane},
                 .reactive_transparency = render_diagnostics_.reactive_transparency && instances.size() > opaque_count
                     ? 1.0F : 0.0F,
+                .current_jitter = {
+                    0.5F * temporal_frame.jitter.x_ndc,
+                    -0.5F * temporal_frame.jitter.y_ndc,
+                },
             };
             if (!state_->taa_constants->write(
                     0U,
