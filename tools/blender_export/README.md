@@ -60,6 +60,10 @@ The static bindings report retains the glTF node hierarchy and associates each p
 
 Available material surfaces are `opaque`, `blend`, `architectural_glass`, `thin_foliage`, `masked_foliage` and `water`. Architectural glass uses the blended pass and prefiltered reflection probes. Author a closed pane with outward-facing normals and a small base alpha for tinted extinction. Alpha-masked foliage still uses translucent compositing with opaque scene depth, coverage-aware mips and two-sided shading. Alpha-aware shadow, motion and ray visibility need a separate renderer path. Use `--geometry streamed` for static assets subject to a matched full-geometry comparison.
 
+### Opt-in skin swatches
+
+Select `"surface": "skin"` in a VICE material mapping for opaque, dielectric skin. This uses the renderer’s skin-specific red/green/blue wrapped direct diffuse lobe and its 0.028 normal-incidence dielectric reflectance. Supply authored base color in sRGB, roughness/normal data in linear, with metallic zero and opaque alpha. No material is classified by its name or color. The default remains ordinary opaque PBR. This is an opaque per-draw approximation, not thickness-based subsurface transport, a strand hair BSDF, or support for textured skeletal imports not otherwise available in the rig pipeline.
+
 ## Repeatable regression
 
 Run the synthetic fixture with a built VICE CLI and shader tools. Make Pillow importable in Blender's Python 3.11 environment. The fixture builds a source scene with modifiers, Geometry Nodes, instances, custom material data and a procedural bake, exports it, stages it, then verifies the actual outputs of `vice project build`.

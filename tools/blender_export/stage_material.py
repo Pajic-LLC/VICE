@@ -39,9 +39,11 @@ def stage(bundle, assets, name, mapping):
     if unsupported := channels.keys() - supported:
         raise ValueError(f"{name}: unsupported VICE texture mapping {sorted(unsupported)}")
     mode = mapping.get("surface", "opaque")
-    if mode not in {"opaque", "blend", "architectural_glass", "window_room", "thin_foliage", "masked_foliage", "water"}:
+    if mode not in {"opaque", "skin", "blend", "architectural_glass", "window_room", "thin_foliage", "masked_foliage", "water"}:
         raise ValueError(f"{name}: unsupported runtime surface {mode}")
-    if mode == "opaque" and "alpha" in channels:
+    if mode == "skin" and ("metallic" in channels or bounded(mapping.get("metallic", 0), "metallic") != 0):
+        raise ValueError(f"{name}: skin is a dielectric and cannot have a metallic contribution")
+    if mode in {"opaque", "skin"} and "alpha" in channels:
         raise ValueError(f"{name}: an alpha channel requires a blended, foliage or water surface")
     room_fields = {"room_depth_ratio", "room_seed"}
     room = mode == "window_room"
@@ -100,7 +102,7 @@ def stage(bundle, assets, name, mapping):
         if "base_color" not in channels:
             base = Image.new("RGBA", size, "white")
         base.putalpha(alpha)
-    if mode == "opaque" and base.getchannel("A").getextrema()[0] != 255:
+    if mode in {"opaque", "skin"} and base.getchannel("A").getextrema()[0] != 255:
         raise ValueError(f"{name}: base color contains alpha. Choose a blended surface or supply opaque RGB.")
     packing = ("occlusion", "roughness", "optical_thickness" if foliage else "metallic")
     packed = [read(channel, None, "linear", scalar=True) for channel in packing]
@@ -118,6 +120,8 @@ def stage(bundle, assets, name, mapping):
         raise ValueError(f"{name}: room panorama must be a 2:1 equirectangular sRGB map")
     defaults = [0.98, 0.99, 1, 0.03] if room else [1, 1, 1, 1]
     base_factor = color(mapping.get("base_factor", defaults), "base_factor", 4)
+    if mode == "skin" and base_factor[3] != 1:
+        raise ValueError(f"{name}: skin is an opaque surface; base factor alpha must be 1")
     emission = color(mapping.get("emissive_factor", [0.85, 0.75, 0.64] if room else [0, 0, 0]), "emissive_factor", 3)
     roughness = bounded(mapping.get("roughness", 0.1 if room else 1), "roughness")
     metallic = bounded(mapping.get("metallic", float("metallic" in channels)), "metallic")
@@ -140,9 +144,11 @@ def stage(bundle, assets, name, mapping):
         print(f"VICE material warning | {name} | {mode} maps to VICE's surface approximation. "
               "Verify authored transmission and shadowing with the offline reference.")
     shader_root = Path(__file__).resolve().parents[2] / "assets/shaders"
-    version = 4 if mode == "opaque" else 5
+    # v3: opaque per-draw PBR; v4: batched opaque; v5: forward blended.
+    version = {"opaque": 4, "skin": 3}.get(mode, 5)
     shader, vertex, fragment = {
         "opaque": ("vice_gpu_pbr_surface.hlsl", "vice_gpu_pbr_vs", "vice_gpu_pbr_fs"),
+        "skin": ("vice_surface_v3.hlsl", "vice_surface_vs", "vice_skin_fs"),
         "blend": ("vice_surface_v3.hlsl", "vice_surface_vs", "vice_surface_fs"),
         "architectural_glass": ("vice_surface_v3.hlsl", "vice_surface_vs", "vice_architectural_glass_fs"),
         "window_room": ("vice_surface_v3.hlsl", "vice_surface_vs", "vice_window_room_fs"),
