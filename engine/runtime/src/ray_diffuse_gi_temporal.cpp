@@ -71,9 +71,7 @@ void set_diagnostics(std::string* const diagnostics, std::string message) {
     return group_size == 0U ? 0U : (extent + group_size - 1U) / group_size;
 }
 
-[[nodiscard]] bool usable_depth(const float depth) noexcept {
-    return std::isfinite(depth) && depth >= 0.0F && depth < background_depth;
-}
+
 
 } // namespace
 
@@ -96,19 +94,17 @@ float runtime_ray_diffuse_gi_temporal_history_weight(
 }
 
 bool runtime_ray_diffuse_gi_temporal_depth_accept(
-    const float current_depth,
-    const float previous_depth,
-    const float depth_threshold
+    const float expected_view_distance,
+    const float history_view_distance,
+    const float relative_threshold
 ) noexcept {
-    if (!usable_depth(current_depth) || !usable_depth(previous_depth) ||
-        !std::isfinite(depth_threshold) || depth_threshold <= 0.0F) {
+    if (!std::isfinite(expected_view_distance) || !std::isfinite(history_view_distance) ||
+        !std::isfinite(relative_threshold) || expected_view_distance <= 0.0F ||
+        history_view_distance <= 0.0F || relative_threshold <= 0.0F) {
         return false;
     }
-    const float relative_threshold = std::max(
-        depth_threshold,
-        depth_threshold * 8.0F * std::max(std::abs(current_depth), std::abs(previous_depth))
-    );
-    return std::abs(current_depth - previous_depth) <= relative_threshold;
+    return std::abs(expected_view_distance - history_view_distance) <=
+        relative_threshold * expected_view_distance;
 }
 
 float runtime_ray_diffuse_gi_temporal_clamp_history(
@@ -129,13 +125,17 @@ make_runtime_ray_diffuse_gi_temporal_constants(
     const std::uint32_t height,
     const bool history_valid,
     const float base_history_weight,
-    const float depth_threshold,
-    const float motion_rejection
+    const float relative_depth_threshold,
+    const float motion_rejection,
+    const float near_plane,
+    const float far_plane
 ) noexcept {
     if (width == 0U || height == 0U || !std::isfinite(base_history_weight) ||
-        !std::isfinite(depth_threshold) || !std::isfinite(motion_rejection) ||
+        !std::isfinite(relative_depth_threshold) || !std::isfinite(motion_rejection) ||
         base_history_weight < 0.0F || base_history_weight > 1.0F ||
-        depth_threshold <= 0.0F || motion_rejection < 0.0F) {
+        relative_depth_threshold <= 0.0F || motion_rejection < 0.0F ||
+        !std::isfinite(near_plane) || !std::isfinite(far_plane) ||
+        near_plane <= 0.0F || far_plane <= near_plane) {
         return std::nullopt;
     }
 
@@ -144,8 +144,10 @@ make_runtime_ray_diffuse_gi_temporal_constants(
     constants.target_size_history[1] = static_cast<float>(height);
     constants.target_size_history[2] = history_valid ? 1.0F : 0.0F;
     constants.target_size_history[3] = base_history_weight;
-    constants.rejection_parameters[0] = depth_threshold;
+    constants.rejection_parameters[0] = relative_depth_threshold;
     constants.rejection_parameters[1] = motion_rejection;
+    constants.rejection_parameters[2] = near_plane;
+    constants.rejection_parameters[3] = far_plane;
     return constants;
 }
 
@@ -269,7 +271,7 @@ bool RuntimeRayDiffuseGiTemporalPass::resize(
         desc.width = width;
         desc.height = height;
         desc.format = render::TextureFormat::rgba16_float;
-        desc.usage = render::TextureUsage::sampled | render::TextureUsage::storage;
+        desc.usage = render::TextureUsage::sampled | render::TextureUsage::storage | render::TextureUsage::copy_source;
         desc.debug_name = index == 0U
             ? "VICE Runtime diffuse GI temporal history 0"
             : "VICE Runtime diffuse GI temporal history 1";

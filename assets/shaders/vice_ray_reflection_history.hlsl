@@ -31,12 +31,16 @@ bool vice_history_depth_matches(float3 previous_ndc, float previous_depth, float
 bool vice_history_sample(uint2 history_pixel, float3 previous_ndc, float depth_threshold, out float3 radiance) {
     const float previous_depth = PreviousDepth.Load(int3(history_pixel, 0));
     if (!vice_history_depth_matches(previous_ndc, previous_depth, depth_threshold)) return false;
-    radiance = PreviousSceneColor.Load(int3(history_pixel, 0)).rgb;
-    return vice_finite3(radiance);
+    // Ray hits identify opaque geometry. The history alpha records any
+    // glass or foliage composited over it, whose radiance belongs to a
+    // separate surface despite matching the opaque depth.
+    const float4 sample = PreviousSceneColor.Load(int3(history_pixel, 0));
+    radiance = sample.rgb;
+    return (current_to_previous_origin.w < 0.5 || sample.a <= (1.0 / 255.0)) &&
+        vice_finite3(radiance);
 }
 
-[numthreads(8, 8, 1)]
-void vice_ray_reflection_history_cs(uint3 dispatch_thread_id : SV_DispatchThreadID) {
+void vice_resolve_history(uint3 dispatch_thread_id) {
     const uint width = (uint)target_size_history.x;
     const uint height = (uint)target_size_history.y;
     const uint2 pixel = dispatch_thread_id.xy;
@@ -87,4 +91,74 @@ void vice_ray_reflection_history_cs(uint3 dispatch_thread_id : SV_DispatchThread
     // are kept distinct from sky samples until spatial reconstruction.
     const float confidence = current_radiance.a < 0.0 ? 2.0 : current_radiance.a;
     ReflectionRadiance[pixel] = float4(max(history_radiance, 0.0), confidence);
+}
+
+[numthreads(8, 8, 1)]
+void vice_ray_reflection_history_cs(uint3 dispatch_thread_id : SV_DispatchThreadID) {
+    vice_resolve_history(dispatch_thread_id);
+}
+
+// World-space surface samples use the origin of the frame which produced
+// them. Lookup rebases in double precision on the host before hashing. Each
+// bank is read-only for a full dispatch or write-only for a full dispatch.
+struct WorldSample {
+    float3 position;
+    uint surface;
+    float3 radiance;
+    uint epoch;
+};
+RWStructuredBuffer<WorldSample> WorldSamples : register(u1, space0);
+
+uint vice_world_slot(float3 position, uint surface, uint mask) {
+    const uint3 cell = asuint(int3(floor(position * 16.0)));
+    uint key = surface ^ (cell.x * 73856093u) ^ (cell.y * 19349663u) ^ (cell.z * 83492791u);
+    key ^= key >> 16u;
+    return (key * 0x7feb352du) & mask;
+}
+
+[numthreads(8, 8, 1)]
+void vice_world_history_cs(uint3 tid : SV_DispatchThreadID) {
+    const uint2 size = uint2(target_size_history.xy);
+    if (any(tid.xy >= size)) return;
+    const uint index = tid.y * size.x + tid.x;
+    const uint epoch = (uint)target_size_history.z;
+    if (epoch == 0u) return;
+    uint count, stride;
+    WorldSamples.GetDimensions(count, stride);
+    const uint capacity = count / 2u;
+    if (epoch == 1u) {
+        // Disjoint initialization, including for test images smaller than the table.
+        for (uint i = index; i < count; i += size.x * size.y)
+            WorldSamples[i] = (WorldSample)0;
+    }
+    vice_resolve_history(tid);
+    if (epoch == 1u) return;
+    const float4 value = ReflectionRadiance[tid.xy];
+    if (value.a == 0.0 || value.a == 1.0) return;
+    const ReflectionHit hit = ReflectionHits[index];
+    const uint surface = hit.instance_id_plus_one;
+    if (surface == 0u || !vice_finite3(hit.world_position)) return;
+    const uint bank = epoch & 1u;
+    if (value.a > 1.0) {
+        // Only direct history matches may seed the cache. One atomic election
+        // per slot prevents torn payloads. Collisions lose reuse, never blend.
+        const uint slot = bank * capacity + vice_world_slot(hit.world_position, surface, capacity - 1u);
+        uint prior;
+        InterlockedExchange(WorldSamples[slot].epoch, epoch, prior);
+        if (prior != epoch) {
+            WorldSamples[slot].position = hit.world_position;
+            WorldSamples[slot].surface = surface;
+            WorldSamples[slot].radiance = value.rgb;
+        }
+        return;
+    }
+    const float3 previous = hit.world_position + current_to_previous_origin.xyz;
+    if (!vice_finite3(previous)) return;
+    const uint slot = (bank ^ 1u) * capacity + vice_world_slot(previous, surface, capacity - 1u);
+    const WorldSample sample = WorldSamples[slot];
+    const float3 delta = previous - sample.position;
+    if (sample.epoch + 1u == epoch && sample.surface == surface &&
+        dot(delta, delta) <= 0.04 * 0.04 && vice_finite3(sample.radiance)) {
+        ReflectionRadiance[tid.xy] = float4(sample.radiance, 2.0);
+    }
 }

@@ -63,6 +63,7 @@ struct RuntimeRayAmbientOcclusionRenderContext {
     render::Buffer* direct_frame = nullptr;
     std::uint64_t direct_frame_offset = 0U;
     RuntimeRayAmbientOcclusionConstants constants{};
+    unsigned sample_phase = 0;
     std::string* diagnostics = nullptr;
     bool enabled = false;
     bool camera_depth_active = false;
@@ -426,6 +427,10 @@ bool runtime_ray_ambient_occlusion_after_begin_depth(
     }
 
     context->constants = *constants;
+    // Missing samples require the spatial reconstruction pass. Without it
+    // trace all pixels, including on devices lacking the filter pipeline.
+    if (context->denoise_pass && context->denoise_pass->available())
+        context->constants.ao_parameters[3] = static_cast<float>(context->sample_phase);
     context->constants_ready = true;
     return true;
 }
@@ -533,11 +538,15 @@ bool runtime_ray_ambient_occlusion_after_end_render_pass(
     context->visibility_ready = true;
     context->denoised_visibility_ready = false;
     if (context->denoise_pass != nullptr && context->denoise_pass->available()) {
+        // Restore spatial support for sparse 2x2 samples without widening
+        // the depth gate across silhouettes.
+        const bool quarter = context->constants.ao_parameters[3] >= 3.0F;
         const auto denoise_constants = make_runtime_ray_ambient_occlusion_denoise_constants(
             static_cast<std::uint32_t>(context->constants.target_size_jitter[0]),
             static_cast<std::uint32_t>(context->constants.target_size_jitter[1]),
             context->constants.camera_position_near[3],
-            context->constants.camera_forward_far[3]
+            context->constants.camera_forward_far[3],
+            0.02F, quarter ? 1.8F : 1.25F, quarter ? 3U : 2U
         );
         std::string denoise_diagnostics;
         if (denoise_constants.has_value() &&
@@ -549,6 +558,10 @@ bool runtime_ray_ambient_occlusion_after_end_render_pass(
                 &denoise_diagnostics
             ) && context->denoise_pass->visibility() != nullptr) {
             context->denoised_visibility_ready = true;
+        } else if (context->constants.ao_parameters[3] > 0.0F) {
+            if (context->diagnostics)
+                *context->diagnostics = "Interleaved AO reconstruction failed. " + denoise_diagnostics;
+            return false;
         }
     }
     if (context->pbr_frame != nullptr) {
@@ -1478,11 +1491,37 @@ RuntimeSceneRenderer::skinning_observations(world::PersistentId endpoint) const 
     }
     return result;
 }
+void RuntimeSceneRenderer::set_lighting_view(const RuntimeLightingView view) noexcept {
+    if (view == lighting_view_) return;
+    if (state_ && lighting_view_ != RuntimeLightingView::beauty)
+        state_->temporal_history.reset();
+    lighting_view_ = view;
+}
+
+void RuntimeSceneRenderer::set_render_diagnostics(const RuntimeRenderDiagnostics settings) noexcept {
+    render_diagnostics_ = settings;
+    if (state_) state_->temporal_history.reset();
+}
+
 void RuntimeSceneRenderer::set_directional_shadow_mode(
     const RuntimeDirectionalShadowMode mode
 ) noexcept {
     directional_shadow_mode_ = mode;
     directional_shadow_telemetry_.requested_mode = mode;
+}
+
+bool RuntimeSceneRenderer::set_gameplay_review_profile(bool ray_indirect, std::string* diagnostics) {
+    set_directional_shadow_mode(RuntimeDirectionalShadowMode::cascaded);
+    RuntimeRenderDiagnostics options;
+    options.ray_reflections = false;
+    options.ray_ambient_occlusion = ray_indirect;
+    options.build_ray_scene = ray_indirect;
+    set_render_diagnostics(options);
+    auto indirect = ray_diffuse_gi_settings();
+    indirect.enabled = ray_indirect;
+    indirect.interleaved_sampling = ray_indirect;
+    indirect.quarter_sampling = false;
+    return set_ray_diffuse_gi_settings(indirect,diagnostics);
 }
 
 RuntimeDirectionalShadowMode RuntimeSceneRenderer::directional_shadow_mode() const noexcept {
@@ -1530,6 +1569,14 @@ render::Texture* RuntimeSceneRenderer::raw_scene_color() const noexcept {
 render::Texture* RuntimeSceneRenderer::resolved_scene_color() const noexcept {
     return state_ == nullptr ? nullptr :
         state_->temporal_color_history[1U - state_->history_write_index].get();
+}
+
+render::Texture* RuntimeSceneRenderer::motion_vector_buffer() const noexcept {
+    return state_ == nullptr ? nullptr : state_->motion_vectors.get();
+}
+
+render::Texture* RuntimeSceneRenderer::diffuse_gi_buffer() const noexcept {
+    return detail::runtime_ray_diffuse_gi_gpu_pbr_radiance(this);
 }
 
 bool RuntimeSceneRenderer::render_frame(
@@ -1617,11 +1664,16 @@ bool RuntimeSceneRenderer::render_frame(
     detail::RuntimeRayAmbientOcclusionRenderContext ambient_occlusion_context{
         .pbr_frame = state_->gpu_pbr_frame.get(),
         .cascade_shadow = state_->shadow_maps[0].get(),
+        // 0 full, 1..2 checkerboard, 3..6 rotating quads.
+        .sample_phase = render_diagnostics_.quarter_occlusion
+            ? 3U + static_cast<unsigned>(state_->temporal_history.completed_frames() & 3U)
+            : render_diagnostics_.interleaved_occlusion
+            ? 1U + static_cast<unsigned>(state_->temporal_history.completed_frames() & 1U) : 0U,
         .diagnostics = diagnostics,
-        .enabled = ray_tracing_supported,
+        .enabled = ray_tracing_supported && render_diagnostics_.ray_ambient_occlusion,
     };
     if (metrics.drawable_width != 0U && metrics.drawable_height != 0U &&
-        ray_tracing_supported && state_->device != nullptr) {
+        ambient_occlusion_context.enabled && state_->device != nullptr) {
         if (!ensure_ray_ambient_occlusion_pass(state_.get(), *state_->device, diagnostics)) {
             return false;
         }

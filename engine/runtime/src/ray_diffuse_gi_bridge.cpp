@@ -2,6 +2,8 @@
 #include "ray_diffuse_gi_pipeline.hpp"
 #include "reflection_surface_guide_bridge.hpp"
 
+#include <cstdlib>
+#include <string_view>
 #include <limits>
 #include <memory>
 #include <string>
@@ -50,6 +52,13 @@ void prepare_runtime_ray_diffuse_gi_scene_state(
 #endif
 #ifdef VICE_RUNTIME_RAY_DIFFUSE_GI_TEMPORAL_MANIFEST
     manifests.temporal = ::vice::runtime::detail::builtin_shader_manifest(VICE_RUNTIME_RAY_DIFFUSE_GI_TEMPORAL_MANIFEST);
+#endif
+#if defined(VICE_WORLD_TRACE_MANIFEST) && defined(VICE_WORLD_HISTORY_MANIFEST)
+    const char* option = std::getenv("VICE_WORLD_RADIANCE");
+    if (option && std::string_view(option) == "1") {
+        manifests.trace = builtin_shader_manifest(VICE_WORLD_TRACE_MANIFEST);
+        manifests.hit_history = builtin_shader_manifest(VICE_WORLD_HISTORY_MANIFEST);
+    }
 #endif
     return manifests;
 }

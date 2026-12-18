@@ -105,11 +105,20 @@ void test_shader_material_parity_contract() {
     const auto indexed_pbr = read_text(VICE_INDEXED_PBR_SHADER_SOURCE);
     for (const auto* material_shader : {&shader, &indexed_pbr}) {
         require(material_shader->find("bool front_face : SV_IsFrontFace") != std::string::npos &&
-                material_shader->find("vice_surface_normal(input, material, uv_dx, uv_dy, front_face)") !=
+                material_shader->find("const float3 geometric_normal = normalize(input.world_normal) *") !=
                     std::string::npos &&
                 material_shader->find("(front_face ? 1.0 : -1.0)") != std::string::npos,
             "guide and indexed PBR must orient the surface normal for the visible face");
     }
+    require(shader.find("const float3 normal = vice_surface_normal(input, material, uv_dx, uv_dy, front_face);") !=
+            std::string::npos,
+        "surface guide must pass the visible face to the normal used in its output");
+    // Indexed PBR gets filtered-normal variance separately for roughness.
+    // Its normal computation must still receive the fragment's face flag.
+    require(indexed_pbr.find(
+            "const float3 normal = vice_surface_normal(input, material, uv_dx, uv_dy, front_face, normal_variance);") !=
+            std::string::npos,
+        "indexed PBR must pass the visible face when computing its shading normal");
     require(shader.find("material.roughness * orm.g") != std::string::npos,
         "guide roughness must match GPU PBR ORM semantics");
     require(shader.find("material.metallic * orm.b") != std::string::npos,

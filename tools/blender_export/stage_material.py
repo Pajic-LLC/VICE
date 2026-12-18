@@ -39,10 +39,21 @@ def stage(bundle, assets, name, mapping):
     if unsupported := channels.keys() - supported:
         raise ValueError(f"{name}: unsupported VICE texture mapping {sorted(unsupported)}")
     mode = mapping.get("surface", "opaque")
-    if mode not in {"opaque", "blend", "thin_foliage", "masked_foliage", "water"}:
+    if mode not in {"opaque", "blend", "architectural_glass", "window_room", "thin_foliage", "masked_foliage", "water"}:
         raise ValueError(f"{name}: unsupported runtime surface {mode}")
     if mode == "opaque" and "alpha" in channels:
         raise ValueError(f"{name}: an alpha channel requires a blended, foliage or water surface")
+    room_fields = {"room_depth_ratio", "room_seed"}
+    room = mode == "window_room"
+    if room_fields.intersection(mapping) != (room_fields if room else set()):
+        raise ValueError(f"{name}: room_depth_ratio and room_seed are required only for window_room")
+    if room:
+        depth = bounded(mapping["room_depth_ratio"], "room_depth_ratio", 4.0)
+        seed = mapping["room_seed"]
+        if depth < 0.25 or type(seed) is not int or not 0 <= seed <= 65535:
+            raise ValueError(f"{name}: window room requires depth ratio .25–4 and an integer seed 0–65535")
+        if "metallic" in mapping or "metallic" in channels:
+            raise ValueError(f"{name}: dielectric window rooms cannot author metallic")
     foliage = mode in {"thin_foliage", "masked_foliage"}
     if ("optical_thickness" in channels and not foliage
             or "metallic" in channels and foliage):
@@ -103,12 +114,15 @@ def stage(bundle, assets, name, mapping):
     if "normal" in channels and convention == "blender":
         normal = to_vice_tangent_normal(normal)
     emissive = read("emissive", "white", "srgb")
-    base_factor = color(mapping.get("base_factor", [1, 1, 1, 1]), "base_factor", 4)
-    emission = color(mapping.get("emissive_factor", [0, 0, 0]), "emissive_factor", 3)
-    roughness = bounded(mapping.get("roughness", 1), "roughness")
+    if room and "emissive" in channels and (emissive.width < 8 or emissive.width != 2 * emissive.height):
+        raise ValueError(f"{name}: room panorama must be a 2:1 equirectangular sRGB map")
+    defaults = [0.98, 0.99, 1, 0.03] if room else [1, 1, 1, 1]
+    base_factor = color(mapping.get("base_factor", defaults), "base_factor", 4)
+    emission = color(mapping.get("emissive_factor", [0.85, 0.75, 0.64] if room else [0, 0, 0]), "emissive_factor", 3)
+    roughness = bounded(mapping.get("roughness", 0.1 if room else 1), "roughness")
     metallic = bounded(mapping.get("metallic", float("metallic" in channels)), "metallic")
     normal_scale = bounded(mapping.get("normal_scale", float("normal" in channels)), "normal_scale", 16)
-    emissive_intensity = bounded(mapping.get("emissive_intensity", float("emissive" in channels)),
+    emissive_intensity = bounded(mapping.get("emissive_intensity", 0.4 if room else float("emissive" in channels)),
                                  "emissive_intensity", 64)
     addressing = mapping.get("address", "repeat")
     if addressing not in {"repeat", "clamp", "mirror"}:
@@ -130,6 +144,8 @@ def stage(bundle, assets, name, mapping):
     shader, vertex, fragment = {
         "opaque": ("vice_gpu_pbr_surface.hlsl", "vice_gpu_pbr_vs", "vice_gpu_pbr_fs"),
         "blend": ("vice_surface_v3.hlsl", "vice_surface_vs", "vice_surface_fs"),
+        "architectural_glass": ("vice_surface_v3.hlsl", "vice_surface_vs", "vice_architectural_glass_fs"),
+        "window_room": ("vice_surface_v3.hlsl", "vice_surface_vs", "vice_window_room_fs"),
         "thin_foliage": ("vice_surface_v3.hlsl", "vice_surface_vs", "vice_thin_foliage_fs"),
         "masked_foliage": ("vice_surface_v3.hlsl", "vice_surface_vs", "vice_masked_foliage_fs"),
         "water": ("vice_surface_v3.hlsl", "vice_surface_vs", "vice_water_surface_fs"),
@@ -155,8 +171,19 @@ def stage(bundle, assets, name, mapping):
               "emissive_color " + " ".join(map(str, emission)), f"emissive_intensity {emissive_intensity}",
               f"sampler linear linear linear {addressing} {addressing} {addressing} 6",
               *(f"{role}_texture {identifier}" for role, identifier in ids.items())]
+    if room:
+        fields.extend((f"window_room_depth_ratio {depth}", f"window_room_seed {seed}"))
     path.write_text("\n".join(fields) + "\n", encoding="utf-8")
     return path
+
+
+def validate_material_ids(mapping):
+    names = {}
+    for material, entry in mapping.items():
+        identifier = UUID(entry["id"])
+        if identifier in names:
+            raise ValueError(f"Material ID {identifier} is shared by {names[identifier]!r} and {material!r}")
+        names[identifier] = material
 
 
 def main():
@@ -165,8 +192,10 @@ def main():
     parser.add_argument("assets", type=Path)
     parser.add_argument("mapping", type=Path, help="JSON object keyed by authored Blender material name")
     args = parser.parse_args()
-    for material, mapping in json.loads(args.mapping.read_text(encoding="utf-8")).items():
-        print(stage(args.bundle, args.assets, material, mapping))
+    mapping = json.loads(args.mapping.read_text(encoding="utf-8"))
+    validate_material_ids(mapping)
+    for material, binding in mapping.items():
+        print(stage(args.bundle, args.assets, material, binding))
 
 
 if __name__ == "__main__":

@@ -3,7 +3,9 @@
 import argparse
 import json
 from pathlib import Path
+import shutil
 import struct
+from tempfile import TemporaryDirectory
 from uuid import UUID, uuid5
 
 import numpy as np
@@ -54,7 +56,53 @@ def write_parts(folder, identifier, vertices, triangles, geometry):
     return parts
 
 
-def stage(bundle, assets, materials, namespace, geometry):
+def normal_map_integrity(position, normal, uv, triangles, tangent):
+    """Check the rendered derivative frame against the authored glTF frame."""
+    position = position.astype(np.float64)[triangles]
+    chart = uv.astype(np.float64)[triangles]
+    n = normal.astype(np.float64)[triangles]
+    n /= np.linalg.norm(n, axis=-1, keepdims=True).clip(1e-12)
+    edge_1, edge_2 = position[:, 1] - position[:, 0], position[:, 2] - position[:, 0]
+    uv_1, uv_2 = chart[:, 1] - chart[:, 0], chart[:, 2] - chart[:, 0]
+    determinant = uv_1[:, 0] * uv_2[:, 1] - uv_1[:, 1] * uv_2[:, 0]
+    valid = (np.abs(determinant) > 1e-6 * np.linalg.norm(uv_1, axis=1)
+             * np.linalg.norm(uv_2, axis=1))
+    result = {"degenerate_uv_triangles": int((~valid).sum())}
+    if tangent is None:
+        result["unverified_tangent_triangles"] = int(valid.sum())
+        return result
+    if not valid.any():
+        return result
+
+    edge_1, edge_2, uv_1, uv_2, n = (a[valid] for a in (edge_1, edge_2, uv_1, uv_2, n))
+    sign = np.sign(determinant[valid])[:, None]
+    face_t = sign * (edge_1 * uv_2[:, 1, None] - edge_2 * uv_1[:, 1, None])
+    face_b = sign * (edge_2 * uv_1[:, 0, None] - edge_1 * uv_2[:, 0, None])
+    rendered = face_t[:, None] - n * (face_t[:, None] * n).sum(axis=-1, keepdims=True)
+    rendered /= np.linalg.norm(rendered, axis=-1, keepdims=True).clip(1e-12)
+    authored = tangent[triangles[valid]]
+    handedness = np.sign((np.cross(n, rendered) * face_b[:, None]).sum(axis=-1))
+    alignment = np.clip((authored[:, :, :3] * rendered).sum(axis=-1), -1, 1)
+    result["tangent_corners_over_15_degrees"] = int((alignment < np.cos(np.pi / 12)).sum())
+    result["tangent_handedness_mismatches"] = int((handedness != authored[:, :, 3]).sum())
+    return result
+
+
+def primitive_integrity(position, normal, uv, triangles, tangent, uses_normal_map):
+    points = position.astype(np.float64)[triangles]
+    e1, e2 = points[:, 1] - points[:, 0], points[:, 2] - points[:, 0]
+    area = np.linalg.norm(np.cross(e1, e2), axis=1)
+    scale = np.linalg.norm(e1, axis=1) * np.linalg.norm(e2, axis=1)
+    result = {
+        "degenerate_triangles": int((area <= 1e-8 * scale).sum()),
+        "zero_normals": int((np.linalg.norm(normal, axis=1) <= 1e-8).sum()),
+    }
+    if uses_normal_map:
+        result.update(normal_map_integrity(position, normal, uv, triangles, tangent))
+    return result
+
+
+def stage(bundle, assets, materials, namespace, geometry, *, strict_geometry=False):
     sidecar = json.loads((bundle / "scene.vice.json").read_text(encoding="utf-8"))
     if (sidecar["schema"], sidecar["version"]) != ("vice.blender.scene", 1) or not sidecar["glb"]:
         raise ValueError("Static staging requires a VICE Blender scene v1 package with GLB interchange")
@@ -74,6 +122,7 @@ def stage(bundle, assets, materials, namespace, geometry):
     folder.mkdir(parents=True, exist_ok=True)
     nodes = doc.get("nodes", [])
     meshes = []
+    integrity_failures = []
     for mesh_index, mesh in enumerate(doc.get("meshes", [])):
         primitives = []
         for part_index, part in enumerate(mesh["primitives"]):
@@ -112,13 +161,30 @@ def stage(bundle, assets, materials, namespace, geometry):
                 raise ValueError(f"{subject}: invalid vertex or index data")
             if np.any(indices < 0) or np.any(indices >= len(data)):
                 raise ValueError(f"{subject}: index outside the vertex stream")
+            triangles = indices.reshape(-1, 3)
+            tangent = read(channels["TANGENT"]) if "TANGENT" in channels else None
+            if tangent is not None and (tangent.shape != (len(position), 4) or not np.isfinite(tangent).all()):
+                raise ValueError(f"{subject}: invalid glTF tangent stream")
+            if tangent is not None:
+                # Blender 4.5 exports V as 1-V but retains the source loop
+                # bitangent sign. Compare both bases in the exported UV frame.
+                tangent = tangent.copy()
+                tangent[:, 3] *= -1
+            integrity = primitive_integrity(position, normal, uv, triangles, tangent,
+                                            binding is not None and "normal" in binding["channels"])
+            if any(integrity.values()):
+                issues = ", ".join(f"{name}={count}" for name, count in integrity.items() if count)
+                integrity_failures.append(f"{subject}: {issues}")
             identifier = uuid5(namespace, f"mesh/{mesh_index}/{part_index}")
             primitives.append({
                 "material": str(UUID(binding["id"])) if binding else None,
                 "texcoord": uv_channel if uv_channel in channels else None,
-                "chunks": write_parts(folder, identifier, data, indices.reshape(-1, 3), geometry),
+                "integrity": integrity,
+                "chunks": write_parts(folder, identifier, data, triangles, geometry),
             })
         meshes.append({"name": mesh.get("name"), "primitives": primitives})
+    if strict_geometry and integrity_failures:
+        raise ValueError("Geometry admission failed:\n" + "\n".join(integrity_failures))
     return {"schema": "vice.blender.static-bindings", "version": 1, "meshes": meshes, "nodes": nodes,
             "scenes": doc["scenes"], "active_scene": doc.get("scene", 0)}
 
@@ -131,9 +197,19 @@ def main():
     parser.add_argument("--namespace", type=UUID, required=True)
     parser.add_argument("--geometry", choices=["dense", "streamed"], default="dense")
     parser.add_argument("--bindings", type=Path, required=True)
+    parser.add_argument("--strict-geometry", action="store_true",
+                        help="Reject degenerate geometry and materially different authored tangent frames")
     args = parser.parse_args()
     mapping = json.loads(args.mapping.read_text(encoding="utf-8"))
-    output = stage(args.bundle, args.assets, mapping, args.namespace, args.geometry)
+    if args.strict_geometry:
+        # Admission failures leave a previously staged asset tree untouched.
+        with TemporaryDirectory(prefix="vice-static-admission-") as scratch:
+            temporary = Path(scratch)
+            output = stage(args.bundle, temporary, mapping, args.namespace, args.geometry,
+                           strict_geometry=True)
+            shutil.copytree(temporary / "meshes", args.assets / "meshes", dirs_exist_ok=True)
+    else:
+        output = stage(args.bundle, args.assets, mapping, args.namespace, args.geometry)
     args.bindings.write_text(json.dumps(output, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
 

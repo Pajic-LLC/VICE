@@ -374,6 +374,13 @@ constexpr render::ShaderBindingKey tone_map_scene_texture_binding{
     .array_element = 0,
 };
 
+constexpr render::ShaderBindingKey exposure_texture_binding{
+    .register_class = render::ShaderRegisterClass::shader_resource,
+    .binding = 1,
+    .space = 0,
+    .array_element = 0,
+};
+
 constexpr render::ShaderBindingKey tone_map_sampler_binding{
     .register_class = render::ShaderRegisterClass::sampler,
     .binding = 0,
@@ -392,6 +399,13 @@ static constexpr std::array tone_map_fragment_resources{
     render::ShaderResourceBindingDesc{
         .register_class = render::ShaderRegisterClass::shader_resource,
         .binding = 0,
+        .space = 0,
+        .count = 1,
+        .unbounded = false,
+    },
+    render::ShaderResourceBindingDesc{
+        .register_class = render::ShaderRegisterClass::shader_resource,
+        .binding = 1,
         .space = 0,
         .count = 1,
         .unbounded = false,
@@ -517,10 +531,13 @@ struct MotionConstants {
 struct TaaConstants {
     float texel_size[2]{};
     float history_weight = 0.9F;
-    float depth_threshold = 0.0025F;
+    float depth_relative_tolerance = 0.01F;
     float history_valid = 0.0F;
     float motion_rejection = 32.0F;
     float jitter_delta_uv[2]{};
+    float depth_range[2]{};
+    float depth_absolute_tolerance = 0.015F;
+    float reactive_transparency = 1.0F;
 };
 
 static_assert(sizeof(GpuDefaultFrame) == 64U);
@@ -532,7 +549,7 @@ static_assert(sizeof(ScenePointShadowConstants) == 464U);
 static_assert(sizeof(SceneConstants) == 2272U);
 static_assert(sizeof(GpuPbrSceneConstants) == 2208U);
 static_assert(sizeof(MotionConstants) == 128U);
-static_assert(sizeof(TaaConstants) == 32U);
+static_assert(sizeof(TaaConstants) == 48U);
 
 constexpr std::string_view motion_hlsl_source = R"(
 cbuffer MotionFrame : register(b0) {
@@ -563,6 +580,10 @@ MotionVertexOut vice_runtime_motion_vs(VertexIn input, uint instance_id : SV_Ins
     output.current_clip = mul(current_view_projection, current_world);
     output.previous_clip = mul(previous_view_projection, previous_world);
     output.position = output.current_clip;
+    // This replay has its own compiled vertex program. Give read-only depth
+    // testing two single-precision depth steps for cross-program rounding,
+    // while keeping the physical clip positions unchanged for reprojection.
+    output.position.z -= 1.1920928955e-7 * output.position.w;
     return output;
 }
 float4 vice_runtime_motion_fs(MotionVertexOut input) : SV_Target0 {
@@ -575,7 +596,7 @@ float4 vice_runtime_motion_fs(MotionVertexOut input) : SV_Target0 {
     const float2 current_ndc = input.current_clip.xy / current_w;
     const float2 previous_ndc = input.previous_clip.xy / previous_w;
     const float2 velocity = (current_ndc - previous_ndc) * float2(0.5, -0.5);
-    return float4(velocity, 0.0, 1.0);
+    return float4(velocity, input.previous_clip.w, 1.0);
 }
 )";
 
@@ -609,6 +630,10 @@ vertex MotionVertexOut vice_runtime_motion_vs(
     output.current_clip = frame.current_view_projection * current_world;
     output.previous_clip = frame.previous_view_projection * previous_world;
     output.position = output.current_clip;
+    // This replay has its own compiled vertex program. Give read-only depth
+    // testing two single-precision depth steps for cross-program rounding,
+    // while keeping the physical clip positions unchanged for reprojection.
+    output.position.z -= 1.1920928955e-7 * output.position.w;
     return output;
 }
 fragment float4 vice_runtime_motion_fs(MotionVertexOut input [[stage_in]]) {
@@ -621,7 +646,7 @@ fragment float4 vice_runtime_motion_fs(MotionVertexOut input [[stage_in]]) {
     const float2 current_ndc = input.current_clip.xy / current_w;
     const float2 previous_ndc = input.previous_clip.xy / previous_w;
     const float2 velocity = (current_ndc - previous_ndc) * float2(0.5, -0.5);
-    return float4(velocity, 0.0, 1.0);
+    return float4(velocity, input.previous_clip.w, 1.0);
 }
 )";
 
@@ -630,6 +655,7 @@ cbuffer ToneMapFrame : register(b0) {
     float4 tone_map_data;
 };
 Texture2D<float4> scene_color : register(t0);
+Texture2D<float4> exposure_history : register(t1);
 SamplerState scene_sampler : register(s0);
 struct ToneMapVertexOut {
     float4 position : SV_Position;
@@ -665,8 +691,33 @@ float vice_linear_to_srgb_channel(float value) {
         ? value * 12.92
         : 1.055 * pow(value, 1.0 / 2.4) - 0.055;
 }
+// Runs on a single pixel before tone mapping. Center weighting avoids sky
+// and fixture fringes steering the view, while log luminance preserves the
+// influence of dark shopfronts and closes up smoothly on bright streets.
+float4 vice_runtime_meter_fs(ToneMapVertexOut input) : SV_Target0 {
+    if (tone_map_data.z < 0.5) return 1.0;
+    float sum = 0.0;
+    float weights = 0.0;
+    for (int y = 0; y < 7; ++y) {
+        for (int x = 0; x < 7; ++x) {
+            const float2 p = (float2(x,y) - 3.0) / 3.0;
+            const float2 uv = 0.5 + p * float2(0.40, 0.34);
+            const float weight = exp(-dot(p,p) * 0.8);
+            const float3 rgb = scene_color.SampleLevel(scene_sampler, uv, 0.0).rgb;
+            const float luma = dot(max(rgb,0.0),float3(0.2126,0.7152,0.0722));
+            sum += log2(clamp(luma,0.025,3.0)) * weight;
+            weights += weight;
+        }
+    }
+    const float target = clamp(0.19 / exp2(sum / weights), 0.62, 1.72);
+    if (tone_map_data.y < 0.5) return float4(target,0,0,1);
+    const float previous = exposure_history.Load(int3(0,0,0)).x;
+    const float rate = target < previous ? 3.2 : 1.2;
+    const float adapted = lerp(previous,target,1.0-exp(-rate*tone_map_data.x));
+    return float4(adapted,0,0,1);
+}
 float4 vice_runtime_tonemap_fs(ToneMapVertexOut input) : SV_Target0 {
-    float3 hdr = max(scene_color.Sample(scene_sampler, input.uv).rgb * tone_map_data.x, 0.0);
+    float3 hdr = max(scene_color.Sample(scene_sampler, input.uv).rgb * (tone_map_data.x * exposure_history.Load(int3(0,0,0)).x), 0.0);
     const float2 centered = input.uv * 2.0 - 1.0;
     const float radius_squared = dot(centered, centered);
     const float vignette = 1.0 - saturate(tone_map_data.y) *
@@ -722,12 +773,40 @@ float vice_linear_to_srgb_channel(float value) {
         ? value * 12.92
         : 1.055 * pow(value, 1.0 / 2.4) - 0.055;
 }
+fragment float4 vice_runtime_meter_fs(
+    ToneMapVertexOut input [[stage_in]],
+    constant ToneMapFrame& frame [[buffer(0)]],
+    texture2d<float> scene_color [[texture(0)]],
+    texture2d<float> exposure_history [[texture(1)]],
+    sampler scene_sampler [[sampler(0)]]) {
+    if (frame.tone_map_data.z < 0.5f) return 1.0f;
+    float sum = 0.0f;
+    float weights = 0.0f;
+    for (int y = 0; y < 7; ++y) {
+        for (int x = 0; x < 7; ++x) {
+            const float2 p = (float2(x,y) - 3.0f) / 3.0f;
+            const float2 uv = 0.5f + p * float2(0.40f, 0.34f);
+            const float weight = exp(-dot(p,p) * 0.8f);
+            const float3 rgb = scene_color.sample(scene_sampler,uv,level(0.0f)).rgb;
+            const float luma = dot(max(rgb,0.0f),float3(0.2126f,0.7152f,0.0722f));
+            sum += log2(clamp(luma,0.025f,3.0f)) * weight;
+            weights += weight;
+        }
+    }
+    const float target = clamp(0.19f / exp2(sum / weights),0.62f,1.72f);
+    if (frame.tone_map_data.y < 0.5f) return float4(target,0,0,1);
+    const float previous = exposure_history.read(uint2(0)).x;
+    const float rate = target < previous ? 3.2f : 1.2f;
+    const float adapted = mix(previous,target,1.0f-exp(-rate*frame.tone_map_data.x));
+    return float4(adapted,0,0,1);
+}
 fragment float4 vice_runtime_tonemap_fs(
     ToneMapVertexOut input [[stage_in]],
     constant ToneMapFrame& frame [[buffer(0)]],
     texture2d<float> scene_color [[texture(0)]],
+    texture2d<float> exposure_history [[texture(1)]],
     sampler scene_sampler [[sampler(0)]]) {
-    float3 hdr = max(scene_color.sample(scene_sampler, input.uv).rgb * frame.tone_map_data.x, 0.0);
+    float3 hdr = max(scene_color.sample(scene_sampler, input.uv).rgb * (frame.tone_map_data.x * exposure_history.read(uint2(0)).x), 0.0);
     const float2 centered = input.uv * 2.0 - 1.0;
     const float radius_squared = dot(centered, centered);
     const float vignette = 1.0 - clamp(frame.tone_map_data.y, 0.0, 1.0) *
@@ -1375,10 +1454,13 @@ std::vector<RuntimeReflectionProbe> collect_runtime_reflection_probes(const worl
         if (!entity.spatial_state.has_value() || !entity.reflection_probe.has_value() ||
             !entity.reflection_probe->enabled) continue;
         std::optional<world::ResourceId> environment;
+        std::optional<world::ResourceId> sky_environment;
         for (const auto& reference : entity.resource_references) {
             if (reference.role == world::ResourceRole::reflection_environment && reference.resource.valid()) {
                 environment = reference.resource;
-                break;
+            }
+            if (reference.role == world::ResourceRole::sky_environment && reference.resource.valid()) {
+                sky_environment = reference.resource;
             }
         }
         if (!environment.has_value()) continue;
@@ -1388,6 +1470,7 @@ std::vector<RuntimeReflectionProbe> collect_runtime_reflection_probes(const worl
             .environment = *environment,
             .position = entity.spatial_state->global_position,
             .authored = entity.authored_transform.value_or(world::AuthoredTransform{}),
+            .sky_environment = sky_environment,
         });
     }
     return probes;
@@ -2116,6 +2199,13 @@ struct RuntimeSceneRenderer::State {
     std::unique_ptr<render::GraphicsPipeline> tone_map_pipeline;
     std::unique_ptr<render::Sampler> tone_map_sampler;
     std::unique_ptr<render::Buffer> tone_map_constants;
+    std::unique_ptr<render::ShaderModule> exposure_meter_shader;
+    std::unique_ptr<render::GraphicsPipeline> exposure_meter_pipeline;
+    std::unique_ptr<render::Buffer> exposure_meter_constants;
+    std::array<std::unique_ptr<render::Texture>,2> exposure_history;
+    std::optional<std::uint64_t> exposure_tick;
+    std::size_t exposure_write_index = 0;
+    bool adapt_exposure = false;
     std::unique_ptr<render::ShaderModule> gpu_shadow_vertex_shader;
     std::unique_ptr<render::GraphicsPipeline> gpu_shadow_pipeline;
     std::unique_ptr<render::ShaderModule> masked_shadow_vertex_shader;
@@ -2124,6 +2214,8 @@ struct RuntimeSceneRenderer::State {
     std::unique_ptr<render::Buffer> cascade_caster_indices;
     std::unique_ptr<render::Buffer> cascade_caster_upload;
     std::array<std::unique_ptr<render::Texture>, runtime_shadow_cascade_count> shadow_maps;
+    detail::PointShadowSnapshot point_history{};
+    detail::PointShadowSnapshot point_pending{};
     detail::DirectionalShadowSnapshot directional_shadow_snapshot;
     detail::DirectionalShadowSnapshot next_directional_shadow_snapshot;
     std::vector<std::uint32_t> directional_shadow_caster_indices;
@@ -2182,6 +2274,8 @@ bool RuntimeSceneRenderer::initialize(
     if(!std::filesystem::is_directory(state_->builtin_shader_root,shader_path_error)) state_->builtin_shader_root.clear();
     detail::packaged_shader_root=state_->builtin_shader_root;
     state_->device = &device;
+    state_->point_history = {};
+    state_->point_pending = {};
     state_->directional_shadow_snapshot = {};
     state_->next_directional_shadow_snapshot = {};
     state_->directional_shadow_caster_indices.clear();
@@ -2312,6 +2406,7 @@ bool RuntimeSceneRenderer::initialize(
     pipeline_desc.vertex_shader = state_->vertex_shader.get();
     pipeline_desc.fragment_shader = state_->fragment_shader.get();
     pipeline_desc.color_format = render::TextureFormat::rgba16_float;
+    pipeline_desc.write_alpha = false;
     pipeline_desc.cull_mode = render::CullMode::none;
     pipeline_desc.depth.format = render::TextureFormat::depth32_float;
     pipeline_desc.depth.test_enabled = true;
@@ -2360,6 +2455,7 @@ bool RuntimeSceneRenderer::initialize(
         gpu_pbr_pipeline_desc.vertex_shader = state_->gpu_pbr_vertex_shader.get();
         gpu_pbr_pipeline_desc.fragment_shader = state_->gpu_pbr_fragment_shader.get();
         gpu_pbr_pipeline_desc.color_format = render::TextureFormat::rgba16_float;
+        gpu_pbr_pipeline_desc.write_alpha = false;
         gpu_pbr_pipeline_desc.cull_mode = render::CullMode::none;
         gpu_pbr_pipeline_desc.depth.format = render::TextureFormat::depth32_float;
         gpu_pbr_pipeline_desc.depth.test_enabled = true;
@@ -2404,6 +2500,7 @@ bool RuntimeSceneRenderer::initialize(
     sky_pipeline_desc.vertex_shader = state_->sky_vertex_shader.get();
     sky_pipeline_desc.fragment_shader = state_->sky_fragment_shader.get();
     sky_pipeline_desc.color_format = render::TextureFormat::rgba16_float;
+    sky_pipeline_desc.write_alpha = false;
     sky_pipeline_desc.cull_mode = render::CullMode::none;
     sky_pipeline_desc.debug_name = "VICE Runtime sky/atmosphere pipeline";
     state_->sky_pipeline = device.create_graphics_pipeline(sky_pipeline_desc);
@@ -2675,6 +2772,31 @@ bool RuntimeSceneRenderer::initialize(
         return false;
     }
 
+    auto meter_fragment_desc = tone_fragment_desc;
+    meter_fragment_desc.entry_point = "vice_runtime_meter_fs";
+    meter_fragment_desc.debug_name = "VICE Runtime exposure meter fragment";
+    state_->exposure_meter_shader = device.create_shader_module(meter_fragment_desc);
+    auto meter_pipeline_desc = tone_pipeline_desc;
+    meter_pipeline_desc.fragment_shader = state_->exposure_meter_shader.get();
+    meter_pipeline_desc.color_format = render::TextureFormat::rgba16_float;
+    meter_pipeline_desc.debug_name = "VICE Runtime exposure meter pipeline";
+    if (state_->exposure_meter_shader)
+        state_->exposure_meter_pipeline = device.create_graphics_pipeline(meter_pipeline_desc);
+    state_->exposure_meter_constants = create_tone_map_constant_buffer(device);
+    for (auto& history : state_->exposure_history) {
+        history = device.create_texture({
+            .width = 1U, .height = 1U,
+            .format = render::TextureFormat::rgba16_float,
+            .usage = render::TextureUsage::color_attachment | render::TextureUsage::sampled,
+            .debug_name = "VICE Runtime exposure history",
+        });
+    }
+    if (!state_->exposure_meter_pipeline || !state_->exposure_meter_constants ||
+        !state_->exposure_history[0] || !state_->exposure_history[1]) {
+        set_diagnostics(diagnostics, "VICE Runtime could not create exposure metering resources.");
+        return false;
+    }
+
     render::ShaderModuleDesc gpu_shadow_vertex_desc;
     gpu_shadow_vertex_desc.stage = render::ShaderStage::vertex;
     gpu_shadow_vertex_desc.language = vertex_desc.language;
@@ -2861,7 +2983,8 @@ bool RuntimeSceneRenderer::resize(
     motion_desc.width = metrics.drawable_width;
     motion_desc.height = metrics.drawable_height;
     motion_desc.format = render::TextureFormat::rgba16_float;
-    motion_desc.usage = render::TextureUsage::color_attachment | render::TextureUsage::sampled;
+    motion_desc.usage = render::TextureUsage::color_attachment | render::TextureUsage::sampled |
+        render::TextureUsage::copy_source;
     motion_desc.debug_name = "VICE Runtime motion vectors";
     auto motion_vectors = state_->device->create_texture(motion_desc);
     if (!motion_vectors) {
@@ -2927,6 +3050,12 @@ bool RuntimeSceneRenderer::resize(
     if (diagnostics != nullptr) diagnostics->clear();
     return true;
 }
+
+void RuntimeSceneRenderer::set_adaptive_exposure(bool enabled) noexcept {
+    state_->adapt_exposure = enabled;
+    state_->exposure_tick.reset();
+}
+
 
 bool RuntimeSceneRenderer::set_exposure(
     const float exposure,
@@ -3084,7 +3213,7 @@ bool RuntimeSceneRenderer::render_legacy(
         set_diagnostics(diagnostics, resident_scene_build.diagnostics);
         return false;
     }
-    const auto& resident_scene = resident_scene_build.scene;
+    auto& resident_scene = resident_scene_build.scene;
     auto resource_residency_build = build_runtime_render_resource_residency(
         resident_scene,
         state_->catalog,
@@ -3241,11 +3370,11 @@ bool RuntimeSceneRenderer::render_legacy(
         ? *authored_camera
         : fallback_camera(instances, state_->catalog, aspect);
     const math::Mat4 unjittered_view_projection = runtime_camera.view_projection;
-    const auto jitter = runtime_taa_jitter(
+    const auto jitter = render_diagnostics_.temporal_antialiasing ? runtime_taa_jitter(
         state_->temporal_history.completed_frames(),
         metrics.drawable_width,
         metrics.drawable_height
-    );
+    ) : RuntimeTemporalJitter{};
     const math::Mat4 view_projection = runtime_apply_projection_jitter(
         unjittered_view_projection,
         jitter
@@ -3351,7 +3480,16 @@ bool RuntimeSceneRenderer::render_legacy(
             .direction = {-0.431934F, -0.863868F, -0.259161F},
         });
     }
-    const RuntimeAtmosphereFrame atmosphere = runtime_atmosphere_frame(runtime_lights);
+    auto atmosphere = runtime_atmosphere_frame(runtime_lights);
+    if (global_environment.available && std::none_of(runtime_lights.begin(), runtime_lights.end(),
+            [](const RuntimeLight& light) {
+                return light.light.enabled && light.light.type == world::LightType::directional &&
+                       light.light.intensity > 0.0F;
+            })) {
+        // A panorama is authoritative at night. The procedural fallback sun
+        // is reserved for worlds without an authored sky.
+        atmosphere.sun_intensity = 0.0F;
+    }
     const auto point_receivers = runtime_visibility_frustum(
         runtime_camera.forward, runtime_camera.up, runtime_camera.camera.vertical_fov_radians,
         runtime_camera.aspect_ratio, runtime_camera.camera.near_plane, runtime_camera.camera.far_plane
@@ -3359,7 +3497,11 @@ bool RuntimeSceneRenderer::render_legacy(
     const auto point_shadow_views = runtime_point_shadow_views(
         camera_global_position, runtime_lights, &point_receivers
     );
-    const auto& reflection_probes = resident_scene.reflection_probes;
+    auto& reflection_probes = resident_scene.reflection_probes;
+    std::erase_if(reflection_probes, [&](const RuntimeReflectionProbe& probe) {
+        return !render_diagnostics_.local_reflection_probes ||
+            (probe.sky_environment && *probe.sky_environment != global_environment.resource_id);
+    });
     for (const auto& probe : reflection_probes) {
         const auto binding = state_->environment.binding(probe.environment);
         if (!binding.available || binding.scope != render::EnvironmentScope::local_probe) {
@@ -3368,6 +3510,46 @@ bool RuntimeSceneRenderer::render_legacy(
                 probe.environment.value.to_string() + "`.");
             return false;
         }
+    }
+
+    // Indexed opaque draws share a frame binding. Supply the nearest resident
+    // local volumes and evaluate their influence at the shaded world position.
+    std::array<const RuntimeReflectionProbe*, runtime_local_reflection_probe_count> indexed_probes{};
+    std::array<detail::RuntimeEnvironmentBinding, runtime_local_reflection_probe_count> indexed_environments{};
+    const auto probe_distance_squared = [&](const RuntimeReflectionProbe& probe) {
+        const math::Vec3 displacement{
+            static_cast<float>(camera_global_position.x - probe.position.x),
+            static_cast<float>(camera_global_position.y - probe.position.y),
+            static_cast<float>(camera_global_position.z - probe.position.z),
+        };
+        const auto local = rotate_vector({
+            -probe.authored.rotation.x, -probe.authored.rotation.y,
+            -probe.authored.rotation.z, probe.authored.rotation.w,
+        }, displacement);
+        const float x = std::max(0.0F, std::abs(local.x) - probe.probe.half_extents.x * probe.authored.scale.x);
+        const float y = std::max(0.0F, std::abs(local.y) - probe.probe.half_extents.y * probe.authored.scale.y);
+        const float z = std::max(0.0F, std::abs(local.z) - probe.probe.half_extents.z * probe.authored.scale.z);
+        return x * x + y * y + z * z;
+    };
+    for (const auto& probe : reflection_probes) {
+        const auto before = [&](const RuntimeReflectionProbe* other) {
+            if (other == nullptr) return true;
+            const float distance = probe_distance_squared(probe);
+            const float other_distance = probe_distance_squared(*other);
+            if (distance != other_distance) return distance < other_distance;
+            if (probe.probe.priority != other->probe.priority) return probe.probe.priority > other->probe.priority;
+            return std::lexicographical_compare(
+                probe.entity.bytes().begin(), probe.entity.bytes().end(),
+                other->entity.bytes().begin(), other->entity.bytes().end()
+            );
+        };
+        const auto insertion = std::find_if(indexed_probes.begin(), indexed_probes.end(), before);
+        if (insertion == indexed_probes.end()) continue;
+        std::move_backward(insertion, indexed_probes.end() - 1, indexed_probes.end());
+        *insertion = &probe;
+    }
+    for (std::size_t index = 0; index < indexed_probes.size(); ++index) {
+        if (indexed_probes[index]) indexed_environments[index] = state_->environment.binding(indexed_probes[index]->environment);
     }
 
     auto commands = state_->device->create_command_list();
@@ -3390,9 +3572,14 @@ bool RuntimeSceneRenderer::render_legacy(
                (position.y - camera_global_position.y) * runtime_camera.forward.y +
                (position.z - camera_global_position.z) * runtime_camera.forward.z;
     };
-    std::stable_sort(transparent, instances.end(), [&](const auto& left, const auto& right) {
-        return sort_depth(left) > sort_depth(right);
-    });
+    const auto opaque_count = static_cast<std::size_t>(transparent - instances.begin());
+    if (render_diagnostics_.blended_surfaces) {
+        std::stable_sort(transparent, instances.end(), [&](const auto& left, const auto& right) {
+            return sort_depth(left) > sort_depth(right);
+        });
+    } else {
+        instances.erase(transparent, instances.end());
+    }
     const auto prepare_start = Clock::now();
     frame_profile_.residency_seconds = elapsed(residency_start, prepare_start);
     frame_profile_.geometry_bytes = resource_residency.geometry.resident_bytes;
@@ -3400,47 +3587,50 @@ bool RuntimeSceneRenderer::render_legacy(
     frame_profile_.geometry_resources = resource_residency.geometry.resources.size();
     frame_profile_.texture_resources = resource_residency.textures.resources.size();
 
-    const auto opaque_instances = std::span{instances}.first(
-        static_cast<std::size_t>(transparent - instances.begin()));
+    const auto opaque_instances = std::span{instances}.first(opaque_count);
 
-    const auto ray_tracing_plan = build_runtime_ray_tracing_scene_plan(
-        opaque_instances,
-        state_->catalog.records(),
-        camera_global_position
-    );
-    if (!ray_tracing_plan) {
-        set_diagnostics(diagnostics, ray_tracing_plan.diagnostics);
-        return false;
-    }
-    const auto ray_tracing_execution = state_->ray_tracing_scene.execute(
-        *state_->device,
-        *commands,
-        ray_tracing_plan,
-        [&](const RuntimeRayTracingBlasKey& key)
-            -> std::optional<RuntimeRayTracingGeometryBinding> {
-            const auto found = state_->meshes.find(key.mesh);
-            if (found == state_->meshes.end() || !found->second.vertices || !found->second.indices) {
-                return std::nullopt;
-            }
-            const auto skin = state_->skinning.find(key.mesh);
-            return RuntimeRayTracingGeometryBinding{
-                .vertex_buffer = found->second.vertices.get(),
-                .vertex_offset = 0U,
-                .vertex_stride = static_cast<std::uint32_t>(sizeof(render::MeshVertex)),
-                .vertex_format = render::VertexFormat::float32x3,
-                .index_buffer = found->second.indices.get(),
-                .index_offset = 0U,
-                .index_format = render::IndexFormat::uint32,
-                .opaque = true,
-                .bind_mesh_fingerprint = skin ? skin->bind_mesh_fingerprint : 0U,
-            };
+    if (render_diagnostics_.build_ray_scene) {
+        const auto ray_tracing_plan = build_runtime_ray_tracing_scene_plan(
+            opaque_instances,
+            state_->catalog.records(),
+            camera_global_position
+        );
+        if (!ray_tracing_plan) {
+            set_diagnostics(diagnostics, ray_tracing_plan.diagnostics);
+            return false;
         }
-    );
-    if (!ray_tracing_execution) {
-        set_diagnostics(diagnostics, ray_tracing_execution.diagnostics);
-        return false;
+        const auto ray_tracing_execution = state_->ray_tracing_scene.execute(
+            *state_->device,
+            *commands,
+            ray_tracing_plan,
+            [&](const RuntimeRayTracingBlasKey& key)
+                -> std::optional<RuntimeRayTracingGeometryBinding> {
+                const auto found = state_->meshes.find(key.mesh);
+                if (found == state_->meshes.end() || !found->second.vertices || !found->second.indices) {
+                    return std::nullopt;
+                }
+                const auto skin = state_->skinning.find(key.mesh);
+                return RuntimeRayTracingGeometryBinding{
+                    .vertex_buffer = found->second.vertices.get(),
+                    .vertex_offset = 0U,
+                    .vertex_stride = static_cast<std::uint32_t>(sizeof(render::MeshVertex)),
+                    .vertex_format = render::VertexFormat::float32x3,
+                    .index_buffer = found->second.indices.get(),
+                    .index_offset = 0U,
+                    .index_format = render::IndexFormat::uint32,
+                    .opaque = true,
+                    .bind_mesh_fingerprint = skin ? skin->bind_mesh_fingerprint : 0U,
+                };
+            }
+        );
+        if (!ray_tracing_execution) {
+            set_diagnostics(diagnostics, ray_tracing_execution.diagnostics);
+            return false;
+        }
+        state_->ray_tracing_counters = ray_tracing_execution.counters;
+    } else {
+        state_->ray_tracing_counters = {};
     }
-    state_->ray_tracing_counters = ray_tracing_execution.counters;
 
     if (instances.size() > std::numeric_limits<std::uint32_t>::max()) {
         set_diagnostics(diagnostics, "Runtime scene instance count exceeds the GPU visibility contract.");
@@ -3814,6 +4004,37 @@ bool RuntimeSceneRenderer::render_legacy(
             atmosphere,
             global_environment
         );
+        const std::array local_metadata{
+            gpu_pbr_constants.environment_secondary_metadata,
+            gpu_pbr_constants.environment_tertiary_metadata,
+        };
+        for (std::size_t index = 0; index < indexed_probes.size(); ++index) {
+            const auto* probe = indexed_probes[index];
+            if (!probe) continue;
+            const auto& binding = indexed_environments[index];
+            float* metadata = local_metadata[index];
+            metadata[0] = binding.intensity;
+            metadata[1] = binding.rotation_radians;
+            metadata[2] = binding.max_specular_lod;
+            metadata[3] = probe->probe.blend_distance;
+            auto& space = gpu_pbr_constants.environment_projections[index + 1U];
+            const auto& rotation = probe->authored.rotation;
+            const auto inverse = math::rotation({-rotation.x, -rotation.y, -rotation.z, rotation.w});
+            const auto offset = math::translation({
+                static_cast<float>(camera_global_position.x - probe->position.x),
+                static_cast<float>(camera_global_position.y - probe->position.y),
+                static_cast<float>(camera_global_position.z - probe->position.z),
+            });
+            space.probe_from_model = math::multiply(inverse, offset);
+            space.half_extents_enabled[0] = probe->probe.half_extents.x * probe->authored.scale.x;
+            space.half_extents_enabled[1] = probe->probe.half_extents.y * probe->authored.scale.y;
+            space.half_extents_enabled[2] = probe->probe.half_extents.z * probe->authored.scale.z;
+            space.half_extents_enabled[3] = 1.0F;
+            space.rotation[0] = rotation.x;
+            space.rotation[1] = rotation.y;
+            space.rotation[2] = rotation.z;
+            space.rotation[3] = rotation.w;
+        }
         gpu_pbr_constants.ambient_occlusion_metadata[3] = static_cast<float>(lighting_view_);
         if (!state_->gpu_pbr_frame->write(
                 0U, std::as_bytes(std::span{&gpu_pbr_constants, 1})
@@ -3844,6 +4065,9 @@ bool RuntimeSceneRenderer::render_legacy(
         std::array<std::vector<PointShadowDrawRange>, runtime_point_shadow_face_count>,
         runtime_point_shadow_light_count
     > point_shadow_ranges;
+    for (auto& light : state_->point_pending) {
+        for (auto& face : light) face.casters.clear();
+    }
     std::vector<std::uint32_t> point_shadow_indices;
     if (!gpu_shadow_plan.batches.empty()) {
         for (std::size_t light_slot = 0U; light_slot < point_shadow_views.size(); ++light_slot) {
@@ -3889,6 +4113,15 @@ bool RuntimeSceneRenderer::render_legacy(
                         visible_casters.push_back(sphere.instance_index);
                         ++ranges[gpu_shadow_plan.instance_batches[sphere.instance_index]].count;
                     }
+                }
+                auto& pending = state_->point_pending[light_slot][face_index];
+                for (const auto index : visible_casters) {
+                    const auto& batch = gpu_shadow_plan.batches[gpu_shadow_plan.instance_batches[index]];
+                    const auto& id = instances[index].mesh;
+                    pending.casters.push_back({
+                        id, point_models[index].values, state_->meshes.at(id).source_fingerprint,
+                        batch.index_count, batch.first_index, batch.vertex_offset
+                    });
                 }
                 if (visible_casters.empty()) {
                     ranges.clear();
@@ -3959,6 +4192,16 @@ bool RuntimeSceneRenderer::render_legacy(
             .structure_stride = sizeof(math::Mat4),
         };
         for (std::size_t face_index = 0U; face_index < runtime_point_shadow_face_count; ++face_index) {
+            auto& previous = state_->point_history[light_slot][face_index];
+            auto& pending = state_->point_pending[light_slot][face_index];
+            pending.projection = point_shadow_views[light_slot]->face_view_projections[face_index].values;
+            if (render_diagnostics_.point_shadow_cache && previous.reusable(pending)) {
+                ++frame_profile_.point_shadow_faces_reused;
+                continue;
+            }
+            // A failed encode or submit may have partially overwritten the map.
+            previous.valid = false;
+            ++frame_profile_.point_shadow_faces_rendered;
             if (!commands->begin_depth_render_pass(
                     *state_->point_shadow_maps[light_slot][face_index], 1.0F, true
                 ) || !commands->set_viewport(render::Viewport{
@@ -4554,7 +4797,8 @@ bool RuntimeSceneRenderer::render_legacy(
     const bool show_panorama = global_environment.background_intensity > 0.0F;
     const auto& sky_pipeline = show_panorama ? state_->panorama_pipeline : state_->sky_pipeline;
     render::RenderPassDesc sky_pass;
-    sky_pass.clear_color = clear_color;
+    // Alpha starts at zero and accumulates only blended scene coverage.
+    sky_pass.clear_color = render::Color{clear_color.red, clear_color.green, clear_color.blue, 0.0F};
     sky_pass.debug_name = "VICE Runtime sky";
     if (!commands->begin_render_pass(*scene_color, sky_pass) ||
         !commands->set_viewport(render::Viewport{
@@ -4868,15 +5112,17 @@ bool RuntimeSceneRenderer::render_legacy(
             environment_sampler != nullptr;
         for (std::size_t source_index = 0U; source_index < 3U && gpu_pbr_bound; ++source_index) {
             const std::uint32_t base = 16U + static_cast<std::uint32_t>(source_index) * 3U;
+            const auto* local = source_index != 0U && indexed_environments[source_index - 1U].available
+                ? &indexed_environments[source_index - 1U] : nullptr;
             gpu_pbr_bound =
                 commands->set_graphics_texture(
-                    gpu_pbr_lighting_texture_binding(base), *environment_irradiance
+                    gpu_pbr_lighting_texture_binding(base), *(local ? local->irradiance : environment_irradiance)
                 ) &&
                 commands->set_graphics_texture(
-                    gpu_pbr_lighting_texture_binding(base + 1U), *environment_specular
+                    gpu_pbr_lighting_texture_binding(base + 1U), *(local ? local->specular : environment_specular)
                 ) &&
                 commands->set_graphics_texture(
-                    gpu_pbr_lighting_texture_binding(base + 2U), *environment_brdf
+                    gpu_pbr_lighting_texture_binding(base + 2U), *(local ? local->brdf_lut : environment_brdf)
                 );
         }
         gpu_pbr_bound = gpu_pbr_bound && commands->set_graphics_sampler(
@@ -5057,10 +5303,15 @@ bool RuntimeSceneRenderer::render_legacy(
             };
             std::array<WeightedEnvironment, runtime_local_reflection_probe_count + 1U> storage{};
             std::size_t environment_count = 0U;
-            const auto blend = select_runtime_reflection_probes(
-                instance.spatial.global_position,
-                reflection_probes
-            );
+            // Blender assemblies often keep their origin at the district
+            // datum, far from a storefront's actual glass. Select at the
+            // transformed surface bounds in the camera-relative frame.
+            const world::GlobalPosition surface_center{
+                camera_global_position.x + sphere.center.x,
+                camera_global_position.y + sphere.center.y,
+                camera_global_position.z + sphere.center.z,
+            };
+            const auto blend = select_runtime_reflection_probes(surface_center, reflection_probes);
             for (std::size_t probe_index = 0U; probe_index < blend.local_environments.size(); ++probe_index) {
                 if (!blend.local_environments[probe_index].has_value() || blend.local_weights[probe_index] <= 0.0F) continue;
                 const auto local = state_->environment.binding(*blend.local_environments[probe_index]);
@@ -5353,14 +5604,17 @@ bool RuntimeSceneRenderer::render_legacy(
                     1.0F / static_cast<float>(metrics.drawable_width),
                     1.0F / static_cast<float>(metrics.drawable_height),
                 },
-                .history_weight = 0.84F,
-                .depth_threshold = 0.0025F,
+                .history_weight = render_diagnostics_.temporal_antialiasing ? 0.84F : 0.0F,
+                .depth_relative_tolerance = 0.01F,
                 .history_valid = temporal_frame.history_valid ? 1.0F : 0.0F,
                 .motion_rejection = 32.0F,
                 .jitter_delta_uv = {
                     0.5F * (temporal_frame.jitter.x_ndc - temporal_frame.previous_jitter.x_ndc),
                     -0.5F * (temporal_frame.jitter.y_ndc - temporal_frame.previous_jitter.y_ndc),
                 },
+                .depth_range = {runtime_camera.camera.near_plane, runtime_camera.camera.far_plane},
+                .reactive_transparency = render_diagnostics_.reactive_transparency && instances.size() > opaque_count
+                    ? 1.0F : 0.0F,
             };
             if (!state_->taa_constants->write(
                     0U,
@@ -5525,6 +5779,33 @@ bool RuntimeSceneRenderer::render_legacy(
                 set_diagnostics(diagnostics, "VICE Runtime post-process plan has an invalid tone-map pass.");
                 return false;
             }
+            auto& metered = *state_->exposure_history[state_->exposure_write_index];
+            const auto tick = world.world_clock().ticks;
+            const bool continuous = state_->exposure_tick && tick >= *state_->exposure_tick;
+            const float elapsed = continuous ? std::min(0.25F,static_cast<float>(
+                static_cast<double>(tick - *state_->exposure_tick) /
+                static_cast<double>(world::world_ticks_per_second))) : 0.0F;
+            const std::array meter_parameters{elapsed,continuous ? 1.0F : 0.0F,
+                                               state_->adapt_exposure ? 1.0F : 0.0F,0.0F};
+            render::RenderPassDesc meter_pass;
+            meter_pass.clear_color = render::Color{1,0,0,1};
+            if (!state_->exposure_meter_constants->write(0U,std::as_bytes(std::span{meter_parameters})) ||
+                !commands->begin_render_pass(metered,meter_pass) ||
+                !commands->set_viewport(render::Viewport{.width = 1, .height = 1}) ||
+                !commands->set_scissor_rect(render::ScissorRect{.width = 1, .height = 1}) ||
+                !commands->set_graphics_pipeline(*state_->exposure_meter_pipeline) ||
+                !commands->set_graphics_constant_buffer(tone_map_constants_binding,
+                    *state_->exposure_meter_constants,0U,sizeof(ToneMapConstants)) ||
+                !commands->set_graphics_texture(tone_map_scene_texture_binding,*state_->scene_color) ||
+                !commands->set_graphics_texture(exposure_texture_binding,
+                    *state_->exposure_history[1U-state_->exposure_write_index]) ||
+                !commands->set_graphics_sampler(tone_map_sampler_binding,*state_->tone_map_sampler) ||
+                !commands->draw(3U) || !commands->end_render_pass()) {
+                set_diagnostics(diagnostics, "VICE Runtime could not meter HDR scene luminance.");
+                return false;
+            }
+            state_->exposure_tick = tick;
+            state_->exposure_write_index = 1U-state_->exposure_write_index;
             render::RenderPassDesc presentation_pass;
             presentation_pass.clear_color = render::Color{0.0F, 0.0F, 0.0F, 1.0F};
             const bool began = target != nullptr
@@ -5550,6 +5831,7 @@ bool RuntimeSceneRenderer::render_legacy(
                     tone_map_scene_texture_binding,
                     *working_color
                 ) ||
+                !commands->set_graphics_texture(exposure_texture_binding,metered) ||
                 !commands->set_graphics_sampler(
                     tone_map_sampler_binding,
                     *state_->tone_map_sampler
@@ -5605,6 +5887,11 @@ bool RuntimeSceneRenderer::render_legacy(
         return false;
     }
 
+    for (std::size_t slot = 0; slot < point_shadow_views.size(); ++slot) {
+        if (!point_shadow_views[slot]) continue;
+        std::swap(state_->point_history[slot], state_->point_pending[slot]);
+        for (auto& face : state_->point_history[slot]) face.valid = true;
+    }
     if (uses_shadow_cascades) std::swap(state_->directional_shadow_snapshot, next_shadows);
     frame_profile_.submit_seconds = elapsed(submit_start, Clock::now());
     frame_profile_.gpu_seconds = state_->device->submitted_gpu_seconds() - gpu_start;

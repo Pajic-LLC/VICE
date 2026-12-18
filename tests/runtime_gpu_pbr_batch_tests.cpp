@@ -270,23 +270,6 @@ void validate_environment_shader_contract() {
         "return (diffuse + specular * fresnel) * metadata.x * metadata.w;";
 
     require(
-        count_occurrences(shader, fresnel_contract) == 3U,
-        "global environment and both local probes must use the same Fresnel/BRDF contract"
-    );
-    require(
-        count_occurrences(shader, kd_contract) == 3U,
-        "global environment and both local probes must use the non-metal diffuse energy split"
-    );
-    require(
-        count_occurrences(shader, diffuse_contract) == 2U &&
-            count_occurrences(shader, "diffuse_response = kd * albedo * occlusion * metadata.w") == 1U,
-        "global environment and both local probes must apply albedo exactly once in diffuse IBL"
-    );
-    require(
-        count_occurrences(shader, composition_contract) == 2U,
-        "local probes must compose diffuse and specular before intensity and source weighting"
-    );
-    require(
         shader.find("environment * base_sample.rgb") == std::string_view::npos &&
             shader.find("environment*base_sample.rgb") == std::string_view::npos,
         "fragment composition must not multiply accumulated environment specular by base color"
@@ -316,20 +299,40 @@ void validate_environment_shader_contract() {
     const auto source_0 = source_block(
         shader,
         "float3 vice_environment_source_0(",
-        "float3 vice_environment_source_1("
+        "float vice_local_probe_weight("
     );
-    const auto source_1 = source_block(
+    const auto local_lighting = source_block(
         shader,
-        "float3 vice_environment_source_1(",
-        "float3 vice_environment_source_2("
-    );
-    const auto source_2 = source_block(
-        shader,
-        "float3 vice_environment_source_2(",
+        "ViceProbeLighting vice_local_probe_lighting(",
         "float vice_ray_ambient_occlusion_visibility("
     );
+    const auto local_blend = source_block(
+        shader,
+        "const float local_weight = max(weight_1, weight_2);",
+        "const float3 environment = diffuse_gi + diffuse_environment + specular_environment;"
+    );
     require(
-        source_0.find("vice_runtime_reflection_specular(pixel_position, raster_specular)") !=
+        source_0.find(fresnel_contract) != std::string_view::npos &&
+            local_lighting.find("specular * (f0 * brdf.x + brdf.y) * metadata.x") != std::string_view::npos,
+        "global and local environment specular must use the same Fresnel/BRDF response"
+    );
+    require(
+        source_0.find(kd_contract) != std::string_view::npos &&
+            source_0.find("diffuse_response = kd * albedo * occlusion * metadata.w") != std::string_view::npos &&
+            local_blend.find("(1.0 - f0) * (1.0 - metallic_value) * base_sample.rgb * occlusion") !=
+                std::string_view::npos &&
+            local_lighting.find("lighting.diffuse = diffuse * diffuse_response;") != std::string_view::npos &&
+            count_occurrences(local_blend, "vice_local_probe_lighting(") == 2U,
+        "global and local diffuse IBL must use the non-metal energy split and apply albedo once"
+    );
+    require(
+        local_blend.find("1.0 / (weight_1 + weight_2)") != std::string_view::npos &&
+            local_blend.find("diffuse * (visibility * fallback_weights.x), local_weight") != std::string_view::npos &&
+            local_blend.find("specular * (visibility * fallback_weights.y) - fallback_specular") != std::string_view::npos,
+        "overlapping local probes must normalize weights before blending with global light"
+    );
+    require(
+        source_0.find("vice_runtime_reflection_specular(pixel_position, raster_specular, traced_weight)") !=
             std::string_view::npos,
         "RT reflection replacement must remain on the global environment specular source"
     );
@@ -341,12 +344,12 @@ void validate_environment_shader_contract() {
         "global sky intensity must scale raster fallbacks while reconstructed radiance receives only spatial weight"
     );
     require(
-        source_1.find("vice_runtime_reflection_specular") == std::string_view::npos &&
-            source_2.find("vice_runtime_reflection_specular") == std::string_view::npos,
+        local_lighting.find("vice_runtime_reflection_specular") == std::string_view::npos &&
+            local_blend.find("vice_runtime_reflection_specular") == std::string_view::npos,
         "RT reflection replacement must not replace local-probe specular sources"
     );
     const auto direct = source_block(shader, "for (uint index = 0; index < light_count; ++index) {",
-                                     "const float3 global_environment");
+                                     "float3 diffuse_gi, diffuse_environment, specular_environment;");
     const auto skip_shadow = direct.find("if (lighting_view != 6 && all(direct_sample + specular_sample == 0.0)) continue;");
     const auto directional_shadow = direct.find("directional_shadow_map.Load");
     const auto local_shadow = direct.find("point_shadow_visibility(");

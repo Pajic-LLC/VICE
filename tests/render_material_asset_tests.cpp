@@ -190,6 +190,41 @@ int main() {
     assert(nearly_equal(decoded_transparent.asset->base_color.alpha, 0.25F));
 
 
+    auto room_source = transparent_source;
+    const auto replace_text = [](std::string& text, const std::string& old_text, const std::string& next_text) {
+        const auto offset = text.find(old_text);
+        assert(offset != std::string::npos);
+        text.replace(offset, old_text.size(), next_text);
+    };
+    replace_text(room_source, "shaders/custom.hlsl", "shaders/vice_surface_v3.hlsl");
+    replace_text(room_source, "vertex custom_vs", "vertex vice_surface_vs");
+    replace_text(room_source, "fragment custom_fs", "fragment vice_window_room_fs");
+    const auto parse_room = tools::render_material_cooker::parse_source_manifest;
+    assert(!parse_room(room_source).source);
+    assert(!parse_room(transparent_source + "window_room_seed 17\n").source);
+    const std::string room_fields = "window_room_depth_ratio 1.75\nwindow_room_seed 43210\n";
+    const auto room = parse_room(room_source + room_fields);
+    assert(room.source);
+    const auto cooked_room = tools::render_material_cooker::cook(
+        *room.source, "rooms/vertex/shader.vice.json", "rooms/fragment/shader.vice.json"
+    );
+    assert(cooked_room.success);
+    const auto decoded_room = render::decode_render_material_asset(cooked_room.bytes);
+    assert(decoded_room.asset);
+    assert(render::render_material_uses_alpha_blending(decoded_room.asset->version));
+    assert(nearly_equal(decoded_room.asset->metallic * 3.75F + .25F, 1.75F));
+    assert(std::lround(decoded_room.asset->emissive_color.alpha * 65535.0F) == 43210L);
+    assert(nearly_equal(decoded_transparent.asset->emissive_color.alpha, 1.0F));
+    assert(nearly_equal(decoded_transparent.asset->metallic, 0.0F));
+    assert(!parse_room(room_source + "window_room_depth_ratio 4.1\nwindow_room_seed 1\n").source);
+    assert(!parse_room(room_source + "window_room_depth_ratio .3\nwindow_room_seed 65536\n").source);
+    assert(!parse_room(room_source + "window_room_depth_ratio .3\nwindow_room_seed -1\n").source);
+    assert(!parse_room(room_source + room_fields + "window_room_seed 1\n").source);
+    for (const auto& boundary : {"window_room_depth_ratio .25\nwindow_room_seed 0\n",
+                                 "window_room_depth_ratio 4\nwindow_room_seed 65535\n"}) {
+        assert(parse_room(room_source + boundary).source);
+    }
+
     const std::string incomplete_v3 =
         "vice-render-material 3\n"
         "id 70000000-0000-4000-8000-000000000005\n"

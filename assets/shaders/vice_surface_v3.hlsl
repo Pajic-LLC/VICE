@@ -346,14 +346,19 @@ float3 vice_environment_source_2(
 }
 
 float distribution_ggx(float3 normal, float3 half_vector, float alpha) {
-    const float alpha_squared = alpha * alpha;
     const float normal_half = saturate(dot(normal, half_vector));
-    const float denominator = normal_half * normal_half * (alpha_squared - 1.0) + 1.0;
-    return alpha_squared / max(3.14159265 * denominator * denominator, 0.0001);
+    const float cosine_squared = normal_half * normal_half;
+    const float denominator = (1.0 - cosine_squared) + (alpha * alpha) * cosine_squared;
+    const float peak = alpha / max(denominator, 1e-8);
+    return (peak * peak) / VICE_PI;
 }
 
-float geometry_schlick_ggx(float normal_view, float k) {
-    return normal_view / max(normal_view * (1.0 - k) + k, 0.0001);
+// Height-correlated Smith GGX visibility includes the BRDF denominator.
+float visibility_smith_ggx(float normal_view, float normal_light, float alpha) {
+    const float alpha_squared = alpha * alpha;
+    const float view_term = normal_light * sqrt(lerp(normal_view * normal_view, 1.0, alpha_squared));
+    const float light_term = normal_view * sqrt(lerp(normal_light * normal_light, 1.0, alpha_squared));
+    return 0.5 / max(view_term + light_term, 1e-5);
 }
 
 float3 fresnel_schlick(float cosine, float3 f0) {
@@ -571,6 +576,7 @@ float3 evaluate_light(
     float coat_weight,
     float coat_roughness,
     float3 leaf_transmission,
+    bool skin,
     out float3 reflected_specular
 ) {
     reflected_specular = 0.0;
@@ -596,7 +602,12 @@ float3 evaluate_light(
     const float normal_light = saturate(incidence);
     if (attenuation <= 0.0) return float3(0.0, 0.0, 0.0);
     const float3 radiance = light.color_intensity.rgb * light.color_intensity.w * attenuation;
+    // Analytic approximation to wider red-channel diffusion. Normalize
+    // each cosine lobe over the sphere and leave specular unwrapped.
+    const float3 wrap = float3(.32, .145, .086);
+    const float3 skin_cosine = max(0.0, incidence + wrap) / ((1.0 + wrap) * (1.0 + wrap));
     if (incidence <= 0.0) {
+        if (skin) return .972 * albedo * radiance * skin_cosine / VICE_PI;
         return leaf_transmission * radiance * (saturate(-incidence) / 3.14159265);
     }
 
@@ -605,26 +616,19 @@ float3 evaluate_light(
     const float half_view = saturate(dot(half_vector, view_direction));
     const float clamped_roughness = clamp(roughness_value, 0.04, 1.0);
     const float alpha = clamped_roughness * clamped_roughness;
-    const float3 f0 = lerp(float3(0.04, 0.04, 0.04), albedo, saturate(metallic_value));
+    const float3 f0 = lerp(skin ? float3(.028, .028, .028) : float3(.04, .04, .04), albedo, saturate(metallic_value));
     const float3 fresnel = fresnel_schlick(half_view, f0);
     const float distribution = distribution_ggx(normal, half_vector, alpha);
-    const float geometry_k = ((clamped_roughness + 1.0) * (clamped_roughness + 1.0)) / 8.0;
-    const float geometry = geometry_schlick_ggx(normal_view, geometry_k) *
-        geometry_schlick_ggx(normal_light, geometry_k);
-    const float3 specular = distribution * geometry * fresnel /
-        max(4.0 * normal_view * normal_light, 0.0001);
+    const float3 specular = distribution * visibility_smith_ggx(normal_view, normal_light, alpha) * fresnel;
     const float3 kd = (1.0 - fresnel) * (1.0 - saturate(metallic_value));
     float3 diffuse = max(kd * albedo - leaf_transmission, 0.0) / VICE_PI;
     reflected_specular = specular;
     if (coat_weight > 0.0) {
         const float3 dielectric = float3(.04, .04, .04);
         const float coat_alpha = coat_roughness * coat_roughness;
-        const float coat_k = (coat_roughness + 1.0) * (coat_roughness + 1.0) / 8.0;
-        const float coat_geometry = geometry_schlick_ggx(normal_view, coat_k) *
-                                    geometry_schlick_ggx(normal_light, coat_k);
         const float3 coat_specular = distribution_ggx(normal, half_vector, coat_alpha) *
-            coat_geometry * fresnel_schlick(half_view, dielectric) /
-            max(4.0 * normal_view * normal_light, 0.0001);
+            visibility_smith_ggx(normal_view, normal_light, coat_alpha) *
+            fresnel_schlick(half_view, dielectric);
         const float coat_transmission = (1.0 - fresnel_schlick(normal_view, dielectric).x) *
                                         (1.0 - fresnel_schlick(normal_light, dielectric).x);
         const float coat_attenuation = lerp(1.0, coat_transmission, coat_weight);
@@ -632,7 +636,7 @@ float3 evaluate_light(
         reflected_specular = reflected_specular * coat_attenuation + coat_specular * coat_weight;
     }
     reflected_specular *= radiance * normal_light;
-    return diffuse * radiance * normal_light;
+    return diffuse * radiance * (skin ? skin_cosine : normal_light.xxx);
 }
 
 float vice_ray_ambient_occlusion_visibility(float2 pixel_position) {
@@ -647,7 +651,7 @@ float4 vice_sample_base_color(VertexOut input) {
 }
 
 float4 vice_shade_coated_surface(VertexOut input, float4 base_sample, float4 orm, float3 normal,
-                                 float coat_weight, float coat_roughness, bool thin_foliage) {
+                                 float coat_weight, float coat_roughness, bool thin_foliage, bool skin) {
     const float3 emissive_sample = emissive_texture.Sample(material_sampler, input.uv).rgb;
     const float3 view_direction = normalize(camera_position.xyz - input.world_position);
     const float normal_view = saturate(dot(normal, view_direction));
@@ -661,13 +665,15 @@ float4 vice_shade_coated_surface(VertexOut input, float4 base_sample, float4 orm
               .55 * sqrt(saturate(base_sample.rgb)) * exp(-optical_depth * float3(1.35, .67, 2.10)))
         : float3(0.0, 0.0, 0.0);
     const float occlusion = saturate(orm.r);
-    const float3 f0 = lerp(float3(0.04, 0.04, 0.04), base_sample.rgb, metallic_value);
+    const float3 f0 = lerp(skin ? float3(.028, .028, .028) : float3(.04, .04, .04), base_sample.rgb, metallic_value);
     const float3 reflection_direction = reflect(-view_direction, normal);
 
     const uint lighting_view = (uint)ambient_occlusion_metadata.w;
     if (lighting_view == 1) return base_sample;
     if (lighting_view == 2) return float4(normal, base_sample.a);
     if (lighting_view == 3) return float4(roughness_value, metallic_value, occlusion, base_sample.a);
+    if (lighting_view == 11) return float4(input.position.zzz, base_sample.a);
+    if (lighting_view == 13) return float4(0.0, 0.0, 0.0, base_sample.a);
     // A foliage fragment in the blend pass does not own the opaque camera depth.
     const float ray_ao = thin_foliage ? 1.0 : vice_ray_ambient_occlusion_visibility(input.position.xy);
     if (lighting_view == 9) return float4(ray_ao.xxx, base_sample.a);
@@ -684,6 +690,8 @@ float4 vice_shade_coated_surface(VertexOut input, float4 base_sample, float4 orm
         input.model_position, normal, reflection_direction, f0, diffuse_albedo, metallic_value, normal_view, roughness_value, occlusion
     );
 
+    float3 coat_environment = 0.0;
+    float coat_attenuation = 1.0;
     if (coat_weight > 0.0) {
         const float3 dielectric = float3(.04, .04, .04);
         const float transmission = (1.0 - fresnel_schlick(normal_view, dielectric).x) * .96;
@@ -697,10 +705,12 @@ float4 vice_shade_coated_surface(VertexOut input, float4 base_sample, float4 orm
             input.model_position, normal, reflection_direction, dielectric, 0,
             1.0, normal_view, coat_roughness, occlusion
         );
-        environment = environment * lerp(1.0, transmission, coat_weight) + coat * coat_weight;
+        coat_attenuation = lerp(1.0, transmission, coat_weight);
+        coat_environment = coat * coat_weight;
+        environment = environment * coat_attenuation + coat_environment;
     }
     const float3 emissive = emissive_sample * emissive_color.rgb * emissive_intensity;
-    if (lighting_view == 8 || lighting_view == 10) {
+    if (lighting_view == 8 || lighting_view == 10 || lighting_view == 12) {
         const float3 specular_environment =
             vice_environment_source_0(input.model_position, normal, reflection_direction,
                 f0, 0.0, metallic_value, normal_view, roughness_value, occlusion) +
@@ -708,7 +718,8 @@ float4 vice_shade_coated_surface(VertexOut input, float4 base_sample, float4 orm
                 f0, 0.0, metallic_value, normal_view, roughness_value, occlusion) +
             vice_environment_source_2(input.model_position, normal, reflection_direction,
                 f0, 0.0, metallic_value, normal_view, roughness_value, occlusion);
-        return float4((lighting_view == 8 ? environment - specular_environment : specular_environment)
+        const float3 layered_specular = specular_environment * coat_attenuation + coat_environment;
+        return float4((lighting_view == 10 ? layered_specular : environment - layered_specular)
                       * ray_ao, base_sample.a);
     }
     float3 direct_diffuse = 0.0;
@@ -726,7 +737,7 @@ float4 vice_shade_coated_surface(VertexOut input, float4 base_sample, float4 orm
         }
         float3 specular_sample;
         const float3 diffuse_sample = evaluate_light(lights[i], input.world_position, normal, view_direction,
-            base_sample.rgb, metallic_value, roughness_value, coat_weight, coat_roughness, leaf_transmission,
+            base_sample.rgb, metallic_value, roughness_value, coat_weight, coat_roughness, leaf_transmission, skin,
             specular_sample);
         direct_diffuse += visibility * diffuse_sample;
         direct_specular += visibility * specular_sample;
@@ -754,7 +765,7 @@ float4 vice_shade_coated_surface(VertexOut input, float4 base_sample, float4 orm
 }
 
 float4 vice_shade_surface(VertexOut input, float4 base_sample, float4 orm, float3 normal) {
-    return vice_shade_coated_surface(input, base_sample, orm, normal, 0.0, .12, false);
+    return vice_shade_coated_surface(input, base_sample, orm, normal, 0.0, .12, false, false);
 }
 
 float4 vice_surface_fs(VertexOut input) : SV_Target0 {
@@ -762,10 +773,189 @@ float4 vice_surface_fs(VertexOut input) : SV_Target0 {
         orm_texture.Sample(material_sampler, input.uv), vice_surface_normal(input, true));
 }
 
+// The opt-in automotive material binds linear coat weight and perceptual
+// roughness in RG of the emission slot. It has no separate emission lobe.
+float4 vice_automotive_fs(VertexOut input) : SV_Target0 {
+    const float2 coat = emissive_texture.Sample(material_sampler, input.uv).rg;
+    return vice_shade_coated_surface(input, vice_sample_base_color(input),
+        orm_texture.Sample(material_sampler, input.uv), vice_surface_normal(input, true),
+        saturate(coat.x), clamp(coat.y, .055, 1.0), false, false);
+}
+
+float4 vice_skin_fs(VertexOut input) : SV_Target0 {
+    return vice_shade_coated_surface(input, vice_sample_base_color(input),
+        orm_texture.Sample(material_sampler, input.uv), vice_surface_normal(input, true),
+        0.0, .12, false, true);
+}
+
+// A plane-parallel dielectric slab. The forward pass transmits the scene
+// directly behind the pane and adds box-projected environment reflection.
+float4 vice_shade_glass_slab(VertexOut input, bool room_surface, bool room_mapped, float3 room_radiance) {
+    const float4 tint = vice_sample_base_color(input);
+    const float3 normal = vice_surface_normal(input, true);
+    const float3 eye = normalize(camera_position.xyz - input.world_position);
+    const float cosine = saturate(dot(normal, eye));
+    const float ior = 1.5;
+    const float refracted_cosine = sqrt(1.0 - (1.0 - cosine * cosine) / (ior * ior));
+    const float s = (cosine - ior * refracted_cosine) / (cosine + ior * refracted_cosine);
+    const float p = (ior * cosine - refracted_cosine) / (ior * cosine + refracted_cosine);
+    const float interface_reflectance = 0.5 * (s * s + p * p);
+
+    // The legacy alpha channel supplies neutral single-pass extinction.
+    // Repeated internal reflections sum to a geometric series.
+    const float medium_transmission = pow(1.0 - saturate(tint.a), rcp(refracted_cosine));
+    const float internal_bounce = interface_reflectance * medium_transmission;
+    const float through = 1.0 - interface_reflectance;
+    const float transmission = through * through * medium_transmission /
+        max(1.0 - internal_bounce * internal_bounce, 1e-5);
+    const float slab_reflectance = interface_reflectance + transmission * internal_bounce;
+    const float coverage = max(1.0 - transmission, 1e-5);
+
+    const float surface_roughness = saturate(roughness * orm_texture.Sample(material_sampler, input.uv).g);
+    const uint inspection = (uint)ambient_occlusion_metadata.w;
+    if (inspection == 1) return float4(tint.rgb, coverage);
+    if (inspection == 2) return float4(normal, coverage);
+    if (inspection == 3) return float4(surface_roughness, 0.0, 1.0, coverage);
+    if (inspection == 11) return float4(input.position.zzz, coverage);
+    if (inspection != 0 && inspection != 8 && inspection != 10)
+        return float4(0.0, 0.0, 0.0, coverage);
+
+    const float3 direction = reflect(-eye, normal);
+    // Approximate the slab's split-sum lobe with its normal-incidence
+    // reflectance. Correct it to the transport term at the actual view angle.
+    const float slab_f0 = 2.0 * 0.04 / (1.0 + 0.04);
+    const float3 f0 = slab_f0.xxx;
+    const float3 reference_albedo = inspection == 8 ? 1.0 : 0.0;
+    const float3 reflected =
+        vice_environment_source_0(input.model_position, normal, direction,
+            f0, reference_albedo, 0.0, cosine, surface_roughness, 1.0) +
+        vice_environment_source_1(input.model_position, normal, direction,
+            f0, reference_albedo, 0.0, cosine, surface_roughness, 1.0) +
+        vice_environment_source_2(input.model_position, normal, direction,
+            f0, reference_albedo, 0.0, cosine, surface_roughness, 1.0);
+    if (inspection == 8) return float4(reflected / coverage, coverage);
+    const float3 reflection = reflected * (slab_reflectance / fresnel_schlick(cosine, f0).r);
+    if (room_mapped && inspection == 0) {
+        // The room is behind the pane. Its nonnegative radiance replaces the
+        // background, attenuated by the same slab transport as real glazing.
+        return float4(reflection + transmission * tint.rgb * room_radiance, 1.0);
+    }
+    const float3 emission = inspection == 0 && !room_surface ?
+        emissive_texture.Sample(material_sampler, input.uv).rgb * emissive_color.rgb * emissive_intensity : 0.0;
+    return float4((reflection + emission) / coverage, coverage);
+}
+
+float4 vice_architectural_glass_fs(VertexOut input, bool front_face : SV_IsFrontFace) : SV_Target0 {
+    if (!front_face) discard;
+    return vice_shade_glass_slab(input, false, false, 0.0);
+}
+
+// Each front-facing quad supplies one chart with u across the pane
+// and v from ceiling (0) to floor (1). No scene rays or extra geometry.
+bool vice_window_room_hit(VertexOut input, out float3 hit, out float footprint, out float2 room_shape) {
+    hit = 0.5;
+    room_shape = 1.0;
+    const float2 uv_dx = ddx(input.uv);
+    const float2 uv_dy = ddy(input.uv);
+    footprint = max(length(uv_dx), length(uv_dy));
+    const float3 p_dx = ddx(input.world_position);
+    const float3 p_dy = ddy(input.world_position);
+    const float determinant = uv_dx.x * uv_dy.y - uv_dx.y * uv_dy.x;
+    if (abs(determinant) < 1e-10 || abs(determinant) <= 1e-4 * length(uv_dx) * length(uv_dy) ||
+        any(input.uv < -0.001) || any(input.uv > 1.001))
+        return false;
+
+    const float3 tangent = (p_dx * uv_dy.y - p_dy * uv_dx.y) / determinant;
+    const float3 bitangent = (p_dy * uv_dx.x - p_dx * uv_dy.x) / determinant;
+    const float width = length(tangent);
+    const float height = length(bitangent);
+    if (width < 0.001 || height < 0.001 || abs(dot(tangent, bitangent)) > 0.10 * width * height)
+        return false;
+
+    const float3 inward = normalize(input.world_position - camera_position.xyz);
+    const float facing = -dot(inward, normalize(input.world_normal));
+    if (facing < 0.03) return false;
+
+    // The source cooker encodes depth / width in the otherwise unused metallic
+    // slot of this dedicated version-5 fragment. Geometry normal, not micro
+    // normal, defines the room; reflections still use the normal texture.
+    room_shape = float2(height / width, lerp(0.25, 4.0, saturate(metallic)));
+    const float depth = width * room_shape.y;
+    const float3 ray = float3(dot(inward, tangent) / (width * width),
+                             dot(inward, bitangent) / (height * height), facing / depth);
+    const float2 start = saturate(input.uv);
+    const float2 exits = lerp(-start, 1.0 - start, step(0.0, ray.xy));
+    const float2 signs = lerp(float2(-1.0, -1.0), float2(1.0, 1.0), step(0.0, ray.xy));
+    const float2 side_distances = exits / (signs * max(abs(ray.xy), 1e-7));
+    // A parallel axis has no exit, including if it lies right on the pane edge.
+    const float back = rcp(ray.z);
+    const float t = min(back, min(abs(ray.x) < 1e-7 ? back : side_distances.x,
+                                  abs(ray.y) < 1e-7 ? back : side_distances.y));
+    hit = saturate(float3(start, 0.0) + ray * t);
+    return true;
+}
+
+float3 vice_window_room_radiance(float3 hit, float footprint, float2 room_shape, float2 uv, float pane_tint) {
+    // A constant tint per pane allows many variants to share a material and draw.
+    // White vertices retain the original seeded fixture, including its radiance.
+    uint seed = (uint)round(saturate(emissive_color.a) * 65535.0);
+    uint pane = (uint)round(255.0 * (1.0 - saturate(pane_tint)));
+    seed ^= pane * 0x27d4eb2du;
+    seed = (seed ^ 0x9E3779B9u) * 0x85EBCA6Bu;
+    seed ^= seed >> 13u;
+    const float tint = float(seed & 255u) / 255.0;
+    const float light = ((seed >> 8u) & 3u) == 0u ? 0.07 : lerp(0.75, 1.0, tint);
+    const float detail = 1.0 - smoothstep(0.025, 0.15, footprint);
+
+    const bool floor = hit.y > 0.999;
+    const bool ceiling = hit.y < 0.001;
+    const float shade = floor ? 0.34 : (ceiling ? 0.72 : lerp(0.56, 0.82, hit.z));
+    const float2 lamp = (hit.xz - float2(lerp(0.43, 0.57, tint), 0.56)) * float2(1.8, 3.6);
+    const float ceiling_glow = ceiling ? 1.0 - smoothstep(0.16, 0.30, dot(lamp, lamp)) : 0.0;
+    const float near_edge = min(min(hit.x, 1.0 - hit.x), min(hit.y, 1.0 - hit.y));
+    const float back_corner = hit.z > 0.999 ? lerp(0.68, 1.0, smoothstep(0.0, 0.15, near_edge)) : 1.0;
+    const float3 from_center = float3(hit.x - 0.5, (0.5 - hit.y) * room_shape.x, (hit.z - 0.5) * room_shape.y);
+    const float2 panorama_uv = vice_environment_uv(from_center, 0.0);
+    // A 1x1 white texture is the default. Explicit LOD keeps pano seams and
+    // box-face transitions from producing unbounded screen gradients.
+    uint pano_width, pano_height;
+    emissive_texture.GetDimensions(pano_width, pano_height);
+    const float filtering = pane != 0u ? 0.31 : 1.0;
+    const float lod = max(0.0, log2(max(1.0, footprint * filtering * float(max(pano_width, pano_height)))));
+    const float3 panorama = emissive_texture.SampleLevel(material_sampler, panorama_uv, lod).rgb;
+    const float room = lerp(0.61, shade * back_corner + 0.44 * ceiling_glow, detail);
+    float3 interior = room * light * panorama;
+    if (pane != 0u) {
+        // A roller shade sits just behind the glazing. Filter both its edge and
+        // the recessed frame with the UV footprint to prevent distant flicker.
+        float lowered = ((seed >> 6u) & 3u) == 0u ? 0.0 : tint * tint * 0.81;
+        float aa = clamp(footprint, 0.002, 0.15);
+        float shade_mask = 1.0 - smoothstep(lowered - aa, lowered + aa, uv.y);
+        float reveal = min(min(uv.x, 1.0 - uv.x), min(uv.y, 1.0 - uv.y));
+        float frame = lerp(1.0, smoothstep(0.0, max(aa, 0.027), reveal), detail);
+        float3 fabric = float3(0.45, 0.41, 0.36) * (0.11 + light * 0.57);
+        interior = lerp(interior, fabric, shade_mask) * lerp(0.23, 1.0, frame);
+    }
+    return interior * emissive_color.rgb * emissive_intensity;
+}
+
+float4 vice_window_room_fs(VertexOut input, bool front_face : SV_IsFrontFace) : SV_Target0 {
+    if (!front_face) discard;
+    float3 hit;
+    float footprint;
+    float2 room_shape;
+    if (!vice_window_room_hit(input, hit, footprint, room_shape)) {
+        // Malformed charts and extreme grazing angles still get valid optical
+        // glazing. A room panorama is not an emissive mask for this fallback.
+        return vice_shade_glass_slab(input, true, false, 0.0);
+    }
+    return vice_shade_glass_slab(input, true, true, vice_window_room_radiance(hit, footprint, room_shape, input.uv, input.color.b));
+}
+
 float4 vice_thin_foliage_fs(VertexOut input, bool front_face : SV_IsFrontFace) : SV_Target0 {
     const float4 orm = orm_texture.Sample(material_sampler, input.uv);
     return vice_shade_coated_surface(input, vice_sample_base_color(input), orm,
-        vice_surface_normal(input, front_face), 0.0, .12, true);
+        vice_surface_normal(input, front_face), 0.0, .12, true, false);
 }
 
 // Matching alpha_coverage 0.5 in the base texture cook stabilizes the
@@ -776,7 +966,7 @@ float4 vice_masked_foliage_fs(VertexOut input, bool front_face : SV_IsFrontFace)
     const float edge = min(0.5, max(1.0 / 255.0, 0.5 * fwidth(color.a)));
     color.a = smoothstep(0.5 - edge, 0.5 + edge, color.a);
     return vice_shade_coated_surface(input, color, orm_texture.Sample(material_sampler, input.uv),
-        vice_surface_normal(input, front_face), 0.0, .12, true);
+        vice_surface_normal(input, front_face), 0.0, .12, true, false);
 }
 
 // A material instance supplies a continuous depth field in vertex red, wave

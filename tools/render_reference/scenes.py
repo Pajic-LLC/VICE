@@ -14,6 +14,8 @@ from uuid import NAMESPACE_URL, uuid5
 import numpy as np
 from PIL import Image
 
+from radiance import rgbe
+
 ROOT = Path(__file__).resolve().parents[2]
 TOOL = Path(__file__).resolve().parent
 SCENES = (
@@ -56,14 +58,6 @@ def fetch_scan(cache):
             path.write_bytes(data)
         if sha256(path.read_bytes()).hexdigest() != source["sha256"]:
             raise ValueError(f"Scan checksum mismatch: {path}")
-
-
-def rgbe(rgb):
-    maximum = np.max(rgb, axis=-1)
-    fraction, exponent = np.frexp(maximum)
-    scale = np.divide(256 * fraction, maximum, out=np.zeros_like(maximum), where=maximum > 0)
-    return np.concatenate(((rgb * scale[..., None]).astype("u1"),
-                           np.where(maximum > 0, exponent + 128, 0)[..., None].astype("u1")), axis=-1)
 
 
 def environment(path, kind):
@@ -131,6 +125,7 @@ class Fixture:
         shader, vertex, fragment = {
             "opaque": ("vice_gpu_pbr_surface", "vice_gpu_pbr_vs", "vice_gpu_pbr_fs"),
             "leaf": ("vice_surface_v3", "vice_surface_vs", "vice_masked_foliage_fs"),
+            "glass": ("vice_surface_v3", "vice_surface_vs", "vice_architectural_glass_fs"),
             "water": ("vice_surface_v3", "vice_surface_vs", "vice_water_surface_fs"),
         }[kind]
         version = 4 if kind == "opaque" else 5
@@ -162,7 +157,7 @@ class Fixture:
     def floor(self, material, *, y=0, x0=-12, x1=12, z0=-18, z1=5, name="floor"):
         self.quad(name, material, [(x0, y, z1), (x1, y, z1), (x1, y, z0), (x0, y, z0)])
 
-    def boxes(self, name, material, bounds):
+    def boxes(self, name, material, bounds, *, uv_meters=None):
         vertices, triangles = [], []
         corners = list(product((0, 1), repeat=3))
         for lo, hi in bounds:
@@ -172,8 +167,10 @@ class Fixture:
                 points = xyz[list(face)]
                 normal = unit(np.cross(points[1] - points[0], points[2] - points[0]))
                 start = len(vertices)
+                width, height = (np.linalg.norm(points[i] - points[0]) / uv_meters
+                                 for i in (1, 3)) if uv_meters else (1, 1)
                 vertices.extend((*p, 1, 1, 1, *normal, *uv) for p, uv in
-                                zip(points, ((0, 1), (1, 1), (1, 0), (0, 0))))
+                                zip(points, ((0, height), (width, height), (width, 0), (0, 0))))
                 triangles.extend(((start, start + 1, start + 2), (start, start + 2, start + 3)))
         self.mesh(name, material, vertices, triangles)
 
@@ -294,7 +291,10 @@ def add_scan(f, cache):
         read(primitive["indices"]).reshape(-1, 3))
 
 
-def create(root, name, cache):
+def create(root, name, cache, *, geometric_leaves=False):
+    if name == "pavilion":
+        from pavilion import create as create_pavilion
+        return create_pavilion(root, cache / "pavilion", geometric=geometric_leaves)
     if name in ("materials", "hdr"):
         f = Fixture(root, name, (0, 1.38, 5.7), -5, "studio" if name == "materials" else "hdr",
                     exposure=1 if name == "materials" else .45, lights=[sun(-43, 1.2)])
@@ -336,6 +336,19 @@ def create(root, name, cache):
                                  ((-1.7,2.15,-1.1),(1.7,2.40,.55)), ((-.15,0,-3),(.15,2.6,-2.65)),
                                  ((-.55,0,-16),(.55,3,-15)), ((-.8,0,-42),(.8,6,-40))])
         f.regions = {"contact": [.37,.59,.62,.74], "sunlit": [.45,.79,.55,.89], "sky": [.03,.03,.16,.14]}
+    elif name == "architectural":
+        f = Fixture(root,name,(0,1.64,8),5,"day",lights=[sun(-53,2.8,(1,.98,.96))])
+        concrete = f.material("concrete",(.54,.53,.50,1),.70)
+        steel = f.material("satin-steel",(.56,.57,.57,1),.32,.74)
+        glass = f.material("clear-glass",(.89,.92,.90,.022),.12,kind="glass")
+        f.floor(f.material("stone",(.46,.44,.40,1),.59))
+        f.boxes("ceiling",concrete,[((-2.75,3.0,-11),(2.75,3.35,2.3)),
+                                    ((-2.75,0,-11),(-2.45,3.0,2.3))])
+        f.boxes("columns",concrete,[((2.1,0,z),(2.43,3.2,z+.36)) for z in (.5,-2.8,-6.1,-9.4)])
+        f.boxes("frames",steel,[((x-.022,.2,1.78),(x+.022,2.90,1.85)) for x in (.10,.60,1.10,1.60)])
+        f.boxes("pane",glass,[((.10,.21,1.80),(1.60,2.89,1.812))])
+        f.regions={"ceiling":[.36,.16,.52,.24],"column":[.66,.42,.69,.58],
+                   "paving":[.43,.72,.52,.81]}
     elif name == "foliage":
         f = Fixture(root, name, (0, 1.4, 5.6), -5, "day", lights=[sun(-151, 4)])
         f.floor(f.material("ground", WHITE))

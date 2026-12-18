@@ -12,6 +12,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 
 namespace vice::jobs { class Scheduler; }
 namespace vice::rigid_body { class AuthoredSimulation; }
@@ -130,7 +131,21 @@ struct ApplicationConfig {
     bool resizable = true;
     render::Color clear_color{0.035F, 0.045F, 0.065F, 1.0F};
     float exposure = 1.0F;
+    bool adapt_exposure = true;
+    enum class ReviewProfile { standard, balanced, probes, interleaved, quarter };
+    ReviewProfile review_profile = ReviewProfile::standard;
+    bool size_in_pixels = false;
 };
+
+class RuntimeSceneRenderer;
+
+// The windowed player and fixed-input gameplay capture use this same setup.
+[[nodiscard]] std::optional<ApplicationConfig::ReviewProfile>
+parse_review_profile(std::string_view name) noexcept;
+[[nodiscard]] std::string_view review_profile_name(ApplicationConfig::ReviewProfile profile) noexcept;
+[[nodiscard]] bool configure_gameplay_renderer(RuntimeSceneRenderer& renderer,
+                                               const ApplicationConfig& config,
+                                               std::string* diagnostics);
 
 [[nodiscard]] int run_native_game(
     LoadedProject& runtime_project,

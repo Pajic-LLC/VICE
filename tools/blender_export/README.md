@@ -58,7 +58,7 @@ python tools/blender_export/cooked_audit.py --assets project/assets \
 
 The static bindings report retains the glTF node hierarchy and associates each primitive with its VICE material ID and its cookable triangle chunks. Use that report when placing resources in a VICE World. Use one UV set per native primitive. Other UVs and authored tangents remain in the GLB. VICE computes a tangent frame from the selected UV winding. The material stager converts Blender normal green to that convention. Set `normal_y` to `vice` for prepared runtime maps. Original texture bytes remain in the package. Runtime texture outputs use RGBA8 or RGB8. Combined maps must already share a resolution and UV layout.
 
-Available material surfaces are `opaque`, `blend`, `thin_foliage`, `masked_foliage` and `water`. Alpha-masked foliage still uses translucent compositing with opaque scene depth, coverage-aware mips and two-sided shading. Alpha-aware shadow, motion and ray visibility need a separate renderer path. Use `--geometry streamed` for static assets subject to a matched full-geometry comparison.
+Available material surfaces are `opaque`, `blend`, `architectural_glass`, `thin_foliage`, `masked_foliage` and `water`. Architectural glass uses the blended pass and prefiltered reflection probes. Author a closed pane with outward-facing normals and a small base alpha for tinted extinction. Alpha-masked foliage still uses translucent compositing with opaque scene depth, coverage-aware mips and two-sided shading. Alpha-aware shadow, motion and ray visibility need a separate renderer path. Use `--geometry streamed` for static assets subject to a matched full-geometry comparison.
 
 ## Repeatable regression
 
@@ -76,3 +76,21 @@ contains `regions` keyed by name with pixel bounds `[x0,y0,x1,y1]`, and
 0–1. Available metrics are `mae`, `p95_pixel`, `max_pixel`, and
 `fraction_over_5_levels`. Repeat at the same sample indices on a held
 camera and on the same scripted camera path.
+
+## Admission for new static production assets
+
+Stage an isolated dry run before integrating a model into a World. Supply the
+asset's source hash and license with the project material mapping. Pass
+`--strict-geometry` to `stage_meshes.py` to reject zero-area geometry, zero
+normals, collapsed normal-map UVs, absent tangent evidence and differences
+between authored and runtime tangent frames. The report includes per-primitive
+diagnostics when staging legacy content without the strict flag. Blender 4.5
+retains the positive-V bitangent sign in its exported tangents, so the audit
+converts that sign for its 1−V interchange UVs before measuring the difference.
+
+Approve the cooked asset in the native renderer next to its offline reference
+with the same lens, light, texture color spaces and exposure. Use motion to
+review alpha edges, normal-map seams and texture minification. An asset that
+uses several UV charts, layered material graphs or animated deformation may
+need a different intake path. Static geometry admission does not supply those
+features.

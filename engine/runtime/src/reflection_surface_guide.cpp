@@ -297,7 +297,8 @@ bool RuntimeReflectionSurfaceGuidePass::resize(
     desc.width = width;
     desc.height = height;
     desc.format = render::TextureFormat::rgba16_float;
-    desc.usage = render::TextureUsage::sampled | render::TextureUsage::color_attachment;
+    desc.usage = render::TextureUsage::sampled | render::TextureUsage::color_attachment |
+        render::TextureUsage::copy_source;
     desc.debug_name = "VICE Runtime reflection surface guide";
     auto texture = state_->device->create_texture(desc);
     if (!texture) {

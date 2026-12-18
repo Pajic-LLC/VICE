@@ -71,13 +71,16 @@ void vice_ray_ambient_occlusion_denoise_cs(uint3 dispatch_id : SV_DispatchThread
                 (float)(x * x + y * y)
             );
             if (weight <= 0.0) continue;
-            const float visibility = saturate(raw_ambient_occlusion.Load(int3(candidate, 0)));
-            weighted_visibility += visibility * weight;
+            const float visibility = raw_ambient_occlusion.Load(int3(candidate, 0));
+            // An untraced pixel is neither an occluder nor evidence of open sky.
+            if (visibility < 0.0) continue;
+            weighted_visibility += saturate(visibility) * weight;
             weight_sum += weight;
         }
     }
 
-    const float center_visibility = saturate(raw_ambient_occlusion.Load(int3(pixel, 0)));
+    const float center = raw_ambient_occlusion.Load(int3(pixel, 0));
+    const float center_visibility = center < 0.0 ? 1.0 : saturate(center);
     filtered_ambient_occlusion[pixel] = weight_sum > 0.000001
         ? saturate(weighted_visibility / weight_sum)
         : center_visibility;

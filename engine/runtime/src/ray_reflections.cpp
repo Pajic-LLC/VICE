@@ -581,7 +581,7 @@ bool runtime_ray_reflections_after_surface_guide(
     if (scene_state.owner == owner) scene_state.valid = false;
 
     if (!has_gpu_pbr_receivers || !device.capabilities().ray_tracing ||
-        owner == nullptr || current_depth == nullptr ||
+        owner == nullptr || !owner->render_diagnostics().ray_reflections || current_depth == nullptr ||
         surface_guide == nullptr || ray_scene == nullptr || !environment.available ||
         environment.specular == nullptr || environment.sampler == nullptr ||
         metrics.drawable_width == 0U || metrics.drawable_height == 0U) {
