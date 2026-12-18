@@ -1,10 +1,104 @@
 #include "presentation_fixture.hpp"
 #include <algorithm>
+#include <array>
 #include <limits>
 #include <regex>
 #include <vice/tools/mesh_cooker.hpp>
 #include <vice/tools/world_edit.hpp>
+namespace {
+void audio_program_test() {
+    using namespace fixture;
+    Data f;
+    auto &w = f.world;
+    for (const auto &e : w.snapshot().entities) {
+        if (!e.audio_emitter) continue;
+        auto muted = *e.audio_emitter;
+        muted.playing = false;
+        muted.gain = 0;
+        require(w.set_audio_emitter(*w.find(e.persistent_id), muted), "silence unrelated fixture sounds");
+    }
+    const auto install = [&](const char *filename, std::vector<float> samples) {
+        const auto cue = world::PersistentId::random();
+        const auto asset = world::ResourceId{world::PersistentId::random()};
+        require(w.create_resource(asset).has_value(), "register sample fixture resource");
+        const auto entity = w.create_entity(cue);
+        require(entity.has_value(), "create sample fixture emitter");
+        const auto near_camera = w.spatial_state(*w.find(camera));
+        require(near_camera && w.set_spatial_state(*entity, *near_camera), "center audio test emitter");
+        require(w.set_audio_emitter(*entity, {.sound=asset,.gain=0,.playing=false,.looping=false}),
+                "register authored fixture cue");
+        require(presentation::write_pcm(f.workspace.cooked_root / filename, {asset,std::move(samples),48000}),
+                "write exact test waveform");
+        return cue;
+    };
+    const auto a0 = install("program-a0.vpcmc", {.10F,.20F,.30F});
+    const auto a1 = install("program-a1.vpcmc", {.40F,.50F});
+    const auto b0 = install("program-b0.vpcmc", {.60F,.70F,.80F,.90F});
+    const auto c0 = install("program-c0.vpcmc", {.31F,.41F,.51F,.61F,.71F});
+    const std::array c{c0};
+    const std::array a{a0,a1};
+    const std::array b{b0};
+    presentation::System system;
+    std::string d;
+    require(system.reset(w, f.workspace.cooked_root, &d), "load fixtures with two audio programs");
+    const std::array bad{a0, world::PersistentId{}};
+    require(!system.bind_audio_program(a0,bad,2) && !system.audio_program(a0),
+            "invalid cue does not partially register a program");
+    require(system.bind_audio_program(a0,a,2) && system.bind_audio_program(b0,b,0),
+            "bind both preloaded programs");
+    const auto phase = [&](world::PersistentId output) {
+        const auto observation = system.audio_program(output);
+        require(observation.has_value(), "program timeline is readable");
+        return *observation;
+    };
+    require(phase(a0).cue_count==2 && phase(a0).cycle_frames==5 && phase(a0).cue_frame==2,
+            "phase is an exact dot on the first cue");
+    const auto expect = [&](const presentation::System &mixer, std::initializer_list<float> data) {
+        const auto samples = mixer.render_audio(data.size());
+        require(samples.size()==data.size()*2, "full stereo output block");
+        std::size_t i=0;
+        for (const auto value : data) {
+            const auto expected=value*std::sqrt(.5F);
+            require(std::abs(samples[i++]-expected)<1e-6F && std::abs(samples[i++]-expected)<1e-6F,
+                    "sample-exact cue chaining and offset in both stereo channels");
+        }
+    };
+    expect(system,{0,0,0});
+    require(system.control_audio(a0,1,1,true,false), "tune A");
+    require(!system.control_audio(a0,1,1,true,true) && !system.control_audio(a0,1,.5F,true,false)
+            && !system.control_audio(a0,1,1,false,false), "transport cannot reset broadcast");
+    expect(system,{.30F,.40F,.50F,.10F,.20F,.30F,.40F});
+    require(system.advance_timed(0,7./48000,&d), "separate normal audio clock advances while simulation is held");
+    require(phase(a0).cue_index==1 && phase(a0).cue_frame==1 && phase(b0).program_frame==3,
+            "selected and muted clocks advance through cue and loop boundaries");
+    require(system.bind_audio_program(c0,c,1) && phase(c0).program_frame==3,
+            "a new program starts from the shared session clock, not registration time");
+    require(system.control_audio(a0,0,1,true,false) && system.control_audio(b0,1,1,true,false),
+            "switch gain from A to B without changing either phase");
+    expect(system,{.90F,.60F,.70F,.80F});
+    require(system.advance_timed(0,4./48000,&d), "advance while away from A");
+    require(system.control_audio(b0,0,1,true,false) && system.control_audio(a0,1,1,true,false),
+            "retune A");
+    expect(system,{.40F,.50F,.10F});
+    require(system.control_audio(a0,0,1,true,false) && system.advance_timed(0,6./48000,&d),
+            "both programs continue while both receivers are silent");
+    expect(system,{0,0,0});
+    require(phase(a0).program_frame==4 && phase(b0).program_frame==1, "Off saves both live phases");
+
+    world::World saved;
+    require(saved.restore(w.snapshot()), "checkpoint retains program emitter times");
+    presentation::System resumed;
+    require(resumed.reset(saved,f.workspace.cooked_root,&d)
+            && resumed.bind_audio_program(a0,a,2) && resumed.bind_audio_program(b0,b,0),
+            "rebind authored mixer programs after loading");
+    require(resumed.audio_program(a0)->program_frame==4 && resumed.audio_program(b0)->program_frame==1,
+            "rebind keeps both checkpointed phases, not cold seeds");
+    require(resumed.control_audio(b0,1,1,true,false), "tune the restored program B");
+    expect(resumed,{.70F,.80F,.90F,.60F});
+}
+}
 int main() {
+    audio_program_test();
     using namespace fixture;
     Data f;
     auto &w = f.world;

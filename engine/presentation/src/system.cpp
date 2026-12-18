@@ -39,8 +39,28 @@ struct System::Impl {
     };
     std::vector<Root> roots, emitters;
     std::vector<Part> parts;
+    struct Program {
+        struct Cue { const Sound *sound; std::uint64_t end; };
+        std::vector<Cue> cues;
+
+        [[nodiscard]] std::uint64_t cycle() const noexcept { return cues.back().end; }
+        [[nodiscard]] std::uint64_t frame(double seconds) const noexcept {
+            // Frame counts are bounded by the authored cue capacity. Checkpoints
+            // store seconds; rounding recovers the exact original sample index.
+            return static_cast<std::uint64_t>(std::llround(seconds * 48000.0)) % cycle();
+        }
+        [[nodiscard]] std::size_t cue_at(std::uint64_t offset) const noexcept {
+            return static_cast<std::size_t>(std::upper_bound(cues.begin(), cues.end(), offset,
+                [](std::uint64_t value, const Cue &cue) { return value < cue.end; }) - cues.begin());
+        }
+        [[nodiscard]] std::uint64_t cue_start(std::size_t i) const noexcept {
+            return i == 0 ? 0 : cues[i - 1].end;
+        }
+    };
+    std::unordered_map<world::PersistentId, Program, world::PersistentIdHash> programs;
     AudioOutput output;
     double remainder = 0;
+    std::uint64_t audio_frame_clock = 0;
     bool current() const { return world && world->presentation_revision() == revision; }
     AudioObservation observed_audio(const world::AudioEmitter &p, world::EntityId e) const {
         AudioObservation o;
@@ -182,6 +202,26 @@ std::vector<float> System::render_audio(std::size_t frames) const {
         const auto o = impl_->observed_audio(*p, e.entity);
         if (o.left_gain == 0 && o.right_gain == 0)
             continue;
+        if (const auto program = impl_->programs.find(e.id); program != impl_->programs.end()) {
+            const auto &sequence = program->second;
+            const auto start = sequence.frame(p->time);
+            auto cue = sequence.cue_at(start);
+            auto offset = start - sequence.cue_start(cue);
+            std::size_t written = 0;
+            while (written < frames) {
+                const auto &samples = sequence.cues[cue].sound->samples;
+                const auto count = std::min(frames - written, samples.size() - static_cast<std::size_t>(offset));
+                for (std::size_t i = 0; i < count; ++i) {
+                    const float value = samples[static_cast<std::size_t>(offset) + i];
+                    stereo[(written + i) * 2] += value * o.left_gain;
+                    stereo[(written + i) * 2 + 1] += value * o.right_gain;
+                }
+                written += count;
+                cue = (cue + 1U) % sequence.cues.size();
+                offset = 0;
+            }
+            continue;
+        }
         const auto &samples = sound->second.samples;
         for (std::size_t i = 0; i < frames; ++i) {
             double position = p->time * 48000 + static_cast<double>(i) * p->pitch;
@@ -281,6 +321,10 @@ bool System::advance_timed(double seconds, double audio_seconds, std::string *d)
             }
         players.emplace_back(root.entity, *p);
     }
+    const double wanted = audio_seconds * 48000 + impl_->remainder;
+    const auto frames = static_cast<std::size_t>(wanted);
+    if (frames > std::numeric_limits<std::uint64_t>::max() - impl_->audio_frame_clock)
+        return fail(d, "Audio sample clock exhausted.");
     for (const auto &e : impl_->emitters) {
         auto p = impl_->world->audio_emitter(e.entity);
         if (!p)
@@ -288,7 +332,14 @@ bool System::advance_timed(double seconds, double audio_seconds, std::string *d)
         const auto sound = impl_->sounds.find(p->sound);
         if (sound == impl_->sounds.end())
             return fail(d, "Sound asset is missing.");
-        if (p->playing && active(*impl_->world, e.entity)) {
+        if (const auto program = impl_->programs.find(e.id); program != impl_->programs.end()) {
+            // Mute, distance, inactive regions and offline slowdown cannot park a broadcast.
+            const auto &sequence = program->second;
+            const auto frame = (sequence.frame(p->time) + frames) % sequence.cycle();
+            p->time = static_cast<double>(frame) / 48000.0;
+        } else if (audio_seconds > 0 && p->playing && active(*impl_->world, e.entity)) {
+            // reset() runs a zero-time presentation evaluation before the game
+            // can rebind programs. Preserve the saved timeline phase until then.
             const double duration = static_cast<double>(sound->second.samples.size()) / 48000;
             p->time += audio_seconds * p->pitch;
             if (p->looping)
@@ -300,9 +351,6 @@ bool System::advance_timed(double seconds, double audio_seconds, std::string *d)
         }
         emitters.emplace_back(e.entity, *p);
     }
-    const double wanted = audio_seconds * 48000 + impl_->remainder;
-    const auto frames = static_cast<std::size_t>(wanted);
-    impl_->remainder = wanted - static_cast<double>(frames);
     const auto mixed = render_audio(frames);
     for (const auto &c : changes)
         if (!impl_->world->set_spatial_state(c.entity, c.spatial) ||
@@ -314,6 +362,8 @@ bool System::advance_timed(double seconds, double audio_seconds, std::string *d)
     for (const auto &[e, p] : emitters)
         if (!impl_->world->set_audio_emitter(e, p))
             return fail(d, "Could not publish sound clock.");
+    impl_->remainder = wanted - static_cast<double>(frames);
+    impl_->audio_frame_clock += frames;
     impl_->output.push(mixed);
     return true;
 }
@@ -391,6 +441,8 @@ bool System::control_audio(world::PersistentId id, float gain, float pitch, bool
     auto p = entity ? impl_->world->audio_emitter(*entity) : std::nullopt;
     if (!p)
         return false;
+    if (impl_->programs.contains(id) && (!playing || restart || pitch != 1.0F))
+        return false; // Bound programs accept gain changes, not transport changes.
     p->gain = gain;
     p->pitch = pitch;
     p->playing = playing;
@@ -420,6 +472,62 @@ std::optional<AnimationObservation> System::animation(world::PersistentId id) co
     }
     return observation;
 }
+bool System::bind_audio_program(world::PersistentId output,
+                                std::span<const world::PersistentId> cues,
+                                std::uint64_t initial_phase_frames) {
+    if (!impl_->current() || cues.empty() || cues.size() > max_audio_program_cues)
+        return false;
+    const auto entity = impl_->world->find(output);
+    auto emitter = entity ? impl_->world->audio_emitter(*entity) : std::nullopt;
+    if (!emitter)
+        return false;
+    Impl::Program sequence;
+    sequence.cues.reserve(cues.size());
+    std::uint64_t end = 0;
+    for (const auto id : cues) {
+        const auto cue = impl_->world->find(id);
+        const auto field = cue ? impl_->world->audio_emitter(*cue) : std::nullopt;
+        const auto sound = field ? impl_->sounds.find(field->sound) : impl_->sounds.end();
+        if (sound == impl_->sounds.end() || sound->second.samples.empty())
+            return false;
+        end += sound->second.samples.size();
+        sequence.cues.push_back({&sound->second, end});
+    }
+    const auto phase = emitter->playing
+        ? sequence.frame(emitter->time)
+        : (initial_phase_frames % sequence.cycle() + impl_->audio_frame_clock % sequence.cycle()) %
+            sequence.cycle();
+    emitter->time = static_cast<double>(phase) / 48000.0;
+    emitter->playing = true;
+    emitter->looping = true;
+    emitter->pitch = 1.0F;
+    auto [entry, inserted] = impl_->programs.try_emplace(output);
+    if (!impl_->world->set_audio_emitter(*entity, *emitter)) {
+        if (inserted) impl_->programs.erase(entry);
+        return false;
+    }
+    entry->second = std::move(sequence);
+    return true;
+}
+std::optional<AudioProgramObservation> System::audio_program(world::PersistentId output) const {
+    if (!impl_->current())
+        return std::nullopt;
+    const auto it = impl_->programs.find(output);
+    const auto entity = impl_->world->find(output);
+    const auto emitter = entity ? impl_->world->audio_emitter(*entity) : std::nullopt;
+    if (it == impl_->programs.end() || !emitter)
+        return std::nullopt;
+    const auto &sequence = it->second;
+    const auto frame = sequence.frame(emitter->time);
+    const auto index = sequence.cue_at(frame);
+    return AudioProgramObservation{
+        .cue_index = static_cast<std::uint32_t>(index),
+        .cue_count = static_cast<std::uint32_t>(sequence.cues.size()),
+        .program_frame = frame,
+        .cue_frame = frame - sequence.cue_start(index),
+        .cycle_frames = sequence.cycle(),
+    };
+}
 std::optional<AudioObservation> System::audio(world::PersistentId id) const {
     if (!impl_->current())
         return std::nullopt;
@@ -427,7 +535,10 @@ std::optional<AudioObservation> System::audio(world::PersistentId id) const {
     const auto p = e ? impl_->world->audio_emitter(*e) : std::nullopt;
     if (!p)
         return std::nullopt;
-    return impl_->observed_audio(*p, *e);
+    auto observation = impl_->observed_audio(*p, *e);
+    if (const auto program = impl_->programs.find(id); program != impl_->programs.end())
+        observation.duration = static_cast<double>(program->second.cycle()) / 48000.0;
+    return observation;
 }
 bool System::start_audio() { return !impl_->emitters.empty() && impl_->output.start(); }
 void System::stop_audio() { impl_->output.stop(); }
