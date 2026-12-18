@@ -395,6 +395,10 @@ struct AudioSnapshot {
     float gain=0,pitch=1,reference_distance=1,max_distance=50,left_gain=0,right_gain=0,distance=0;
     double time=0,duration=0;std::uint64_t delivered_frames=0,underrun_frames=0;
 };
+struct AudioProgramSnapshot {
+    std::uint32_t size = sizeof(AudioProgramSnapshot), cue_index = 0, cue_count = 0, reserved = 0;
+    std::uint64_t program_frame = 0, cue_frame = 0, cycle_frames = 0;
+};
 struct Quaternion {float x=0,y=0,z=0,w=1;};
 // Fixed-layout wire values. No STL or game-native object memory crosses the module boundary.
 enum class ComponentKind : std::uint32_t {
@@ -719,6 +723,10 @@ struct HostApi {
     Result (*control_light)(void *, EntityId, const LightControl *) noexcept = nullptr;
     Result (*set_render_material)(void *, EntityId, EntityId) noexcept = nullptr;
     Result (*set_camera_environment)(void *, EntityId, EntityId) noexcept = nullptr;
+    // Optional append-only ABI. Cues are copied during the callback; input memory is never retained.
+    Result (*bind_audio_program)(void *, EntityId output, const EntityId *cues,
+                                 std::uint32_t count, std::uint64_t initial_phase_frames) noexcept = nullptr;
+    Result (*read_audio_program)(void *, EntityId output, AudioProgramSnapshot *) noexcept = nullptr;
 };
 
 inline constexpr std::size_t host_api_v1_size = offsetof(HostApi, read_entity);
@@ -744,6 +752,7 @@ using LoadFunction = bool (*)(
 class Context final {
 public:
     explicit Context(const HostApi* host) noexcept : host_{host} {}
+    using AudioProgramSnapshot = module::AudioProgramSnapshot;
 
     [[nodiscard]] std::size_t entity_count() const noexcept {
         return host_ != nullptr && host_->world_entity_count != nullptr
@@ -947,6 +956,17 @@ public:
     [[nodiscard]] Result control_audio(EntityId id,float gain,float pitch,bool playing,bool restart=false)const noexcept {
         if(!host_||host_->size<offsetof(HostApi,control_audio)+sizeof(host_->control_audio)||!host_->control_audio)return Result::unavailable;
         return host_->control_audio(host_->context,id,gain,pitch,playing?1U:0U,restart?1U:0U);
+    }
+    [[nodiscard]] Result bind_audio_program(EntityId output, const EntityId *cues, std::uint32_t count,
+                                            std::uint64_t initial_phase_frames = 0) const noexcept {
+        if (!host_ || host_->size < offsetof(HostApi, bind_audio_program) + sizeof(host_->bind_audio_program) ||
+            !host_->bind_audio_program) return Result::unavailable;
+        return host_->bind_audio_program(host_->context, output, cues, count, initial_phase_frames);
+    }
+    [[nodiscard]] Result read_audio_program(EntityId output, AudioProgramSnapshot &snapshot) const noexcept {
+        if (!host_ || host_->size < offsetof(HostApi, read_audio_program) + sizeof(host_->read_audio_program) ||
+            !host_->read_audio_program) return Result::unavailable;
+        return host_->read_audio_program(host_->context, output, &snapshot);
     }
     [[nodiscard]] Result set_character_facing(EntityId id,Quaternion facing)const noexcept {
         if(!host_||host_->size<offsetof(HostApi,set_character_facing)+sizeof(host_->set_character_facing)||!host_->set_character_facing)return Result::unavailable;
