@@ -225,6 +225,12 @@ int capture(char** argv, bool timing_only, bool gameplay) {
     const auto base_pose = world.spatial_state(*camera);
     require(base_pose.has_value(), "Camera has no spatial state");
 
+    const char* probe_object = std::getenv("VICE_REFERENCE_MASK_PROBE_OBJECT");
+    const auto object_id = probe_object ? world::PersistentId::parse(probe_object)
+                                     : std::optional<world::PersistentId>{};
+    const auto object = object_id ? world.find(*object_id) : std::optional<world::EntityId>{};
+    const auto object_pose = object ? world.spatial_state(*object) : std::optional<world::SpatialState>{};
+    require(!probe_object || object_pose.has_value(), "Invalid probe object");
     auto device = render::Device::create();
     require(device != nullptr && device->backend() == render::Backend::metal,
         "Native capture requires Metal");
@@ -373,6 +379,11 @@ int capture(char** argv, bool timing_only, bool gameplay) {
             game->advance(clear_color);
         }
 #endif
+        if (object && i >= 3 && i <= 5 && !gameplay) {
+            auto pose = *object_pose;
+            pose.global_position.x += i < 5 ? 0.65F : 0.0F;
+            require(world.set_spatial_state(*object, pose), "Could not move probe object");
+        }
         if (!gameplay) {
             auto pose = *base_pose;
             pose.global_position.x += step * static_cast<float>(i);
