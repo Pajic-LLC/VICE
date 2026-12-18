@@ -225,6 +225,9 @@ int capture(char** argv, bool timing_only, bool gameplay) {
         !renderer.set_bloom(1.0F, 0.5F, 0.0F, &diagnostics))) {
         throw std::runtime_error(diagnostics);
     }
+    if (const char* focus = std::getenv("VICE_REFERENCE_FOCUS_BLUR_PIXELS")) {
+        renderer.set_background_blur_pixels(decimal(focus));
+    }
     if (gameplay) std::cout << "VICE gameplay capture contract: 2\n";
     std::cout << "Presentation profile: " << runtime::review_profile_name(presentation.review_profile) << '\n';
     if (std::getenv("VICE_REFERENCE_GI_INTERLEAVE") != nullptr) {

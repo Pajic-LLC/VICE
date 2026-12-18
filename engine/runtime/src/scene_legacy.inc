@@ -424,6 +424,8 @@ struct ToneMapConstants {
     float vignette_intensity = 0.12F;
     float vignette_inner = 0.35F;
     float vignette_outer = 1.50F;
+    float background_blur_pixels = 0.0F;
+    float padding[3]{};
 };
 
 struct BloomConstants {
@@ -541,7 +543,7 @@ struct TaaConstants {
 };
 
 static_assert(sizeof(GpuDefaultFrame) == 64U);
-static_assert(sizeof(ToneMapConstants) == 16U);
+static_assert(sizeof(ToneMapConstants) == 32U);
 static_assert(sizeof(BloomConstants) == 32U);
 static_assert(sizeof(SceneLightConstants) == 48U);
 static_assert(sizeof(SceneReflectionProjectionConstants) == 96U);
@@ -653,6 +655,7 @@ fragment float4 vice_runtime_motion_fs(MotionVertexOut input [[stage_in]]) {
 constexpr std::string_view tone_map_hlsl_source = R"(
 cbuffer ToneMapFrame : register(b0) {
     float4 tone_map_data;
+    float4 focus_blur;
 };
 Texture2D<float4> scene_color : register(t0);
 Texture2D<float4> exposure_history : register(t1);
@@ -717,7 +720,18 @@ float4 vice_runtime_meter_fs(ToneMapVertexOut input) : SV_Target0 {
     return float4(adapted,0,0,1);
 }
 float4 vice_runtime_tonemap_fs(ToneMapVertexOut input) : SV_Target0 {
-    float3 hdr = max(scene_color.Sample(scene_sampler, input.uv).rgb * (tone_map_data.x * exposure_history.Load(int3(0,0,0)).x), 0.0);
+    float3 color = scene_color.Sample(scene_sampler, input.uv).rgb;
+    if (focus_blur.x > 0.0) {
+        uint w, h;
+        scene_color.GetDimensions(w, h);
+        const float2 d = focus_blur.x / float2(w, h);
+        color = color * 0.40 + 0.15 * (
+            scene_color.SampleLevel(scene_sampler, input.uv + d, 0).rgb +
+            scene_color.SampleLevel(scene_sampler, input.uv - d, 0).rgb +
+            scene_color.SampleLevel(scene_sampler, input.uv + float2(d.x, -d.y), 0).rgb +
+            scene_color.SampleLevel(scene_sampler, input.uv + float2(-d.x, d.y), 0).rgb);
+    }
+    float3 hdr = max(color * (tone_map_data.x * exposure_history.Load(int3(0,0,0)).x), 0.0);
     const float2 centered = input.uv * 2.0 - 1.0;
     const float radius_squared = dot(centered, centered);
     const float vignette = 1.0 - saturate(tone_map_data.y) *
@@ -738,6 +752,7 @@ constexpr std::string_view tone_map_metal_source = R"(
 using namespace metal;
 struct ToneMapFrame {
     float4 tone_map_data;
+    float4 focus_blur;
 };
 struct ToneMapVertexOut {
     float4 position [[position]];
@@ -806,7 +821,16 @@ fragment float4 vice_runtime_tonemap_fs(
     texture2d<float> scene_color [[texture(0)]],
     texture2d<float> exposure_history [[texture(1)]],
     sampler scene_sampler [[sampler(0)]]) {
-    float3 hdr = max(scene_color.sample(scene_sampler, input.uv).rgb * (frame.tone_map_data.x * exposure_history.read(uint2(0)).x), 0.0);
+    float3 color = scene_color.sample(scene_sampler, input.uv).rgb;
+    if (frame.focus_blur.x > 0.0f) {
+        const float2 d = frame.focus_blur.x / float2(scene_color.get_width(), scene_color.get_height());
+        color = color * 0.40f + 0.15f * (
+            scene_color.sample(scene_sampler, input.uv + d, level(0.0f)).rgb +
+            scene_color.sample(scene_sampler, input.uv - d, level(0.0f)).rgb +
+            scene_color.sample(scene_sampler, input.uv + float2(d.x, -d.y), level(0.0f)).rgb +
+            scene_color.sample(scene_sampler, input.uv + float2(-d.x, d.y), level(0.0f)).rgb);
+    }
+    float3 hdr = max(color * (frame.tone_map_data.x * exposure_history.read(uint2(0)).x), 0.0);
     const float2 centered = input.uv * 2.0 - 1.0;
     const float radius_squared = dot(centered, centered);
     const float vignette = 1.0 - clamp(frame.tone_map_data.y, 0.0, 1.0) *
@@ -2251,6 +2275,8 @@ struct RuntimeSceneRenderer::State {
     float bloom_soft_knee = 0.5F;
     float bloom_strength = 0.08F;
     float vignette_intensity = 0.12F;
+    float background_blur_pixels = 0.0F;
+    float uploaded_blur_pixels = 0.0F;
     bool initialized = false;
 };
 
@@ -2274,6 +2300,7 @@ bool RuntimeSceneRenderer::initialize(
     if(!std::filesystem::is_directory(state_->builtin_shader_root,shader_path_error)) state_->builtin_shader_root.clear();
     detail::packaged_shader_root=state_->builtin_shader_root;
     state_->device = &device;
+    state_->uploaded_blur_pixels = 0.0F;
     state_->point_history = {};
     state_->point_pending = {};
     state_->directional_shadow_snapshot = {};
@@ -2763,6 +2790,7 @@ bool RuntimeSceneRenderer::initialize(
     const ToneMapConstants default_tone_map_constants{
         .exposure = state_->exposure,
         .vignette_intensity = state_->vignette_intensity,
+        .background_blur_pixels = state_->uploaded_blur_pixels,
     };
     if (!state_->tone_map_constants->write(
             0U,
@@ -3051,6 +3079,12 @@ bool RuntimeSceneRenderer::resize(
     return true;
 }
 
+void RuntimeSceneRenderer::set_background_blur_pixels(float pixels) noexcept {
+    if (state_) {
+        state_->background_blur_pixels = std::isfinite(pixels) ? std::clamp(pixels, 0.0F, 6.0F) : 0.0F;
+    }
+}
+
 void RuntimeSceneRenderer::set_adaptive_exposure(bool enabled) noexcept {
     state_->adapt_exposure = enabled;
     state_->exposure_tick.reset();
@@ -3072,6 +3106,7 @@ bool RuntimeSceneRenderer::set_exposure(
     const ToneMapConstants constants{
         .exposure = exposure,
         .vignette_intensity = state_->vignette_intensity,
+        .background_blur_pixels = state_->uploaded_blur_pixels,
     };
     if (!state_->tone_map_constants->write(0U, std::as_bytes(std::span{&constants, 1}))) {
         set_diagnostics(diagnostics, "VICE Runtime could not update tone-map exposure.");
@@ -3141,6 +3176,7 @@ bool RuntimeSceneRenderer::set_vignette(
     const ToneMapConstants constants{
         .exposure = state_->exposure,
         .vignette_intensity = intensity,
+        .background_blur_pixels = state_->uploaded_blur_pixels,
     };
     if (!state_->tone_map_constants->write(0U, std::as_bytes(std::span{&constants, 1}))) {
         set_diagnostics(diagnostics, "VICE Runtime could not update vignette intensity.");
@@ -3188,6 +3224,18 @@ bool RuntimeSceneRenderer::render_legacy(
         return true;
     }
     if (!resize(metrics, diagnostics)) return false;
+    if (state_->uploaded_blur_pixels != state_->background_blur_pixels) {
+        const ToneMapConstants constants{
+            .exposure = state_->exposure,
+            .vignette_intensity = state_->vignette_intensity,
+            .background_blur_pixels = state_->background_blur_pixels,
+        };
+        if (!state_->tone_map_constants->write(0U, std::as_bytes(std::span{&constants, 1}))) {
+            set_diagnostics(diagnostics, "VICE Runtime could not update scene focus blur.");
+            return false;
+        }
+        state_->uploaded_blur_pixels = state_->background_blur_pixels;
+    }
     if (!state_->scene_color || !state_->temporal_color_history[0] ||
         !state_->temporal_color_history[1] || !state_->depth_history[0] ||
         !state_->depth_history[1] || !state_->motion_vectors || !state_->bloom_extract ||
