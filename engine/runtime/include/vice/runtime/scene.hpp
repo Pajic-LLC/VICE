@@ -373,6 +373,9 @@ public:
         std::string* diagnostics = nullptr
     );
 
+    // Transient world-image effect in the final tone map, before any game HUD.
+    // Non-finite, negative and uncapped caller values cannot escape [0, 6].
+    void set_background_blur_pixels(float pixels) noexcept;
     void set_adaptive_exposure(bool enabled) noexcept;
     [[nodiscard]] bool set_exposure(
         float exposure,
