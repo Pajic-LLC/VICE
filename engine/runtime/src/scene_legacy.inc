@@ -4317,6 +4317,56 @@ bool RuntimeSceneRenderer::render_legacy(
         }
     }
 
+    struct SkinReceiverDraw {
+        detail::RuntimeMaterialBinding material{};
+        render::Buffer* constants = nullptr;
+        std::uint64_t constants_offset = 0U;
+        render::Buffer* vertices = nullptr;
+        render::Buffer* indices = nullptr;
+        std::uint32_t count = 0U;
+    };
+    std::vector<SkinReceiverDraw> skin_receiver_draws;
+    const auto encode_skin_receiver_guide = [&]() -> bool {
+        if (!ray_diffuse_gi_settings().enabled || skin_receiver_draws.empty()) return true;
+        auto* guide = detail::runtime_reflection_surface_guide_texture(this);
+        if (!guide) return true;
+        render::RenderPassDesc pass;
+        pass.depth_attachment = current_depth;
+        pass.clear_color_attachment = false;
+        pass.clear_depth_attachment = false;
+        if (!commands->begin_render_pass(*guide, pass) ||
+            !commands->set_viewport(render::Viewport{
+                .width = static_cast<float>(metrics.drawable_width),
+                .height = static_cast<float>(metrics.drawable_height),
+            }) ||
+            !commands->set_scissor_rect(render::ScissorRect{
+                .width = metrics.drawable_width, .height = metrics.drawable_height,
+            })) {
+            set_diagnostics(diagnostics, "Could not begin V3 skin receiver normal guide."); return false;
+        }
+        bool encoded = true;
+        for (const auto& draw : skin_receiver_draws) {
+            const auto& m = draw.material;
+            if (!m.skin_guide_pipeline || !m.constants || !m.normal_texture || !m.orm_texture || !m.sampler ||
+                !commands->set_graphics_pipeline(*m.skin_guide_pipeline) ||
+                !commands->set_graphics_constant_buffer(frame_binding, *draw.constants,
+                    draw.constants_offset, sizeof(SceneConstants)) ||
+                !commands->set_graphics_constant_buffer(material_binding, *m.constants, 0U, m.constants_size) ||
+                !(commands->set_graphics_texture(normal_texture_binding, *m.normal_texture)) ||
+                !(commands->set_graphics_texture(orm_texture_binding, *m.orm_texture)) ||
+                !commands->set_graphics_sampler(material_sampler_binding, *m.sampler) ||
+                !commands->set_vertex_buffer(0U, *draw.vertices) ||
+                !commands->set_index_buffer(*draw.indices, render::IndexFormat::uint32) ||
+                !commands->draw_indexed(draw.count)) {
+                encoded = false;
+                break;
+            }
+        }
+        const bool ended = commands->end_render_pass();
+        if (!encoded || !ended) set_diagnostics(diagnostics, "Could not draw the V3 skin normal guide.");
+        return encoded && ended;
+    };
+
     bool motion_vectors_encoded = false;
     const auto encode_motion_vectors = [&]() -> bool {
         render::RenderPassDesc motion_pass;
@@ -4550,6 +4600,10 @@ bool RuntimeSceneRenderer::render_legacy(
                !commands->set_index_buffer(*mesh.indices,render::IndexFormat::uint32) ||
                !commands->draw_indexed(mesh.index_count)) {
                 set_diagnostics(diagnostics,"Could not encode project material camera depth.");return false;
+            }
+            if (binding.skin_guide_pipeline && ray_diffuse_gi_settings().enabled) {
+                skin_receiver_draws.push_back({binding, slice.buffer, slice.offset, mesh.vertices.get(),
+                    mesh.indices.get(), mesh.index_count});
             }
         }
         if (!commands->end_render_pass()) {
@@ -5437,6 +5491,11 @@ bool RuntimeSceneRenderer::render_legacy(
         }
 
         auto constants = legacy_frame;
+        auto* skin_radiance = material_state.skin_guide_pipeline
+            ? detail::runtime_ray_diffuse_gi_gpu_pbr_radiance(this) : nullptr;
+        auto* skin_guide = skin_radiance
+            ? detail::runtime_reflection_surface_guide_texture(this) : nullptr;
+        constants.ambient_occlusion_metadata[2] = skin_radiance && skin_guide ? 1.0F : 0.0F;
         constants.model = gpu_instance_models[index];
         const auto write_environment_metadata = [](float (&metadata)[4],
             const detail::RuntimeEnvironmentBinding& environment, const float weight) {
@@ -5537,6 +5596,21 @@ bool RuntimeSceneRenderer::render_legacy(
                     instance.mesh.value.to_string() + "`."
             );
             return false;
+        }
+        if (material_state.skin_gi_bindings) {
+            constexpr render::ShaderBindingKey skin_gi_binding{
+                .register_class = render::ShaderRegisterClass::shader_resource, .binding = 30U,
+            };
+            constexpr render::ShaderBindingKey skin_guide_binding{
+                .register_class = render::ShaderRegisterClass::shader_resource, .binding = 31U,
+            };
+            auto* radiance = skin_radiance ? skin_radiance : material_state.base_color_texture;
+            auto* guide = skin_guide ? skin_guide : material_state.base_color_texture;
+            if (!radiance || !guide ||
+                !(commands->set_graphics_texture(skin_gi_binding, *radiance)) ||
+                !(commands->set_graphics_texture(skin_guide_binding, *guide))) {
+                set_diagnostics(diagnostics, "Could not bind V3 skin diffuse lighting."); return false;
+            }
         }
         if (material_state.directional_shadow_cascade_count > 0U) {
             const std::size_t cascade_count = std::min<std::size_t>(

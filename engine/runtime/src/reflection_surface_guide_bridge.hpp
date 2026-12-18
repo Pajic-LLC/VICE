@@ -281,7 +281,7 @@ inline void runtime_ray_diffuse_gi_publish_gpu_pbr(
         ::vice::runtime::detail::runtime_ray_ambient_occlusion_after_motion_vectors( \
             *commands, state_->motion_vectors.get(), current_depth, previous_depth, temporal_frame \
         ) && \
-        (!has_gpu_pbr_receivers || \
+        ((!has_gpu_pbr_receivers && skin_receiver_draws.empty()) || \
          ::vice::runtime::detail::runtime_reflection_surface_guide_after_motion_vectors( \
             this, \
             *state_->device, \
@@ -334,9 +334,10 @@ inline void runtime_ray_diffuse_gi_publish_gpu_pbr(
             metrics, \
             diagnostics \
         ) && \
+        encode_skin_receiver_guide() && \
         ::vice::runtime::detail::runtime_ray_diffuse_gi_after_surface_guide( \
             this, \
-            has_gpu_pbr_receivers, \
+            has_gpu_pbr_receivers || !skin_receiver_draws.empty(), \
             *state_->device, \
             *commands, \
             current_depth, \
