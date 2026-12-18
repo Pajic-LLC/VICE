@@ -104,6 +104,8 @@ Texture2D<float> point_shadow_map_1_2 : register(t26, space0);
 Texture2D<float> point_shadow_map_1_3 : register(t27, space0);
 Texture2D<float> point_shadow_map_1_4 : register(t28, space0);
 Texture2D<float> point_shadow_map_1_5 : register(t29, space0);
+Texture2D<float4> skin_ray_radiance : register(t30, space0);
+Texture2D<float4> skin_receiver_guide : register(t31, space0);
 
 struct VertexIn {
     float3 position : POSITION0;
@@ -851,10 +853,71 @@ float4 vice_automotive_fs(VertexOut input) : SV_Target0 {
         saturate(coat.x), clamp(coat.y, .055, 1.0), false, false, float3(0.0, 0.0, 0.0));
 }
 
+float2 vice_skin_encode_normal(float3 normal) {
+    normal /= max(1.0e-6, abs(normal.x) + abs(normal.y) + abs(normal.z));
+    const float2 sign_xy = float2(normal.x < 0.0 ? -1.0 : 1.0, normal.y < 0.0 ? -1.0 : 1.0);
+    const float2 oct = normal.z < 0.0 ? (1.0 - abs(normal.yx)) * sign_xy : normal.xy;
+    return oct * .5 + .5;
+}
+
+float4 vice_skin_receiver_guide_fs(VertexOut input) : SV_Target0 {
+    // The direct opaque skin shader uses this same authored-facing normal.
+    const float3 normal = vice_surface_normal(input, true);
+    const float4 orm = orm_texture.Sample(material_sampler, input.uv);
+    // w<0 marks a valid skin receiver. Traced diffuse reads xy, not w.
+    return float4(vice_skin_encode_normal(normal), roughness * orm.g, -1.0);
+}
+
+float3 vice_skin_global_irradiance(Texture2D<float4> irradiance, float4 metadata,
+    float4 probe_extents, float3 normal) {
+    if (probe_extents.w > .5 || metadata.w <= 0.0) return 0.0;
+    return irradiance.Sample(environment_sampler, vice_environment_uv(normal, metadata.y)).rgb *
+        ((metadata.x * metadata.w) / VICE_PI);
+}
+
 float4 vice_skin_fs(VertexOut input) : SV_Target0 {
-    return vice_shade_coated_surface(input, vice_sample_base_color(input),
-        orm_texture.Sample(material_sampler, input.uv), vice_surface_normal(input, true),
+    const float4 base = vice_sample_base_color(input);
+    const float4 orm = orm_texture.Sample(material_sampler, input.uv);
+    const float3 normal = vice_surface_normal(input, true);
+    const float4 shaded = vice_shade_coated_surface(input, base, orm, normal,
         0.0, .12, false, true, float3(0.0, 0.0, 0.0));
+    const uint view = (uint)ambient_occlusion_metadata.w;
+    if (ambient_occlusion_metadata.z < .5 ||
+        (view != 0 && view != 7 && view != 8 && view != 12)) return shaded;
+    const int3 pixel = int3(int2(input.position.xy), 0);
+    if (skin_receiver_guide.Load(pixel).w >= -.5) return shaded;
+    const float4 traced = skin_ray_radiance.Load(pixel);
+    const float reliability = smoothstep(2.0, 18.0, traced.a);
+    if (reliability <= 0.0) return shaded;
+    // Replace only the authored global panorama fraction. A local probe,
+    // direct lights, specular and authored material channels stay as they were.
+    const float global_weight =
+        (environment_probe_half_extents_0.w < .5 ? environment_metadata.w : 0.0) +
+        (environment_probe_half_extents_1.w < .5 ? environment_secondary_metadata.w : 0.0) +
+        (environment_probe_half_extents_2.w < .5 ? environment_tertiary_metadata.w : 0.0);
+    if (global_weight <= 0.0) return shaded;
+    const float metal = saturate(metallic * orm.b);
+    const float3 f0 = lerp(float3(.028,.028,.028), base.rgb, metal);
+    const float3 response = (1.0 - f0) * (1.0 - metal) * base.rgb * (saturate(orm.r) * reliability);
+    const float3 reflected_bounce = max(traced.rgb, 0.0) * (global_weight * response);
+    if (view == 7) return float4(reflected_bounce, base.a);
+    const float3 sky = vice_skin_global_irradiance(
+        environment_irradiance_0, environment_metadata, environment_probe_half_extents_0, normal
+    ) + vice_skin_global_irradiance(
+        environment_irradiance_1, environment_secondary_metadata, environment_probe_half_extents_1, normal
+    ) + vice_skin_global_irradiance(
+        environment_irradiance_2, environment_tertiary_metadata, environment_probe_half_extents_2, normal
+    );
+    const float3 replaced = sky * response * vice_ray_ambient_occlusion_visibility(input.position.xy);
+    if (view == 8) return float4(max(0.0, shaded.rgb - replaced), base.a);
+    if (view == 12) return float4(max(0.0, shaded.rgb - replaced) + reflected_bounce, base.a);
+    float transmittance = 1.0;
+    if (atmosphere_secondary.z >= .5) {
+        const float3 camera_relative = mul(atmosphere_camera_from_model, float4(input.model_position, 1.0)).xyz;
+        const float density = max(atmosphere_parameters.w, 0.0);
+        transmittance = exp(-density * length(camera_relative));
+    }
+    return float4(max(0.0, shaded.rgb + (reflected_bounce - replaced) * transmittance), base.a);
 }
 
 // Prototype entry only. No other material selects it. Environment
