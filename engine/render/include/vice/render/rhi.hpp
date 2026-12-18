@@ -469,6 +469,8 @@ enum class FrontFace : std::uint8_t {
 enum class BlendMode : std::uint8_t {
     opaque,
     alpha,
+    // Src0 contains HDR radiance and expected scalar coverage; Src1 contains RGB transmittance.
+    colored_transmission,
 };
 
 enum class CompareOp : std::uint8_t {
