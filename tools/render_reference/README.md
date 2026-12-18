@@ -228,3 +228,7 @@ and records the requested pose in each rendered frame's CSV alongside
 the active sky and offscreen timings. With `VICE_GAMEPLAY_LINEAR=1`, keep
 display and linear buffers as distinct evidence. These samples are not
 native-window cadence, nor do they establish visual quality without review.
+
+### Material aerial perspective (native Metal)
+
+Run `python tools/render_reference/aerial_disk_gate.py --tools <build>/tools --out <new-scratch-dir>` with the reference requirements. The neutral black-card comparison isolates the on-axis solar disk from the surrounding aerosol halo at 5 m and 150 m, for material v3 and v4. A fixture-only zero-density shader control checks disable behavior; the visible sky disk must stay unchanged. It checks raw radiance separately from exposure.

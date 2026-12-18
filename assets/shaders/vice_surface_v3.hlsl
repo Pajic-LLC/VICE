@@ -148,7 +148,9 @@ float2 vice_environment_uv(float3 direction, float rotation_radians) {
     return float2(frac(longitude / (2.0 * VICE_PI) + 0.5), latitude / VICE_PI);
 }
 
-float3 vice_atmosphere_radiance(float3 view_direction) {
+// In-scattered light only. The separate sky pass adds the unscattered solar disk
+// to the background; including it here would paint the disk on foreground geometry.
+float3 vice_aerial_radiance(float3 view_direction) {
     view_direction = normalize(view_direction);
     const float3 sun_direction = normalize(atmosphere_sun_direction_intensity.xyz);
     const float sun_intensity = max(atmosphere_sun_direction_intensity.w, 0.0);
@@ -156,7 +158,6 @@ float3 vice_atmosphere_radiance(float3 view_direction) {
     const float rayleigh_strength = max(atmosphere_parameters.x, 0.0);
     const float mie_strength = max(atmosphere_parameters.y, 0.0);
     const float g = clamp(atmosphere_parameters.z, 0.0, 0.98);
-    const float sun_radius = max(atmosphere_secondary.x, 0.0001);
     const float horizon_falloff = max(atmosphere_secondary.y, 0.01);
     const float mu = clamp(dot(view_direction, sun_direction), -1.0, 1.0);
     const float rayleigh_phase = (3.0 / (16.0 * VICE_PI)) * (1.0 + mu * mu);
@@ -172,8 +173,6 @@ float3 vice_atmosphere_radiance(float3 view_direction) {
     sky *= 0.35 + 0.65 * (1.0 - extinction);
     const float horizon = exp(-altitude / horizon_falloff);
     sky += sun_color * sun_intensity * horizon * float3(0.018, 0.011, 0.006);
-    const float sun_disk = smoothstep(cos(sun_radius * 2.2), cos(sun_radius * 0.55), mu);
-    sky += sun_color * sun_intensity * sun_disk * 7.5;
     const float sun_height = saturate(sun_direction.y * 0.5 + 0.5);
     const float3 ground = max(atmosphere_ground_albedo.rgb, 0.0) *
         sun_color * (0.12 + sun_intensity * 0.07 * sun_height);
@@ -785,7 +784,7 @@ float4 vice_shade_coated_surface(VertexOut input, float4 base_sample, float4 orm
         if (distance_to_camera > 0.0001) {
             const float density = max(atmosphere_parameters.w, 0.0);
             const float transmittance = exp(-density * distance_to_camera);
-            const float3 aerial_radiance = vice_atmosphere_radiance(
+            const float3 aerial_radiance = vice_aerial_radiance(
                 normalize(camera_relative)
             );
             surface = surface * transmittance + aerial_radiance * (1.0 - transmittance);
