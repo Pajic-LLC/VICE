@@ -869,9 +869,12 @@ bool vice_window_room_hit(VertexOut input, out float3 hit, out float footprint, 
     return true;
 }
 
-float3 vice_window_room_radiance(float3 hit, float footprint, float2 room_shape) {
-    // Hash only a stable material seed, never the camera, UV or frame number.
+float3 vice_window_room_radiance(float3 hit, float footprint, float2 room_shape, float2 uv, float pane_tint) {
+    // A constant tint per pane allows many variants to share a material and draw.
+    // White vertices retain the original seeded fixture, including its radiance.
     uint seed = (uint)round(saturate(emissive_color.a) * 65535.0);
+    uint pane = (uint)round(255.0 * (1.0 - saturate(pane_tint)));
+    seed ^= pane * 0x27d4eb2du;
     seed = (seed ^ 0x9E3779B9u) * 0x85EBCA6Bu;
     seed ^= seed >> 13u;
     const float tint = float(seed & 255u) / 255.0;
@@ -891,10 +894,23 @@ float3 vice_window_room_radiance(float3 hit, float footprint, float2 room_shape)
     // box-face transitions from producing unbounded screen gradients.
     uint pano_width, pano_height;
     emissive_texture.GetDimensions(pano_width, pano_height);
-    const float lod = max(0.0, log2(max(1.0, footprint * float(max(pano_width, pano_height)))));
+    const float filtering = pane != 0u ? 0.31 : 1.0;
+    const float lod = max(0.0, log2(max(1.0, footprint * filtering * float(max(pano_width, pano_height)))));
     const float3 panorama = emissive_texture.SampleLevel(material_sampler, panorama_uv, lod).rgb;
     const float room = lerp(0.61, shade * back_corner + 0.44 * ceiling_glow, detail);
-    return room * light * panorama * emissive_color.rgb * emissive_intensity;
+    float3 interior = room * light * panorama;
+    if (pane != 0u) {
+        // A roller shade sits just behind the glazing. Filter both its edge and
+        // the recessed frame with the UV footprint to prevent distant flicker.
+        float lowered = ((seed >> 6u) & 3u) == 0u ? 0.0 : tint * tint * 0.81;
+        float aa = clamp(footprint, 0.002, 0.15);
+        float shade_mask = 1.0 - smoothstep(lowered - aa, lowered + aa, uv.y);
+        float reveal = min(min(uv.x, 1.0 - uv.x), min(uv.y, 1.0 - uv.y));
+        float frame = lerp(1.0, smoothstep(0.0, max(aa, 0.027), reveal), detail);
+        float3 fabric = float3(0.45, 0.41, 0.36) * (0.11 + light * 0.57);
+        interior = lerp(interior, fabric, shade_mask) * lerp(0.23, 1.0, frame);
+    }
+    return interior * emissive_color.rgb * emissive_intensity;
 }
 
 float4 vice_window_room_fs(VertexOut input, bool front_face : SV_IsFrontFace) : SV_Target0 {
@@ -907,7 +923,7 @@ float4 vice_window_room_fs(VertexOut input, bool front_face : SV_IsFrontFace) : 
         // glazing. A room panorama is not an emissive mask for this fallback.
         return vice_shade_glass_slab(input, true, false, 0.0);
     }
-    return vice_shade_glass_slab(input, true, true, vice_window_room_radiance(hit, footprint, room_shape));
+    return vice_shade_glass_slab(input, true, true, vice_window_room_radiance(hit, footprint, room_shape, input.uv, input.color.b));
 }
 
 float4 vice_thin_foliage_fs(VertexOut input, bool front_face : SV_IsFrontFace) : SV_Target0 {
