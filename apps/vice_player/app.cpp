@@ -309,6 +309,9 @@ int main(const int argc, char** argv) {
     }
 
     vice::runtime::ApplicationConfig configuration;
+    // Only this standalone player owns a single, local, cooked World. Other
+    // launchers remain unknown unless they explicitly establish local authority.
+    configuration.session_authority = vice::runtime::SessionAuthority::offline_local;
     if (const char* profile = std::getenv("VICE_GAMEPLAY_RENDER_PROFILE")) {
         const auto requested = vice::runtime::parse_review_profile(profile);
         if (!requested) {

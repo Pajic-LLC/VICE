@@ -195,6 +195,7 @@ void GameModuleLifecycle::frame(render::Color& clear_color) {
 void GameModuleLifecycle::stop() {
     if (stopped_) return;
     if (started_ && module_ != nullptr) module_->on_stop(context_);
+    if (context_.offline_focus) context_.offline_focus->request(false, 0);
     stopped_ = true;
 }
 
@@ -420,6 +421,7 @@ int run_native_game(
         log(LogLevel::error,"Could not initialize presentation: "+presentation_diagnostics);return 1;
     }
     bool audio_start_attempted=false;
+    OfflineFocus ui_focus{config.session_authority};
     GameContext context{
         .project = runtime_project.manifest,
         .world = *runtime_project.world,
@@ -427,6 +429,7 @@ int run_native_game(
         .physics = physics.get(),
 #endif
         .presentation = &presentation_service,
+        .offline_focus = &ui_focus,
     };
     GameModuleLifecycle lifecycle{module, context};
     if (!lifecycle.start()) {
@@ -496,6 +499,10 @@ int run_native_game(
         platform::Event event{platform::QuitRequested{}};
         while (platform_services->poll_event(event)) {
             const auto decision = classify_event(event, window->id());
+            if (const auto* focus = std::get_if<platform::WindowFocusChanged>(&event.payload);
+                focus && same_window(focus->window, window->id())) {
+                ui_focus.window_focused(focus->focused);
+            }
 #if defined(VICE_RUNTIME_AUTHORED_PHYSICS)
             if (physics) {
                 gameplay_input.push(event);
@@ -544,6 +551,8 @@ int run_native_game(
 #endif
         // Match the gameplay capture order. A slow render must never advance
         // animation and vehicle controls farther than the physics simulation.
+        unsigned simulated_ticks = 0;
+        double simulated_seconds = 0;
         for (unsigned tick = 0; tick < ticks; ++tick) {
 #if defined(VICE_RUNTIME_AUTHORED_PHYSICS)
             if (fixed) {
@@ -552,12 +561,25 @@ int run_native_game(
                 gameplay_input.deliver_through(boundary, deliver);
             }
 #endif
-            if (!runtime_project.world->advance_world_clock(step_seconds)) {
+            // Deliver input at every wall tick, even when the solver is slowed.
+            // The mixer is also wall-clocked so the radio remains uninterrupted.
+            if (fixed && !ui_focus.consume_fixed_wall_tick()) {
+                if (!presentation_service.advance_timed(0., step_seconds, &presentation_diagnostics)) {
+                    log(LogLevel::error, "Presentation update failed: " + presentation_diagnostics);
+                    exit_code = 1;
+                    break;
+                }
+                continue;
+            }
+            const double game_step = !fixed && ui_focus.active() ? step_seconds * 0.25 : step_seconds;
+            ++simulated_ticks;
+            simulated_seconds += game_step;
+            if (!runtime_project.world->advance_world_clock(game_step)) {
                 log(LogLevel::error, "World clock advance failed.");
                 exit_code = 1;
                 break;
             }
-            lifecycle.update(step_seconds);
+            lifecycle.update(game_step);
 #if defined(VICE_RUNTIME_AUTHORED_PHYSICS)
             if (physics) {
                 std::string physics_diagnostics;
@@ -568,7 +590,7 @@ int run_native_game(
                 }
             }
 #endif
-            if (!presentation_service.advance(step_seconds, &presentation_diagnostics)) {
+            if (!presentation_service.advance_timed(game_step, step_seconds, &presentation_diagnostics)) {
                 log(LogLevel::error, "Presentation update failed: " + presentation_diagnostics);
                 exit_code = 1;
                 break;
@@ -577,6 +599,7 @@ int run_native_game(
         if (exit_code != 0) break;
         render::Color clear_color = config.clear_color;
         lifecycle.frame(clear_color);
+        scene_renderer.set_background_blur_pixels(ui_focus.blur_pixels());
         const auto render_begin = std::chrono::steady_clock::now();
         last_update_seconds = std::chrono::duration<double>(render_begin - update_begin).count();
 
@@ -615,9 +638,9 @@ int run_native_game(
                 hud_elapsed += interval;
                 if (trace.is_open()) {
                     trace << frame_index << ',' << profile << ',' << metrics.drawable_width << ','
-                          << metrics.drawable_height << ',' << interval * 1000 << ',' << ticks * step_seconds * 1000
+                          << metrics.drawable_height << ',' << interval * 1000 << ',' << simulated_seconds * 1000
                           << ',' << last_update_seconds * 1000 << ',' << last_render_seconds * 1000
-                          << ',' << gpu_ms << ',' << bytes << ',' << (fixed ? ticks : 0)
+                          << ',' << gpu_ms << ',' << bytes << ',' << (fixed ? simulated_ticks : 0)
                           << ',' << (last_frame_seconds - delta_seconds) * 1000
                           << ',' << last_frame_seconds * 1000 << '\n';
                 }

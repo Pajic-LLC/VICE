@@ -5,6 +5,7 @@
 #include <vice/project/project.hpp>
 #include <vice/render/rhi.hpp>
 #include <vice/runtime/observation.hpp>
+#include <vice/runtime/offline_focus.hpp>
 #include <vice/world/world.hpp>
 
 #include <cstdint>
@@ -60,6 +61,7 @@ struct GameContext {
     world::World& world;
     rigid_body::AuthoredSimulation* physics = nullptr;
     presentation::System* presentation = nullptr;
+    OfflineFocus* offline_focus = nullptr;  // Native launcher only; null for capture, editor, unknown hosts.
 };
 
 class GameModule {
@@ -135,6 +137,7 @@ struct ApplicationConfig {
     enum class ReviewProfile { standard, balanced, probes, interleaved, quarter };
     ReviewProfile review_profile = ReviewProfile::standard;
     bool size_in_pixels = false;
+    SessionAuthority session_authority = SessionAuthority::unknown;
 };
 
 class RuntimeSceneRenderer;

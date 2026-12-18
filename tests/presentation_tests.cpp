@@ -213,6 +213,14 @@ int main() {
                 std::abs(w.audio_emitter(vehicle)->time - .25) < 1e-9,
             "pitch advances saved playback clock");
     (void)before;
+    require(system.control_audio(car, .5F, 1, true, true), "restart music");
+    const auto held_animation_time = w.animation(root)->time;
+    require(system.advance_timed(0, .125, &d) &&
+            w.animation(root)->time == held_animation_time &&
+            std::abs(w.audio_emitter(vehicle)->time - .125) < 1.e-9,
+            "withheld simulation tick holds animation while radio advances on real time");
+    require(!system.advance_timed(.25, -1, &d) && !system.advance_timed(-1, .25, &d),
+            "reject invalid time in either independent clock");
     auto wav = text(f.workspace.asset_root / "audio/engine.wav");
     wav[40] = static_cast<char>(255);
     wav[41] = static_cast<char>(255);
