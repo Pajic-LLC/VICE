@@ -3043,10 +3043,13 @@ public:
                 color_attachment.writeMask = MTLColorWriteMaskRed |
                     MTLColorWriteMaskGreen | MTLColorWriteMaskBlue;
             }
-            if (desc.blend == BlendMode::alpha) {
+            if (desc.blend != BlendMode::opaque) {
+                const bool transmission = desc.blend == BlendMode::colored_transmission;
                 color_attachment.blendingEnabled = YES;
-                color_attachment.sourceRGBBlendFactor = MTLBlendFactorSourceAlpha;
-                color_attachment.destinationRGBBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
+                color_attachment.sourceRGBBlendFactor = transmission
+                    ? MTLBlendFactorOne : MTLBlendFactorSourceAlpha;
+                color_attachment.destinationRGBBlendFactor = transmission
+                    ? MTLBlendFactorSource1Color : MTLBlendFactorOneMinusSourceAlpha;
                 color_attachment.rgbBlendOperation = MTLBlendOperationAdd;
                 color_attachment.sourceAlphaBlendFactor = MTLBlendFactorOne;
                 color_attachment.destinationAlphaBlendFactor = MTLBlendFactorOneMinusSourceAlpha;

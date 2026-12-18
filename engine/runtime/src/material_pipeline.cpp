@@ -527,7 +527,13 @@ bool RuntimeMaterialLibrary::initialize(
         pipeline_desc.depth.format = render::TextureFormat::depth32_float;
         pipeline_desc.depth.test_enabled = true;
         const bool blended = render::render_material_uses_alpha_blending(record.asset.version);
-        pipeline_desc.blend = blended ? render::BlendMode::alpha : render::BlendMode::opaque;
+        const bool colored_transmission = fragment.entry_point == "vice_colored_architectural_glass_fs";
+        if (colored_transmission && !blended) {
+            set_diagnostics(diagnostics, "Colored transmission requires the V5 blended material path.");
+            return false;
+        }
+        pipeline_desc.blend = colored_transmission ? render::BlendMode::colored_transmission :
+            blended ? render::BlendMode::alpha : render::BlendMode::opaque;
         // HDR alpha accumulates the coverage of surfaces composited without motion.
         pipeline_desc.write_alpha = blended;
         pipeline_desc.depth.write_enabled = !blended;

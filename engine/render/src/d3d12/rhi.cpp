@@ -3110,15 +3110,17 @@ public:
             }
         }
 
-        const bool alpha_blend = desc.blend == BlendMode::alpha;
+        const bool blend_enabled = desc.blend != BlendMode::opaque;
+        const bool transmission = desc.blend == BlendMode::colored_transmission;
         D3D12_RENDER_TARGET_BLEND_DESC blend{};
-        blend.BlendEnable = alpha_blend ? TRUE : FALSE;
+        blend.BlendEnable = blend_enabled ? TRUE : FALSE;
         blend.LogicOpEnable = FALSE;
-        blend.SrcBlend = alpha_blend ? D3D12_BLEND_SRC_ALPHA : D3D12_BLEND_ONE;
-        blend.DestBlend = alpha_blend ? D3D12_BLEND_INV_SRC_ALPHA : D3D12_BLEND_ZERO;
+        blend.SrcBlend = desc.blend == BlendMode::alpha ? D3D12_BLEND_SRC_ALPHA : D3D12_BLEND_ONE;
+        blend.DestBlend = transmission ? D3D12_BLEND_SRC1_COLOR :
+            blend_enabled ? D3D12_BLEND_INV_SRC_ALPHA : D3D12_BLEND_ZERO;
         blend.BlendOp = D3D12_BLEND_OP_ADD;
         blend.SrcBlendAlpha = D3D12_BLEND_ONE;
-        blend.DestBlendAlpha = alpha_blend ? D3D12_BLEND_INV_SRC_ALPHA : D3D12_BLEND_ZERO;
+        blend.DestBlendAlpha = blend_enabled ? D3D12_BLEND_INV_SRC_ALPHA : D3D12_BLEND_ZERO;
         blend.BlendOpAlpha = D3D12_BLEND_OP_ADD;
         blend.LogicOp = D3D12_LOGIC_OP_NOOP;
         blend.RenderTargetWriteMask = desc.write_alpha ? D3D12_COLOR_WRITE_ENABLE_ALL :
