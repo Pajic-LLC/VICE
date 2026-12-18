@@ -2422,6 +2422,13 @@ bool RuntimeSceneRenderer::initialize(
     fragment_desc.resources = detail::fallback_fragment_resources;
     fragment_desc.debug_name = "VICE Runtime mesh fragment fallback";
 
+    std::string environment_fallback_source;
+    if (state_->environment.binding().available) {
+        environment_fallback_source = "#define VICE_FALLBACK_ENVIRONMENT 1\n";
+        environment_fallback_source.append(fragment_desc.source);
+        fragment_desc.source = environment_fallback_source;
+        fragment_desc.resources = detail::fallback_environment_fragment_resources;
+    }
     state_->vertex_shader = device.create_shader_module(vertex_desc);
     state_->fragment_shader = device.create_shader_module(fragment_desc);
     if (!state_->vertex_shader || !state_->fragment_shader) {
@@ -4792,6 +4799,10 @@ bool RuntimeSceneRenderer::render_legacy(
     GpuFallbackFrame fallback_frame{.view_projection = view_projection};
     std::copy_n(lit_constants.camera_position, 4, fallback_frame.camera_position);
     std::copy_n(lit_constants.light_metadata, 4, fallback_frame.light_metadata);
+    // x remains light count. Use existing spare lanes to keep the frame ABI stable.
+    fallback_frame.light_metadata[1] = global_environment.intensity;
+    fallback_frame.light_metadata[2] = global_environment.rotation_radians;
+    fallback_frame.light_metadata[3] = static_cast<float>(lighting_view_);
     fallback_frame.lights = lit_constants.lights;
     if (shadow_view) {
         for (std::size_t i = 0; i < runtime_shadow_cascade_count; ++i) {
@@ -4936,6 +4947,15 @@ bool RuntimeSceneRenderer::render_legacy(
                 return false;
             }
         }
+        constexpr render::ShaderBindingKey fallback_sky_texture{.register_class=render::ShaderRegisterClass::shader_resource,.binding=7};
+        constexpr render::ShaderBindingKey fallback_sky_sampler{.register_class=render::ShaderRegisterClass::sampler,.binding=2};
+        if (global_environment.available &&
+            (!global_environment.irradiance || !global_environment.sampler ||
+             !commands->set_graphics_texture(fallback_sky_texture, *global_environment.irradiance) ||
+             !commands->set_graphics_sampler(fallback_sky_sampler, *global_environment.sampler))) {
+            set_diagnostics(diagnostics, "VICE Runtime could not bind fallback diffuse environment.");
+            return false;
+        }
         if (!commands->set_graphics_sampler(shadow_sampler_binding, *state_->shadow_sampler)) {
             set_diagnostics(diagnostics, "VICE Runtime could not bind fallback shadow sampler.");
             return false;
@@ -5003,6 +5023,15 @@ bool RuntimeSceneRenderer::render_legacy(
                 set_diagnostics(diagnostics, "VICE Runtime could not bind fallback shadow cascades.");
                 return false;
             }
+        }
+        constexpr render::ShaderBindingKey fallback_sky_texture{.register_class=render::ShaderRegisterClass::shader_resource,.binding=7};
+        constexpr render::ShaderBindingKey fallback_sky_sampler{.register_class=render::ShaderRegisterClass::sampler,.binding=2};
+        if (global_environment.available &&
+            (!global_environment.irradiance || !global_environment.sampler ||
+             !commands->set_graphics_texture(fallback_sky_texture, *global_environment.irradiance) ||
+             !commands->set_graphics_sampler(fallback_sky_sampler, *global_environment.sampler))) {
+            set_diagnostics(diagnostics, "VICE Runtime could not bind fallback diffuse environment.");
+            return false;
         }
         if (!commands->set_graphics_sampler(shadow_sampler_binding, *state_->shadow_sampler)) {
             set_diagnostics(diagnostics, "VICE Runtime could not bind fallback shadow sampler.");

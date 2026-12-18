@@ -650,6 +650,29 @@ float4 vice_sample_base_color(VertexOut input) {
     return base_color_texture.Sample(material_sampler, input.uv) * base_color * float4(input.color, 1);
 }
 
+
+// Thin sheets reflect diffuse irradiance from the front hemisphere and
+// transmit part of their diffuse energy from the opposite hemisphere.
+// Only sample the irradiance lobes; reusing the full IBL evaluator here
+// would double-count Fresnel and specular radiance.
+float3 vice_leaf_back_irradiance(float3 facing_normal) {
+    const float3 direction = -facing_normal;
+    float3 e = 0.0;
+    if (environment_metadata.x * environment_metadata.w > 0.0)
+        e += environment_irradiance_0.SampleLevel(environment_sampler,
+            vice_environment_uv(direction, environment_metadata.y), 0).rgb *
+            (environment_metadata.x * environment_metadata.w);
+    if (environment_secondary_metadata.x * environment_secondary_metadata.w > 0.0)
+        e += environment_irradiance_1.SampleLevel(environment_sampler,
+            vice_environment_uv(direction, environment_secondary_metadata.y), 0).rgb *
+            (environment_secondary_metadata.x * environment_secondary_metadata.w);
+    if (environment_tertiary_metadata.x * environment_tertiary_metadata.w > 0.0)
+        e += environment_irradiance_2.SampleLevel(environment_sampler,
+            vice_environment_uv(direction, environment_tertiary_metadata.y), 0).rgb *
+            (environment_tertiary_metadata.x * environment_tertiary_metadata.w);
+    return e / VICE_PI;
+}
+
 float4 vice_shade_coated_surface(VertexOut input, float4 base_sample, float4 orm, float3 normal,
                                  float coat_weight, float coat_roughness, bool thin_foliage, bool skin) {
     const float3 emissive_sample = emissive_texture.Sample(material_sampler, input.uv).rgb;
@@ -689,6 +712,13 @@ float4 vice_shade_coated_surface(VertexOut input, float4 base_sample, float4 orm
     environment += vice_environment_source_2(
         input.model_position, normal, reflection_direction, f0, diffuse_albedo, metallic_value, normal_view, roughness_value, occlusion
     );
+
+    if (thin_foliage) {
+        // The front IBL lobe already removed (1-F0)*transmission.
+        // Return exactly that share; a uniform sky must conserve diffuse energy.
+        environment += vice_leaf_back_irradiance(normal) *
+            ((1.0 - f0) * leaf_transmission * occlusion);
+    }
 
     float3 coat_environment = 0.0;
     float coat_attenuation = 1.0;

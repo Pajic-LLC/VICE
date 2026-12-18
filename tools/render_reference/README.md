@@ -2,6 +2,17 @@
 
 The suite cooks small fixtures through the ordinary VICE project pipeline and renders them with the runtime frame graph on Metal. Blender Cycles reads the same authored triangles, split normals, UVs, texture color spaces, materials, environment, sun and camera. The runner saves scene-linear HDR frames, native lighting inspection buffers, common-transform previews and measurements. The suite has no game project or game code dependencies.
 
+## Focused sky-response checks
+
+For a quick scene-linear check, run `fallback_irradiance_gate.py` and
+`foliage_irradiance_gate.py` here with `--vice`, `--capture`, and a fresh
+`--output` directory for each. Both use small synthetic scenes and the ordinary
+native cook/render path. The first compares GPU PBR, traditional surfaces, and
+vertex colors under full, dim, black, and unauthored skies. The second checks
+thin leaves transmit sky light from the back without glowing in the dark or
+gaining diffuse energy under uniform illumination. Neither gate measures a
+particular game's character, materials, or level.
+
 ## Run the suite
 
 Use macOS with a hardware Metal device, DXC, Metal Shader Converter, Blender 4.5.2 LTS and Python 3.9 or later. From the VICE root, configure a Release build with `VICE_BUILD_PLAYER` and `VICE_BUILD_TOOLS` enabled. Set `VICE_DXC_EXECUTABLE` and `VICE_METAL_SHADER_CONVERTER_EXECUTABLE` at configure time if they are outside your search path.

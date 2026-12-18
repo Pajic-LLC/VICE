@@ -11,6 +11,14 @@ inline constexpr std::array fallback_fragment_resources{
     render::ShaderResourceBindingDesc{.register_class=render::ShaderRegisterClass::shader_resource, .binding=6, .space=0, .count=1, .unbounded=false},
     render::ShaderResourceBindingDesc{.register_class=render::ShaderRegisterClass::sampler, .binding=1, .space=0, .count=1, .unbounded=false},
 };
+// Only environments that actually exist at scene initialization opt into these bindings.
+inline constexpr auto fallback_environment_fragment_resources = [] {
+    std::array<render::ShaderResourceBindingDesc, fallback_fragment_resources.size() + 2> bindings{};
+    for (std::size_t i = 0; i < fallback_fragment_resources.size(); ++i) bindings[i] = fallback_fragment_resources[i];
+    bindings[fallback_fragment_resources.size()] = {.register_class=render::ShaderRegisterClass::shader_resource,.binding=7,.space=0,.count=1,.unbounded=false};
+    bindings.back() = {.register_class=render::ShaderRegisterClass::sampler,.binding=2,.space=0,.count=1,.unbounded=false};
+    return bindings;
+}();
 inline constexpr std::string_view fallback_hlsl_source=R"(
 #pragma pack_matrix(column_major)
 struct Light { float4 position_or_direction; float4 color_intensity; float4 parameters; };
@@ -31,6 +39,10 @@ Texture2D<float> shadow1 : register(t4);
 Texture2D<float> shadow2 : register(t5);
 Texture2D<float> shadow3 : register(t6);
 SamplerState shadow_sampler : register(s1);
+#if VICE_FALLBACK_ENVIRONMENT
+Texture2D<float4> fallback_environment_irradiance : register(t7);
+SamplerState fallback_environment_sampler : register(s2);
+#endif
 struct VertexIn { float3 position : POSITION0; float3 color : COLOR0; float3 normal : NORMAL0; };
 struct VertexOut { float4 position : SV_Position; float3 color : COLOR0; float3 normal : TEXCOORD0; float3 world : TEXCOORD1; };
 VertexOut vice_runtime_mesh_vs(VertexIn input, uint instance_id : SV_InstanceID) {
@@ -74,7 +86,16 @@ float visibility(float3 world, float ndotl) {
 float4 vice_runtime_mesh_fs(VertexOut input) : SV_Target0 {
     float3 n=normalize(input.normal);
     float hemi=saturate(n.y*.5+.5);
+#if VICE_FALLBACK_ENVIRONMENT
+    const float pi=3.14159265;
+    const float2 uv=float2(frac((atan2(n.z,n.x)+light_metadata.z)/(2.0*pi)+.5),acos(clamp(n.y,-1.0,1.0))/pi);
+    // Match the opaque dielectric diffuse response; the simple fallback has no specular lobe.
+    float3 irradiance=fallback_environment_irradiance.SampleLevel(fallback_environment_sampler,uv,0).rgb*(.96*light_metadata.y/pi);
+#else
     float3 irradiance=lerp(float3(.035,.03,.025),float3(.13,.18,.25),hemi);
+#endif
+    float3 diffuse_environment=input.color*irradiance;
+    float directional_visibility=1;
     for(uint i=0;i<(uint)light_metadata.x;++i) {
         float3 l=-lights[i].position_or_direction.xyz;
         float attenuation=1;
@@ -87,8 +108,19 @@ float4 vice_runtime_mesh_fs(VertexOut input) : SV_Target0 {
         }
         float ndotl=saturate(dot(n,normalize(l)));
         float shadow=(shadow_metadata.x>.5 && i==(uint)shadow_metadata.y) ? visibility(input.world,ndotl) : 1;
+        if(shadow_metadata.x>.5 && i==(uint)shadow_metadata.y) directional_visibility=shadow;
         irradiance += lights[i].color_intensity.rgb * lights[i].color_intensity.a * attenuation * ndotl * shadow / 3.14159265;
     }
+    uint view=uint(light_metadata.w);
+    if(view==1) return float4(input.color,1);
+    if(view==2) return float4(n,1);
+    if(view==3) return float4(1,0,1,1);
+    if(view==4) return float4(max(input.color*irradiance-diffuse_environment,float3(0.0,0.0,0.0)),1);
+    if(view==5||view==7||view==10||view==13) return float4(0,0,0,1);
+    if(view==8||view==12) return float4(diffuse_environment,1);
+    if(view==6) return float4(directional_visibility,directional_visibility,directional_visibility,1);
+    if(view==11) return float4(input.position.zzz,1);
+    if(view==9) return float4(1,1,1,1);
     return float4(input.color*irradiance,1);
 }
 )";
@@ -143,10 +175,22 @@ float visibility(float3 world,float ndotl,constant SceneFrame& f,depth2d<float> 
         result += p.z-bias<=shadow_depth(cascade,uv+float2(x,y)*f.shadow_metadata.z,s0,s1,s2,s3,samp) ? 1.0 : 0.0;
     return result/9.0;
 }
-fragment float4 vice_runtime_mesh_fs(VertexOut input [[stage_in]],constant SceneFrame& f [[buffer(0)]],depth2d<float> s0 [[texture(3)]],depth2d<float> s1 [[texture(4)]],depth2d<float> s2 [[texture(5)]],depth2d<float> s3 [[texture(6)]],sampler samp [[sampler(1)]]) {
+fragment float4 vice_runtime_mesh_fs(VertexOut input [[stage_in]],constant SceneFrame& f [[buffer(0)]],depth2d<float> s0 [[texture(3)]],depth2d<float> s1 [[texture(4)]],depth2d<float> s2 [[texture(5)]],depth2d<float> s3 [[texture(6)]],sampler samp [[sampler(1)]]
+#if VICE_FALLBACK_ENVIRONMENT
+, texture2d<float> env_map [[texture(7)]], sampler env_sampler [[sampler(2)]]
+#endif
+) {
     float3 n=normalize(input.normal);
     float hemi=clamp(n.y*.5+.5,0.0,1.0);
+#if VICE_FALLBACK_ENVIRONMENT
+    const float pi=3.14159265f;
+    const float2 uv=float2(fract((atan2(n.z,n.x)+f.light_metadata.z)/(2.0f*pi)+.5f),acos(clamp(n.y,-1.0f,1.0f))/pi);
+    float3 irradiance=env_map.sample(env_sampler,uv,level(0.0f)).rgb*(.96f*f.light_metadata.y/pi);
+#else
     float3 irradiance=mix(float3(.035,.03,.025),float3(.13,.18,.25),hemi);
+#endif
+    float3 diffuse_environment=input.color*irradiance;
+    float directional_visibility=1;
     for(uint i=0;i<uint(f.light_metadata.x);++i) {
         float3 l=-f.lights[i].position_or_direction.xyz;
         float attenuation=1;
@@ -159,8 +203,19 @@ fragment float4 vice_runtime_mesh_fs(VertexOut input [[stage_in]],constant Scene
         }
         float ndotl=clamp(dot(n,normalize(l)),0.0,1.0);
         float shadow=(f.shadow_metadata.x>.5 && i==uint(f.shadow_metadata.y)) ? visibility(input.world,ndotl,f,s0,s1,s2,s3,samp) : 1;
+        if(f.shadow_metadata.x>.5 && i==uint(f.shadow_metadata.y)) directional_visibility=shadow;
         irradiance+=f.lights[i].color_intensity.rgb*f.lights[i].color_intensity.a*attenuation*ndotl*shadow/3.14159265;
     }
+    uint view=uint(f.light_metadata.w);
+    if(view==1) return float4(input.color,1);
+    if(view==2) return float4(n,1);
+    if(view==3) return float4(1,0,1,1);
+    if(view==4) return float4(max(input.color*irradiance-diffuse_environment,float3(0.0)),1);
+    if(view==5||view==7||view==10||view==13) return float4(0,0,0,1);
+    if(view==8||view==12) return float4(diffuse_environment,1);
+    if(view==6) return float4(directional_visibility,directional_visibility,directional_visibility,1);
+    if(view==11) return float4(input.position.zzz,1);
+    if(view==9) return float4(1,1,1,1);
     return float4(input.color*irradiance,1);
 }
 )";
