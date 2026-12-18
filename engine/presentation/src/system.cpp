@@ -42,6 +42,7 @@ struct System::Impl {
     struct Program {
         struct Cue { const Sound *sound; std::uint64_t end; };
         std::vector<Cue> cues;
+        bool listener_relative = false;
 
         [[nodiscard]] std::uint64_t cycle() const noexcept { return cues.back().end; }
         [[nodiscard]] std::uint64_t frame(double seconds) const noexcept {
@@ -62,7 +63,7 @@ struct System::Impl {
     double remainder = 0;
     std::uint64_t audio_frame_clock = 0;
     bool current() const { return world && world->presentation_revision() == revision; }
-    AudioObservation observed_audio(const world::AudioEmitter &p, world::EntityId e) const {
+    AudioObservation observed_audio(const world::AudioEmitter &p, world::EntityId e, world::PersistentId id) const {
         AudioObservation o;
         o.output_active = output.active();
         o.delivered_frames = output.delivered();
@@ -71,7 +72,16 @@ struct System::Impl {
         if (sound == sounds.end())
             return o;
         o.duration = static_cast<double>(sound->second.samples.size()) / 48000;
-        if (!p.playing || !active(*world, e))
+        if (!p.playing)
+            return o;
+        const auto program = programs.find(id);
+        if (program != programs.end() && program->second.listener_relative) {
+            const auto centered_gain = p.gain * std::sqrt(0.5F);
+            o.left_gain = centered_gain;
+            o.right_gain = centered_gain;
+            return o;
+        }
+        if (!active(*world, e))
             return o;
         const auto source = world->spatial_state(e);
         const auto listener = world->primary_camera();
@@ -199,7 +209,7 @@ std::vector<float> System::render_audio(std::size_t frames) const {
         const auto sound = impl_->sounds.find(p->sound);
         if (sound == impl_->sounds.end())
             continue;
-        const auto o = impl_->observed_audio(*p, e.entity);
+        const auto o = impl_->observed_audio(*p, e.entity, e.id);
         if (o.left_gain == 0 && o.right_gain == 0)
             continue;
         if (const auto program = impl_->programs.find(e.id); program != impl_->programs.end()) {
@@ -509,6 +519,13 @@ bool System::bind_audio_program(world::PersistentId output,
     entry->second = std::move(sequence);
     return true;
 }
+bool System::set_audio_program_listener_relative(world::PersistentId output, bool enabled) {
+    if (!impl_->current()) return false;
+    const auto program = impl_->programs.find(output);
+    if (program == impl_->programs.end()) return false;
+    program->second.listener_relative = enabled;
+    return true;
+}
 std::optional<AudioProgramObservation> System::audio_program(world::PersistentId output) const {
     if (!impl_->current())
         return std::nullopt;
@@ -535,7 +552,7 @@ std::optional<AudioObservation> System::audio(world::PersistentId id) const {
     const auto p = e ? impl_->world->audio_emitter(*e) : std::nullopt;
     if (!p)
         return std::nullopt;
-    auto observation = impl_->observed_audio(*p, *e);
+    auto observation = impl_->observed_audio(*p, *e, id);
     if (const auto program = impl_->programs.find(id); program != impl_->programs.end())
         observation.duration = static_cast<double>(program->second.cycle()) / 48000.0;
     return observation;

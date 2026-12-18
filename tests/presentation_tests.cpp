@@ -95,6 +95,36 @@ void audio_program_test() {
             "rebind keeps both checkpointed phases, not cold seeds");
     require(resumed.control_audio(b0,1,1,true,false), "tune the restored program B");
     expect(resumed,{.70F,.80F,.90F,.60F});
+    const auto camera_entity=*saved.find(camera);
+    const auto original_pose=*saved.spatial_state(camera_entity);
+    const auto original_rotation=saved.authored_transform(camera_entity).value_or(world::AuthoredTransform{});
+    const auto same_phase=resumed.audio_program(b0)->program_frame;
+    auto far_pose=original_pose;
+    far_pose.global_position.x+=200;
+    require(saved.set_spatial_state(camera_entity,far_pose), "move the listener beyond the world speaker range");
+    require(saved.set_authored_transform(camera_entity, {.rotation={0,1,0,0}, .scale=original_rotation.scale}),
+            "turn the listener away from the origin");
+    expect(resumed,{0,0,0,0});
+    require(resumed.set_audio_program_listener_relative(b0,true),
+            "explicitly enable centered cabin routing on the selected program");
+    require(!resumed.set_audio_program_listener_relative(a1,true),
+            "cannot change a non-program world emitter's routing");
+    const auto cabin=resumed.audio(b0);
+    require(cabin && cabin->distance==0 && cabin->left_gain==cabin->right_gain,
+            "listener-relative audio remains centered without world distance");
+    expect(resumed,{.70F,.80F,.90F,.60F});
+    require(resumed.audio_program(b0)->program_frame==same_phase,
+            "changing the listener's pose and routing never changes the program playhead");
+    require(resumed.control_audio(b0,0,1,true,false) && resumed.control_audio(a0,1,1,true,false),
+            "retune to a second program without changing its world placement");
+    expect(resumed,{0,0,0,0});
+    require(resumed.set_audio_program_listener_relative(a0,true), "route the second program to the cabin");
+    expect(resumed,{.50F,.10F,.20F,.30F});
+    require(resumed.set_audio_program_listener_relative(a0,false),
+            "remove cabin routing when stepping away");
+    expect(resumed,{0,0,0,0});
+    require(resumed.advance_timed(0,8./48000,&d) && resumed.audio_program(b0)->program_frame==same_phase,
+            "both muted programs continue independently through an exact loop cycle");
 }
 }
 int main() {

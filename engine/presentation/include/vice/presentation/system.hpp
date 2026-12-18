@@ -41,6 +41,9 @@ class System {
     // is the looping program phase; only the mixer clock, not gameplay time, advances it.
     bool bind_audio_program(world::PersistentId output, std::span<const world::PersistentId> cues,
                             std::uint64_t initial_phase_frames);
+    // Opt-in centered cabin/UI output: no camera-distance, world-region or panning effects.
+    // Only an explicitly bound program can be routed this way.
+    bool set_audio_program_listener_relative(world::PersistentId output, bool enabled);
     [[nodiscard]] std::optional<AudioProgramObservation> audio_program(world::PersistentId output) const;
 
     [[nodiscard]] std::optional<Pose> node_pose(world::PersistentId, std::uint32_t, bool physical) const;
