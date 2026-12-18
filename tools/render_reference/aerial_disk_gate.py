@@ -58,8 +58,12 @@ def scenario(path, *, version, distance, sky=False, zero_density=False):
         shader = f.assets / "shaders" / SHADERS[version]
         source = shader.read_text()
         control = "const float density = max(atmosphere_parameters.w, 0.0);"
-        if source.count(control) != 1:
-            raise ValueError("Expected a single aerial density parameter in the material shader")
+        # V3's traced skin-receiver term uses the same density for its
+        # extra contribution. Disable each read in the fixture so transport
+        # is consistently off when both material features are present.
+        count = source.count(control)
+        if count not in ((1, 2) if version == 3 else (1,)):
+            raise ValueError(f"Unexpected number of v{version} aerial density reads: {count}")
         shader.write_text(source.replace(control, "const float density = 0.0;"))
     return path / "reference.viceproj"
 
