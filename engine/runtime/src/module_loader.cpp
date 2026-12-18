@@ -834,6 +834,15 @@ module::Result host_read_audio_program(void *value, module::EntityId output,
     };
     return module::Result::success;
 }
+module::Result host_set_audio_program_listener_relative(void *value, module::EntityId output,
+    std::uint32_t enabled) noexcept {
+    const auto *bridge = current_bridge(value);
+    if (!bridge || !bridge->context || !bridge->writable) return module::Result::wrong_phase;
+    if (persistent_id(output).is_nil() || enabled > 1U) return module::Result::invalid_argument;
+    if (!bridge->context->presentation) return module::Result::unavailable;
+    return bridge->context->presentation->set_audio_program_listener_relative(persistent_id(output), enabled == 1U)
+        ? module::Result::success : module::Result::not_found;
+}
 module::Result host_set_character_facing(void* value,module::EntityId id,module::Quaternion q) noexcept {
     const auto* b=current_bridge(value);if(!b||!b->context||!b->writable)return module::Result::wrong_phase;if(persistent_id(id).is_nil()||!world::valid(world::AuthoredRotation{q.x,q.y,q.z,q.w}))return module::Result::invalid_argument;
     const auto e=b->context->world.find(persistent_id(id));if(!e)return module::Result::not_found;if(!b->context->world.character(*e))return module::Result::no_character;auto t=b->context->world.authored_transform(*e).value_or(world::AuthoredTransform{});t.rotation={q.x,q.y,q.z,q.w};return b->context->world.set_authored_transform(*e,t)?module::Result::success:module::Result::invalid_argument;
@@ -1905,6 +1914,7 @@ public:
         host_.set_camera_environment = &host_set_camera_environment;
         host_.bind_audio_program = &host_bind_audio_program;
         host_.read_audio_program = &host_read_audio_program;
+        host_.set_audio_program_listener_relative = &host_set_audio_program_listener_relative;
         host_.raycast_solid = &host_raycast_solid;
         host_.emit_world_event = &host_emit_world_event;
         host_.read_world_event = &host_read_world_event;

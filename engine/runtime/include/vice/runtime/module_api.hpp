@@ -727,6 +727,8 @@ struct HostApi {
     Result (*bind_audio_program)(void *, EntityId output, const EntityId *cues,
                                  std::uint32_t count, std::uint64_t initial_phase_frames) noexcept = nullptr;
     Result (*read_audio_program)(void *, EntityId output, AudioProgramSnapshot *) noexcept = nullptr;
+    // Optional and append-only; applies only to an explicitly bound program.
+    Result (*set_audio_program_listener_relative)(void *, EntityId output, std::uint32_t enabled) noexcept = nullptr;
 };
 
 inline constexpr std::size_t host_api_v1_size = offsetof(HostApi, read_entity);
@@ -971,6 +973,12 @@ public:
     [[nodiscard]] Result set_character_facing(EntityId id,Quaternion facing)const noexcept {
         if(!host_||host_->size<offsetof(HostApi,set_character_facing)+sizeof(host_->set_character_facing)||!host_->set_character_facing)return Result::unavailable;
         return host_->set_character_facing(host_->context,id,facing);
+    }
+    [[nodiscard]] Result set_audio_program_listener_relative(EntityId output, bool enabled) const noexcept {
+        if (!host_ || host_->size < offsetof(HostApi, set_audio_program_listener_relative) +
+                sizeof(host_->set_audio_program_listener_relative) || !host_->set_audio_program_listener_relative)
+            return Result::unavailable;
+        return host_->set_audio_program_listener_relative(host_->context, output, enabled ? 1U : 0U);
     }
     [[nodiscard]] Result register_component_schema(const ComponentSchema &schema) const noexcept {
         if (!host_ ||

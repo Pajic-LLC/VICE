@@ -253,6 +253,23 @@ int main() {
     runtime::module::CausalMaterialSnapshot unavailable_material_pair;
     require(old_context.read_material({},unavailable_material)==runtime::module::Result::unavailable &&
         old_context.read_causal_materials({},1,unavailable_material_pair)==runtime::module::Result::unavailable,"old host lacks material extensions safely");
+    runtime::module::HostApi prior_audio_host;
+    prior_audio_host.size = static_cast<std::uint32_t>(
+        offsetof(runtime::module::HostApi, set_audio_program_listener_relative));
+    prior_audio_host.set_audio_program_listener_relative = [](
+        void*, runtime::module::EntityId, std::uint32_t enabled) noexcept {
+        return enabled == 1U ? runtime::module::Result::success : runtime::module::Result::invalid_argument;
+    };
+    const runtime::module::Context prior_audio_context{&prior_audio_host};
+    require(prior_audio_context.set_audio_program_listener_relative({}, true) ==
+        runtime::module::Result::unavailable,
+        "new cabin routing does not call beyond the previous ABI-1 audio tail");
+    prior_audio_host.size = sizeof(prior_audio_host);
+    require(prior_audio_context.set_audio_program_listener_relative({}, true) ==
+        runtime::module::Result::success &&
+        prior_audio_context.set_audio_program_listener_relative({}, false) ==
+        runtime::module::Result::invalid_argument,
+        "advertised appended callback receives the exact enable and disable flags");
     old_host.size = 0;
     require(!runtime::module::detail::load<runtime::module::Game>(1, &old_host, &compatible_api), "truncated original host is rejected");
 
