@@ -134,7 +134,7 @@ jobs:
           }
 
           $cooker = Resolve-Path "build/tools/shader_cooker/Release/vice_shader_cooker.exe"
-          foreach ($stage in @("vice_architectural_glass_fs", "vice_window_room_fs")) {
+          foreach ($stage in @("vice_architectural_glass_fs", "vice_window_room_fs", "vice_automotive_fs", "vice_skin_fs")) {
             & $cooker `
               --input "assets/shaders/vice_surface_v3.hlsl" `
               --output "build/cooked/$stage" `
