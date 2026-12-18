@@ -56,7 +56,7 @@ def write_parts(folder, identifier, vertices, triangles, geometry):
     return parts
 
 
-def normal_map_integrity(position, normal, uv, triangles, tangent):
+def normal_map_integrity(position, normal, uv, triangles, tangent, *, uv_only=False):
     """Check the rendered derivative frame against the authored glTF frame."""
     position = position.astype(np.float64)[triangles]
     chart = uv.astype(np.float64)[triangles]
@@ -68,6 +68,8 @@ def normal_map_integrity(position, normal, uv, triangles, tangent):
     valid = (np.abs(determinant) > 1e-6 * np.linalg.norm(uv_1, axis=1)
              * np.linalg.norm(uv_2, axis=1))
     result = {"degenerate_uv_triangles": int((~valid).sum())}
+    if uv_only:
+        return result
     if tangent is None:
         result["unverified_tangent_triangles"] = int(valid.sum())
         return result
@@ -143,7 +145,8 @@ def stage(bundle, assets, materials, namespace, geometry, *, strict_geometry=Fal
             position = read(channels["POSITION"])
             normal = read(channels["NORMAL"])
             uv_channel = f"TEXCOORD_{binding.get('texcoord', 0) if binding else 0}"
-            if uv_channel not in channels and binding and binding["channels"]:
+            hair = binding is not None and binding.get("surface") == "masked_hair_cards"
+            if uv_channel not in channels and (hair or (binding and binding["channels"])):
                 raise ValueError(f"{subject}: mapped textures require {uv_channel}")
             uv = read(channels[uv_channel]) if uv_channel in channels else np.zeros((len(position), 2), dtype="f")
             rgb = np.ones_like(position)
@@ -172,6 +175,9 @@ def stage(bundle, assets, materials, namespace, geometry, *, strict_geometry=Fal
                 tangent[:, 3] *= -1
             integrity = primitive_integrity(position, normal, uv, triangles, tangent,
                                             binding is not None and "normal" in binding["channels"])
+            if hair and normal_map_integrity(position, normal, uv, triangles, None,
+                                                 uv_only=True)["degenerate_uv_triangles"]:
+                raise ValueError(f"{subject}: masked hair requires a nondegenerate +U strand chart")
             if any(integrity.values()):
                 issues = ", ".join(f"{name}={count}" for name, count in integrity.items() if count)
                 integrity_failures.append(f"{subject}: {issues}")

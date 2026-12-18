@@ -712,7 +712,7 @@ float3 vice_leaf_back_irradiance(float3 facing_normal) {
 
 float4 vice_shade_coated_surface(VertexOut input, float4 base_sample, float4 orm, float3 normal,
                                  float coat_weight, float coat_roughness, bool thin_foliage, bool skin,
-                                 float3 ribbon_strand) {
+                                 float3 ribbon_strand, bool masked_ribbon = false) {
     const float3 emissive_sample = emissive_texture.Sample(material_sampler, input.uv).rgb;
     const float3 view_direction = normalize(camera_position.xyz - input.world_position);
     const float normal_view = saturate(dot(normal, view_direction));
@@ -736,7 +736,8 @@ float4 vice_shade_coated_surface(VertexOut input, float4 base_sample, float4 orm
     if (lighting_view == 11) return float4(input.position.zzz, base_sample.a);
     if (lighting_view == 13) return float4(0.0, 0.0, 0.0, base_sample.a);
     // A foliage fragment in the blend pass does not own the opaque camera depth.
-    const float ray_ao = thin_foliage ? 1.0 : vice_ray_ambient_occlusion_visibility(input.position.xy);
+    const float ray_ao = (thin_foliage || masked_ribbon) ? 1.0
+        : vice_ray_ambient_occlusion_visibility(input.position.xy);
     if (lighting_view == 9) return float4(ray_ao.xxx, base_sample.a);
     if (lighting_view == 7) return float4(0.0, 0.0, 0.0, base_sample.a);
 
@@ -1039,12 +1040,24 @@ float4 vice_thin_foliage_fs(VertexOut input, bool front_face : SV_IsFrontFace) :
 // Matching alpha_coverage 0.5 in the base texture cook stabilizes the
 // silhouette area across mip transitions. Derivatives soften subpixel edges
 // without introducing a frame-dependent discard pattern.
+float vice_smoothed_mask(float alpha) {
+    const float edge = min(0.5, max(1.0 / 255.0, 0.5 * fwidth(alpha)));
+    return smoothstep(0.5 - edge, 0.5 + edge, alpha);
+}
+
 float4 vice_masked_foliage_fs(VertexOut input, bool front_face : SV_IsFrontFace) : SV_Target0 {
     float4 color = vice_sample_base_color(input);
-    const float edge = min(0.5, max(1.0 / 255.0, 0.5 * fwidth(color.a)));
-    color.a = smoothstep(0.5 - edge, 0.5 + edge, color.a);
+    color.a = vice_smoothed_mask(color.a);
     return vice_shade_coated_surface(input, color, orm_texture.Sample(material_sampler, input.uv),
         vice_surface_normal(input, front_face), 0.0, .12, true, false, float3(0.0, 0.0, 0.0));
+}
+
+float4 vice_masked_hair_card_fs(VertexOut input, bool front_face : SV_IsFrontFace) : SV_Target0 {
+    float4 color = vice_sample_base_color(input);
+    color.a = vice_smoothed_mask(color.a);
+    const float3 normal = vice_surface_normal(input, front_face);
+    return vice_shade_coated_surface(input, color, orm_texture.Sample(material_sampler, input.uv),
+        normal, 0.0, .12, false, false, vice_ribbon_strand_axis(input, normal), true);
 }
 
 // A material instance supplies a continuous depth field in vertex red, wave

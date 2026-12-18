@@ -232,3 +232,7 @@ native-window cadence, nor do they establish visual quality without review.
 ### Material aerial perspective (native Metal)
 
 Run `python tools/render_reference/aerial_disk_gate.py --tools <build>/tools --out <new-scratch-dir>` with the reference requirements. The neutral black-card comparison isolates the on-axis solar disk from the surrounding aerosol halo at 5 m and 150 m, for material v3 and v4. A fixture-only zero-density shader control checks disable behavior; the visible sky disk must stay unchanged. It checks raw radiance separately from exposure.
+
+### Static hair cards (native Metal)
+
+Run `python tools/render_reference/masked_hair_native_gate.py --vice <cooker> --before <baseline-capture> --after <candidate-capture> --baseline <baseline-source> --blender <Blender> --out <new-directory>`. Use a baseline without the hair-specific shadow route and with the built-in mask-probe motion hook. Checks paired static, moving-camera and moving-object alpha, raw and temporally resolved opaque controls, directional cascade holes, positive/invalid Blender UV, and the opt-in direct-light lobe.
