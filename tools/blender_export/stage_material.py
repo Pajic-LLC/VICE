@@ -127,7 +127,8 @@ def stage(bundle, assets, name, mapping):
     if mode == "skin" and base_factor[3] != 1:
         raise ValueError(f"{name}: skin is an opaque surface; base factor alpha must be 1")
     emission = color(mapping.get("emissive_factor", [0.85, 0.75, 0.64] if room else [0, 0, 0]), "emissive_factor", 3)
-    roughness = bounded(mapping.get("roughness", 0.1 if room else 1), "roughness")
+    smooth_pane = mode == "architectural_glass" and "roughness" not in channels
+    roughness = bounded(mapping.get("roughness", 0.1 if room or smooth_pane else 1), "roughness")
     metallic = bounded(mapping.get("metallic", float("metallic" in channels)), "metallic")
     normal_scale = bounded(mapping.get("normal_scale", float("normal" in channels)), "normal_scale", 16)
     emissive_intensity = bounded(mapping.get("emissive_intensity", 0.4 if room else float("emissive" in channels)),
