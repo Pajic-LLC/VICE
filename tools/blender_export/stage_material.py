@@ -119,6 +119,10 @@ def stage(bundle, assets, name, mapping):
     if room and "emissive" in channels and (emissive.width < 8 or emissive.width != 2 * emissive.height):
         raise ValueError(f"{name}: room panorama must be a 2:1 equirectangular sRGB map")
     defaults = [0.98, 0.99, 1, 0.03] if room else [1, 1, 1, 1]
+    # Slab alpha is single-pass absorption, not paint opacity. Preserve explicit
+    # factors and any authored color or alpha texture.
+    if mode == "architectural_glass" and not {"base_color", "alpha"}.intersection(channels):
+        defaults = [1, 1, 1, 0]
     base_factor = color(mapping.get("base_factor", defaults), "base_factor", 4)
     if mode == "skin" and base_factor[3] != 1:
         raise ValueError(f"{name}: skin is an opaque surface; base factor alpha must be 1")

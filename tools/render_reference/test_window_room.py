@@ -35,7 +35,24 @@ class WindowRoomTests(unittest.TestCase):
                              if not key.startswith("room_")})
         self.assertIn("fragment vice_architectural_glass_fs", legacy)
         self.assertNotIn("window_room_", legacy)
-        self.assertIn("base_color 1 1 1 1", legacy)
+        self.assertIn("base_color 1 1 1 0", legacy)
+
+    def test_plain_glass_keeps_explicit_absorption_and_non_glass_defaults(self):
+        glass = {"id": self.mapping["id"], "uv": "UVMap", "channels": {}, "surface": "architectural_glass"}
+        for v in (0, .03, .37, 1):
+            self.assertIn(f"base_color 1 1 1 {v}\n", self.stage({**glass, "base_factor": [1, 1, 1, v]}))
+        for mode in ("opaque", "blend"):
+            self.assertIn("base_color 1 1 1 1\n", self.stage({**glass, "surface": mode}))
+        path = self.bundle / "alpha.png"
+        Image.new("RGBA", (1, 1), (128, 140, 160, 77)).save(path)
+        data = path.read_bytes()
+        self.doc["images"] = {"tex": {
+            "files": [{"path": path.name, "bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()}],
+            "source": "FILE", "color_space": "sRGB",
+        }}
+        (self.bundle / "scene.vice.json").write_text(json.dumps(self.doc), encoding="utf-8")
+        for channels in ({"base_color": {"image": "tex"}}, {"alpha": {"image": "tex", "component": "A"}}):
+            self.assertIn("base_color 1 1 1 1\n", self.stage({**glass, "channels": channels}))
 
     def test_room_requires_well_formed_metadata_and_dielectric(self):
         for invalid in ({"room_seed": -1}, {"room_seed": True}, {"room_seed": 65536},
