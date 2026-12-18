@@ -40,12 +40,16 @@ def stage(bundle, assets, name, mapping):
         raise ValueError(f"{name}: unsupported VICE texture mapping {sorted(unsupported)}")
     mode = mapping.get("surface", "opaque")
     hair = mode == "masked_hair_cards"
+    colored_pane = mode == "colored_architectural_glass"
     masked = mode in {"masked_foliage", "masked_hair_cards"}
-    if mode not in {"opaque", "skin", "blend", "architectural_glass", "window_room",
+    if mode not in {"opaque", "skin", "blend", "architectural_glass", "colored_architectural_glass",
+                    "window_room",
                     "thin_foliage", "masked_foliage", "masked_hair_cards", "water"}:
         raise ValueError(f"{name}: unsupported runtime surface {mode}")
     if (mode == "skin" or hair) and ("metallic" in channels or bounded(mapping.get("metallic", 0), "metallic") != 0):
         raise ValueError(f"{name}: {mode} is dielectric and cannot have a metallic contribution")
+    if colored_pane and ("metallic" in channels or bounded(mapping.get("metallic", 0), "metallic") != 0):
+        raise ValueError(f"{name}: colored architectural glass is a dielectric and cannot have a metallic contribution")
     if hair and "alpha" not in channels:
         raise ValueError(f"{name}: masked hair cards require an explicit linear alpha channel")
     if mode in {"opaque", "skin"} and "alpha" in channels:
@@ -107,6 +111,9 @@ def stage(bundle, assets, name, mapping):
         if "base_color" not in channels:
             base = Image.new("RGBA", size, "white")
         base.putalpha(alpha)
+    elif colored_pane:
+        # RGB is transmittance; only an explicitly bound alpha channel can supply an extinction map.
+        base.putalpha(255)
     if mode in {"opaque", "skin"} and base.getchannel("A").getextrema()[0] != 255:
         raise ValueError(f"{name}: base color contains alpha. Choose a blended surface or supply opaque RGB.")
     packing = ("occlusion", "roughness", "optical_thickness" if foliage else "metallic")
@@ -128,11 +135,13 @@ def stage(bundle, assets, name, mapping):
     # factors and any authored color or alpha texture.
     if mode == "architectural_glass" and not {"base_color", "alpha"}.intersection(channels):
         defaults = [1, 1, 1, 0]
+    if colored_pane:
+        defaults = [1, 1, 1, int("alpha" in channels)]
     base_factor = color(mapping.get("base_factor", defaults), "base_factor", 4)
     if mode == "skin" and base_factor[3] != 1:
         raise ValueError(f"{name}: skin is an opaque surface; base factor alpha must be 1")
     emission = color(mapping.get("emissive_factor", [0.85, 0.75, 0.64] if room else [0, 0, 0]), "emissive_factor", 3)
-    smooth_pane = mode == "architectural_glass" and "roughness" not in channels
+    smooth_pane = (mode == "architectural_glass" or colored_pane) and "roughness" not in channels
     roughness = bounded(mapping.get("roughness", 0.1 if room or smooth_pane else 1), "roughness")
     metallic = bounded(mapping.get("metallic", float("metallic" in channels)), "metallic")
     normal_scale = bounded(mapping.get("normal_scale", float("normal" in channels)), "normal_scale", 16)
@@ -164,6 +173,7 @@ def stage(bundle, assets, name, mapping):
         "skin": ("vice_surface_v3.hlsl", "vice_surface_vs", "vice_skin_fs"),
         "blend": ("vice_surface_v3.hlsl", "vice_surface_vs", "vice_surface_fs"),
         "architectural_glass": ("vice_surface_v3.hlsl", "vice_surface_vs", "vice_architectural_glass_fs"),
+        "colored_architectural_glass": ("vice_surface_v3.hlsl", "vice_surface_vs", "vice_colored_architectural_glass_fs"),
         "window_room": ("vice_surface_v3.hlsl", "vice_surface_vs", "vice_window_room_fs"),
         "thin_foliage": ("vice_surface_v3.hlsl", "vice_surface_vs", "vice_thin_foliage_fs"),
         "masked_foliage": ("vice_surface_v3.hlsl", "vice_surface_vs", "vice_masked_foliage_fs"),

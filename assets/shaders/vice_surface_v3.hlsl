@@ -992,6 +992,64 @@ float4 vice_architectural_glass_fs(VertexOut input, bool front_face : SV_IsFront
     return vice_shade_glass_slab(input, false, false, 0.0);
 }
 
+
+struct ViceColoredGlassOutput {
+    float4 radiance : SV_Target0;
+    float4 transmission : SV_Target1;
+};
+
+// One sorted HDR draw. Color blends as R + T_rgb * D; alpha tracks
+// scalar coverage for the existing temporal resolve. Only this opt-in
+// entry interprets authored base RGB as single-pass transmittance.
+ViceColoredGlassOutput vice_colored_architectural_glass_fs(
+    VertexOut input, bool front_face : SV_IsFrontFace
+) {
+    if (!front_face) discard;
+    const float4 tint = base_color_texture.Sample(material_sampler, input.uv) * base_color;
+    const float3 normal = vice_surface_normal(input, true);
+    const float3 eye = normalize(camera_position.xyz - input.world_position);
+    const float cosine = saturate(dot(normal, eye));
+    const float ior = 1.5;
+    const float refracted_cosine = sqrt(1.0 - (1.0 - cosine * cosine) / (ior * ior));
+    const float s = (cosine - ior * refracted_cosine) / (cosine + ior * refracted_cosine);
+    const float p = (ior * cosine - refracted_cosine) / (ior * cosine + refracted_cosine);
+    const float f = 0.5 * (s * s + p * p);
+    const float3 medium = pow((1.0 - saturate(tint.a)) * saturate(tint.rgb), rcp(refracted_cosine));
+    const float3 bounce = f * medium;
+    const float through = 1.0 - f;
+    const float3 transmission = (through * through) * medium / max(1.0 - bounce * bounce, 1e-5);
+    const float3 reflectance = f + transmission * bounce;
+    const float coverage = saturate(1.0 - dot(transmission, float3(.2126, .7152, .0722)));
+    const float surface_roughness = saturate(roughness * orm_texture.Sample(material_sampler, input.uv).g);
+    const uint inspection = (uint)ambient_occlusion_metadata.w;
+    float3 outgoing = 0.0;
+    if (inspection == 1) outgoing = tint.rgb * coverage;
+    else if (inspection == 2) outgoing = normal * coverage;
+    else if (inspection == 3) outgoing = float3(surface_roughness, 0.0, 1.0) * coverage;
+    else if (inspection == 11) outgoing = input.position.zzz * coverage;
+    else if (inspection == 0 || inspection == 8 || inspection == 10) {
+        const float3 direction = reflect(-eye, normal);
+        const float3 f0 = (2.0 * 0.04 / (1.0 + 0.04)).xxx;
+        const float3 reference_albedo = inspection == 8 ? 1.0 : 0.0;
+        const float3 reflected =
+            vice_environment_source_0(input.model_position, normal, direction,
+                f0, reference_albedo, 0.0, cosine, surface_roughness, 1.0) +
+            vice_environment_source_1(input.model_position, normal, direction,
+                f0, reference_albedo, 0.0, cosine, surface_roughness, 1.0) +
+            vice_environment_source_2(input.model_position, normal, direction,
+                f0, reference_albedo, 0.0, cosine, surface_roughness, 1.0);
+        outgoing = inspection == 8 ? reflected : reflected * (reflectance / fresnel_schlick(cosine, f0).r);
+        if (inspection == 0) {
+            outgoing += emissive_texture.Sample(material_sampler, input.uv).rgb *
+                emissive_color.rgb * emissive_intensity;
+        }
+    }
+    ViceColoredGlassOutput result;
+    result.radiance = float4(outgoing, coverage);
+    result.transmission = float4(transmission, 1.0);
+    return result;
+}
+
 // Each front-facing quad supplies one chart with u across the pane
 // and v from ceiling (0) to floor (1). No scene rays or extra geometry.
 bool vice_window_room_hit(VertexOut input, out float3 hit, out float footprint, out float2 room_shape) {
