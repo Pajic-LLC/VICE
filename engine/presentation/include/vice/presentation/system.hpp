@@ -24,6 +24,9 @@ class System {
     bool reset(world::World &world, const std::filesystem::path &cooked_root,
                std::string *diagnostics = nullptr);
     bool advance(double seconds, std::string *diagnostics = nullptr);
+    // World/animation time and audio-device time diverge during single-player
+    // slow motion. Never undersupply or pitch-shift the output stream.
+    bool advance_timed(double animation_seconds, double audio_seconds, std::string *diagnostics = nullptr);
     bool control_animation(world::PersistentId entity, std::uint32_t clip, float rate, bool playing,
                            bool looping, bool restart);
     bool control_animation_mix(world::PersistentId, std::uint32_t, std::uint32_t, float, float);

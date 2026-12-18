@@ -67,6 +67,36 @@ int main() {
     require(restored.reset(resumed, jobs) && restored.step(), "resume controlled motion");
     require(resumed.spatial_state(*resumed.find(actor_id))->global_position.x > world.spatial_state(actor)->global_position.x,
         "resume retains module-controlled horizontal velocity");
+    // A held local HUD must slow authored physics itself, not only a HUD clock.
+    // Compare identical initial dynamic boxes in the actual Jolt solver. When
+    // released, the next wall tick must be a single step, never catch-up.
+    const auto after_ticks = [&](runtime::SessionAuthority mode, bool held,
+                                 unsigned wall_ticks, bool then_release) {
+        world::World fixture;
+        require(fixture.restore(*parsed.snapshot), "restore clock fixture");
+        rigid_body::AuthoredSimulation solver;
+        require(solver.reset(fixture, jobs), "initialize clock fixture");
+        runtime::OfflineFocus focus{mode};
+        focus.request(held, 3.25F);
+        for (unsigned i = 0; i < wall_ticks; ++i) {
+            if (focus.consume_fixed_wall_tick()) require(solver.step(), "clocked solver step");
+        }
+        if (then_release) {
+            focus.request(false, 0);
+            require(focus.consume_fixed_wall_tick() && solver.step(), "release resumes instantly");
+        }
+        return fixture.spatial_state(*fixture.find(actor_id))->global_position.y;
+    };
+    using Mode = runtime::SessionAuthority;
+    const auto offline_y = after_ticks(Mode::offline_local, true, 120, false);
+    const auto full_y = after_ticks(Mode::offline_local, false, 120, false);
+    require(std::abs(offline_y - after_ticks(Mode::offline_local, false, 30, false)) < 1.e-6 &&
+        offline_y > full_y + 1., "local focus is exactly 30 unmodified physical steps per 120 wall ticks");
+    require(std::abs(after_ticks(Mode::networked, true, 120, false) - full_y) < 1.e-6 &&
+        std::abs(after_ticks(Mode::unknown, true, 120, false) - full_y) < 1.e-6,
+        "online and unknown hosts run full speed under the same request");
+    require(std::abs(after_ticks(Mode::offline_local, true, 120, true) -
+        after_ticks(Mode::offline_local, false, 31, false)) < 1.e-6, "no release catch-up in solver");
     auto externally_edited = *world.rigid_box(actor);
     externally_edited.friction = 0.75F;
     require(world.set_rigid_box(actor, externally_edited), "external edit fixture");

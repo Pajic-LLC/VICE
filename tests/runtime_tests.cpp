@@ -167,6 +167,15 @@ int main() {
     );
     require(module.last_delta == 0.016, "module update delta");
 
+    for (const auto authority : {runtime::SessionAuthority::networked, runtime::SessionAuthority::unknown}) {
+        runtime::OfflineFocus denied{authority};
+        denied.request(true, 6);
+        require(!denied.active() && !denied.available() && denied.blur_pixels() == 0,
+            "online/unknown host cannot request slowdown or blur");
+        for (unsigned tick=0; tick<120; ++tick)
+            require(denied.consume_fixed_wall_tick(), "online solver is not throttled");
+    }
+
     auto dynamic_module = runtime::load_game_module(std::filesystem::path{VICE_RUNTIME_TEST_MODULE});
     require(static_cast<bool>(dynamic_module), "dynamic project game module loads");
     require(dynamic_module.diagnostics.empty(), "dynamic project game module diagnostics");
@@ -175,6 +184,8 @@ int main() {
             .project = loaded.project->manifest,
             .world = *loaded.project->world,
         };
+        runtime::OfflineFocus focus{runtime::SessionAuthority::offline_local};
+        context.offline_focus = &focus;
         runtime::GameModuleLifecycle lifecycle{*dynamic_module.module, context};
         require(lifecycle.start(), "dynamic module starts with host World API");
         lifecycle.event(platform::Event{platform::KeyEvent{
@@ -187,7 +198,24 @@ int main() {
         lifecycle.frame(clear_color);
         require(clear_color.red == 0.75F, "dynamic module frame callback");
         require(clear_color.green == 0.25F, "dynamic module frame color");
+        require(focus.active() && focus.blur_pixels() == 3, "SDK request reaches local player");
+        unsigned ticks=0;
+        for (unsigned t=0; t<120; ++t) if (focus.consume_fixed_wall_tick()) ++ticks;
+        require(ticks == 30, "quarter-speed schedules 30 unmodified solver steps in 120 wall ticks");
+        focus.window_focused(false);
+        lifecycle.frame(clear_color);
+        require(!focus.active() && focus.blur_pixels()==0 && focus.consume_fixed_wall_tick(),
+            "focus loss prevents stale module request from sticking");
+        focus.window_focused(true);
+        lifecycle.event(platform::Event{platform::KeyEvent{.window=7U, .key=platform::Key::space, .pressed=false}});
+        lifecycle.frame(clear_color);
+        require(!focus.active() && focus.consume_fixed_wall_tick() && focus.blur_pixels() == 0,
+            "releasing returns to normal immediately and no catch-up");
+        focus.request(true, 100);
+        require(focus.blur_pixels() == 6, "blur upper bound enforced");
         lifecycle.stop();
+        require(!focus.active() && focus.blur_pixels() == 0 && focus.consume_fixed_wall_tick(),
+            "module shutdown clears transient focus and pending time");
     }
 
     auto legacy_module = runtime::load_game_module(VICE_RUNTIME_LEGACY_MODULE);

@@ -130,6 +130,11 @@ struct Color {
 struct Frame {
     std::uint32_t size = sizeof(Frame);
     Color clear_color{};
+    // Optional v1 tail. Read/write only after checking Frame::size. Refreshed
+    // on each callback; absence, focus loss and non-local hosts imply no effect.
+    std::uint32_t offline_focus_available = 0;
+    std::uint32_t offline_focus_held = 0;
+    float background_blur_pixels = 0;
 };
 
 // ABI records contain values only, never engine handles or solver types.

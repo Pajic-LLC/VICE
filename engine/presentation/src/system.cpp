@@ -202,11 +202,15 @@ std::vector<float> System::render_audio(std::size_t frames) const {
     return stereo;
 }
 bool System::advance(double seconds, std::string *d) {
+    return advance_timed(seconds, seconds, d);
+}
+bool System::advance_timed(double seconds, double audio_seconds, std::string *d) {
     if (!impl_->current()) {
         stop_audio();
         return fail(d, "Presentation structure changed; reset the presentation service.");
     }
-    if (!std::isfinite(seconds) || seconds < 0 || seconds > 0.25)
+    if (!std::isfinite(seconds) || seconds < 0 || seconds > 0.25 ||
+        !std::isfinite(audio_seconds) || audio_seconds < 0 || audio_seconds > 0.25)
         return fail(d, "Presentation delta must be finite in [0,0.25].");
     if (!enabled())
         return true;
@@ -286,7 +290,7 @@ bool System::advance(double seconds, std::string *d) {
             return fail(d, "Sound asset is missing.");
         if (p->playing && active(*impl_->world, e.entity)) {
             const double duration = static_cast<double>(sound->second.samples.size()) / 48000;
-            p->time += seconds * p->pitch;
+            p->time += audio_seconds * p->pitch;
             if (p->looping)
                 p->time = std::fmod(p->time, duration);
             else if (p->time >= duration) {
@@ -296,7 +300,7 @@ bool System::advance(double seconds, std::string *d) {
         }
         emitters.emplace_back(e.entity, *p);
     }
-    const double wanted = seconds * 48000 + impl_->remainder;
+    const double wanted = audio_seconds * 48000 + impl_->remainder;
     const auto frames = static_cast<std::size_t>(wanted);
     impl_->remainder = wanted - static_cast<double>(frames);
     const auto mixed = render_audio(frames);

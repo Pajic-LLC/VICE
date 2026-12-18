@@ -1975,6 +1975,7 @@ public:
     void on_frame(GameContext& context, render::Color& clear_color) override {
         CallbackScope scope{bridge_, context, false};
         module::Frame frame;
+        frame.offline_focus_available = context.offline_focus && context.offline_focus->available() ? 1U : 0U;
         frame.clear_color = module::Color{
             .red = clear_color.red,
             .green = clear_color.green,
@@ -1982,6 +1983,8 @@ public:
             .alpha = clear_color.alpha,
         };
         api_.frame(api_.state, &host_, &frame);
+        if (context.offline_focus)
+            context.offline_focus->request(frame.offline_focus_held == 1U, frame.background_blur_pixels);
         clear_color = render::Color{
             .red = frame.clear_color.red,
             .green = frame.clear_color.green,
