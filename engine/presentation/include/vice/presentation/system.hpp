@@ -9,6 +9,10 @@ struct AudioObservation {
     bool output_active = false;
     std::uint64_t delivered_frames = 0, underrun_frames = 0;
 };
+struct AudioProgramObservation {
+    std::uint32_t cue_index = 0, cue_count = 0;
+    std::uint64_t program_frame = 0, cue_frame = 0, cycle_frames = 0;
+};
 struct AnimationObservation {
     std::string clip_name;
     double duration = 0;
@@ -24,11 +28,21 @@ class System {
     bool reset(world::World &world, const std::filesystem::path &cooked_root,
                std::string *diagnostics = nullptr);
     bool advance(double seconds, std::string *diagnostics = nullptr);
+    // World/animation time and audio-device time diverge during single-player
+    // slow motion. Never undersupply or pitch-shift the output stream.
+    bool advance_timed(double animation_seconds, double audio_seconds, std::string *diagnostics = nullptr);
     bool control_animation(world::PersistentId entity, std::uint32_t clip, float rate, bool playing,
                            bool looping, bool restart);
     bool control_animation_mix(world::PersistentId, std::uint32_t, std::uint32_t, float, float);
     bool control_audio(world::PersistentId entity, float gain, float pitch, bool playing,
                        bool restart);
+    static constexpr std::size_t max_audio_program_cues = 128;
+    // Cues use existing cooked emitter sound assets. The output's persisted time
+    // is the looping program phase; only the mixer clock, not gameplay time, advances it.
+    bool bind_audio_program(world::PersistentId output, std::span<const world::PersistentId> cues,
+                            std::uint64_t initial_phase_frames);
+    [[nodiscard]] std::optional<AudioProgramObservation> audio_program(world::PersistentId output) const;
+
     [[nodiscard]] std::optional<Pose> node_pose(world::PersistentId, std::uint32_t, bool physical) const;
     [[nodiscard]] std::optional<AnimationObservation> animation(world::PersistentId entity) const;
     [[nodiscard]] std::optional<AudioObservation> audio(world::PersistentId entity) const;

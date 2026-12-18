@@ -1,6 +1,7 @@
 #include <vice/runtime/module_loader.hpp>
 #include <vice/presentation/system.hpp>
 #include <algorithm>
+#include <array>
 #if defined(VICE_RUNTIME_AUTHORED_PHYSICS)
 #include <vice/rigid_body/authored_simulation.hpp>
 #endif
@@ -798,6 +799,40 @@ module::Result host_control_audio(void* value,module::EntityId id,float gain,flo
     const auto e=b->context->world.find(persistent_id(id));if(!e)return module::Result::not_found;if(!b->context->world.audio_emitter(*e))return module::Result::no_audio;if(!b->context->presentation)return module::Result::unavailable;
     if(!b->context->presentation->audio(persistent_id(id)))return module::Result::reset_required;
     return b->context->presentation->control_audio(persistent_id(id),gain,pitch,playing!=0,restart!=0)?module::Result::success:module::Result::invalid_argument;
+}
+module::Result host_bind_audio_program(void *value, module::EntityId output,
+    const module::EntityId *cues, std::uint32_t count, std::uint64_t initial_phase_frames) noexcept {
+    const auto *bridge = current_bridge(value);
+    if (!bridge || !bridge->context || !bridge->writable) return module::Result::wrong_phase;
+    constexpr auto capacity = presentation::System::max_audio_program_cues;
+    if (persistent_id(output).is_nil() || !cues || count == 0 || count > capacity)
+        return module::Result::invalid_argument;
+    if (!bridge->context->presentation) return module::Result::unavailable;
+    std::array<world::PersistentId, capacity> values{};
+    for (std::uint32_t i = 0; i < count; ++i) values[i] = persistent_id(cues[i]);
+    try {
+        return bridge->context->presentation->bind_audio_program(
+            persistent_id(output), std::span<const world::PersistentId>(values.data(), count), initial_phase_frames)
+            ? module::Result::success : module::Result::invalid_argument;
+    } catch (...) {
+        return module::Result::unavailable;
+    }
+}
+module::Result host_read_audio_program(void *value, module::EntityId output,
+    module::AudioProgramSnapshot *snapshot) noexcept {
+    const auto *bridge = current_bridge(value);
+    if (!bridge || !bridge->context) return module::Result::wrong_phase;
+    if (!snapshot || snapshot->size < sizeof(*snapshot) || persistent_id(output).is_nil())
+        return module::Result::invalid_argument;
+    if (!bridge->context->presentation) return module::Result::unavailable;
+    const auto program = bridge->context->presentation->audio_program(persistent_id(output));
+    if (!program) return module::Result::not_found;
+    *snapshot = module::AudioProgramSnapshot{
+        .cue_index = program->cue_index, .cue_count = program->cue_count,
+        .program_frame = program->program_frame, .cue_frame = program->cue_frame,
+        .cycle_frames = program->cycle_frames,
+    };
+    return module::Result::success;
 }
 module::Result host_set_character_facing(void* value,module::EntityId id,module::Quaternion q) noexcept {
     const auto* b=current_bridge(value);if(!b||!b->context||!b->writable)return module::Result::wrong_phase;if(persistent_id(id).is_nil()||!world::valid(world::AuthoredRotation{q.x,q.y,q.z,q.w}))return module::Result::invalid_argument;
@@ -1868,6 +1903,8 @@ public:
         host_.control_light = &host_control_light;
         host_.set_render_material = &host_set_render_material;
         host_.set_camera_environment = &host_set_camera_environment;
+        host_.bind_audio_program = &host_bind_audio_program;
+        host_.read_audio_program = &host_read_audio_program;
         host_.raycast_solid = &host_raycast_solid;
         host_.emit_world_event = &host_emit_world_event;
         host_.read_world_event = &host_read_world_event;
@@ -1975,6 +2012,7 @@ public:
     void on_frame(GameContext& context, render::Color& clear_color) override {
         CallbackScope scope{bridge_, context, false};
         module::Frame frame;
+        frame.offline_focus_available = context.offline_focus && context.offline_focus->available() ? 1U : 0U;
         frame.clear_color = module::Color{
             .red = clear_color.red,
             .green = clear_color.green,
@@ -1982,6 +2020,8 @@ public:
             .alpha = clear_color.alpha,
         };
         api_.frame(api_.state, &host_, &frame);
+        if (context.offline_focus)
+            context.offline_focus->request(frame.offline_focus_held == 1U, frame.background_blur_pixels);
         clear_color = render::Color{
             .red = frame.clear_color.red,
             .green = frame.clear_color.green,
