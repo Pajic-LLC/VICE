@@ -39,12 +39,17 @@ def stage(bundle, assets, name, mapping):
     if unsupported := channels.keys() - supported:
         raise ValueError(f"{name}: unsupported VICE texture mapping {sorted(unsupported)}")
     mode = mapping.get("surface", "opaque")
-    if mode not in {"opaque", "skin", "blend", "architectural_glass", "window_room", "thin_foliage", "masked_foliage", "water"}:
+    hair = mode == "masked_hair_cards"
+    masked = mode in {"masked_foliage", "masked_hair_cards"}
+    if mode not in {"opaque", "skin", "blend", "architectural_glass", "window_room",
+                    "thin_foliage", "masked_foliage", "masked_hair_cards", "water"}:
         raise ValueError(f"{name}: unsupported runtime surface {mode}")
-    if mode == "skin" and ("metallic" in channels or bounded(mapping.get("metallic", 0), "metallic") != 0):
-        raise ValueError(f"{name}: skin is a dielectric and cannot have a metallic contribution")
+    if (mode == "skin" or hair) and ("metallic" in channels or bounded(mapping.get("metallic", 0), "metallic") != 0):
+        raise ValueError(f"{name}: {mode} is dielectric and cannot have a metallic contribution")
+    if hair and "alpha" not in channels:
+        raise ValueError(f"{name}: masked hair cards require an explicit linear alpha channel")
     if mode in {"opaque", "skin"} and "alpha" in channels:
-        raise ValueError(f"{name}: an alpha channel requires a blended, foliage or water surface")
+        raise ValueError(f"{name}: an alpha channel requires a blended, foliage, hair or water surface")
     room_fields = {"room_depth_ratio", "room_seed"}
     room = mode == "window_room"
     if room_fields.intersection(mapping) != (room_fields if room else set()):
@@ -137,10 +142,13 @@ def stage(bundle, assets, name, mapping):
     if addressing not in {"repeat", "clamp", "mirror"}:
         raise ValueError(f"{name}: unsupported texture addressing {addressing}")
     cutoff = mapping.get("alpha_cutoff")
-    if cutoff is not None and (mode != "masked_foliage" or cutoff != 0.5):
-        raise ValueError(f"{name}: masked foliage supports a 0.5 coverage cutoff")
-    if mode == "masked_foliage" and (base_factor[3] != 1 or base.getchannel("A").getextrema()[0] == 255):
-        raise ValueError(f"{name}: masked foliage requires an alpha mask and a base alpha factor of 1")
+    if cutoff is not None and (not masked or cutoff != 0.5):
+        raise ValueError(f"{name}: masked materials support a 0.5 coverage cutoff")
+    minimum, maximum = base.getchannel("A").getextrema()
+    if masked and (base_factor[3] != 1 or minimum == 255):
+        raise ValueError(f"{name}: {mode} requires an alpha mask and a base alpha factor of 1")
+    if hair and not minimum < 128 <= maximum:
+        raise ValueError(f"{name}: masked hair needs both covered and clear texels at cutoff 0.5")
     if doc["warnings"]:
         for warning in doc["warnings"]:
             if warning["owner"] == name:
@@ -159,6 +167,7 @@ def stage(bundle, assets, name, mapping):
         "window_room": ("vice_surface_v3.hlsl", "vice_surface_vs", "vice_window_room_fs"),
         "thin_foliage": ("vice_surface_v3.hlsl", "vice_surface_vs", "vice_thin_foliage_fs"),
         "masked_foliage": ("vice_surface_v3.hlsl", "vice_surface_vs", "vice_masked_foliage_fs"),
+        "masked_hair_cards": ("vice_surface_v3.hlsl", "vice_surface_vs", "vice_masked_hair_card_fs"),
         "water": ("vice_surface_v3.hlsl", "vice_surface_vs", "vice_water_surface_fs"),
     }[mode]
     for folder in ("textures", "materials", "shaders"):
@@ -170,7 +179,7 @@ def stage(bundle, assets, name, mapping):
         ids[role] = identifier
         relative = f"textures/{identifier}.png"
         image.save(assets / relative)
-        coverage = "alpha_coverage 0.5\n" if mode == "masked_foliage" and role == "base_color" else ""
+        coverage = "alpha_coverage 0.5\n" if masked and role == "base_color" else ""
         (assets / "textures" / f"{identifier}.vtex").write_text(
             f'vice-texture-source 1\nid {identifier}\nimage "{relative}"\ncolor_space {space}\n{coverage}',
             encoding="utf-8")

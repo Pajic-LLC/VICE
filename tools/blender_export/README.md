@@ -58,7 +58,7 @@ python tools/blender_export/cooked_audit.py --assets project/assets \
 
 The static bindings report retains the glTF node hierarchy and associates each primitive with its VICE material ID and its cookable triangle chunks. Use that report when placing resources in a VICE World. Use one UV set per native primitive. Other UVs and authored tangents remain in the GLB. VICE computes a tangent frame from the selected UV winding. The material stager converts Blender normal green to that convention. Set `normal_y` to `vice` for prepared runtime maps. Original texture bytes remain in the package. Runtime texture outputs use RGBA8 or RGB8. Combined maps must already share a resolution and UV layout.
 
-Available material surfaces are `opaque`, `skin`, `blend`, `architectural_glass`, `thin_foliage`, `masked_foliage` and `water`. Architectural glass uses the blended pass and prefiltered reflection probes. Author a closed pane with outward-facing normals. Plain untextured architectural glass defaults to zero absorption, not zero Fresnel reflection. Set a small base alpha for tinted extinction. Explicit base factors and bound color or alpha textures keep their authored absorption. Alpha-masked foliage still uses translucent compositing with opaque scene depth, coverage-aware mips and two-sided shading. Alpha-aware shadow, motion and ray visibility need a separate renderer path. Use `--geometry streamed` for static assets subject to a matched full-geometry comparison.
+Available material surfaces are `opaque`, `skin`, `blend`, `architectural_glass`, `thin_foliage`, `masked_foliage`, `masked_hair_cards` and `water`. Architectural glass uses the blended pass and prefiltered reflection probes. Author a closed pane with outward-facing normals. Plain untextured architectural glass defaults to zero absorption, not zero Fresnel reflection. Set a small base alpha for tinted extinction. Explicit base factors and bound color or alpha textures keep their authored absorption. Alpha-masked foliage still uses translucent compositing with opaque scene depth, coverage-aware mips and two-sided shading. Alpha-aware shadow, motion and ray visibility need a separate renderer path. Use `--geometry streamed` for static assets subject to a matched full-geometry comparison.
 
 ### Opt-in skin swatches
 
@@ -100,3 +100,11 @@ review alpha edges, normal-map seams and texture minification. An asset that
 uses several UV charts, layered material graphs or animated deformation may
 need a different intake path. Static geometry admission does not supply those
 features.
+
+### Static masked hair cards
+
+Use an explicit `"surface": "masked_hair_cards"` material mapping on an authored static mesh, with `"uv"` set to the baking chart and `"texcoord"` selecting the same glTF chart (default 0). Align +U along the strands. The renderer derives direction from positions and that UV chart, not from the archived glTF tangent attribute. Collapsed charts are not accepted by static staging.
+
+Explicitly bind linear `"alpha"` (a grayscale map or the A component of a color texture), with texels both below and above the fixed 0.5 coverage threshold. Keep the fourth component of `"base_factor"` at 1 and metallic at zero. The cooker preserves mask coverage through mips; the renderer uses the existing blended coverage and alpha-tested directional cascades without borrowing foliage transmission.
+
+This supports two-sided **static cards** with directional direct-light highlights, not a strand or groom importer. IBL is isotropic. Hair does not supply alpha-aware ray or point-light shadows, its own depth/motion vectors, or a rigged-character workflow. Check a moving neutral preview before using an authored material.

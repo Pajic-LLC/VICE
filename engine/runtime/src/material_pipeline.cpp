@@ -577,7 +577,9 @@ bool RuntimeMaterialLibrary::initialize(
             .point_shadow_texture_binding_base = point_shadow_texture_binding_base,
             .environment_source_count = environment_source_count,
             .environment_brdf_mask = environment_brdf_mask,
-            .masked_directional_shadows = blended && fragment.entry_point == "vice_masked_foliage_fs",
+            .masked_directional_shadows = blended &&
+                (fragment.entry_point == "vice_masked_foliage_fs" ||
+                 fragment.entry_point == "vice_masked_hair_card_fs"),
         });
     }
 

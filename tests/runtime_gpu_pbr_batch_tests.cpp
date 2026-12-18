@@ -287,9 +287,12 @@ void validate_environment_shader_contract() {
     require(direct_shader.find("environment * base_sample.rgb") == std::string::npos &&
             direct_shader.find("surface = environment * ray_ao + direct_diffuse + direct_specular + emissive") != std::string::npos,
         "direct PBR must not double tint reflected specular");
+    const auto direct_ao = source_block(direct_shader, "const float ray_ao =", "if (lighting_view == 9)");
     require(direct_shader.find("register(t17, space0)") != std::string::npos &&
-            direct_shader.find("thin_foliage ? 1.0 : vice_ray_ambient_occlusion_visibility(input.position.xy)") != std::string::npos,
+            direct_ao.find(": vice_ray_ambient_occlusion_visibility(input.position.xy)") != std::string_view::npos,
         "direct PBR must consume the runtime AO visibility binding");
+    require(direct_ao.find("(thin_foliage || masked_ribbon) ? 1.0") != std::string_view::npos,
+        "blended foliage and hair ribbons must not sample AO from the opaque depth surface behind them");
     require(direct_shader.find("point_shadow_map_0_0 : register(t18, space0)") != std::string::npos &&
             direct_shader.find("point_shadow_map_1_5 : register(t29, space0)") != std::string::npos &&
             direct_shader.find("point_shadow_visibility(0, input.model_position)") != std::string::npos &&
