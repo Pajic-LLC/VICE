@@ -240,6 +240,24 @@ if(TARGET vice_shader_cooker)
         VICE_RUNTIME_REFLECTION_SURFACE_GUIDE_FRAGMENT_MANIFEST="${VICE_RUNTIME_REFLECTION_SURFACE_GUIDE_FRAGMENT_MANIFEST_PATH}"
     )
 
+    set(_vice_runtime_skin_receiver_guide_output
+      "${CMAKE_BINARY_DIR}/cooked/vice_runtime_skin_receiver_guide"
+    )
+    vice_add_cooked_shader(
+      NAME vice_runtime_skin_receiver_guide_shader
+      INPUT "${PROJECT_SOURCE_DIR}/assets/shaders/vice_surface_v3.hlsl"
+      OUTPUT "${_vice_runtime_skin_receiver_guide_output}"
+      ENTRY vice_skin_receiver_guide_fs
+      STAGE fragment
+      TARGET "${_vice_runtime_ray_shadow_target}"
+      DXC "${_vice_runtime_ray_shadow_dxc}"
+      METAL_SHADER_CONVERTER "${_vice_runtime_ray_shadow_metal_converter}"
+    )
+    add_dependencies(vice_runtime vice_runtime_skin_receiver_guide_shader)
+    target_compile_definitions(vice_runtime PRIVATE
+      VICE_RUNTIME_SKIN_RECEIVER_GUIDE_MANIFEST="${_vice_runtime_skin_receiver_guide_output}/shader.vice.json"
+    )
+
     set(
       _vice_runtime_ray_reflections_output
       "${CMAKE_BINARY_DIR}/cooked/vice_runtime_ray_reflections"
