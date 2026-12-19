@@ -278,3 +278,34 @@ lighting state and remains distinct from dynamic scene transport.
 
 Use `VICE_REFERENCE_DISABLE=local-probes` in a native reference capture to
 compare the same scene and exposure against the global path.
+
+### Opt-in conventional texture startup ledger
+
+Set the process-local environment variable `VICE_TEXTURE_STARTUP_MEMORY=1`
+for loading diagnostics. Each texture library initialization emits at most
+one tab-separated row to stderr, after its first successful, nonempty
+conventional texture residency update. It is off by default. A failed observed
+phase emits no completion row; a row does not indicate that the entire game
+has finished loading. It does not measure FPS, trace virtual texture streaming,
+or capture names, paths, addresses, or asset IDs.
+
+After the tag `VICE_TEXTURE_STARTUP_MEMORY`, schema 2 emits numeric fields in
+the following order:
+
+1. Schema version; committed texture count; encoded file input bytes.
+2. Maximum observed encoded-vector capacity; retained texel capacity; retained
+   mip/tile descriptor capacity; witnessed catalog-plus-decode capacity peak.
+3. Completed conventional mip writes; maximum CPU conversion-vector capacity.
+4. Native staging availability and maximum padded staging request.
+5. Device-wide allocation before catalog load, after catalog load, and after
+   first residency, each as an availability/value pair.
+6. Counter saturation flag; completed native staging observations; availability
+   and maximum sampled device-wide allocation during those native observations.
+
+All sizes are bytes. A value with an availability flag of zero is unavailable,
+not a measurement of zero. Metal records a staging request while its backing
+buffer is live and counts it only if the synchronous mip upload succeeds.
+Device-wide allocation samples, CPU vector capacities and staging requests have
+different scopes and may overlap on unified-memory systems. Do not add them,
+interpret them as process physical footprint, or use them as direct evidence
+of reduced memory pressure. Other backends may leave native fields unavailable.

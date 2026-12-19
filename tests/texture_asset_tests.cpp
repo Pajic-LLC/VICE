@@ -1,4 +1,5 @@
 #include <vice/render/texture_asset.hpp>
+#include <vice/render/texture_startup_memory_ledger.hpp>
 #include <vice/tools/texture_cooker.hpp>
 #include <vice/world/persistent_id.hpp>
 
@@ -117,6 +118,69 @@ void check_file_decode(
     if (expected_valid && !std::ranges::equal(vice::render::encode_texture_asset(*from_file.asset).bytes, encoded)) {
         throw std::runtime_error("Cooked-texture file round trip changed texels or metadata.");
     }
+}
+
+void check_startup_memory_ledger(
+    const std::filesystem::path& path,
+    const std::span<const std::byte> encoded,
+    const bool shared_allocation
+) {
+    check_file_decode(path, encoded, true);
+    vice::render::TextureStartupMemoryLedger ledger;
+    std::uint64_t input_bytes = 0;
+    const auto result = vice::render::load_texture_asset_observed(path, ledger, input_bytes);
+    const auto reference = vice::render::decode_texture_asset(encoded);
+    assert(result && reference && result.asset->rgba8 == reference.asset->rgba8);
+    assert(input_bytes == encoded.size());
+    const auto& m = ledger.snapshot();
+    const auto decoded = result.asset->rgba8.capacity();
+    assert(m.peak_encoded_vector_capacity_bytes >= input_bytes);
+    const auto witnessed_peak = m.peak_encoded_vector_capacity_bytes + (shared_allocation ? 0U : decoded);
+    assert(m.peak_catalog_and_decode_capacity_bytes == witnessed_peak);
+    assert(m.textures_committed == 0U && m.retained_texel_capacity_bytes == 0U);
+    ledger.commit_texture(input_bytes, decoded, 0U);
+    assert(m.textures_committed == 1U && m.retained_texel_capacity_bytes == decoded);
+    assert(m.peak_catalog_and_decode_capacity_bytes == witnessed_peak);
+}
+
+void check_scoped_upload_observer() {
+    using Scope = vice::render::ScopedTextureStartupUploadObservation;
+    vice::render::TextureStartupMemoryLedger ledger;
+    const int a = 0;
+    const int b = 0;
+    assert(!Scope::current_for(&a, 0U));
+    {
+        Scope outer{&a, 0U, ledger, 0U};
+        assert(Scope::current_for(&a, 0U) == &outer);
+        assert(!Scope::current_for(&a, 1U) && !Scope::current_for(&b, 0U));
+        {
+            Scope nested{&b, 1U, ledger, 4U};
+            assert(!Scope::current_for(&a, 0U) && Scope::current_for(&b, 1U) == &nested);
+            nested.note_native_staging_request(256U, 270000U);
+            nested.finish(true);
+            nested.finish(true);
+        }
+        assert(Scope::current_for(&a, 0U) == &outer);
+        outer.note_native_staging_request(768U, 258000U);
+        outer.finish(true);
+    }
+    assert(!Scope::current_for(&a, 0U));
+    {
+        Scope failed{&a, 1U, ledger, 4096U};
+        failed.note_native_staging_request(65536U, 900000U);
+        failed.finish(false);
+    }
+    {
+        Scope ambiguous{&a, 1U, ledger, 0U};
+        ambiguous.note_native_staging_request(4096U, 900000U);
+        ambiguous.note_native_staging_request(8192U, 900000U);
+        ambiguous.finish(true);
+    }
+    const auto& m = ledger.snapshot();
+    assert(m.conversion_samples == 3U && m.upload_samples == 2U);
+    assert(m.peak_cpu_upload_conversion_capacity_bytes == 4U);
+    assert(m.peak_backend_upload_staging_requested_bytes == 768U);
+    assert(m.peak_backend_allocated_at_upload_sample == 270000U);
 }
 
 } // namespace
@@ -371,7 +435,11 @@ color_space linear
     large_legacy.width = large_legacy_pixels.image->width;
     large_legacy.height = large_legacy_pixels.image->height;
     large_legacy.rgba8 = large_legacy_pixels.image->rgba8;
-    check_file_decode(texture_path, render::encode_texture_asset(large_legacy).bytes, true);
+    const auto large_v1 = render::encode_texture_asset(large_legacy);
+    check_file_decode(texture_path, large_v1.bytes, true);
+    check_startup_memory_ledger(texture_path, legacy_encoded.bytes, false);
+    check_startup_memory_ledger(texture_path, large_v1.bytes, true);
+    check_scoped_upload_observer();
     const auto file_v2 = tools::texture_cooker::cook(*parsed.source, large_image);
     check_file_decode(texture_path, file_v2.bytes, true);
     check_file_decode(texture_path, corrupted, false);

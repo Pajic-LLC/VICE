@@ -11,6 +11,7 @@
 #include <vice/platform/native_window.hpp>
 #include <vice/render/pipeline_layout.hpp>
 #include <vice/render/rhi.hpp>
+#include <vice/render/texture_startup_memory_ledger.hpp>
 
 #include <algorithm>
 #include <array>
@@ -496,6 +497,13 @@ public:
                                                         options:MTLResourceStorageModeShared];
             if (staging == nil || [staging contents] == nullptr) {
                 return false;
+            }
+            if (auto* const observer = ScopedTextureStartupUploadObservation::current_for(
+                    static_cast<const Texture*>(this), mip_level)) {
+                // Store only a pending padded request; the caller commits it
+                // only after this synchronous blit returns success. The
+                // whole-device sample is not staging-specific residency.
+                observer->note_native_staging_request(staging_size, device_.currentAllocatedSize);
             }
             auto* destination = static_cast<std::byte*>([staging contents]);
             for (std::uint32_t row = 0U; row < mip_height; ++row) {
