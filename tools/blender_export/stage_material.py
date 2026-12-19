@@ -10,6 +10,7 @@ from PIL import Image
 
 from package_audit import verify_file
 from texture_channels import to_vice_tangent_normal
+from vehicle_optics_bridge import emit_staged_vehicle_glass, normal_vehicle_optics
 
 
 def bounded(value, label, upper=1):
@@ -26,11 +27,13 @@ def color(values, label, size):
     return [bounded(value, label) for value in values]
 
 
-def stage(bundle, assets, name, mapping):
+def stage(bundle, assets, name, mapping, *, optics=None):
     """Stage one material. Mapping channels explicitly identify the texture and UV chart."""
     doc = json.loads((bundle / "scene.vice.json").read_text(encoding="utf-8"))
     if (doc["schema"], doc["version"]) != ("vice.blender.scene", 1):
         raise ValueError("Expected a VICE Blender scene version 1 package")
+    if optics and name in optics:
+        return emit_staged_vehicle_glass(assets, mapping, optics[name])
     material = doc["materials"][name]
     namespace = UUID(mapping["id"])
     channels = mapping["channels"]
@@ -224,8 +227,12 @@ def main():
     args = parser.parse_args()
     mapping = json.loads(args.mapping.read_text(encoding="utf-8"))
     validate_material_ids(mapping)
+    scene = json.loads((args.bundle / "scene.vice.json").read_text(encoding="utf-8"))
+    if (scene["schema"], scene["version"]) != ("vice.blender.scene", 1):
+        raise ValueError("Expected a VICE Blender scene version 1 package")
+    optics = normal_vehicle_optics(args.bundle, scene, mapping)
     for material, binding in mapping.items():
-        print(stage(args.bundle, args.assets, material, binding))
+        print(stage(args.bundle, args.assets, material, binding, optics=optics))
 
 
 if __name__ == "__main__":

@@ -104,7 +104,7 @@ def primitive_integrity(position, normal, uv, triangles, tangent, uses_normal_ma
     return result
 
 
-def stage(bundle, assets, materials, namespace, geometry, *, strict_geometry=False):
+def stage(bundle, assets, materials, namespace, geometry, *, strict_geometry=False, _vehicle_scratch=False):
     sidecar = json.loads((bundle / "scene.vice.json").read_text(encoding="utf-8"))
     if (sidecar["schema"], sidecar["version"]) != ("vice.blender.scene", 1) or not sidecar["glb"]:
         raise ValueError("Static staging requires a VICE Blender scene v1 package with GLB interchange")
@@ -120,6 +120,23 @@ def stage(bundle, assets, materials, namespace, geometry, *, strict_geometry=Fal
         raise ValueError("Expected a single embedded glTF binary chunk")
     if doc.get("skins") or doc.get("animations"):
         raise ValueError("Use vice project import-rig for supported animated assets. Static staging would drop motion.")
+    scene=sidecar.get("scene",{})
+    vice=scene.get("vice",{}) if isinstance(scene,dict) else {}
+    vehicle=None
+    if isinstance(vice,dict) and "vehicle" in vice:
+        from vehicle_stage_bridge import admit_vehicle_files, vehicle_plan
+        if not _vehicle_scratch:
+            with TemporaryDirectory(prefix="vice-vehicle-admission-") as temp_name:
+                temp=Path(temp_name)
+                report=stage(bundle,temp,materials,namespace,geometry,
+                             strict_geometry=strict_geometry,_vehicle_scratch=True)
+                admit_vehicle_files(temp,assets,report["vehicle"])
+                shutil.copytree(temp/"meshes",assets/"meshes",dirs_exist_ok=True)
+                return report
+        vehicle=vehicle_plan(vice["vehicle"],doc,sidecar["glb"]["sha256"],namespace)
+        from vehicle_stage_bridge import BUDGET, stage_vehicle
+        captured={}
+        capture_bytes=0
     folder = assets / "meshes"
     folder.mkdir(parents=True, exist_ok=True)
     nodes = doc.get("nodes", [])
@@ -182,6 +199,12 @@ def stage(bundle, assets, materials, namespace, geometry, *, strict_geometry=Fal
                 issues = ", ".join(f"{name}={count}" for name, count in integrity.items() if count)
                 integrity_failures.append(f"{subject}: {issues}")
             identifier = uuid5(namespace, f"mesh/{mesh_index}/{part_index}")
+            if vehicle is not None and mesh_index in vehicle[2]:
+                capture_bytes+=data.nbytes+triangles.nbytes
+                if capture_bytes>BUDGET:
+                    raise ValueError("Vehicle visual staging exceeds its bounded geometry budget; stage smaller rigid parts.")
+                material_id=str(UUID(binding["id"])) if binding else None
+                captured.setdefault(mesh_index,[]).append((data,triangles.copy(),material_id))
             primitives.append({
                 "material": str(UUID(binding["id"])) if binding else None,
                 "texcoord": uv_channel if uv_channel in channels else None,
@@ -191,8 +214,15 @@ def stage(bundle, assets, materials, namespace, geometry, *, strict_geometry=Fal
         meshes.append({"name": mesh.get("name"), "primitives": primitives})
     if strict_geometry and integrity_failures:
         raise ValueError("Geometry admission failed:\n" + "\n".join(integrity_failures))
-    return {"schema": "vice.blender.static-bindings", "version": 1, "meshes": meshes, "nodes": nodes,
+    report={"schema": "vice.blender.static-bindings", "version": 1, "meshes": meshes, "nodes": nodes,
             "scenes": doc["scenes"], "active_scene": doc.get("scene", 0)}
+    if vehicle is not None:
+        report["vehicle"]=stage_vehicle(vehicle[0],vehicle[1],captured,folder,write_parts)
+        # A consumer placing ordinary nodes must not draw a second static
+        # copy of an authored moving visual. Preserve its original hierarchy.
+        report["nodes"]=[{k:v for k,v in node.items() if k!="mesh"} if i in
+                         report["vehicle"]["claims_static_nodes"] else node for i,node in enumerate(nodes)]
+    return report
 
 
 def main():
@@ -207,7 +237,13 @@ def main():
                         help="Reject degenerate geometry and materially different authored tangent frames")
     args = parser.parse_args()
     mapping = json.loads(args.mapping.read_text(encoding="utf-8"))
-    if args.strict_geometry:
+    scene=json.loads((args.bundle/"scene.vice.json").read_text(encoding="utf-8")).get("scene",{})
+    tags=scene.get("vice",{}) if isinstance(scene,dict) else {}
+    has_vehicle=isinstance(tags,dict) and "vehicle" in tags
+    if has_vehicle:
+        output=stage(args.bundle,args.assets,mapping,args.namespace,args.geometry,
+                     strict_geometry=args.strict_geometry)
+    elif args.strict_geometry:
         # Admission failures leave a previously staged asset tree untouched.
         with TemporaryDirectory(prefix="vice-static-admission-") as scratch:
             temporary = Path(scratch)
@@ -220,4 +256,10 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except ValueError as error:
+        code=getattr(error,"code",None)
+        if not code:
+            raise
+        raise SystemExit(f"VICE vehicle import [{code}]: {error}") from None
