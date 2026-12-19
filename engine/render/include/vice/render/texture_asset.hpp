@@ -11,6 +11,8 @@
 
 namespace vice::render {
 
+class TextureStartupMemoryLedger;
+
 inline constexpr std::uint32_t texture_asset_format_version_v1 = 1U;
 inline constexpr std::uint32_t texture_asset_format_version_v2 = 2U;
 inline constexpr std::uint32_t texture_asset_format_version = texture_asset_format_version_v2;
@@ -95,5 +97,10 @@ struct TextureAssetDecodeResult {
 [[nodiscard]] TextureAssetEncodeResult encode_texture_asset(const TextureAsset& asset);
 [[nodiscard]] TextureAssetDecodeResult decode_texture_asset(std::span<const std::byte> bytes);
 [[nodiscard]] TextureAssetDecodeResult load_texture_asset(const std::filesystem::path& path);
+// Opt-in catalog diagnostic. No additional file read, identifiers or paths are
+// retained by the ledger. The caller only commits bytes after successful insert.
+[[nodiscard]] TextureAssetDecodeResult load_texture_asset_observed(
+    const std::filesystem::path& path, TextureStartupMemoryLedger& ledger, std::uint64_t& input_bytes
+);
 
 } // namespace vice::render
