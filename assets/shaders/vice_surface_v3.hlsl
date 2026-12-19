@@ -567,6 +567,39 @@ float point_shadow_depth(uint slot, uint face, float2 uv) {
     return point_shadow_map_1_5.Sample(directional_shadow_sampler, uv);
 }
 
+#if defined(VICE_NEUTRAL_POINT_PCF_DISPATCH9)
+// API-neutral backup: bind the same selected depth face only once. Every
+// stock Sample coordinate, original nearest/clamp sampler and <= stays intact.
+float candidate_point_filter(Texture2D<float> map, float2 uv, float texel, float depth) {
+    float visibility = 0.0;
+    [unroll]
+    for (int y = -1; y <= 1; ++y) {
+        [unroll]
+        for (int x = -1; x <= 1; ++x) {
+            const float stored_depth = map.Sample(directional_shadow_sampler, uv + float2((float)x, (float)y) * texel);
+            visibility += depth <= stored_depth ? 1.0 : 0.0;
+        }
+    }
+    return visibility / 9.0;
+}
+float point_shadow_candidate_dispatch(uint slot, uint face, float2 uv, float texel, float compare_depth) {
+    if (slot == 0) {
+        if (face == 0) return candidate_point_filter(point_shadow_map_0_0, uv, texel, compare_depth);
+        if (face == 1) return candidate_point_filter(point_shadow_map_0_1, uv, texel, compare_depth);
+        if (face == 2) return candidate_point_filter(point_shadow_map_0_2, uv, texel, compare_depth);
+        if (face == 3) return candidate_point_filter(point_shadow_map_0_3, uv, texel, compare_depth);
+        if (face == 4) return candidate_point_filter(point_shadow_map_0_4, uv, texel, compare_depth);
+        return candidate_point_filter(point_shadow_map_0_5, uv, texel, compare_depth);
+    }
+    if (face == 0) return candidate_point_filter(point_shadow_map_1_0, uv, texel, compare_depth);
+    if (face == 1) return candidate_point_filter(point_shadow_map_1_1, uv, texel, compare_depth);
+    if (face == 2) return candidate_point_filter(point_shadow_map_1_2, uv, texel, compare_depth);
+    if (face == 3) return candidate_point_filter(point_shadow_map_1_3, uv, texel, compare_depth);
+    if (face == 4) return candidate_point_filter(point_shadow_map_1_4, uv, texel, compare_depth);
+    return candidate_point_filter(point_shadow_map_1_5, uv, texel, compare_depth);
+}
+#endif
+
 float4 point_shadow_metadata(uint slot) {
     return slot == 0 ? point_shadow_metadata_0 : point_shadow_metadata_1;
 }
@@ -588,6 +621,9 @@ float point_shadow_visibility(uint slot, float3 model_position) {
     const float2 uv = float2(projected.x * 0.5 + 0.5, projected.y * -0.5 + 0.5);
     if (uv.x <= 0.0 || uv.x >= 1.0 || uv.y <= 0.0 || uv.y >= 1.0) return 1.0;
     const float compare_depth = projected.z - (0.0015 + 0.0010 * saturate(distance_to_light / metadata.z));
+#if defined(VICE_NEUTRAL_POINT_PCF_DISPATCH9)
+    return point_shadow_candidate_dispatch(slot, face, uv, metadata.w, compare_depth);
+#else
     float visibility = 0.0;
     [unroll]
     for (int y = -1; y <= 1; ++y) {
@@ -598,6 +634,7 @@ float point_shadow_visibility(uint slot, float3 model_position) {
         }
     }
     return visibility / 9.0;
+#endif
 }
 
 float3 evaluate_light(
