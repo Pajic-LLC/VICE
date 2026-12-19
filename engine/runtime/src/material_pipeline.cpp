@@ -1,5 +1,6 @@
 #include <vice/render/material_environment_bindings.hpp>
 #include "material_pipeline.hpp"
+#include "builtin_shader_paths.hpp"
 #include "texture_pipeline.hpp"
 
 #include <vice/render/material_asset.hpp>
@@ -138,7 +139,7 @@ struct FragmentResourceContract {
 }
 
 [[nodiscard]] FragmentResourceContract v3_fragment_resource_contract(
-    const render::ShaderModule& module
+    const render::ShaderModule& module, const bool allow_skin_gi
 ) noexcept {
     bool material_constants = false;
     std::array<bool, 4U> material_textures{};
@@ -165,6 +166,8 @@ struct FragmentResourceContract {
                 environment_textures[resource.binding - 8U] = true;
             } else if (resource.binding == 17U) {
                 // Optional direct-material ambient-occlusion visibility.
+            } else if (allow_skin_gi && (resource.binding == 30U || resource.binding == 31U)) {
+                // Opt-in V3 skin inputs, never inferred for other materials.
             } else if (resource.binding >= point_shadow_base &&
                        resource.binding - point_shadow_base < point_shadow_textures.size()) {
                 point_shadow_textures[resource.binding - point_shadow_base] = true;
@@ -359,7 +362,9 @@ struct RuntimeMaterialLibrary::State {
     struct MaterialGpu {
         std::unique_ptr<render::ShaderModule> vertex_shader;
         std::unique_ptr<render::ShaderModule> fragment_shader;
-        std::unique_ptr<render::GraphicsPipeline> pipeline, depth_pipeline;
+        std::unique_ptr<render::GraphicsPipeline> pipeline, depth_pipeline, skin_guide_pipeline;
+        std::unique_ptr<render::ShaderModule> skin_guide_fragment;
+        bool skin_gi_bindings = false;
         std::unique_ptr<render::Buffer> constants;
         world::ResourceId base_color_texture{};
         world::ResourceId normal_texture{};
@@ -456,8 +461,17 @@ bool RuntimeMaterialLibrary::initialize(
         std::uint32_t environment_source_count = 0U;
         std::uint32_t environment_brdf_mask = 0U;
         bool resources_valid = false;
+        const bool skin_entry = record.asset.version == render::render_material_asset_format_version_v3 &&
+            fragment.entry_point == "vice_skin_fs";
+        const auto has_skin_binding = [&](const std::uint32_t n) {
+            return std::ranges::any_of(fragment.module->resources(), [n](const auto& r) {
+                return r.register_class == render::ShaderRegisterClass::shader_resource && r.binding == n &&
+                    r.space == 0U && r.count == 1U && !r.unbounded;
+            });
+        };
+        const bool skin_gi_bindings = skin_entry && has_skin_binding(30U) && has_skin_binding(31U);
         if (extended_pbr) {
-            const auto fragment_contract = v3_fragment_resource_contract(*fragment.module);
+            const auto fragment_contract = v3_fragment_resource_contract(*fragment.module, skin_gi_bindings);
             resources_valid = valid_v2_vertex_resources(*vertex.module) && fragment_contract.valid;
             directional_shadow_cascade_count = fragment_contract.directional_shadow_cascade_count;
             shadow_texture_binding_base = fragment_contract.shadow_texture_binding_base;
@@ -527,7 +541,13 @@ bool RuntimeMaterialLibrary::initialize(
         pipeline_desc.depth.format = render::TextureFormat::depth32_float;
         pipeline_desc.depth.test_enabled = true;
         const bool blended = render::render_material_uses_alpha_blending(record.asset.version);
-        pipeline_desc.blend = blended ? render::BlendMode::alpha : render::BlendMode::opaque;
+        const bool colored_transmission = fragment.entry_point == "vice_colored_architectural_glass_fs";
+        if (colored_transmission && !blended) {
+            set_diagnostics(diagnostics, "Colored transmission requires the V5 blended material path.");
+            return false;
+        }
+        pipeline_desc.blend = colored_transmission ? render::BlendMode::colored_transmission :
+            blended ? render::BlendMode::alpha : render::BlendMode::opaque;
         // HDR alpha accumulates the coverage of surfaces composited without motion.
         pipeline_desc.write_alpha = blended;
         pipeline_desc.depth.write_enabled = !blended;
@@ -553,6 +573,31 @@ bool RuntimeMaterialLibrary::initialize(
                 return false;
             }
         }
+        std::unique_ptr<render::GraphicsPipeline> skin_guide_pipeline;
+        std::unique_ptr<render::ShaderModule> skin_guide_fragment;
+#if defined(VICE_RUNTIME_SKIN_RECEIVER_GUIDE_MANIFEST)
+        const auto skin_guide_manifest = builtin_shader_manifest(VICE_RUNTIME_SKIN_RECEIVER_GUIDE_MANIFEST);
+        std::error_code skin_manifest_error;
+        if (skin_gi_bindings && device.capabilities().ray_tracing &&
+            std::filesystem::is_regular_file(skin_guide_manifest, skin_manifest_error)) {
+            auto guide = render::load_cooked_shader(device, skin_guide_manifest);
+            if (!guide || guide.module->stage() != render::ShaderStage::fragment) {
+                set_diagnostics(diagnostics, "Could not load the V3 skin guide fragment."); return false;
+            }
+            auto guide_desc = pipeline_desc;
+            guide_desc.color_format = render::TextureFormat::rgba16_float;
+            guide_desc.fragment_shader = guide.module.get();
+            guide_desc.depth.write_enabled = false;
+            guide_desc.depth.compare = render::CompareOp::equal;
+            guide_desc.write_alpha = true;
+            guide_desc.debug_name = "VICE V3 skin receiver normal guide";
+            skin_guide_pipeline = device.create_graphics_pipeline(guide_desc);
+            if (!skin_guide_pipeline) {
+                set_diagnostics(diagnostics, "Could not create the V3 skin normal guide pipeline."); return false;
+            }
+            skin_guide_fragment = std::move(guide.module);
+        }
+#endif
         auto constants = create_material_constants(device, record.asset);
         if (!constants) {
             set_diagnostics(diagnostics, "Could not create constants for render material `" +
@@ -565,6 +610,9 @@ bool RuntimeMaterialLibrary::initialize(
             .fragment_shader = std::move(fragment.module),
             .pipeline = std::move(pipeline),
             .depth_pipeline = std::move(depth_pipeline),
+            .skin_guide_pipeline = std::move(skin_guide_pipeline),
+            .skin_guide_fragment = std::move(skin_guide_fragment),
+            .skin_gi_bindings = skin_gi_bindings,
             .constants = std::move(constants),
             .base_color_texture = base_color_texture,
             .normal_texture = normal_texture,
@@ -577,7 +625,9 @@ bool RuntimeMaterialLibrary::initialize(
             .point_shadow_texture_binding_base = point_shadow_texture_binding_base,
             .environment_source_count = environment_source_count,
             .environment_brdf_mask = environment_brdf_mask,
-            .masked_directional_shadows = blended && fragment.entry_point == "vice_masked_foliage_fs",
+            .masked_directional_shadows = blended &&
+                (fragment.entry_point == "vice_masked_foliage_fs" ||
+                 fragment.entry_point == "vice_masked_hair_card_fs"),
         });
     }
 
@@ -597,6 +647,8 @@ RuntimeMaterialBinding RuntimeMaterialLibrary::find(
     return RuntimeMaterialBinding{
         .pipeline = found->second.pipeline.get(),
         .depth_pipeline = found->second.depth_pipeline.get(),
+        .skin_guide_pipeline = found->second.skin_guide_pipeline.get(),
+        .skin_gi_bindings = found->second.skin_gi_bindings,
         .constants = found->second.constants.get(),
         .base_color_texture = resolve(found->second.base_color_texture, RuntimeMaterialTextureChannel::base_color),
         .normal_texture = resolve(found->second.normal_texture, RuntimeMaterialTextureChannel::normal),

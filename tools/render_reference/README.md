@@ -2,6 +2,17 @@
 
 The suite cooks small fixtures through the ordinary VICE project pipeline and renders them with the runtime frame graph on Metal. Blender Cycles reads the same authored triangles, split normals, UVs, texture color spaces, materials, environment, sun and camera. The runner saves scene-linear HDR frames, native lighting inspection buffers, common-transform previews and measurements. The suite has no game project or game code dependencies.
 
+## Focused sky-response checks
+
+For a quick scene-linear check, run `fallback_irradiance_gate.py` and
+`foliage_irradiance_gate.py` here with `--vice`, `--capture`, and a fresh
+`--output` directory for each. Both use small synthetic scenes and the ordinary
+native cook/render path. The first compares GPU PBR, traditional surfaces, and
+vertex colors under full, dim, black, and unauthored skies. The second checks
+thin leaves transmit sky light from the back without glowing in the dark or
+gaining diffuse energy under uniform illumination. Neither gate measures a
+particular game's character, materials, or level.
+
 ## Run the suite
 
 Use macOS with a hardware Metal device, DXC, Metal Shader Converter, Blender 4.5.2 LTS and Python 3.9 or later. From the VICE root, configure a Release build with `VICE_BUILD_PLAYER` and `VICE_BUILD_TOOLS` enabled. Set `VICE_DXC_EXECUTABLE` and `VICE_METAL_SHADER_CONVERTER_EXECUTABLE` at configure time if they are outside your search path.
@@ -217,3 +228,11 @@ and records the requested pose in each rendered frame's CSV alongside
 the active sky and offscreen timings. With `VICE_GAMEPLAY_LINEAR=1`, keep
 display and linear buffers as distinct evidence. These samples are not
 native-window cadence, nor do they establish visual quality without review.
+
+### Material aerial perspective (native Metal)
+
+Run `python tools/render_reference/aerial_disk_gate.py --tools <build>/tools --out <new-scratch-dir>` with the reference requirements. The neutral black-card comparison isolates the on-axis solar disk from the surrounding aerosol halo at 5 m and 150 m, for material v3 and v4. A fixture-only zero-density shader control checks disable behavior; the visible sky disk must stay unchanged. It checks raw radiance separately from exposure.
+
+### Static hair cards (native Metal)
+
+Run `python tools/render_reference/masked_hair_native_gate.py --vice <cooker> --before <baseline-capture> --after <candidate-capture> --baseline <baseline-source> --blender <Blender> --out <new-directory>`. Use a baseline without the hair-specific shadow route and with the built-in mask-probe motion hook. Checks paired static, moving-camera and moving-object alpha, raw and temporally resolved opaque controls, directional cascade holes, positive/invalid Blender UV, and the opt-in direct-light lobe.

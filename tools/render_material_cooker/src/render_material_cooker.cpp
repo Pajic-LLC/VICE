@@ -426,6 +426,13 @@ ParseResult parse_source_manifest(const std::string_view source_text) {
         return result;
     }
 
+    if (parsed.fragment_entry == "vice_colored_architectural_glass_fs" &&
+        (parsed.version != render_material_source_format_version_v5 ||
+         parsed.shader_source.generic_string() != "shaders/vice_surface_v3.hlsl" ||
+         parsed.vertex_entry != "vice_surface_vs" || parsed.metallic != 0.0F)) {
+        result.diagnostics = "Colored architectural glass requires the standard dielectric V5 bindings.";
+        return result;
+    }
     if (parsed.fragment_entry == "vice_window_room_fs") {
         if (parsed.version != render_material_source_format_version_v5 ||
             parsed.shader_source.generic_string() != "shaders/vice_surface_v3.hlsl" ||

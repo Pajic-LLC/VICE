@@ -39,10 +39,21 @@ def stage(bundle, assets, name, mapping):
     if unsupported := channels.keys() - supported:
         raise ValueError(f"{name}: unsupported VICE texture mapping {sorted(unsupported)}")
     mode = mapping.get("surface", "opaque")
-    if mode not in {"opaque", "blend", "architectural_glass", "window_room", "thin_foliage", "masked_foliage", "water"}:
+    hair = mode == "masked_hair_cards"
+    colored_pane = mode == "colored_architectural_glass"
+    masked = mode in {"masked_foliage", "masked_hair_cards"}
+    if mode not in {"opaque", "skin", "blend", "architectural_glass", "colored_architectural_glass",
+                    "window_room",
+                    "thin_foliage", "masked_foliage", "masked_hair_cards", "water"}:
         raise ValueError(f"{name}: unsupported runtime surface {mode}")
-    if mode == "opaque" and "alpha" in channels:
-        raise ValueError(f"{name}: an alpha channel requires a blended, foliage or water surface")
+    if (mode == "skin" or hair) and ("metallic" in channels or bounded(mapping.get("metallic", 0), "metallic") != 0):
+        raise ValueError(f"{name}: {mode} is dielectric and cannot have a metallic contribution")
+    if colored_pane and ("metallic" in channels or bounded(mapping.get("metallic", 0), "metallic") != 0):
+        raise ValueError(f"{name}: colored architectural glass is a dielectric and cannot have a metallic contribution")
+    if hair and "alpha" not in channels:
+        raise ValueError(f"{name}: masked hair cards require an explicit linear alpha channel")
+    if mode in {"opaque", "skin"} and "alpha" in channels:
+        raise ValueError(f"{name}: an alpha channel requires a blended, foliage, hair or water surface")
     room_fields = {"room_depth_ratio", "room_seed"}
     room = mode == "window_room"
     if room_fields.intersection(mapping) != (room_fields if room else set()):
@@ -100,7 +111,10 @@ def stage(bundle, assets, name, mapping):
         if "base_color" not in channels:
             base = Image.new("RGBA", size, "white")
         base.putalpha(alpha)
-    if mode == "opaque" and base.getchannel("A").getextrema()[0] != 255:
+    elif colored_pane:
+        # RGB is transmittance; only an explicitly bound alpha channel can supply an extinction map.
+        base.putalpha(255)
+    if mode in {"opaque", "skin"} and base.getchannel("A").getextrema()[0] != 255:
         raise ValueError(f"{name}: base color contains alpha. Choose a blended surface or supply opaque RGB.")
     packing = ("occlusion", "roughness", "optical_thickness" if foliage else "metallic")
     packed = [read(channel, None, "linear", scalar=True) for channel in packing]
@@ -117,9 +131,18 @@ def stage(bundle, assets, name, mapping):
     if room and "emissive" in channels and (emissive.width < 8 or emissive.width != 2 * emissive.height):
         raise ValueError(f"{name}: room panorama must be a 2:1 equirectangular sRGB map")
     defaults = [0.98, 0.99, 1, 0.03] if room else [1, 1, 1, 1]
+    # Slab alpha is single-pass absorption, not paint opacity. Preserve explicit
+    # factors and any authored color or alpha texture.
+    if mode == "architectural_glass" and not {"base_color", "alpha"}.intersection(channels):
+        defaults = [1, 1, 1, 0]
+    if colored_pane:
+        defaults = [1, 1, 1, int("alpha" in channels)]
     base_factor = color(mapping.get("base_factor", defaults), "base_factor", 4)
+    if mode == "skin" and base_factor[3] != 1:
+        raise ValueError(f"{name}: skin is an opaque surface; base factor alpha must be 1")
     emission = color(mapping.get("emissive_factor", [0.85, 0.75, 0.64] if room else [0, 0, 0]), "emissive_factor", 3)
-    roughness = bounded(mapping.get("roughness", 0.1 if room else 1), "roughness")
+    smooth_pane = (mode == "architectural_glass" or colored_pane) and "roughness" not in channels
+    roughness = bounded(mapping.get("roughness", 0.1 if room or smooth_pane else 1), "roughness")
     metallic = bounded(mapping.get("metallic", float("metallic" in channels)), "metallic")
     normal_scale = bounded(mapping.get("normal_scale", float("normal" in channels)), "normal_scale", 16)
     emissive_intensity = bounded(mapping.get("emissive_intensity", 0.4 if room else float("emissive" in channels)),
@@ -128,10 +151,13 @@ def stage(bundle, assets, name, mapping):
     if addressing not in {"repeat", "clamp", "mirror"}:
         raise ValueError(f"{name}: unsupported texture addressing {addressing}")
     cutoff = mapping.get("alpha_cutoff")
-    if cutoff is not None and (mode != "masked_foliage" or cutoff != 0.5):
-        raise ValueError(f"{name}: masked foliage supports a 0.5 coverage cutoff")
-    if mode == "masked_foliage" and (base_factor[3] != 1 or base.getchannel("A").getextrema()[0] == 255):
-        raise ValueError(f"{name}: masked foliage requires an alpha mask and a base alpha factor of 1")
+    if cutoff is not None and (not masked or cutoff != 0.5):
+        raise ValueError(f"{name}: masked materials support a 0.5 coverage cutoff")
+    minimum, maximum = base.getchannel("A").getextrema()
+    if masked and (base_factor[3] != 1 or minimum == 255):
+        raise ValueError(f"{name}: {mode} requires an alpha mask and a base alpha factor of 1")
+    if hair and not minimum < 128 <= maximum:
+        raise ValueError(f"{name}: masked hair needs both covered and clear texels at cutoff 0.5")
     if doc["warnings"]:
         for warning in doc["warnings"]:
             if warning["owner"] == name:
@@ -140,14 +166,18 @@ def stage(bundle, assets, name, mapping):
         print(f"VICE material warning | {name} | {mode} maps to VICE's surface approximation. "
               "Verify authored transmission and shadowing with the offline reference.")
     shader_root = Path(__file__).resolve().parents[2] / "assets/shaders"
-    version = 4 if mode == "opaque" else 5
+    # v3: opaque per-draw PBR; v4: batched opaque; v5: forward blended.
+    version = {"opaque": 4, "skin": 3}.get(mode, 5)
     shader, vertex, fragment = {
         "opaque": ("vice_gpu_pbr_surface.hlsl", "vice_gpu_pbr_vs", "vice_gpu_pbr_fs"),
+        "skin": ("vice_surface_v3.hlsl", "vice_surface_vs", "vice_skin_fs"),
         "blend": ("vice_surface_v3.hlsl", "vice_surface_vs", "vice_surface_fs"),
         "architectural_glass": ("vice_surface_v3.hlsl", "vice_surface_vs", "vice_architectural_glass_fs"),
+        "colored_architectural_glass": ("vice_surface_v3.hlsl", "vice_surface_vs", "vice_colored_architectural_glass_fs"),
         "window_room": ("vice_surface_v3.hlsl", "vice_surface_vs", "vice_window_room_fs"),
         "thin_foliage": ("vice_surface_v3.hlsl", "vice_surface_vs", "vice_thin_foliage_fs"),
         "masked_foliage": ("vice_surface_v3.hlsl", "vice_surface_vs", "vice_masked_foliage_fs"),
+        "masked_hair_cards": ("vice_surface_v3.hlsl", "vice_surface_vs", "vice_masked_hair_card_fs"),
         "water": ("vice_surface_v3.hlsl", "vice_surface_vs", "vice_water_surface_fs"),
     }[mode]
     for folder in ("textures", "materials", "shaders"):
@@ -159,7 +189,7 @@ def stage(bundle, assets, name, mapping):
         ids[role] = identifier
         relative = f"textures/{identifier}.png"
         image.save(assets / relative)
-        coverage = "alpha_coverage 0.5\n" if mode == "masked_foliage" and role == "base_color" else ""
+        coverage = "alpha_coverage 0.5\n" if masked and role == "base_color" else ""
         (assets / "textures" / f"{identifier}.vtex").write_text(
             f'vice-texture-source 1\nid {identifier}\nimage "{relative}"\ncolor_space {space}\n{coverage}',
             encoding="utf-8")

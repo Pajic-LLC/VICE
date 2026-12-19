@@ -121,6 +121,7 @@ cbuffer TaaFrame : register(b0) {
     float4 taa_data0;
     float4 taa_data1;
     float4 depth_range_tolerance;
+    float4 current_jitter;
 };
 Texture2D<float4> current_color : register(t0);
 Texture2D<float4> history_color : register(t1);
@@ -160,7 +161,17 @@ float4 vice_runtime_taa_fs(TaaVertexOut input) : SV_Target0 {
     const bool history_valid = taa_data1.x > 0.5;
     const float motion_rejection = taa_data1.y;
     const float2 uv = input.uv;
-    const float4 current = current_color.SampleLevel(linear_sampler, uv, 0.0);
+    float4 current = current_color.SampleLevel(linear_sampler, uv, 0.0);
+    // Match the translucent sample to the unjittered output grid only near
+    // real coverage edges. Opaque pixels and uniform glass are unaffected.
+    // Do not drag a neighboring cutout into freshly uncovered pixels.
+    if (depth_range_tolerance.w > 0.5 && current.a > 0.0 &&
+        any(current_jitter.xy != 0.0)) {
+        const float4 aligned = current_color.SampleLevel(linear_sampler, uv + current_jitter.xy, 0.0);
+        const float coverage_edge = saturate((abs(current.a - aligned.a) - 1.0 / 255.0) * 32.0);
+        const float visible_coverage = saturate(current.a * 8.0);
+        current.rgb = lerp(current.rgb, aligned.rgb, coverage_edge * visible_coverage);
+    }
     if (!history_valid) return current;
 
     const float4 motion = motion_vectors.SampleLevel(point_sampler, uv, 0.0);
@@ -262,6 +273,7 @@ struct TaaFrame {
     float4 taa_data0;
     float4 taa_data1;
     float4 depth_range_tolerance;
+    float4 current_jitter;
 };
 struct TaaVertexOut {
     float4 position [[position]];
@@ -302,7 +314,17 @@ fragment float4 vice_runtime_taa_fs(
     const bool history_valid = frame.taa_data1.x > 0.5;
     const float motion_rejection = frame.taa_data1.y;
     const float2 uv = input.uv;
-    const float4 current = current_color.sample(linear_sampler, uv);
+    float4 current = current_color.sample(linear_sampler, uv);
+    // Match the translucent sample to the unjittered output grid only near
+    // real coverage edges. Opaque pixels and uniform glass are unaffected.
+    // Do not drag a neighboring cutout into freshly uncovered pixels.
+    if (frame.depth_range_tolerance.w > 0.5 && current.a > 0.0 &&
+        any(frame.current_jitter.xy != 0.0)) {
+        const float4 aligned = current_color.sample(linear_sampler, uv + frame.current_jitter.xy);
+        const float coverage_edge = metal::saturate((abs(current.a - aligned.a) - 1.0 / 255.0) * 32.0);
+        const float visible_coverage = metal::saturate(current.a * 8.0);
+        current.rgb = mix(current.rgb, aligned.rgb, coverage_edge * visible_coverage);
+    }
     if (!history_valid) return current;
 
     const float4 motion = motion_vectors.sample(point_sampler, uv);

@@ -104,6 +104,8 @@ Texture2D<float> point_shadow_map_1_2 : register(t26, space0);
 Texture2D<float> point_shadow_map_1_3 : register(t27, space0);
 Texture2D<float> point_shadow_map_1_4 : register(t28, space0);
 Texture2D<float> point_shadow_map_1_5 : register(t29, space0);
+Texture2D<float4> skin_ray_radiance : register(t30, space0);
+Texture2D<float4> skin_receiver_guide : register(t31, space0);
 
 struct VertexIn {
     float3 position : POSITION0;
@@ -148,7 +150,9 @@ float2 vice_environment_uv(float3 direction, float rotation_radians) {
     return float2(frac(longitude / (2.0 * VICE_PI) + 0.5), latitude / VICE_PI);
 }
 
-float3 vice_atmosphere_radiance(float3 view_direction) {
+// In-scattered light only. The separate sky pass adds the unscattered solar disk
+// to the background; including it here would paint the disk on foreground geometry.
+float3 vice_aerial_radiance(float3 view_direction) {
     view_direction = normalize(view_direction);
     const float3 sun_direction = normalize(atmosphere_sun_direction_intensity.xyz);
     const float sun_intensity = max(atmosphere_sun_direction_intensity.w, 0.0);
@@ -156,7 +160,6 @@ float3 vice_atmosphere_radiance(float3 view_direction) {
     const float rayleigh_strength = max(atmosphere_parameters.x, 0.0);
     const float mie_strength = max(atmosphere_parameters.y, 0.0);
     const float g = clamp(atmosphere_parameters.z, 0.0, 0.98);
-    const float sun_radius = max(atmosphere_secondary.x, 0.0001);
     const float horizon_falloff = max(atmosphere_secondary.y, 0.01);
     const float mu = clamp(dot(view_direction, sun_direction), -1.0, 1.0);
     const float rayleigh_phase = (3.0 / (16.0 * VICE_PI)) * (1.0 + mu * mu);
@@ -172,8 +175,6 @@ float3 vice_atmosphere_radiance(float3 view_direction) {
     sky *= 0.35 + 0.65 * (1.0 - extinction);
     const float horizon = exp(-altitude / horizon_falloff);
     sky += sun_color * sun_intensity * horizon * float3(0.018, 0.011, 0.006);
-    const float sun_disk = smoothstep(cos(sun_radius * 2.2), cos(sun_radius * 0.55), mu);
-    sky += sun_color * sun_intensity * sun_disk * 7.5;
     const float sun_height = saturate(sun_direction.y * 0.5 + 0.5);
     const float3 ground = max(atmosphere_ground_albedo.rgb, 0.0) *
         sun_color * (0.12 + sun_intensity * 0.07 * sun_height);
@@ -235,6 +236,22 @@ float3 vice_tangent_space_normal(VertexOut input, float3 sampled_normal, bool fr
     return normalize(tangent * sampled_normal.x * normal_scale +
                      bitangent * sampled_normal.y * normal_scale +
                      geometric_normal * sampled_normal.z);
+}
+
+// Opaque ribbon prototype. The local +U axis supplies the strand direction;
+// the existing interpolants are sufficient and no vertex/material ABI changes.
+float3 vice_ribbon_strand_axis(VertexOut input, float3 normal) {
+    const float2 dx = ddx(input.uv);
+    const float2 dy = ddy(input.uv);
+    const float determinant = dx.x * dy.y - dx.y * dy.x;
+    if (determinant * determinant <= 1e-8 * dot(dx, dx) * dot(dy, dy))
+        return float3(0.0, 0.0, 0.0);
+    const float handedness = determinant < 0.0 ? -1.0 : 1.0;
+    const float3 u_axis = (ddx(input.world_position) * dy.y -
+                           ddy(input.world_position) * dx.y) * handedness;
+    const float3 tangent = u_axis - normal * dot(normal, u_axis);
+    const float squared = dot(tangent, tangent);
+    return squared > 1e-20 ? tangent * rsqrt(max(squared, 1e-20)) : float3(0.0, 0.0, 0.0);
 }
 
 float3 vice_surface_normal(VertexOut input, bool front_face) {
@@ -359,6 +376,24 @@ float visibility_smith_ggx(float normal_view, float normal_light, float alpha) {
     const float view_term = normal_light * sqrt(lerp(normal_view * normal_view, 1.0, alpha_squared));
     const float light_term = normal_view * sqrt(lerp(normal_light * normal_light, 1.0, alpha_squared));
     return 0.5 / max(view_term + light_term, 1e-5);
+}
+
+float vice_ribbon_ggx(float3 normal, float3 strand, float3 half_vector,
+                      float3 view_direction, float3 light_direction, float alpha) {
+    const float3 across = cross(normal, strand);
+    // Keep the roughness-area product close to its isotropic value.
+    const float2 rough = clamp(alpha * float2(0.65, 1.0 / 0.65), 0.015, 1.0);
+    const float normal_view = saturate(dot(normal, view_direction));
+    const float normal_light = saturate(dot(normal, light_direction));
+    const float3 half_scaled = float3(dot(strand, half_vector) / rough.x,
+        dot(across, half_vector) / rough.y, saturate(dot(normal, half_vector)));
+    const float denom = dot(half_scaled, half_scaled);
+    const float distribution = 1.0 / max(VICE_PI * rough.x * rough.y * denom * denom, 1e-8);
+    const float3 v = float3(rough.x * dot(view_direction, strand),
+        rough.y * dot(view_direction, across), normal_view);
+    const float3 l = float3(rough.x * dot(light_direction, strand),
+        rough.y * dot(light_direction, across), normal_light);
+    return distribution * 0.5 / max(normal_light * length(v) + normal_view * length(l), 1e-5);
 }
 
 float3 fresnel_schlick(float cosine, float3 f0) {
@@ -577,6 +612,7 @@ float3 evaluate_light(
     float coat_roughness,
     float3 leaf_transmission,
     bool skin,
+    float3 ribbon_strand,
     out float3 reflected_specular
 ) {
     reflected_specular = 0.0;
@@ -619,7 +655,10 @@ float3 evaluate_light(
     const float3 f0 = lerp(skin ? float3(.028, .028, .028) : float3(.04, .04, .04), albedo, saturate(metallic_value));
     const float3 fresnel = fresnel_schlick(half_view, f0);
     const float distribution = distribution_ggx(normal, half_vector, alpha);
-    const float3 specular = distribution * visibility_smith_ggx(normal_view, normal_light, alpha) * fresnel;
+    const float highlight = dot(ribbon_strand, ribbon_strand) > 0.5
+        ? vice_ribbon_ggx(normal, ribbon_strand, half_vector, view_direction, to_light, alpha)
+        : distribution * visibility_smith_ggx(normal_view, normal_light, alpha);
+    const float3 specular = highlight * fresnel;
     const float3 kd = (1.0 - fresnel) * (1.0 - saturate(metallic_value));
     float3 diffuse = max(kd * albedo - leaf_transmission, 0.0) / VICE_PI;
     reflected_specular = specular;
@@ -650,8 +689,32 @@ float4 vice_sample_base_color(VertexOut input) {
     return base_color_texture.Sample(material_sampler, input.uv) * base_color * float4(input.color, 1);
 }
 
+
+// Thin sheets reflect diffuse irradiance from the front hemisphere and
+// transmit part of their diffuse energy from the opposite hemisphere.
+// Only sample the irradiance lobes; reusing the full IBL evaluator here
+// would double-count Fresnel and specular radiance.
+float3 vice_leaf_back_irradiance(float3 facing_normal) {
+    const float3 direction = -facing_normal;
+    float3 e = 0.0;
+    if (environment_metadata.x * environment_metadata.w > 0.0)
+        e += environment_irradiance_0.SampleLevel(environment_sampler,
+            vice_environment_uv(direction, environment_metadata.y), 0).rgb *
+            (environment_metadata.x * environment_metadata.w);
+    if (environment_secondary_metadata.x * environment_secondary_metadata.w > 0.0)
+        e += environment_irradiance_1.SampleLevel(environment_sampler,
+            vice_environment_uv(direction, environment_secondary_metadata.y), 0).rgb *
+            (environment_secondary_metadata.x * environment_secondary_metadata.w);
+    if (environment_tertiary_metadata.x * environment_tertiary_metadata.w > 0.0)
+        e += environment_irradiance_2.SampleLevel(environment_sampler,
+            vice_environment_uv(direction, environment_tertiary_metadata.y), 0).rgb *
+            (environment_tertiary_metadata.x * environment_tertiary_metadata.w);
+    return e / VICE_PI;
+}
+
 float4 vice_shade_coated_surface(VertexOut input, float4 base_sample, float4 orm, float3 normal,
-                                 float coat_weight, float coat_roughness, bool thin_foliage, bool skin) {
+                                 float coat_weight, float coat_roughness, bool thin_foliage, bool skin,
+                                 float3 ribbon_strand, bool masked_ribbon = false) {
     const float3 emissive_sample = emissive_texture.Sample(material_sampler, input.uv).rgb;
     const float3 view_direction = normalize(camera_position.xyz - input.world_position);
     const float normal_view = saturate(dot(normal, view_direction));
@@ -675,7 +738,8 @@ float4 vice_shade_coated_surface(VertexOut input, float4 base_sample, float4 orm
     if (lighting_view == 11) return float4(input.position.zzz, base_sample.a);
     if (lighting_view == 13) return float4(0.0, 0.0, 0.0, base_sample.a);
     // A foliage fragment in the blend pass does not own the opaque camera depth.
-    const float ray_ao = thin_foliage ? 1.0 : vice_ray_ambient_occlusion_visibility(input.position.xy);
+    const float ray_ao = (thin_foliage || masked_ribbon) ? 1.0
+        : vice_ray_ambient_occlusion_visibility(input.position.xy);
     if (lighting_view == 9) return float4(ray_ao.xxx, base_sample.a);
     if (lighting_view == 7) return float4(0.0, 0.0, 0.0, base_sample.a);
 
@@ -689,6 +753,13 @@ float4 vice_shade_coated_surface(VertexOut input, float4 base_sample, float4 orm
     environment += vice_environment_source_2(
         input.model_position, normal, reflection_direction, f0, diffuse_albedo, metallic_value, normal_view, roughness_value, occlusion
     );
+
+    if (thin_foliage) {
+        // The front IBL lobe already removed (1-F0)*transmission.
+        // Return exactly that share; a uniform sky must conserve diffuse energy.
+        environment += vice_leaf_back_irradiance(normal) *
+            ((1.0 - f0) * leaf_transmission * occlusion);
+    }
 
     float3 coat_environment = 0.0;
     float coat_attenuation = 1.0;
@@ -738,7 +809,7 @@ float4 vice_shade_coated_surface(VertexOut input, float4 base_sample, float4 orm
         float3 specular_sample;
         const float3 diffuse_sample = evaluate_light(lights[i], input.world_position, normal, view_direction,
             base_sample.rgb, metallic_value, roughness_value, coat_weight, coat_roughness, leaf_transmission, skin,
-            specular_sample);
+            ribbon_strand, specular_sample);
         direct_diffuse += visibility * diffuse_sample;
         direct_specular += visibility * specular_sample;
     }
@@ -755,7 +826,7 @@ float4 vice_shade_coated_surface(VertexOut input, float4 base_sample, float4 orm
         if (distance_to_camera > 0.0001) {
             const float density = max(atmosphere_parameters.w, 0.0);
             const float transmittance = exp(-density * distance_to_camera);
-            const float3 aerial_radiance = vice_atmosphere_radiance(
+            const float3 aerial_radiance = vice_aerial_radiance(
                 normalize(camera_relative)
             );
             surface = surface * transmittance + aerial_radiance * (1.0 - transmittance);
@@ -765,7 +836,7 @@ float4 vice_shade_coated_surface(VertexOut input, float4 base_sample, float4 orm
 }
 
 float4 vice_shade_surface(VertexOut input, float4 base_sample, float4 orm, float3 normal) {
-    return vice_shade_coated_surface(input, base_sample, orm, normal, 0.0, .12, false, false);
+    return vice_shade_coated_surface(input, base_sample, orm, normal, 0.0, .12, false, false, float3(0.0, 0.0, 0.0));
 }
 
 float4 vice_surface_fs(VertexOut input) : SV_Target0 {
@@ -779,13 +850,84 @@ float4 vice_automotive_fs(VertexOut input) : SV_Target0 {
     const float2 coat = emissive_texture.Sample(material_sampler, input.uv).rg;
     return vice_shade_coated_surface(input, vice_sample_base_color(input),
         orm_texture.Sample(material_sampler, input.uv), vice_surface_normal(input, true),
-        saturate(coat.x), clamp(coat.y, .055, 1.0), false, false);
+        saturate(coat.x), clamp(coat.y, .055, 1.0), false, false, float3(0.0, 0.0, 0.0));
+}
+
+float2 vice_skin_encode_normal(float3 normal) {
+    normal /= max(1.0e-6, abs(normal.x) + abs(normal.y) + abs(normal.z));
+    const float2 sign_xy = float2(normal.x < 0.0 ? -1.0 : 1.0, normal.y < 0.0 ? -1.0 : 1.0);
+    const float2 oct = normal.z < 0.0 ? (1.0 - abs(normal.yx)) * sign_xy : normal.xy;
+    return oct * .5 + .5;
+}
+
+float4 vice_skin_receiver_guide_fs(VertexOut input) : SV_Target0 {
+    // The direct opaque skin shader uses this same authored-facing normal.
+    const float3 normal = vice_surface_normal(input, true);
+    const float4 orm = orm_texture.Sample(material_sampler, input.uv);
+    // w<0 marks a valid skin receiver. Traced diffuse reads xy, not w.
+    return float4(vice_skin_encode_normal(normal), roughness * orm.g, -1.0);
+}
+
+float3 vice_skin_global_irradiance(Texture2D<float4> irradiance, float4 metadata,
+    float4 probe_extents, float3 normal) {
+    if (probe_extents.w > .5 || metadata.w <= 0.0) return 0.0;
+    return irradiance.Sample(environment_sampler, vice_environment_uv(normal, metadata.y)).rgb *
+        ((metadata.x * metadata.w) / VICE_PI);
 }
 
 float4 vice_skin_fs(VertexOut input) : SV_Target0 {
+    const float4 base = vice_sample_base_color(input);
+    const float4 orm = orm_texture.Sample(material_sampler, input.uv);
+    const float3 normal = vice_surface_normal(input, true);
+    const float4 shaded = vice_shade_coated_surface(input, base, orm, normal,
+        0.0, .12, false, true, float3(0.0, 0.0, 0.0));
+    const uint view = (uint)ambient_occlusion_metadata.w;
+    if (ambient_occlusion_metadata.z < .5 ||
+        (view != 0 && view != 7 && view != 8 && view != 12)) return shaded;
+    const int3 pixel = int3(int2(input.position.xy), 0);
+    if (skin_receiver_guide.Load(pixel).w >= -.5) return shaded;
+    const float4 traced = skin_ray_radiance.Load(pixel);
+    const float reliability = smoothstep(2.0, 18.0, traced.a);
+    if (reliability <= 0.0) return shaded;
+    // Replace only the authored global panorama fraction. A local probe,
+    // direct lights, specular and authored material channels stay as they were.
+    const float global_weight =
+        (environment_probe_half_extents_0.w < .5 ? environment_metadata.w : 0.0) +
+        (environment_probe_half_extents_1.w < .5 ? environment_secondary_metadata.w : 0.0) +
+        (environment_probe_half_extents_2.w < .5 ? environment_tertiary_metadata.w : 0.0);
+    if (global_weight <= 0.0) return shaded;
+    const float metal = saturate(metallic * orm.b);
+    const float3 f0 = lerp(float3(.028,.028,.028), base.rgb, metal);
+    const float3 response = (1.0 - f0) * (1.0 - metal) * base.rgb * (saturate(orm.r) * reliability);
+    const float3 reflected_bounce = max(traced.rgb, 0.0) * (global_weight * response);
+    if (view == 7) return float4(reflected_bounce, base.a);
+    const float3 sky = vice_skin_global_irradiance(
+        environment_irradiance_0, environment_metadata, environment_probe_half_extents_0, normal
+    ) + vice_skin_global_irradiance(
+        environment_irradiance_1, environment_secondary_metadata, environment_probe_half_extents_1, normal
+    ) + vice_skin_global_irradiance(
+        environment_irradiance_2, environment_tertiary_metadata, environment_probe_half_extents_2, normal
+    );
+    const float3 replaced = sky * response * vice_ray_ambient_occlusion_visibility(input.position.xy);
+    if (view == 8) return float4(max(0.0, shaded.rgb - replaced), base.a);
+    if (view == 12) return float4(max(0.0, shaded.rgb - replaced) + reflected_bounce, base.a);
+    float transmittance = 1.0;
+    if (atmosphere_secondary.z >= .5) {
+        const float3 camera_relative = mul(atmosphere_camera_from_model, float4(input.model_position, 1.0)).xyz;
+        const float density = max(atmosphere_parameters.w, 0.0);
+        transmittance = exp(-density * length(camera_relative));
+    }
+    return float4(max(0.0, shaded.rgb + (reflected_bounce - replaced) * transmittance), base.a);
+}
+
+// Prototype entry only. No other material selects it. Environment
+// IBL remains isotropic; this is an opaque ribbon lobe, not a fiber model.
+float4 vice_hair_ribbon_fs(VertexOut input) : SV_Target0 {
+    const float3 normal = vice_surface_normal(input, true);
+    const float3 strand = vice_ribbon_strand_axis(input, normal);
     return vice_shade_coated_surface(input, vice_sample_base_color(input),
-        orm_texture.Sample(material_sampler, input.uv), vice_surface_normal(input, true),
-        0.0, .12, false, true);
+        orm_texture.Sample(material_sampler, input.uv), normal,
+        0.0, .12, false, false, strand);
 }
 
 // A plane-parallel dielectric slab. The forward pass transmits the scene
@@ -848,6 +990,64 @@ float4 vice_shade_glass_slab(VertexOut input, bool room_surface, bool room_mappe
 float4 vice_architectural_glass_fs(VertexOut input, bool front_face : SV_IsFrontFace) : SV_Target0 {
     if (!front_face) discard;
     return vice_shade_glass_slab(input, false, false, 0.0);
+}
+
+
+struct ViceColoredGlassOutput {
+    float4 radiance : SV_Target0;
+    float4 transmission : SV_Target1;
+};
+
+// One sorted HDR draw. Color blends as R + T_rgb * D; alpha tracks
+// scalar coverage for the existing temporal resolve. Only this opt-in
+// entry interprets authored base RGB as single-pass transmittance.
+ViceColoredGlassOutput vice_colored_architectural_glass_fs(
+    VertexOut input, bool front_face : SV_IsFrontFace
+) {
+    if (!front_face) discard;
+    const float4 tint = base_color_texture.Sample(material_sampler, input.uv) * base_color;
+    const float3 normal = vice_surface_normal(input, true);
+    const float3 eye = normalize(camera_position.xyz - input.world_position);
+    const float cosine = saturate(dot(normal, eye));
+    const float ior = 1.5;
+    const float refracted_cosine = sqrt(1.0 - (1.0 - cosine * cosine) / (ior * ior));
+    const float s = (cosine - ior * refracted_cosine) / (cosine + ior * refracted_cosine);
+    const float p = (ior * cosine - refracted_cosine) / (ior * cosine + refracted_cosine);
+    const float f = 0.5 * (s * s + p * p);
+    const float3 medium = pow((1.0 - saturate(tint.a)) * saturate(tint.rgb), rcp(refracted_cosine));
+    const float3 bounce = f * medium;
+    const float through = 1.0 - f;
+    const float3 transmission = (through * through) * medium / max(1.0 - bounce * bounce, 1e-5);
+    const float3 reflectance = f + transmission * bounce;
+    const float coverage = saturate(1.0 - dot(transmission, float3(.2126, .7152, .0722)));
+    const float surface_roughness = saturate(roughness * orm_texture.Sample(material_sampler, input.uv).g);
+    const uint inspection = (uint)ambient_occlusion_metadata.w;
+    float3 outgoing = 0.0;
+    if (inspection == 1) outgoing = tint.rgb * coverage;
+    else if (inspection == 2) outgoing = normal * coverage;
+    else if (inspection == 3) outgoing = float3(surface_roughness, 0.0, 1.0) * coverage;
+    else if (inspection == 11) outgoing = input.position.zzz * coverage;
+    else if (inspection == 0 || inspection == 8 || inspection == 10) {
+        const float3 direction = reflect(-eye, normal);
+        const float3 f0 = (2.0 * 0.04 / (1.0 + 0.04)).xxx;
+        const float3 reference_albedo = inspection == 8 ? 1.0 : 0.0;
+        const float3 reflected =
+            vice_environment_source_0(input.model_position, normal, direction,
+                f0, reference_albedo, 0.0, cosine, surface_roughness, 1.0) +
+            vice_environment_source_1(input.model_position, normal, direction,
+                f0, reference_albedo, 0.0, cosine, surface_roughness, 1.0) +
+            vice_environment_source_2(input.model_position, normal, direction,
+                f0, reference_albedo, 0.0, cosine, surface_roughness, 1.0);
+        outgoing = inspection == 8 ? reflected : reflected * (reflectance / fresnel_schlick(cosine, f0).r);
+        if (inspection == 0) {
+            outgoing += emissive_texture.Sample(material_sampler, input.uv).rgb *
+                emissive_color.rgb * emissive_intensity;
+        }
+    }
+    ViceColoredGlassOutput result;
+    result.radiance = float4(outgoing, coverage);
+    result.transmission = float4(transmission, 1.0);
+    return result;
 }
 
 // Each front-facing quad supplies one chart with u across the pane
@@ -955,18 +1155,30 @@ float4 vice_window_room_fs(VertexOut input, bool front_face : SV_IsFrontFace) : 
 float4 vice_thin_foliage_fs(VertexOut input, bool front_face : SV_IsFrontFace) : SV_Target0 {
     const float4 orm = orm_texture.Sample(material_sampler, input.uv);
     return vice_shade_coated_surface(input, vice_sample_base_color(input), orm,
-        vice_surface_normal(input, front_face), 0.0, .12, true, false);
+        vice_surface_normal(input, front_face), 0.0, .12, true, false, float3(0.0, 0.0, 0.0));
 }
 
 // Matching alpha_coverage 0.5 in the base texture cook stabilizes the
 // silhouette area across mip transitions. Derivatives soften subpixel edges
 // without introducing a frame-dependent discard pattern.
+float vice_smoothed_mask(float alpha) {
+    const float edge = min(0.5, max(1.0 / 255.0, 0.5 * fwidth(alpha)));
+    return smoothstep(0.5 - edge, 0.5 + edge, alpha);
+}
+
 float4 vice_masked_foliage_fs(VertexOut input, bool front_face : SV_IsFrontFace) : SV_Target0 {
     float4 color = vice_sample_base_color(input);
-    const float edge = min(0.5, max(1.0 / 255.0, 0.5 * fwidth(color.a)));
-    color.a = smoothstep(0.5 - edge, 0.5 + edge, color.a);
+    color.a = vice_smoothed_mask(color.a);
     return vice_shade_coated_surface(input, color, orm_texture.Sample(material_sampler, input.uv),
-        vice_surface_normal(input, front_face), 0.0, .12, true, false);
+        vice_surface_normal(input, front_face), 0.0, .12, true, false, float3(0.0, 0.0, 0.0));
+}
+
+float4 vice_masked_hair_card_fs(VertexOut input, bool front_face : SV_IsFrontFace) : SV_Target0 {
+    float4 color = vice_sample_base_color(input);
+    color.a = vice_smoothed_mask(color.a);
+    const float3 normal = vice_surface_normal(input, front_face);
+    return vice_shade_coated_surface(input, color, orm_texture.Sample(material_sampler, input.uv),
+        normal, 0.0, .12, false, false, vice_ribbon_strand_axis(input, normal), true);
 }
 
 // A material instance supplies a continuous depth field in vertex red, wave
