@@ -272,6 +272,7 @@ float3 vice_environment_source_0(
     float occlusion
 ) {
     const float4 metadata = environment_metadata;
+    [branch] if (metadata.w <= 0.0 || metadata.x <= 0.0) return 0.0;
     const float3 projected = vice_box_project_direction(
         model_position,
         reflection_direction,
@@ -279,10 +280,12 @@ float3 vice_environment_source_0(
         environment_probe_half_extents_0,
         environment_probe_rotation_0
     );
-    const float3 diffuse_irradiance = environment_irradiance_0.Sample(
-        environment_sampler,
-        vice_environment_uv(normal, metadata.y)
-    ).rgb / VICE_PI;
+    float3 diffuse_irradiance = 0.0;
+    // Uniformly black diffuse input on glass and the clearcoat lobe.
+    [branch] if (any(albedo != 0.0)) {
+        diffuse_irradiance = environment_irradiance_0.SampleLevel(
+            environment_sampler, vice_environment_uv(normal, metadata.y), 0.0).rgb / VICE_PI;
+    }
     const float3 specular = environment_specular_0.SampleLevel(
         environment_sampler,
         vice_environment_uv(projected, metadata.y),
@@ -310,6 +313,7 @@ float3 vice_environment_source_1(
     float occlusion
 ) {
     const float4 metadata = environment_secondary_metadata;
+    [branch] if (metadata.w <= 0.0 || metadata.x <= 0.0) return 0.0;
     const float3 projected = vice_box_project_direction(
         model_position,
         reflection_direction,
@@ -317,7 +321,12 @@ float3 vice_environment_source_1(
         environment_probe_half_extents_1,
         environment_probe_rotation_1
     );
-    const float3 diffuse_irradiance = environment_irradiance_1.Sample(environment_sampler, vice_environment_uv(normal, metadata.y)).rgb / VICE_PI;
+    float3 diffuse_irradiance = 0.0;
+    // Uniformly black diffuse input on glass and the clearcoat lobe.
+    [branch] if (any(albedo != 0.0)) {
+        diffuse_irradiance = environment_irradiance_1.SampleLevel(
+            environment_sampler, vice_environment_uv(normal, metadata.y), 0.0).rgb / VICE_PI;
+    }
     const float3 specular = environment_specular_1.SampleLevel(
         environment_sampler,
         vice_environment_uv(projected, metadata.y),
@@ -342,6 +351,7 @@ float3 vice_environment_source_2(
     float occlusion
 ) {
     const float4 metadata = environment_tertiary_metadata;
+    [branch] if (metadata.w <= 0.0 || metadata.x <= 0.0) return 0.0;
     const float3 projected = vice_box_project_direction(
         model_position,
         reflection_direction,
@@ -349,7 +359,12 @@ float3 vice_environment_source_2(
         environment_probe_half_extents_2,
         environment_probe_rotation_2
     );
-    const float3 diffuse_irradiance = environment_irradiance_2.Sample(environment_sampler, vice_environment_uv(normal, metadata.y)).rgb / VICE_PI;
+    float3 diffuse_irradiance = 0.0;
+    // Uniformly black diffuse input on glass and the clearcoat lobe.
+    [branch] if (any(albedo != 0.0)) {
+        diffuse_irradiance = environment_irradiance_2.SampleLevel(
+            environment_sampler, vice_environment_uv(normal, metadata.y), 0.0).rgb / VICE_PI;
+    }
     const float3 specular = environment_specular_2.SampleLevel(
         environment_sampler,
         vice_environment_uv(projected, metadata.y),
@@ -659,9 +674,11 @@ float3 evaluate_light(
         to_light = normalize(-light.position_or_direction.xyz);
     } else {
         const float3 delta = light.position_or_direction.xyz - world_position;
+        const float range = max(light.parameters.x, 0.0001);
+        // The compact falloff is identically zero outside this sphere.
+        [branch] if (dot(delta, delta) > range * range) return 0.0;
         const float distance = max(length(delta), 0.0001);
         to_light = delta / distance;
-        const float range = max(light.parameters.x, 0.0001);
         const float smooth_range = saturate(1.0 - distance / range);
         attenuation = smooth_range * smooth_range;
         if (light.position_or_direction.w > 2.0) {
@@ -731,8 +748,7 @@ float4 vice_sample_base_color(VertexOut input) {
 // transmit part of their diffuse energy from the opposite hemisphere.
 // Only sample the irradiance lobes; reusing the full IBL evaluator here
 // would double-count Fresnel and specular radiance.
-float3 vice_leaf_back_irradiance(float3 facing_normal) {
-    const float3 direction = -facing_normal;
+float3 vice_probe_irradiance(float3 direction) {
     float3 e = 0.0;
     if (environment_metadata.x * environment_metadata.w > 0.0)
         e += environment_irradiance_0.SampleLevel(environment_sampler,
@@ -794,7 +810,7 @@ float4 vice_shade_coated_surface(VertexOut input, float4 base_sample, float4 orm
     if (thin_foliage) {
         // The front IBL lobe already removed (1-F0)*transmission.
         // Return exactly that share; a uniform sky must conserve diffuse energy.
-        environment += vice_leaf_back_irradiance(normal) *
+        environment += vice_probe_irradiance(-normal) *
             ((1.0 - f0) * leaf_transmission * occlusion);
     }
 
@@ -834,6 +850,12 @@ float4 vice_shade_coated_surface(VertexOut input, float4 base_sample, float4 orm
     float3 direct_specular = 0.0;
     float directional_visibility = 1.0;
     for (uint i=0;i<min((uint)light_metadata.x,VICE_MAX_LIGHTS);++i) {
+        float3 specular_sample;
+        const float3 diffuse_sample = evaluate_light(lights[i], input.world_position, normal, view_direction,
+            base_sample.rgb, metallic_value, roughness_value, coat_weight, coat_roughness, leaf_transmission, skin,
+            ribbon_strand, specular_sample);
+        // Preserve the shadow inspection even when the BRDF contributes zero.
+        [branch] if (lighting_view != 6 && all(diffuse_sample == 0.0) && all(specular_sample == 0.0)) continue;
         float visibility = 1.0;
         if (shadow_metadata.x > .5 && i == (uint)shadow_metadata.y) {
             visibility = directional_shadow_visibility(input.position.xy, input.world_position, input.world_normal);
@@ -843,10 +865,6 @@ float4 vice_shade_coated_surface(VertexOut input, float4 base_sample, float4 orm
         } else if (point_shadow_metadata_1.x > .5 && i == (uint)point_shadow_metadata_1.y) {
             visibility = point_shadow_visibility(1, input.model_position);
         }
-        float3 specular_sample;
-        const float3 diffuse_sample = evaluate_light(lights[i], input.world_position, normal, view_direction,
-            base_sample.rgb, metallic_value, roughness_value, coat_weight, coat_roughness, leaf_transmission, skin,
-            ribbon_strand, specular_sample);
         direct_diffuse += visibility * diffuse_sample;
         direct_specular += visibility * specular_sample;
     }
@@ -905,13 +923,6 @@ float4 vice_skin_receiver_guide_fs(VertexOut input) : SV_Target0 {
     return float4(vice_skin_encode_normal(normal), roughness * orm.g, -1.0);
 }
 
-float3 vice_skin_global_irradiance(Texture2D<float4> irradiance, float4 metadata,
-    float4 probe_extents, float3 normal) {
-    if (probe_extents.w > .5 || metadata.w <= 0.0) return 0.0;
-    return irradiance.Sample(environment_sampler, vice_environment_uv(normal, metadata.y)).rgb *
-        ((metadata.x * metadata.w) / VICE_PI);
-}
-
 float4 vice_skin_fs(VertexOut input) : SV_Target0 {
     const float4 base = vice_sample_base_color(input);
     const float4 orm = orm_texture.Sample(material_sampler, input.uv);
@@ -926,26 +937,18 @@ float4 vice_skin_fs(VertexOut input) : SV_Target0 {
     const float4 traced = skin_ray_radiance.Load(pixel);
     const float reliability = smoothstep(2.0, 18.0, traced.a);
     if (reliability <= 0.0) return shaded;
-    // Replace only the authored global panorama fraction. A local probe,
-    // direct lights, specular and authored material channels stay as they were.
-    const float global_weight =
-        (environment_probe_half_extents_0.w < .5 ? environment_metadata.w : 0.0) +
-        (environment_probe_half_extents_1.w < .5 ? environment_secondary_metadata.w : 0.0) +
-        (environment_probe_half_extents_2.w < .5 ? environment_tertiary_metadata.w : 0.0);
-    if (global_weight <= 0.0) return shaded;
+    // A valid skin hit replaces the diffuse probe estimate once, even
+    // inside a fully weighted local volume. Preserve direct and specular.
+    const float weight = environment_metadata.w + environment_secondary_metadata.w +
+                         environment_tertiary_metadata.w;
+    if (weight <= 0.0) return shaded;
     const float metal = saturate(metallic * orm.b);
     const float3 f0 = lerp(float3(.028,.028,.028), base.rgb, metal);
     const float3 response = (1.0 - f0) * (1.0 - metal) * base.rgb * (saturate(orm.r) * reliability);
-    const float3 reflected_bounce = max(traced.rgb, 0.0) * (global_weight * response);
+    const float3 reflected_bounce = max(traced.rgb, 0.0) * (weight * response);
     if (view == 7) return float4(reflected_bounce, base.a);
-    const float3 sky = vice_skin_global_irradiance(
-        environment_irradiance_0, environment_metadata, environment_probe_half_extents_0, normal
-    ) + vice_skin_global_irradiance(
-        environment_irradiance_1, environment_secondary_metadata, environment_probe_half_extents_1, normal
-    ) + vice_skin_global_irradiance(
-        environment_irradiance_2, environment_tertiary_metadata, environment_probe_half_extents_2, normal
-    );
-    const float3 replaced = sky * response * vice_ray_ambient_occlusion_visibility(input.position.xy);
+    const float3 replaced = vice_probe_irradiance(normal) * response *
+        vice_ray_ambient_occlusion_visibility(input.position.xy);
     if (view == 8) return float4(max(0.0, shaded.rgb - replaced), base.a);
     if (view == 12) return float4(max(0.0, shaded.rgb - replaced) + reflected_bounce, base.a);
     float transmittance = 1.0;

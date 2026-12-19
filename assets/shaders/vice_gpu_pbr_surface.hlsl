@@ -641,9 +641,11 @@ float3 evaluate_light(
         to_light = normalize(-light.position_or_direction.xyz);
     } else {
         const float3 delta = light.position_or_direction.xyz - world_position;
+        const float range = max(light.parameters.x, 0.0001);
+        // The compact falloff is identically zero outside this sphere.
+        [branch] if (dot(delta, delta) > range * range) return 0.0;
         const float distance = max(length(delta), 0.0001);
         to_light = delta / distance;
-        const float range = max(light.parameters.x, 0.0001);
         const float smooth_range = saturate(1.0 - distance / range);
         attenuation = smooth_range * smooth_range;
         if (light.position_or_direction.w > 2.0) {
