@@ -1,4 +1,5 @@
 #include <vice/render/texture_asset.hpp>
+#include <vice/render/texture_startup_memory_ledger.hpp>
 
 #include <algorithm>
 #include <array>
@@ -360,20 +361,32 @@ namespace {
 
 TextureAssetDecodeResult decode_texture_asset_impl(
     const std::span<const std::byte> bytes,
-    std::vector<std::byte>* const owned_file
+    std::vector<std::byte>* const owned_file,
+    TextureStartupMemoryLedger* const ledger
 ) {
     // A regular cooked file already owns the source. Reuse it once its checksum
     // has passed; span callers never relinquish ownership and must still copy.
     const auto take_pixels = [&](TextureAsset& asset, std::span<const std::byte> pixels) {
+        const auto owned_capacity = ledger && owned_file ? owned_file->capacity() : 0U;
+        const auto descriptors = ledger
+            ? asset.mip_levels.capacity() * sizeof(TextureMipLevel) +
+              asset.virtual_tiles.capacity() * sizeof(VirtualTextureTile)
+            : 0U;
+
         // Tiny assets can have descriptors larger than their texels. Do not
         // hold an oversized vector for their entire time in the catalog.
         if (owned_file && owned_file->capacity() - pixels.size() <= pixels.size() / 256U) {
+            // The vector owns the same allocation before and after the move.
+            // Never report it simultaneously as encoded and decoded.
+            if (ledger) ledger->observe_decode(owned_capacity, 0U, descriptors);
             const auto count = pixels.size();
             if (count) std::memmove(owned_file->data(), pixels.data(), count);
             owned_file->resize(count);
             asset.rgba8 = std::move(*owned_file);
+            if (ledger) ledger->observe_decode(0U, asset.rgba8.capacity(), descriptors);
         } else {
             asset.rgba8.assign(pixels.begin(), pixels.end());
+            if (ledger) ledger->observe_decode(owned_capacity, asset.rgba8.capacity(), descriptors);
         }
     };
     TextureAssetDecodeResult result;
@@ -509,13 +522,11 @@ TextureAssetDecodeResult decode_texture_asset_impl(
     return result;
 }
 
-} // namespace
-
-TextureAssetDecodeResult decode_texture_asset(std::span<const std::byte> bytes) {
-    return decode_texture_asset_impl(bytes, nullptr);
-}
-
-TextureAssetDecodeResult load_texture_asset(const std::filesystem::path& path) {
+TextureAssetDecodeResult load_texture_asset_impl(
+    const std::filesystem::path& path, TextureStartupMemoryLedger* const ledger,
+    std::uint64_t* const input_bytes
+) {
+    if (input_bytes) *input_bytes = 0U;
     TextureAssetDecodeResult result;
     std::ifstream input{path, std::ios::binary};
     if (!input) {
@@ -525,6 +536,11 @@ TextureAssetDecodeResult load_texture_asset(const std::filesystem::path& path) {
     input.seekg(0, std::ios::end);
     const std::streamoff length = input.tellg();
     std::vector<std::byte> raw;
+    const auto decode_file = [&] {
+        if (input_bytes) *input_bytes = raw.size();
+        if (ledger) ledger->observe_decode(raw.capacity(), 0U, 0U);
+        return decode_texture_asset_impl(raw, &raw, ledger);
+    };
     if (length < 0) {
         // Nonseekable streams used to work, too. Read in bounded blocks
         // without growing the allocation beyond the cooked-format limit.
@@ -544,7 +560,7 @@ TextureAssetDecodeResult load_texture_asset(const std::filesystem::path& path) {
             }
             const auto bytes = std::as_bytes(std::span{chunk}.first(count));
             raw.insert(raw.end(), bytes.begin(), bytes.end());
-            if (input.eof()) return decode_texture_asset_impl(raw, &raw);
+            if (input.eof()) return decode_file();
         }
         result.diagnostics = "Could not read cooked texture asset: " + path.string();
         return result;
@@ -567,7 +583,22 @@ TextureAssetDecodeResult load_texture_asset(const std::filesystem::path& path) {
         result.diagnostics = "Could not read cooked texture asset: " + path.string();
         return result;
     }
-    return decode_texture_asset_impl(raw, &raw);
+    return decode_file();
+}
+} // namespace
+
+TextureAssetDecodeResult decode_texture_asset(std::span<const std::byte> bytes) {
+    return decode_texture_asset_impl(bytes, nullptr, nullptr);
+}
+
+TextureAssetDecodeResult load_texture_asset(const std::filesystem::path& path) {
+    return load_texture_asset_impl(path, nullptr, nullptr);
+}
+
+TextureAssetDecodeResult load_texture_asset_observed(
+    const std::filesystem::path& path, TextureStartupMemoryLedger& ledger, std::uint64_t& input_bytes
+) {
+    return load_texture_asset_impl(path, &ledger, &input_bytes);
 }
 
 } // namespace vice::render

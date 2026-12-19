@@ -1,11 +1,19 @@
 #include "texture_pipeline.hpp"
 
+#include <vice/render/texture_startup_memory_ledger.hpp>
+
 #include <algorithm>
 #include <array>
 #include <bit>
 #include <cstddef>
+#include <cinttypes>
+#include <cstdio>
+#include <cstdlib>
+#include <optional>
+#include <string_view>
 #include <filesystem>
 #include <memory>
+#include <new>
 #include <span>
 #include <string>
 #include <unordered_map>
@@ -16,6 +24,18 @@
 namespace vice::runtime {
 
 bool CookedTextureCatalog::load(const std::filesystem::path& content_root) {
+    return load_impl(content_root, nullptr);
+}
+
+bool CookedTextureCatalog::load_observed(
+    const std::filesystem::path& content_root, render::TextureStartupMemoryLedger& ledger
+) {
+    return load_impl(content_root, &ledger);
+}
+
+bool CookedTextureCatalog::load_impl(
+    const std::filesystem::path& content_root, render::TextureStartupMemoryLedger* const ledger
+) {
     records_.clear();
     diagnostics_.clear();
 
@@ -46,7 +66,10 @@ bool CookedTextureCatalog::load(const std::filesystem::path& content_root) {
         }
         if (!iterator->is_regular_file() || iterator->path().extension() != ".vtexc") continue;
 
-        auto loaded = render::load_texture_asset(iterator->path());
+        std::uint64_t input_bytes = 0U;
+        auto loaded = ledger != nullptr
+            ? render::load_texture_asset_observed(iterator->path(), *ledger, input_bytes)
+            : render::load_texture_asset(iterator->path());
         if (!loaded.asset.has_value()) {
             diagnostics_ = "Could not load cooked runtime texture `" +
                 iterator->path().generic_string() + "`: " + loaded.diagnostics;
@@ -68,6 +91,12 @@ bool CookedTextureCatalog::load(const std::filesystem::path& content_root) {
             .path = iterator->path(),
             .asset = std::move(*loaded.asset),
         });
+        if (ledger != nullptr) {
+            const auto& asset = records_.back().asset;
+            ledger->commit_texture(input_bytes, asset.rgba8.capacity(),
+                asset.mip_levels.capacity() * sizeof(render::TextureMipLevel) +
+                asset.virtual_tiles.capacity() * sizeof(render::VirtualTextureTile));
+        }
     }
     return true;
 }
@@ -128,7 +157,8 @@ namespace {
 
 [[nodiscard]] std::unique_ptr<render::Texture> create_texture(
     render::Device& device,
-    const CookedTextureRecord& record
+    const CookedTextureRecord& record,
+    render::TextureStartupMemoryLedger* const ledger
 ) {
     const std::uint32_t mip_count = render::texture_mip_count(record.asset);
     if (mip_count == 0U) return nullptr;
@@ -169,7 +199,15 @@ namespace {
             native_pixels = resample_native_mip(pixels, cooked_width, cooked_height, width, height);
             pixels = native_pixels;
         }
-        if (!texture->write_2d(pixels, static_cast<std::uint64_t>(width) * 4U, mip_level)) {
+        const auto pitch = static_cast<std::uint64_t>(width) * 4U;
+        if (ledger != nullptr) {
+            render::ScopedTextureStartupUploadObservation observation{
+                texture.get(), mip_level, *ledger, native_pixels.capacity(),
+            };
+            const bool completed = texture->write_2d(pixels, pitch, mip_level);
+            observation.finish(completed);
+            if (!completed) return nullptr;
+        } else if (!texture->write_2d(pixels, pitch, mip_level)) {
             return nullptr;
         }
     }
@@ -216,6 +254,45 @@ namespace {
     return texture;
 }
 
+[[nodiscard]] bool trace_texture_startup() noexcept {
+    const auto* const text = std::getenv("VICE_TEXTURE_STARTUP_MEMORY");
+    return text && std::string_view{text} == "1";
+}
+
+[[nodiscard]] std::optional<std::uint64_t> texture_backend_sample(const render::Device& device) noexcept {
+    // Only Metal exposes an actual device-wide count in this tree.
+    if (device.backend() != render::Backend::metal) return std::nullopt;
+    return device.allocated_memory_bytes();
+}
+
+void emit_texture_startup_memory(const render::TextureStartupMemorySnapshot& m) noexcept {
+    // Single versioned row. These are distinct non-additive ownership/capacity
+    // samples, not RSS, pressure, or total GPU texture residency.
+    // After tag: schema, texture count, input bytes, max encoded capacity,
+    // retained texel and descriptor capacities, witnessed decode+catalog peak,
+    // successful CPU writes, max conversion capacity, staging availability
+    // and max, backend (available,value) before/catalog/first residency,
+    // saturation flag, completed native observations, and device-wide allocation
+    // availability/value sampled in flight. A request is not resident physical
+    // staging, and the maxima can belong to different uploads.
+    std::fprintf(stderr,
+        "VICE_TEXTURE_STARTUP_MEMORY\t2\t%" PRIu64 "\t%" PRIu64 "\t%" PRIu64 "\t%" PRIu64
+        "\t%" PRIu64 "\t%" PRIu64 "\t%" PRIu64 "\t%" PRIu64 "\t%d\t%" PRIu64
+        "\t%d\t%" PRIu64 "\t%d\t%" PRIu64 "\t%d\t%" PRIu64 "\t%d"
+        "\t%" PRIu64 "\t%d\t%" PRIu64 "\n",
+        m.textures_committed, m.encoded_file_bytes_committed, m.peak_encoded_vector_capacity_bytes,
+        m.retained_texel_capacity_bytes, m.retained_descriptor_capacity_bytes,
+        m.peak_catalog_and_decode_capacity_bytes, m.conversion_samples,
+        m.peak_cpu_upload_conversion_capacity_bytes, m.upload_samples != 0U,
+        m.peak_backend_upload_staging_requested_bytes,
+        m.backend_allocated_before_catalog.has_value(), m.backend_allocated_before_catalog.value_or(0U),
+        m.backend_allocated_after_catalog.has_value(), m.backend_allocated_after_catalog.value_or(0U),
+        m.backend_allocated_after_first_residency.has_value(),
+        m.backend_allocated_after_first_residency.value_or(0U), m.counter_saturated,
+        m.upload_samples, m.peak_backend_allocated_at_upload_sample.has_value(),
+        m.peak_backend_allocated_at_upload_sample.value_or(0U));
+}
+
 [[nodiscard]] std::size_t channel_index(const RuntimeMaterialTextureChannel channel) noexcept {
     return static_cast<std::size_t>(channel);
 }
@@ -228,6 +305,7 @@ struct RuntimeTextureLibrary::State {
     std::unordered_map<world::ResourceId, std::unique_ptr<render::Texture>, world::ResourceIdHash> textures;
     std::array<std::unique_ptr<render::Texture>, 4U> fallbacks;
     std::uint64_t generation = 0U;
+    std::unique_ptr<render::TextureStartupMemoryLedger> startup_ledger;
 };
 
 RuntimeTextureLibrary::RuntimeTextureLibrary() : state_{std::make_unique<State>()} {}
@@ -250,7 +328,20 @@ bool RuntimeTextureLibrary::initialize(
     state_->textures.clear();
     state_->fallbacks = {};
     state_->generation = 0U;
-    if (!state_->catalog.load(content_root)) return fail(state_->catalog.diagnostics());
+    state_->startup_ledger.reset();
+    if (trace_texture_startup()) {
+        state_->startup_ledger.reset(new (std::nothrow) render::TextureStartupMemoryLedger{});
+    }
+    if (auto* const ledger = state_->startup_ledger.get()) {
+        ledger->before_catalog(texture_backend_sample(device));
+        if (!state_->catalog.load_observed(content_root, *ledger)) {
+            state_->startup_ledger.reset();
+            return fail(state_->catalog.diagnostics());
+        }
+        ledger->after_catalog(texture_backend_sample(device));
+    } else if (!state_->catalog.load(content_root)) {
+        return fail(state_->catalog.diagnostics());
+    }
 
     for (std::size_t index = 0U; index < state_->fallbacks.size(); ++index) {
         state_->fallbacks[index] = create_fallback(
@@ -258,6 +349,7 @@ bool RuntimeTextureLibrary::initialize(
             static_cast<RuntimeMaterialTextureChannel>(index)
         );
         if (!state_->fallbacks[index]) {
+            state_->startup_ledger.reset();
             return fail("Could not create Runtime material residency fallback texture.");
         }
     }
@@ -289,6 +381,7 @@ bool RuntimeTextureLibrary::set_residency(
     requested.reserve(resources.size());
     for (const auto resource : resources) {
         if (!resource.valid() || state_->catalog.find(resource) == nullptr) {
+            state_->startup_ledger.reset();
             return fail("Runtime texture residency references missing cooked texture `" +
                 resource.value.to_string() + "`.");
         }
@@ -316,13 +409,20 @@ bool RuntimeTextureLibrary::set_residency(
     for (const auto resource : resources) {
         if (state_->textures.contains(resource)) continue;
         const auto* const record = state_->catalog.find(resource);
-        auto texture = create_texture(*state_->device, *record);
+        auto texture = create_texture(*state_->device, *record, state_->startup_ledger.get());
         if (!texture) {
+            state_->startup_ledger.reset();
             return fail("Could not upload resident GPU texture `" + resource.value.to_string() + "`." );
         }
         state_->textures.emplace(resource, std::move(texture));
     }
     ++state_->generation;
+    if (!requested.empty() && state_->startup_ledger) {
+        auto& ledger = *state_->startup_ledger;
+        ledger.after_first_residency(texture_backend_sample(*state_->device));
+        emit_texture_startup_memory(ledger.snapshot());
+        state_->startup_ledger.reset();
+    }
 
     if (diagnostics != nullptr) diagnostics->clear();
     return true;
