@@ -4,8 +4,8 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <fstream>
-#include <iterator>
 #include <limits>
 #include <span>
 #include <utility>
@@ -62,6 +62,18 @@ constexpr std::uint64_t fnv_prime = 1'099'511'628'211ULL;
     return extent > 1U ? (extent + 1U) / 2U : 1U;
 }
 
+// Square maximum dimensions bound descriptor counts and the mip payloads;
+// the per-mip payload limit separately caps their possible byte counts.
+[[nodiscard]] constexpr std::uint64_t max_cooked_texture_file_bytes() noexcept {
+    std::uint64_t bytes = v2_header_size;
+    for (auto extent = max_texture_dimension;; extent = next_mip_extent(extent)) {
+        const std::uint64_t tiles = (extent + virtual_texture_tile_extent - 1U) / virtual_texture_tile_extent;
+        bytes += std::min(max_texture_bytes, std::uint64_t{4U} * extent * extent) +
+            mip_descriptor_size + tiles * tiles * tile_descriptor_size;
+        if (extent == 1U) return bytes;
+    }
+}
+
 [[nodiscard]] std::uint32_t expected_mip_count(
     std::uint32_t width,
     std::uint32_t height
@@ -106,7 +118,7 @@ constexpr std::uint64_t fnv_prime = 1'099'511'628'211ULL;
     return tile_count <= std::numeric_limits<std::uint32_t>::max();
 }
 
-[[nodiscard]] bool validate_v2_layout(const TextureAsset& asset) noexcept {
+[[nodiscard]] bool validate_v2_layout(const TextureAsset& asset, const std::uint64_t payload_bytes) noexcept {
     if (asset.version != texture_asset_format_version_v2 || asset.mip_levels.empty() ||
         asset.mip_levels.size() > max_texture_mip_levels ||
         asset.mip_levels.size() > std::numeric_limits<std::uint32_t>::max() ||
@@ -168,7 +180,7 @@ constexpr std::uint64_t fnv_prime = 1'099'511'628'211ULL;
         height = next_mip_extent(height);
     }
     return tile_cursor == asset.virtual_tiles.size() &&
-        payload_offset == static_cast<std::uint64_t>(asset.rgba8.size());
+        payload_offset == payload_bytes;
 }
 
 void append_u8(std::vector<std::byte>& bytes, const std::uint8_t value) {
@@ -303,7 +315,7 @@ TextureAssetEncodeResult encode_texture_asset(const TextureAsset& asset) {
         return result;
     }
 
-    if (!validate_v2_layout(asset)) {
+    if (!validate_v2_layout(asset, asset.rgba8.size())) {
         result.diagnostics = "Texture v2 asset contains non-canonical mip, tile, or pixel metadata.";
         return result;
     }
@@ -344,7 +356,26 @@ TextureAssetEncodeResult encode_texture_asset(const TextureAsset& asset) {
     return result;
 }
 
-TextureAssetDecodeResult decode_texture_asset(const std::span<const std::byte> bytes) {
+namespace {
+
+TextureAssetDecodeResult decode_texture_asset_impl(
+    const std::span<const std::byte> bytes,
+    std::vector<std::byte>* const owned_file
+) {
+    // A regular cooked file already owns the source. Reuse it once its checksum
+    // has passed; span callers never relinquish ownership and must still copy.
+    const auto take_pixels = [&](TextureAsset& asset, std::span<const std::byte> pixels) {
+        // Tiny assets can have descriptors larger than their texels. Do not
+        // hold an oversized vector for their entire time in the catalog.
+        if (owned_file && owned_file->capacity() - pixels.size() <= pixels.size() / 256U) {
+            const auto count = pixels.size();
+            if (count) std::memmove(owned_file->data(), pixels.data(), count);
+            owned_file->resize(count);
+            asset.rgba8 = std::move(*owned_file);
+        } else {
+            asset.rgba8.assign(pixels.begin(), pixels.end());
+        }
+    };
     TextureAssetDecodeResult result;
     if (bytes.size() < common_prefix_size ||
         !std::equal(texture_magic.begin(), texture_magic.end(), bytes.begin())) {
@@ -393,7 +424,7 @@ TextureAssetDecodeResult decode_texture_asset(const std::span<const std::byte> b
             result.diagnostics = "Texture v1 pixel fingerprint does not match.";
             return result;
         }
-        asset.rgba8.assign(pixels.begin(), pixels.end());
+        take_pixels(asset, pixels);
         result.asset = std::move(asset);
         return result;
     }
@@ -464,19 +495,24 @@ TextureAssetDecodeResult decode_texture_asset(const std::span<const std::byte> b
     }
     const std::size_t payload_offset = bytes.size() - reader.remaining();
     const auto pixels = bytes.subspan(payload_offset, static_cast<std::size_t>(expected_payload));
-    asset.rgba8.assign(pixels.begin(), pixels.end());
-
     if (fingerprint(bytes.subspan(fingerprint_tail_offset)) != stored_payload_fingerprint) {
         result.diagnostics = "Texture v2 content fingerprint does not match.";
         return result;
     }
-    if (!validate_v2_layout(asset)) {
+    if (!validate_v2_layout(asset, expected_payload)) {
         result.diagnostics = "Texture v2 mip or tile layout is non-canonical.";
         return result;
     }
 
+    take_pixels(asset, pixels);
     result.asset = std::move(asset);
     return result;
+}
+
+} // namespace
+
+TextureAssetDecodeResult decode_texture_asset(std::span<const std::byte> bytes) {
+    return decode_texture_asset_impl(bytes, nullptr);
 }
 
 TextureAssetDecodeResult load_texture_asset(const std::filesystem::path& path) {
@@ -486,15 +522,52 @@ TextureAssetDecodeResult load_texture_asset(const std::filesystem::path& path) {
         result.diagnostics = "Could not open cooked texture asset: " + path.string();
         return result;
     }
-    const std::vector<char> raw{
-        std::istreambuf_iterator<char>{input},
-        std::istreambuf_iterator<char>{},
-    };
-    if (!input.eof() && input.fail()) {
+    input.seekg(0, std::ios::end);
+    const std::streamoff length = input.tellg();
+    std::vector<std::byte> raw;
+    if (length < 0) {
+        // Nonseekable streams used to work, too. Read in bounded blocks
+        // without growing the allocation beyond the cooked-format limit.
+        input.clear();
+        const auto limit = static_cast<std::size_t>(
+            std::min<std::uintmax_t>(raw.max_size(), max_cooked_texture_file_bytes())
+        );
+        std::array<char, 16U * 1024U> chunk;
+        while (input.read(chunk.data(), static_cast<std::streamsize>(chunk.size())) || input.eof()) {
+            if (input.bad()) break;
+            const auto count = static_cast<std::size_t>(input.gcount());
+            if (count > limit - raw.size()) break;
+            const auto next_size = raw.size() + count;
+            if (next_size > raw.capacity()) {
+                const auto grown = std::min(raw.capacity(), limit / 2U) * 2U;
+                raw.reserve(std::max(grown, next_size));
+            }
+            const auto bytes = std::as_bytes(std::span{chunk}.first(count));
+            raw.insert(raw.end(), bytes.begin(), bytes.end());
+            if (input.eof()) return decode_texture_asset_impl(raw, &raw);
+        }
         result.diagnostics = "Could not read cooked texture asset: " + path.string();
         return result;
     }
-    return decode_texture_asset(std::as_bytes(std::span<const char>{raw}));
+    const auto file_bytes = static_cast<std::uintmax_t>(length);
+    if (file_bytes > max_cooked_texture_file_bytes() ||
+        file_bytes > raw.max_size() ||
+        file_bytes > static_cast<std::uintmax_t>(std::numeric_limits<std::streamsize>::max())) {
+        result.diagnostics = "Cooked texture asset file is too large: " + path.string();
+        return result;
+    }
+    if (!input.seekg(0, std::ios::beg)) {
+        result.diagnostics = "Could not read cooked texture asset: " + path.string();
+        return result;
+    }
+    raw.resize(static_cast<std::size_t>(file_bytes));
+    if ((!raw.empty() &&
+         !input.read(reinterpret_cast<char*>(raw.data()), static_cast<std::streamsize>(file_bytes))) ||
+        input.peek() != std::char_traits<char>::eof() || input.bad()) {
+        result.diagnostics = "Could not read cooked texture asset: " + path.string();
+        return result;
+    }
+    return decode_texture_asset_impl(raw, &raw);
 }
 
 } // namespace vice::render

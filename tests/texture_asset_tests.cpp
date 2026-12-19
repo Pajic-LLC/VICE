@@ -1,11 +1,15 @@
 #include <vice/render/texture_asset.hpp>
 #include <vice/tools/texture_cooker.hpp>
+#include <vice/world/persistent_id.hpp>
 
 #include <algorithm>
 #include <cassert>
 #include <cstddef>
 #include <cstdint>
+#include <filesystem>
+#include <fstream>
 #include <span>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -71,6 +75,48 @@ void overwrite_u64(
         }
     }
     return output;
+}
+
+struct TempCookedTextures {
+    const std::filesystem::path root = std::filesystem::temp_directory_path() /
+        ("vice-texture-asset-" + vice::world::PersistentId::random().to_string());
+
+    TempCookedTextures() {
+        if (!std::filesystem::create_directory(root)) {
+            throw std::runtime_error("Could not create temporary cooked-texture fixture directory.");
+        }
+    }
+    ~TempCookedTextures() {
+        std::error_code error;
+        std::filesystem::remove_all(root, error);
+    }
+};
+
+void check_file_decode(
+    const std::filesystem::path& path,
+    const std::span<const std::byte> encoded,
+    const bool expected_valid
+) {
+    {
+        std::ofstream output{path, std::ios::binary};
+        if (!output || (!encoded.empty() &&
+                        !output.write(reinterpret_cast<const char*>(encoded.data()),
+                                      static_cast<std::streamsize>(encoded.size())))) {
+            throw std::runtime_error("Could not write temporary cooked-texture fixture.");
+        }
+        output.close();
+        if (!output) throw std::runtime_error("Could not close temporary cooked-texture fixture.");
+    }
+    const auto from_span = vice::render::decode_texture_asset(encoded);
+    const auto from_file = vice::render::load_texture_asset(path);
+    if (from_span.asset.has_value() != expected_valid ||
+        from_file.asset.has_value() != expected_valid ||
+        from_file.diagnostics != from_span.diagnostics) {
+        throw std::runtime_error("Cooked-texture file and span validation differ.");
+    }
+    if (expected_valid && !std::ranges::equal(vice::render::encode_texture_asset(*from_file.asset).bytes, encoded)) {
+        throw std::runtime_error("Cooked-texture file round trip changed texels or metadata.");
+    }
 }
 
 } // namespace
@@ -311,6 +357,30 @@ color_space linear
     assert(!tools::texture_cooker::decode_ppm(bytes("P6\n2 2\n255\nabc")).image.has_value());
     assert(!tools::texture_cooker::decode_ppm(bytes("P3\n1 1\n100\n1 2 3\n")).image.has_value());
     assert(!tools::texture_cooker::decode_ppm(bytes("P3\n1 1\n255\n1 2 3 4\n")).image.has_value());
+
+    // Cover tiny files and files where the loader can retain the original
+    // buffer, including v2 edge tiles and odd mip dimensions.
+    const TempCookedTextures textures;
+    const auto texture_path = textures.root / "fixture.vtexc";
+    check_file_decode(texture_path, legacy_encoded.bytes, true);
+    check_file_decode(texture_path, cooked.bytes, true);
+    const auto large_image = make_p6(397U, 251U);
+    const auto large_legacy_pixels = tools::texture_cooker::decode_ppm(large_image);
+    if (!large_legacy_pixels.image) throw std::runtime_error("Could not make v1 fixture pixels.");
+    auto large_legacy = legacy;
+    large_legacy.width = large_legacy_pixels.image->width;
+    large_legacy.height = large_legacy_pixels.image->height;
+    large_legacy.rgba8 = large_legacy_pixels.image->rgba8;
+    check_file_decode(texture_path, render::encode_texture_asset(large_legacy).bytes, true);
+    const auto file_v2 = tools::texture_cooker::cook(*parsed.source, large_image);
+    check_file_decode(texture_path, file_v2.bytes, true);
+    check_file_decode(texture_path, corrupted, false);
+    check_file_decode(texture_path, semantic_corruption, false);
+    check_file_decode(texture_path, std::span{file_v2.bytes}.first(file_v2.bytes.size() - 1U), false);
+    auto surplus = file_v2.bytes;
+    surplus.push_back(std::byte{0U});
+    check_file_decode(texture_path, surplus, false);
+    check_file_decode(texture_path, {}, false);
 
     render::TextureAsset invalid = *decoded.asset;
     invalid.width = 0U;
