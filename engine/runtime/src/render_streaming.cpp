@@ -1,4 +1,5 @@
 #include <vice/runtime/render_streaming.hpp>
+#include <vice/runtime/local_first_person.hpp>
 #include <vice/runtime/visibility.hpp>
 
 #include "runtime_light_transform.hpp"
@@ -125,7 +126,7 @@ RuntimeRenderResidentSceneBuildResult build_runtime_render_resident_scene(
     }
     result.scene.residency = std::move(residency_build.plan);
     const auto camera = world.primary_camera();
-    const auto camera_spatial = camera ? world.spatial_state(*camera) : std::nullopt;
+    const auto camera_spatial = camera ? local_camera_spatial(world,*camera) : std::nullopt;
 
     for (const auto& entity : result.scene.snapshot.entities) {
         if (!entity.spatial_state.has_value() ||

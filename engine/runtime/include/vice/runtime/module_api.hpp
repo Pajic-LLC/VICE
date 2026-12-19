@@ -329,6 +329,17 @@ struct RenderMeshPose {
     double position[3]{};
     float rotation[4]{0, 0, 0, 1};
 };
+// Queue a view for the current World tick. A nil carrier requests only
+// self-visibility for the existing walking camera. Otherwise the eye is in
+// metric carrier coordinates and the actor must occupy that actual carrier.
+// This cannot modify the World, lens, or vehicle render resources.
+struct LocalFirstPersonRequest {
+    std::uint32_t size = sizeof(LocalFirstPersonRequest);
+    std::uint64_t world_ticks = 0;
+    EntityId camera{}, actor{}, carrier{};
+    Vector3 carrier_local_eye{};
+    float carrier_local_rotation[4]{0, 0, 0, 1};
+};
 struct CameraLens {
     std::uint32_t size = sizeof(CameraLens);
     float vertical_fov_radians = 1.0471975512F;
@@ -729,9 +740,14 @@ struct HostApi {
     Result (*read_audio_program)(void *, EntityId output, AudioProgramSnapshot *) noexcept = nullptr;
     // Optional and append-only; applies only to an explicitly bound program.
     Result (*set_audio_program_listener_relative)(void *, EntityId output, std::uint32_t enabled) noexcept = nullptr;
+    // Optional append-only V1 extension; offered only to an opted-in module.
+    Result (*request_local_first_person)(void *, const LocalFirstPersonRequest *) noexcept = nullptr;
 };
 
 inline constexpr std::size_t host_api_v1_size = offsetof(HostApi, read_entity);
+inline constexpr std::size_t host_api_v1_legacy_extent = offsetof(HostApi, request_local_first_person);
+// Export a C function with this name to opt in; the host tests presence only.
+inline constexpr const char* local_first_person_v1_opt_in = "vice_enable_local_first_person_v1";
 
 struct ModuleApi {
     std::uint32_t abi_version = module::abi_version;
@@ -755,6 +771,15 @@ class Context final {
 public:
     explicit Context(const HostApi* host) noexcept : host_{host} {}
     using AudioProgramSnapshot = module::AudioProgramSnapshot;
+
+    [[nodiscard]] Result request_local_first_person(const LocalFirstPersonRequest& request) const noexcept {
+        if (!host_ || host_->size < offsetof(HostApi, request_local_first_person) +
+                                       sizeof(host_->request_local_first_person) ||
+            !host_->request_local_first_person) {
+            return Result::unavailable;
+        }
+        return host_->request_local_first_person(host_->context, &request);
+    }
 
     [[nodiscard]] std::size_t entity_count() const noexcept {
         return host_ != nullptr && host_->world_entity_count != nullptr

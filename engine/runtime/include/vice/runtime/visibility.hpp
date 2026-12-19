@@ -87,6 +87,13 @@ public:
         const RuntimeVisibilityFrustum& frustum,
         std::string* diagnostics = nullptr
     );
+    [[nodiscard]] bool cull_primary(
+        render::CommandList& commands,
+        std::span<const RuntimeVisibilitySphere> spheres,
+        const RuntimeVisibilityFrustum& frustum,
+        std::span<const std::uint8_t> hidden,
+        std::string* diagnostics = nullptr
+    );
 
     [[nodiscard]] RuntimeVisibilityGpuResult result() const noexcept;
 
