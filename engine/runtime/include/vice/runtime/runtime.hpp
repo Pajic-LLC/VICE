@@ -5,6 +5,8 @@
 #include <vice/project/project.hpp>
 #include <vice/render/rhi.hpp>
 #include <vice/runtime/observation.hpp>
+#include <vice/runtime/module_api.hpp>
+#include <vice/runtime/local_first_person.hpp>
 #include <vice/runtime/offline_focus.hpp>
 #include <vice/world/world.hpp>
 
@@ -62,6 +64,8 @@ struct GameContext {
     rigid_body::AuthoredSimulation* physics = nullptr;
     presentation::System* presentation = nullptr;
     OfflineFocus* offline_focus = nullptr;  // Native launcher only; null for capture, editor, unknown hosts.
+    // Runtime-owned and available only during the writable update callback.
+    std::optional<module::LocalFirstPersonRequest>* local_first_person_request = nullptr;
 };
 
 class GameModule {
@@ -107,12 +111,14 @@ public:
     void frame(render::Color& clear_color);
     void stop();
 
+    [[nodiscard]] std::optional<LocalFirstPersonView> resolve_local_view() const noexcept;
     [[nodiscard]] bool started() const noexcept { return started_; }
     [[nodiscard]] bool stopped() const noexcept { return stopped_; }
 
 private:
     GameModule* module_ = nullptr;
     GameContext context_;
+    std::optional<module::LocalFirstPersonRequest> local_first_person_request_;
     bool started_ = false;
     bool stopped_ = false;
 };

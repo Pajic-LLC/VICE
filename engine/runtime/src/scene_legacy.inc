@@ -26,6 +26,7 @@
 #include "gpu_pbr_batches.hpp"
 #include "gpu_shadow_batches.hpp"
 #include "hiz_history.hpp"
+#include <vice/runtime/local_first_person.hpp>
 #include "material_pipeline.hpp"
 #include "sky_shaders.hpp"
 #include "taa_shaders.hpp"
@@ -2102,14 +2103,14 @@ std::optional<RuntimeCameraView> primary_camera_view(
     if (!entity.has_value()) {
         return std::nullopt;
     }
-    const auto camera = world.camera(*entity);
-    const auto spatial = world.spatial_state(*entity);
+    const auto camera = world.camera(*entity); // The authored lens is always authoritative.
+    const auto spatial = local_camera_spatial(world,*entity);
     const auto persistent_id = world.persistent_id(*entity);
     if (!camera.has_value() || !spatial.has_value() || !persistent_id.has_value()) {
         return std::nullopt;
     }
 
-    const auto transform = world.authored_transform(*entity).value_or(world::AuthoredTransform{});
+    const auto transform = local_camera_transform(world,*entity).value_or(world::AuthoredTransform{});
     const math::Vec3 eye{
         static_cast<float>(spatial->global_position.x),
         static_cast<float>(spatial->global_position.y),
@@ -2267,6 +2268,7 @@ struct RuntimeSceneRenderer::State {
     std::optional<world::Camera> previous_camera_lens;
     math::Mat4 previous_camera_relative_view_projection{};
     detail::RuntimeHiZHistory hiz_history;
+    std::optional<world::PersistentId> previous_local_viewer;
     RuntimePostProcessPlan post_process_plan = default_runtime_post_process_plan();
     RuntimeRenderResourceBudgets resource_budgets{};
     std::uint64_t gpu_material_texture_generation = 0U;
@@ -3443,7 +3445,7 @@ bool RuntimeSceneRenderer::render_legacy(
     };
     const auto camera_entity = world.primary_camera();
     if (camera_entity.has_value()) {
-        if (const auto spatial = world.spatial_state(*camera_entity); spatial.has_value()) {
+        if (const auto spatial = local_camera_spatial(world,*camera_entity); spatial.has_value()) {
             camera_global_position = spatial->global_position;
         }
     }
@@ -3469,6 +3471,13 @@ bool RuntimeSceneRenderer::render_legacy(
     if (global_environment.resource_id != state_->previous_sky) {
         state_->temporal_history.reset();
         state_->previous_sky = global_environment.resource_id;
+    }
+    const auto* local_view=ScopedLocalFirstPerson::current(world,runtime_camera.entity);
+    const auto local_viewer=local_view ? std::optional<world::PersistentId>{local_view->viewer} : std::nullopt;
+    if (state_->previous_local_viewer!=local_viewer) {
+        state_->temporal_history.reset();
+        state_->hiz_history.reset();
+        state_->previous_local_viewer=local_viewer;
     }
     const auto temporal_frame = state_->temporal_history.begin_frame(
         runtime_camera.entity,
@@ -3706,6 +3715,8 @@ bool RuntimeSceneRenderer::render_legacy(
         set_diagnostics(diagnostics, "VICE Runtime could not build the camera visibility frustum.");
         return false;
     }
+    std::vector<std::uint8_t> primary_hidden(local_viewer ? instances.size() : 0u,0u);
+    const auto hidden=[&](std::size_t index) { return !primary_hidden.empty() && primary_hidden[index]; };
     std::vector<RuntimeVisibilitySphere> visibility_spheres;
     visibility_spheres.reserve(instances.size());
     for (std::size_t instance_index = 0U; instance_index < instances.size(); ++instance_index) {
@@ -3719,16 +3730,26 @@ bool RuntimeSceneRenderer::render_legacy(
             set_diagnostics(diagnostics, "VICE Runtime produced an invalid mesh visibility sphere.");
             return false;
         }
+        if (local_viewer) {
+            std::optional<world::RigPart> rig;
+            if (instance.entity!=*local_viewer) {
+                if (const auto mesh_owner=world.find(instance.entity)) rig=world.rig_part(*mesh_owner);
+            }
+            // Only the local viewer or its near rig parts may be omitted.
+            primary_hidden[instance_index]=primary_local_view_hides(*local_viewer,instance.entity,rig,
+                std::hypot(sphere.center.x,sphere.center.y,sphere.center.z),sphere.radius) ? 1U : 0U;
+        }
         visibility_spheres.push_back(RuntimeVisibilitySphere{
             .center = sphere.center,
             .radius = sphere.radius,
             .instance_index = static_cast<std::uint32_t>(instance_index),
         });
     }
-    if (!state_->visibility.cull(
+    if (!state_->visibility.cull_primary(
             *commands,
             visibility_spheres,
             visibility_frustum,
+            primary_hidden,
             diagnostics
         )) {
         return false;
@@ -3799,6 +3820,7 @@ bool RuntimeSceneRenderer::render_legacy(
     const bool metal = state_->device->backend() == render::Backend::metal;
     for (std::size_t instance_index = 0U; instance_index < instances.size(); ++instance_index) {
         const auto& instance = instances[instance_index];
+        if (hidden(instance_index)) continue;
         // Meshlet bounds are authored in the bind pose. Whole-mesh bounds are
         // refreshed by CPU skinning above; static per-cluster spheres are not.
         // Use current whole-mesh visibility until deformed cluster bounds exist.
@@ -4584,7 +4606,9 @@ bool RuntimeSceneRenderer::render_legacy(
             }
         }
         // Direct project materials use their own vertex program for both depth and color.
-        for(const auto &instance:opaque_instances) {
+        for (std::size_t index=0; index<opaque_instances.size(); ++index) {
+            if (hidden(index)) continue;
+            const auto& instance=opaque_instances[index];
             if(!instance.material) continue;
             const auto *record=state_->materials.catalog().find(*instance.material);
             if(!record || render::render_material_uses_gpu_scene_pbr(record->asset.version)) continue;
@@ -5406,6 +5430,7 @@ bool RuntimeSceneRenderer::render_legacy(
     const float viewport_margin = 4.0F * std::tan(runtime_camera.camera.vertical_fov_radians * 0.5F) /
         static_cast<float>(metrics.drawable_height);
     for (std::size_t index = 0; index < instances.size(); ++index) {
+        if (hidden(index)) continue;
         const auto& instance = instances[index];
         if (!instance.material.has_value()) continue;
         const auto* const direct_material = state_->materials.catalog().find(*instance.material);

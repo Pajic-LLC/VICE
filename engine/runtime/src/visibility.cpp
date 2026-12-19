@@ -349,6 +349,16 @@ bool RuntimeVisibilityCuller::cull(
     const RuntimeVisibilityFrustum& frustum,
     std::string* const diagnostics
 ) {
+    return cull_primary(commands,spheres,frustum,{},diagnostics);
+}
+
+bool RuntimeVisibilityCuller::cull_primary(
+    render::CommandList& commands,
+    const std::span<const RuntimeVisibilitySphere> spheres,
+    const RuntimeVisibilityFrustum& frustum,
+    const std::span<const std::uint8_t> primary_view_hidden,
+    std::string* const diagnostics
+) {
     if (state_ == nullptr || state_->device == nullptr || !state_->pipeline ||
         !state_->constants || !state_->zero_upload || !state_->visible_count) {
         set_diagnostics(diagnostics, "Runtime visibility culler is not initialized.");
@@ -362,12 +372,22 @@ bool RuntimeVisibilityCuller::cull(
         set_diagnostics(diagnostics, "Runtime visibility instance count exceeds the GPU contract.");
         return false;
     }
+    if(!primary_view_hidden.empty()&&primary_view_hidden.size()!=spheres.size()) {
+        set_diagnostics(diagnostics,"Invalid primary visibility exclusion count.");
+        return false;
+    }
+    const auto candidate=[&](const RuntimeVisibilitySphere& sphere) {
+        return primary_view_hidden.empty()||!primary_view_hidden[sphere.instance_index];
+    };
+    std::uint32_t count=0;
     for (const auto& sphere : spheres) {
-        if (!valid(sphere)) {
+        if (!valid(sphere)||(!primary_view_hidden.empty()&&sphere.instance_index>=primary_view_hidden.size())) {
             set_diagnostics(diagnostics, "Runtime visibility rejected an invalid instance sphere.");
             return false;
         }
+        if(candidate(sphere))++count;
     }
+    if(!spheres.empty()&&!state_->ensure_capacity(static_cast<std::uint32_t>(spheres.size()),diagnostics))return false;
 
     GpuVisibilityConstants constants{};
     for (std::size_t index = 0U; index < frustum.planes.size(); ++index) {
@@ -376,7 +396,7 @@ bool RuntimeVisibilityCuller::cull(
         constants.frustum_planes[index][2] = frustum.planes[index].normal.z;
         constants.frustum_planes[index][3] = frustum.planes[index].distance;
     }
-    constants.instance_count = static_cast<std::uint32_t>(spheres.size());
+    constants.instance_count = count;
     if (!state_->constants->write(0U, std::as_bytes(std::span{&constants, 1})) ||
         !commands.copy_buffer(
             *state_->zero_upload,
@@ -389,17 +409,17 @@ bool RuntimeVisibilityCuller::cull(
         return false;
     }
 
-    if (spheres.empty()) {
+    if(count==0U) {
         if (diagnostics != nullptr) diagnostics->clear();
         return true;
     }
 
-    const std::uint32_t count = static_cast<std::uint32_t>(spheres.size());
-    if (!state_->ensure_capacity(count, diagnostics)) return false;
-
+    // Upload sparse PRIMARY candidates with their unchanged dense scene
+    // indices. Shadows, TLAS, probes and shared model tables keep every object.
     std::vector<GpuVisibilityInput> gpu_inputs;
-    gpu_inputs.reserve(spheres.size());
+    gpu_inputs.reserve(count);
     for (const auto& sphere : spheres) {
+        if(!candidate(sphere))continue;
         gpu_inputs.push_back(GpuVisibilityInput{
             .center_radius = {sphere.center.x, sphere.center.y, sphere.center.z, sphere.radius},
             .instance_index = sphere.instance_index,

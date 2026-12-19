@@ -163,7 +163,7 @@ LoadResult load_project(const LaunchPaths& launch) {
 }
 
 GameModuleLifecycle::GameModuleLifecycle(GameModule& module, GameContext context) noexcept
-    : module_{&module}, context_{context} {}
+    : module_{&module}, context_{context} { context_.local_first_person_request=nullptr; }
 
 GameModuleLifecycle::~GameModuleLifecycle() {
     stop();
@@ -183,8 +183,19 @@ void GameModuleLifecycle::event(const platform::Event& event) {
 }
 
 void GameModuleLifecycle::update(const double delta_seconds) {
+    local_first_person_request_.reset();
     if (!started_ || stopped_ || module_ == nullptr) return;
+    context_.local_first_person_request=&local_first_person_request_;
+    struct EndUpdate {
+        GameContext& context;
+        ~EndUpdate() { context.local_first_person_request=nullptr; }
+    } end_update{context_};
     module_->on_update(context_, delta_seconds);
+}
+
+std::optional<LocalFirstPersonView> GameModuleLifecycle::resolve_local_view() const noexcept {
+    if (!started_ || stopped_ || !module_ || !local_first_person_request_) return std::nullopt;
+    return resolve_local_first_person(context_.world,*local_first_person_request_);
 }
 
 void GameModuleLifecycle::frame(render::Color& clear_color) {
@@ -194,6 +205,8 @@ void GameModuleLifecycle::frame(render::Color& clear_color) {
 
 void GameModuleLifecycle::stop() {
     if (stopped_) return;
+    context_.local_first_person_request=nullptr;
+    local_first_person_request_.reset();
     if (started_ && module_ != nullptr) module_->on_stop(context_);
     if (context_.offline_focus) context_.offline_focus->request(false, 0);
     stopped_ = true;
@@ -605,13 +618,12 @@ int run_native_game(
 
         const bool instrument = hud || trace.is_open();
         const double gpu_start = instrument ? render_device->submitted_gpu_seconds() : 0;
-        if (drawable && !scene_renderer.render(
-                *runtime_project.world,
-                *swapchain,
-                metrics,
-                clear_color,
-                &scene_diagnostics
-            )) {
+        const auto render_frame=[&] {
+            const auto view=lifecycle.resolve_local_view();
+            const ScopedLocalFirstPerson presented(*runtime_project.world,view);
+            return scene_renderer.render(*runtime_project.world,*swapchain,metrics,clear_color,&scene_diagnostics);
+        };
+        if (drawable && !render_frame()) {
             log(LogLevel::error, "VICE Runtime could not render the game frame: " + scene_diagnostics);
             running = false;
             exit_code = 1;
