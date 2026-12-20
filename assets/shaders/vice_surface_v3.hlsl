@@ -218,6 +218,9 @@ float3 vice_tangent_space_normal(VertexOut input, float3 sampled_normal, bool fr
     const float3 position_dy = ddy(input.world_position);
     const float2 uv_dx = ddx(input.uv);
     const float2 uv_dy = ddy(input.uv);
+    // Keep derivatives and virtual page feedback unconditional. With no lateral
+    // perturbation and positive tangent Z, normalization returns the mesh normal.
+    [branch] if (normal_scale == 0.0 && sampled_normal.z > 0.0) return geometric_normal;
     const float determinant = uv_dx.x * uv_dy.y - uv_dx.y * uv_dy.x;
     // Test relative to UV scale so distant and densely sampled surfaces keep their normal maps.
     if (determinant * determinant <= 1e-8 * dot(uv_dx, uv_dx) * dot(uv_dy, uv_dy))

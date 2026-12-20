@@ -701,6 +701,9 @@ float3 vice_surface_normal(
                                material.normal_scale * material.normal_scale);
     const float3 position_dx = ddx(input.world_position);
     const float3 position_dy = ddy(input.world_position);
+    // Keep derivatives and virtual page feedback unconditional. With no lateral
+    // perturbation and positive tangent Z, normalization returns the mesh normal.
+    [branch] if (material.normal_scale == 0.0 && sampled_normal.z > 0.0) return geometric_normal;
     const float determinant = uv_dx.x * uv_dy.y - uv_dx.y * uv_dy.x;
     // Test relative to UV scale so distant and densely sampled surfaces keep their normal maps.
     if (determinant * determinant <= 1e-8 * dot(uv_dx, uv_dx) * dot(uv_dy, uv_dy))
@@ -803,18 +806,26 @@ ViceProbeLighting vice_local_probe_lighting(
     Texture2D<float4> irradiance, Texture2D<float4> radiance, Texture2D<float4> lut,
     float3 position, float3 normal, float3 reflection_direction,
     float4x4 probe_from_frame, float4 half_extents_enabled, float4 rotation,
-    float4 metadata, float3 diffuse_response, float3 f0, float nv, float roughness
+    float4 metadata, float3 diffuse_response, float3 f0, float nv, float roughness, float2 residual
 ) {
-    const float3 projected = vice_box_project_direction(
-        position, reflection_direction, probe_from_frame, half_extents_enabled, rotation);
-    const float3 diffuse = irradiance.SampleLevel(
-        environment_sampler, vice_environment_uv(normal, metadata.y), 0.0).rgb * (metadata.x / VICE_PI);
-    const float3 specular = radiance.SampleLevel(
-        environment_sampler, vice_environment_uv(projected, metadata.y), roughness * metadata.z).rgb;
-    const float2 brdf = lut.SampleLevel(environment_sampler, float2(nv, roughness), 0.0).rg;
+    // The caller blends in local probes only for the residual left by
+    // traced radiance. Avoid evaluating lobes whose residual is exactly zero.
     ViceProbeLighting lighting;
-    lighting.diffuse = diffuse * diffuse_response;
-    lighting.specular = specular * (f0 * brdf.x + brdf.y) * metadata.x;
+    lighting.diffuse = 0.0;
+    lighting.specular = 0.0;
+    [branch] if (residual.x > 0.0 && any(diffuse_response != 0.0)) {
+        const float3 diffuse = irradiance.SampleLevel(
+            environment_sampler, vice_environment_uv(normal, metadata.y), 0.0).rgb * (metadata.x / VICE_PI);
+        lighting.diffuse = diffuse * diffuse_response;
+    }
+    [branch] if (residual.y > 0.0) {
+        const float3 projected = vice_box_project_direction(
+            position, reflection_direction, probe_from_frame, half_extents_enabled, rotation);
+        const float3 specular = radiance.SampleLevel(
+            environment_sampler, vice_environment_uv(projected, metadata.y), roughness * metadata.z).rgb;
+        const float2 brdf = lut.SampleLevel(environment_sampler, float2(nv, roughness), 0.0).rg;
+        lighting.specular = specular * (f0 * brdf.x + brdf.y) * metadata.x;
+    }
     return lighting;
 }
 
@@ -934,7 +945,7 @@ float4 vice_gpu_pbr_fs(VertexOut input, bool front_face : SV_IsFrontFace) : SV_T
                 environment_irradiance_1, environment_specular_1, environment_brdf_1,
                 input.world_position, normal, reflection_direction, environment_probe_from_model_1,
                 environment_probe_half_extents_1, environment_probe_rotation_1,
-                environment_secondary_metadata, diffuse_response, f0, normal_view, roughness_value);
+                environment_secondary_metadata, diffuse_response, f0, normal_view, roughness_value, fallback_weights);
             diffuse += weight_1 * source.diffuse;
             specular += weight_1 * source.specular;
         }
@@ -943,7 +954,7 @@ float4 vice_gpu_pbr_fs(VertexOut input, bool front_face : SV_IsFrontFace) : SV_T
                 environment_irradiance_2, environment_specular_2, environment_brdf_2,
                 input.world_position, normal, reflection_direction, environment_probe_from_model_2,
                 environment_probe_half_extents_2, environment_probe_rotation_2,
-                environment_tertiary_metadata, diffuse_response, f0, normal_view, roughness_value);
+                environment_tertiary_metadata, diffuse_response, f0, normal_view, roughness_value, fallback_weights);
             diffuse += weight_2 * source.diffuse;
             specular += weight_2 * source.specular;
         }
