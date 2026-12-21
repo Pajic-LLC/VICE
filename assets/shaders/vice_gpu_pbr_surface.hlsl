@@ -836,6 +836,7 @@ float vice_ray_ambient_occlusion_visibility(float2 pixel_position) {
     );
 }
 
+[earlydepthstencil]
 float4 vice_gpu_pbr_fs(VertexOut input, bool front_face : SV_IsFrontFace) : SV_Target0 {
     const uint material_index = instance_materials[input.scene_instance_index].x;
     const ViceGpuMaterialRecord material = material_records[material_index];
