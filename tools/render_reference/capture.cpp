@@ -60,9 +60,7 @@ struct FixedCamera {
     world::Camera lens;
 };
 
-std::optional<FixedCamera> fixed_camera_from_environment() {
-    const char* value = std::getenv("VICE_REFERENCE_FIXED_CAMERA");
-    if (!value) return std::nullopt;
+FixedCamera parse_camera(const std::string& value) {
     std::istringstream input{value};
     input.imbue(std::locale::classic());
     FixedCamera pose{};
@@ -206,7 +204,24 @@ int capture(char** argv, bool timing_only, bool gameplay) {
     const auto count = number<unsigned>(argv[7]);
     const auto step = decimal(argv[8]);
     const auto exposure = decimal(argv[9]);
-    const auto fixed_camera = fixed_camera_from_environment();
+    // A camera list amortizes loading a large scene across inspection cuts.
+    // One line per output frame, including any desired settling frames.
+    std::vector<FixedCamera> inspection;
+    std::optional<FixedCamera> fixed_camera;
+    if (const auto* value = std::getenv("VICE_REFERENCE_FIXED_CAMERA"))
+        fixed_camera = parse_camera(value);
+    if (const auto* file = std::getenv("VICE_REFERENCE_CAMERA_LIST")) {
+        require(!fixed_camera && count > 0 && !timing_only,
+                "A camera list requires readback frames and no fixed camera override");
+        std::ifstream input{file};
+        require(input.good(), "Cannot open reference camera list");
+        for (std::string line; std::getline(input, line);) {
+            require(inspection.size() < count, "Too many reference camera rows");
+            inspection.push_back(parse_camera(line));
+        }
+        require(input.eof() && inspection.size() == count, "Reference camera count mismatch");
+        fixed_camera = inspection.front();
+    }
     require(!fixed_camera || (gameplay && step == 0.0F && exposure > 0.0F &&
             std::getenv("VICE_REFERENCE_REALTIME_SECONDS") == nullptr),
             "Fixed reference camera requires fixed-tick gameplay, zero camera step and positive exposure");
@@ -389,6 +404,7 @@ int capture(char** argv, bool timing_only, bool gameplay) {
             pose.global_position.x += step * static_cast<float>(i);
             require(world.set_spatial_state(*camera, pose), "Could not set the capture camera pose");
         }
+        if (!inspection.empty()) fixed_camera = inspection.at(i);
         const auto start = std::chrono::steady_clock::now();
         draw();
         const auto elapsed = std::chrono::duration<double, std::milli>(

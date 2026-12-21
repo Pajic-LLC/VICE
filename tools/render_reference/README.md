@@ -236,3 +236,9 @@ Run `python tools/render_reference/aerial_disk_gate.py --tools <build>/tools --o
 ### Static hair cards (native Metal)
 
 Run `python tools/render_reference/masked_hair_native_gate.py --vice <cooker> --before <baseline-capture> --after <candidate-capture> --baseline <baseline-source> --blender <Blender> --out <new-directory>`. Use a baseline without the hair-specific shadow route and with the built-in mask-probe motion hook. Checks paired static, moving-camera and moving-object alpha, raw and temporally resolved opaque controls, directional cascade holes, positive/invalid Blender UV, and the opt-in direct-light lobe.
+
+### Inspect a series of gameplay viewpoints
+
+Set `VICE_REFERENCE_CAMERA_LIST` to a text file with exactly one camera per captured frame. Each line contains `x y z qx qy qz qw vertical_fov_degrees near far` in engine coordinates. The quaternion must be normalized. Use fixed-tick gameplay, a zero camera step and positive exposure. Omit `VICE_REFERENCE_FIXED_CAMERA` and `VICE_REFERENCE_REALTIME_SECONDS`. The warmup uses the first pose.
+
+A single scene load serves all viewpoints. Temporal history can survive a cut. Repeat the pose for several frames and inspect the final frame. Use the recorded camera coordinates in frames.csv to check alignment. Test traversal separately with no camera override. Timing-only runs reject a camera list.
