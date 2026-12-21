@@ -309,6 +309,15 @@ std::string_view review_profile_name(ApplicationConfig::ReviewProfile profile) n
 bool configure_gameplay_renderer(RuntimeSceneRenderer& renderer, const ApplicationConfig& config,
                                  std::string* diagnostics) {
     using Profile = ApplicationConfig::ReviewProfile;
+    // The dense preset raises caps only. Allocation follows the resident scene.
+    // Use the same limits for native gameplay and reference capture.
+    if (const char* mode = std::getenv("VICE_GAMEPLAY_RESIDENCY"); mode && std::string_view{mode} == "dense") {
+        constexpr std::uint64_t mib = 1024ULL * 1024ULL;
+        if (!renderer.set_resource_budgets(
+                {.geometry_bytes = 1024ULL * mib, .texture_bytes = 3072ULL * mib}, diagnostics)) {
+            return false;
+        }
+    }
     renderer.set_adaptive_exposure(config.adapt_exposure);
     if (!renderer.set_exposure(config.exposure, diagnostics)) return false;
     if (config.review_profile == Profile::balanced || config.review_profile == Profile::probes)
