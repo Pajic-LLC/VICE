@@ -257,47 +257,51 @@ Vec3& operator+=(Vec3& left, const Vec3 right) noexcept {
     return sample_environment_uv(image, u, v);
 }
 
-// Filter the input panorama by area before sampling rough reflections. At the
-// poles each equirectangular row covers less solid angle than at the equator.
+// An equirectangular footprint represents less solid angle near the poles.
+[[nodiscard]] FloatImage resample_environment_area(
+    const FloatImage& source, const std::uint32_t width, const std::uint32_t height
+) {
+    FloatImage next{.width = width, .height = height, .pixels = {}};
+    next.pixels.reserve(static_cast<std::size_t>(next.width) * next.height);
+    const auto width_ratio = static_cast<float>(source.width) / static_cast<float>(next.width);
+    const auto height_ratio = static_cast<float>(source.height) / static_cast<float>(next.height);
+    const auto row_angle = pi / static_cast<float>(source.height);
+    for (std::uint32_t y = 0U; y < next.height; ++y) {
+        const float top = static_cast<float>(y) * height_ratio;
+        const float bottom = std::min(static_cast<float>(y + 1U) * height_ratio,
+                                      static_cast<float>(source.height));
+        for (std::uint32_t x = 0U; x < next.width; ++x) {
+            const float left = static_cast<float>(x) * width_ratio;
+            const float right = std::min(static_cast<float>(x + 1U) * width_ratio,
+                                         static_cast<float>(source.width));
+            Vec3 sum{};
+            float weight = 0.0F;
+            for (auto sy = static_cast<std::uint32_t>(top); static_cast<float>(sy) < bottom; ++sy) {
+                const float row_top = std::max(top, static_cast<float>(sy));
+                const float row_bottom = std::min(bottom, static_cast<float>(sy + 1U));
+                const float row_weight = 2.0F * std::sin((row_top + row_bottom) * row_angle * 0.5F) *
+                    std::sin((row_bottom - row_top) * row_angle * 0.5F);
+                for (auto sx = static_cast<std::uint32_t>(left); static_cast<float>(sx) < right; ++sx) {
+                    const float column_width = std::min(right, static_cast<float>(sx + 1U)) -
+                                               std::max(left, static_cast<float>(sx));
+                    const float coverage = row_weight * column_width;
+                    sum += source.pixels[static_cast<std::size_t>(sy) * source.width + sx] * coverage;
+                    weight += coverage;
+                }
+            }
+            next.pixels.push_back(weight > 0.0F ? sum * (1.0F / weight) : Vec3{});
+        }
+    }
+    return next;
+}
+
 [[nodiscard]] std::vector<FloatImage> build_environment_mips(const FloatImage& source) {
     std::vector<FloatImage> mips;
     const FloatImage* previous = &source;
     while (previous->width > 1U || previous->height > 1U) {
-        FloatImage next{
-            .width = std::max(1U, previous->width / 2U),
-            .height = std::max(1U, previous->height / 2U),
-            .pixels = {},
-        };
-        next.pixels.reserve(static_cast<std::size_t>(next.width) * next.height);
-        const auto width_ratio = static_cast<float>(previous->width) / static_cast<float>(next.width);
-        const auto height_ratio = static_cast<float>(previous->height) / static_cast<float>(next.height);
-        const auto row_angle = pi / static_cast<float>(previous->height);
-        for (std::uint32_t y = 0U; y < next.height; ++y) {
-            const float top = static_cast<float>(y) * height_ratio;
-            const float bottom = std::min(static_cast<float>(y + 1U) * height_ratio,
-                                          static_cast<float>(previous->height));
-            for (std::uint32_t x = 0U; x < next.width; ++x) {
-                const float left = static_cast<float>(x) * width_ratio;
-                const float right = std::min(static_cast<float>(x + 1U) * width_ratio,
-                                             static_cast<float>(previous->width));
-                Vec3 sum{};
-                float weight = 0.0F;
-                for (auto sy = static_cast<std::uint32_t>(top); static_cast<float>(sy) < bottom; ++sy) {
-                    const float row_top = std::max(top, static_cast<float>(sy));
-                    const float row_bottom = std::min(bottom, static_cast<float>(sy + 1U));
-                    const float row_weight = 2.0F * std::sin((row_top + row_bottom) * row_angle * 0.5F) *
-                        std::sin((row_bottom - row_top) * row_angle * 0.5F);
-                    for (auto sx = static_cast<std::uint32_t>(left); static_cast<float>(sx) < right; ++sx) {
-                        const float column_width = std::min(right, static_cast<float>(sx + 1U)) -
-                                                   std::max(left, static_cast<float>(sx));
-                        const float coverage = row_weight * column_width;
-                        sum += previous->pixels[static_cast<std::size_t>(sy) * previous->width + sx] * coverage;
-                        weight += coverage;
-                    }
-                }
-                next.pixels.push_back(weight > 0.0F ? sum * (1.0F / weight) : Vec3{});
-            }
-        }
+        auto next = resample_environment_area(
+            *previous, std::max(1U, previous->width / 2U), std::max(1U, previous->height / 2U)
+        );
         mips.push_back(std::move(next));
         previous = &mips.back();
     }
@@ -507,6 +511,17 @@ void append_rgba16f(
     const EnvironmentSource& settings
 ) {
     std::vector<std::byte> result;
+    // The sharp level is also the background and transport panorama. Preserve
+    // the flux of sources smaller than an output texel, including the solar disc.
+    std::optional<FloatImage> transport_panorama;
+    const bool minifying_hdr = settings.image_source.extension() == ".hdr" &&
+        settings.specular_width <= source.width && settings.specular_height <= source.height &&
+        (settings.specular_width < source.width || settings.specular_height < source.height);
+    if (minifying_hdr) {
+        transport_panorama = resample_environment_area(
+            source, settings.specular_width, settings.specular_height
+        );
+    }
     const auto source_mips = settings.specular_mip_levels > 1U
         ? build_environment_mips(filtered_source) : std::vector<FloatImage>{};
     const float equatorial_texel_solid_angle =
@@ -526,7 +541,9 @@ void append_rgba16f(
                     (static_cast<float>(y) + 0.5F) / static_cast<float>(height)
                 );
                 if (roughness <= 0.0001F) {
-                    const Vec3 radiance = sample_environment(source, normal);
+                    const Vec3 radiance = transport_panorama
+                        ? transport_panorama->pixels[static_cast<std::size_t>(y) * width + x]
+                        : sample_environment(source, normal);
                     append_rgba16f(result, radiance.x, radiance.y, radiance.z, 1.0F);
                     continue;
                 }
