@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <cmath>
 #include <vice/presentation/assets.hpp>
+#include <vice/presentation/visual_offsets.hpp>
 namespace vice::presentation {
 namespace {
 Pose inverse(Pose p) {
@@ -101,5 +102,30 @@ bool sample_world_pose(const world::World &w, world::EntityId root, const Rig &r
     }
     out = std::move(result);
     return true;
+}
+bool sample_world_visual_pose(const world::World& w,world::EntityId root,const Rig& rig,
+                              const world::AnimationPlayer& player,std::vector<Pose>& out) {
+    std::vector<Pose> sampled;
+    if(!sample_world_pose(w,root,rig,player,sampled))return false;
+    const auto offsets=w.visual_rotations(root);
+    if(offsets.empty()){out=std::move(sampled);return true;}
+    const auto id=w.persistent_id(root);
+    if(!id)return false;
+    const auto physical=w.physical_rig_bindings(*id);
+    std::vector<std::uint32_t> protected_nodes;protected_nodes.reserve(physical.size());
+    for(const auto& r:physical)protected_nodes.push_back(r.binding.node);
+    std::vector<Pose> visual;
+    if(!apply_local_visual_rotation_offsets(rig,sampled,offsets,protected_nodes,visual)){
+        // Binding topology can change after an earlier validated submission.
+        // Fail closed to the base pose; never break renderer/physics or reuse
+        // invalid/stale visual data. A later valid update can submit anew.
+        out=std::move(sampled);return true;
+    }
+    out=std::move(visual);return true;
+}
+bool sample_world_visual_pose(const world::World& w,world::EntityId root,const Rig& rig,
+                              std::uint32_t clip,double time,std::vector<Pose>& out) {
+    auto p=w.animation(root);if(!p)return false;p->clip=clip;p->time=time;
+    return sample_world_visual_pose(w,root,rig,*p,out);
 }
 } // namespace vice::presentation

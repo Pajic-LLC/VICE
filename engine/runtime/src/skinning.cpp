@@ -47,7 +47,7 @@ struct RuntimeSkinningCache::Impl {
         double time = -1, blend_time = -1;
         std::uint32_t blend_clip = 0;
         float blend_weight = -1;
-        std::uint64_t source_fingerprint = 0, bind_signature = 0, presentation_revision = 0;
+        std::uint64_t source_fingerprint = 0, bind_signature = 0, presentation_revision = 0, visual_rotation_revision=0;
         render::MeshAsset asset;
         std::vector<render::MeshVertex> previous;
         std::vector<math::Mat4> palette;
@@ -186,13 +186,14 @@ bool RuntimeSkinningCache::evaluate(const world::World &w, world::PersistentId i
     entry.seen = true;
     entry.reduced = region && region->fidelity == world::RegionFidelity::reduced;
     const bool restored = entry.presentation_revision != w.presentation_revision();
+    const auto visual_revision=w.visual_rotation_revision(*owner);
     if (entry.time != time || entry.clip != p->clip || entry.blend_time != p->blend_time ||
         entry.blend_clip != p->blend_clip || entry.blend_weight != p->blend_weight || restored ||
-        w.has_physical_rig_bindings(part->root)) {
+        entry.visual_rotation_revision!=visual_revision||w.has_physical_rig_bindings(part->root)) {
         std::vector<presentation::Pose> pose;
         std::vector<math::Mat4> palette;
         std::vector<presentation::SkinVertex> input, result;
-        if (!presentation::sample_world_pose(w, *owner, rig, p->clip, time, pose) ||
+        if (!presentation::sample_world_visual_pose(w, *owner, rig, p->clip, time, pose) ||
             !presentation::skin_palette(*skin, pose, palette))
             return fail(d, "Could not evaluate skeletal pose/palette.");
         const bool unchanged =
@@ -200,6 +201,7 @@ bool RuntimeSkinningCache::evaluate(const world::World &w, world::PersistentId i
             std::equal(palette.begin(), palette.end(), entry.palette.begin(),
                        [](const auto &a, const auto &b) { return a.values == b.values; });
         if (!fresh && !restored && unchanged) {
+            entry.visual_rotation_revision=visual_revision;
             entry.time = time;
             entry.clip = p->clip;
             entry.blend_time = p->blend_time;
@@ -261,6 +263,7 @@ bool RuntimeSkinningCache::evaluate(const world::World &w, world::PersistentId i
         if (fresh || restored)
             entry.previous = entry.asset.vertices;
         entry.presentation_revision = w.presentation_revision();
+        entry.visual_rotation_revision=visual_revision;
         entry.asset.source_fingerprint = pose_fingerprint;
         if (fresh || restored)
             entry.previous_fingerprint = entry.asset.source_fingerprint;
@@ -335,8 +338,29 @@ bool RuntimeSkinningCache::apply(const world::World &w, CookedMeshCatalog &catal
         SkinningMeshView view;
         if (!evaluate(w, i.entity, source->asset, view, d))
             return false;
-        if (!view.asset)
+        if (!view.asset) {
+            // Rigid rig parts preserve their usual World/base pose. A visual
+            // overlay changes the render instance only, never its persisted
+            // spatial state, solver state or preexisting base readback.
+            const auto part=w.rig_part(*entity);
+            const auto root=part?w.find(part->root):std::nullopt;
+            if(root&&w.visual_rotation_revision(*root)){
+                const auto player=w.animation(*root);const auto spatial=w.spatial_state(*root);
+                if(!player||!spatial)return fail(d,"Visual rig root must be spatial and animated.");
+                const auto rig=impl_->rigs.find(player->rig.value.bytes());
+                if(rig==impl_->rigs.end()||part->node>=rig->second.nodes.size())return fail(d,"Visual rig part is unavailable.");
+                std::vector<presentation::Pose> pose;
+                if(!presentation::sample_world_visual_pose(w,*root,rig->second,*player,pose))return fail(d,"Visual rig pose is unavailable.");
+                const auto transform=w.authored_transform(*root).value_or(world::AuthoredTransform{});
+                if(transform.scale.x!=transform.scale.y||transform.scale.x!=transform.scale.z)return fail(d,"Visual rig root scale invalid.");
+                const auto local=presentation::compose({{}, {transform.rotation.x,transform.rotation.y,transform.rotation.z,transform.rotation.w},transform.scale.x},pose[part->node]);
+                i.spatial={{spatial->global_position.x+local.translation.x,spatial->global_position.y+local.translation.y,
+                            spatial->global_position.z+local.translation.z},spatial->region};
+                i.authored={{local.rotation.x,local.rotation.y,local.rotation.z,local.rotation.w},{local.scale,local.scale,local.scale}};
+                if(!world::finite(i.spatial.global_position)||!world::valid(i.authored))return fail(d,"Visual rig instance transform invalid.");
+            }
             continue;
+        }
         if (view.changed &&
             !catalog.upsert_runtime_record(
                 {view.resource, {}, *view.asset, true, view.previous.size_bytes()}, d))

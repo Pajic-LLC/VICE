@@ -58,6 +58,7 @@ struct LoadResult {
                                           jobs::Scheduler& jobs, rigid_body::AuthoredSimulation& physics,
                                           std::string& diagnostics);
 
+class PresentationProxySession;
 struct GameContext {
     const project::Manifest& project;
     world::World& world;
@@ -69,12 +70,17 @@ struct GameContext {
     // Optional local host-owned record. Headless/capture hosts leave null.
     const module::GamepadSnapshot* local_gamepad = nullptr;
     bool local_gamepad_update = false;
+    bool visual_joint_update = false; // explicit opted-in focused update only
+    PresentationProxySession* presentation_proxy_session = nullptr; // owner-local native only
+    bool presentation_proxy_admit=false,presentation_proxy_update=false;
 };
 
 class GameModule {
 public:
     virtual ~GameModule() = default;
     [[nodiscard]] virtual bool wants_local_gamepad() const noexcept { return false; }
+    [[nodiscard]] virtual bool wants_visual_joint_offsets() const noexcept { return false; }
+    [[nodiscard]] virtual bool wants_presentation_proxies() const noexcept { return false; }
 
     [[nodiscard]] virtual bool on_start(GameContext& context) {
         (void)context;
@@ -125,6 +131,7 @@ private:
     std::optional<module::LocalFirstPersonRequest> local_first_person_request_;
     bool started_ = false;
     bool stopped_ = false;
+    bool visual_joint_focused_=true;
 };
 
 struct EventDecision {

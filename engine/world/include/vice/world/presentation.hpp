@@ -3,7 +3,14 @@
 #include <optional>
 #include <string>
 #include <vice/world/resource.hpp>
+#include <vice/math/math.hpp>
 namespace vice::world {
+// Transient presentation-only local quaternion delta; never a snapshot component.
+struct LocalVisualRotationOffset {
+    std::uint32_t node=0;
+    math::Quat delta{};
+};
+inline constexpr std::size_t max_visual_rotation_offsets=32;
 struct AnimationPlayer {
     ResourceId rig{};
     std::uint32_t clip = 0;

@@ -152,6 +152,13 @@ public:
     bool clear_audio_emitter(EntityId entity);
     [[nodiscard]] std::optional<AudioEmitter> audio_emitter(EntityId entity) const noexcept;
     [[nodiscard]] std::uint64_t presentation_revision() const noexcept {return presentation_revision_;}
+    // Runtime-only presentation overlay: one update epoch, never restored or
+    // saved. Only the presentation system may supply rig/topology-validated batches.
+    void begin_visual_rotation_epoch() noexcept;
+    void clear_visual_rotations() noexcept;
+    bool store_visual_rotations(EntityId,std::span<const LocalVisualRotationOffset>);
+    [[nodiscard]] std::span<const LocalVisualRotationOffset> visual_rotations(EntityId) const noexcept;
+    [[nodiscard]] std::uint64_t visual_rotation_revision(EntityId) const noexcept;
     bool set_character_attachment(EntityId entity, const CharacterAttachment& attachment);
     bool clear_character_attachment(EntityId entity);
     bool sync_character_attachment(EntityId entity);
@@ -337,6 +344,16 @@ private:
     std::uint64_t character_revision_ = 0;
     std::uint64_t presentation_revision_=0;
     bool advance_presentation_revision() noexcept;
+    struct EphemeralVisualRotations {
+        EntityId root{};
+        ResourceId rig{};
+        RegionId region{};
+        std::uint64_t epoch=0,revision=0;
+        std::vector<LocalVisualRotationOffset> offsets;
+    };
+    std::unordered_map<PersistentId,EphemeralVisualRotations,PersistentIdHash> visual_rotations_;
+    std::uint64_t visual_epoch_=0,visual_serial_=0;
+    [[nodiscard]] const EphemeralVisualRotations* current_visual_rotations(EntityId) const noexcept;
     bool has_rig_parts(EntityId entity) const noexcept;
     bool physical_rig_region_allowed(EntityId, RegionId) const;
     std::unordered_map<PersistentId, PhysicalRigBinding, PersistentIdHash> physical_rigs_;

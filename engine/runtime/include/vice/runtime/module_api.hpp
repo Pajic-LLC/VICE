@@ -434,6 +434,50 @@ struct AudioProgramSnapshot {
     std::uint64_t program_frame = 0, cue_frame = 0, cycle_frames = 0;
 };
 struct Quaternion {float x=0,y=0,z=0,w=1;};
+// Optional visual-only local quaternion delta, current writable update only.
+struct VisualJointOffset {std::uint32_t size=sizeof(VisualJointOffset),node=0;Quaternion delta{};};
+static_assert(sizeof(VisualJointOffset)==24U);
+// Versioned, opt-in local presentation proxy wire. All inputs are copied in
+// the callback. No World entity creation/physics/save mutation or arbitrary
+// render mesh replacements, and listed means mesh-list inclusion, not pixels.
+inline constexpr std::uint32_t max_presentation_proxy_specs=32;
+enum class PresentationProxyPlacement:std::uint32_t {authored=0,free_pose=1,rigid_node=2};
+enum class PresentationProxyListing:std::uint32_t {pending=0,hidden=1,listed=2,unavailable=3};
+struct PresentationProxyNode {
+    EntityId root{},rig{};
+    std::uint32_t node=0,reserved=0;
+    Vector3 local_translation{};
+    Quaternion local_rotation{};
+    float local_scale=1;
+};
+struct PresentationProxySpec {
+    std::uint32_t size=sizeof(PresentationProxySpec),alternate_count=0,node_count=0,reserved=0;
+    EntityId entity{},expected_mesh{};
+    EntityId alternate_meshes[4]{};
+    PresentationProxyNode node_bindings[4]{};
+};
+struct PresentationProxyCommand {
+    std::uint32_t size=sizeof(PresentationProxyCommand),slot=0,visible=0,mesh_index=0;
+    std::uint64_t activation=0,revision=0,region=0;
+    PresentationProxyPlacement placement=PresentationProxyPlacement::authored;
+    std::uint32_t node_binding=0;
+    double position[3]{};
+    Quaternion rotation{};
+};
+struct PresentationProxySnapshot {
+    std::uint32_t size=sizeof(PresentationProxySnapshot),slot=0,requested_visible=0,mesh_index=0;
+    std::uint64_t activation=0,revision=0,render_frame=0,render_world_ticks=0;
+    std::uint64_t region=0;
+    PresentationProxyPlacement placement=PresentationProxyPlacement::authored;
+    PresentationProxyListing listing=PresentationProxyListing::pending;
+    std::uint32_t authored_rig_part=0,node=0;
+    EntityId entity{},mesh{},attachment_root{};
+    double position[3]{};
+    Quaternion rotation{};
+    Vector3 scale{1,1,1};
+};
+
+inline constexpr std::uint32_t max_visual_joint_offsets=32;
 // Fixed-layout wire values. No STL or game-native object memory crosses the module boundary.
 enum class ComponentKind : std::uint32_t {
     boolean = 1,
@@ -767,6 +811,13 @@ struct HostApi {
     Result (*request_local_first_person)(void *, const LocalFirstPersonRequest *) noexcept = nullptr;
     // Opt-in local-input-only tail; caller owns the output, no retained pointers.
     Result (*read_gamepad)(void *, GamepadSnapshot *) noexcept = nullptr;
+    // Independent visual-only opt-in. Complete current-update batch copied,
+    // never retained input memory; empty batch clears this rig root.
+    Result (*set_visual_joint_offsets)(void*,EntityId,const VisualJointOffset*,std::uint32_t) noexcept=nullptr;
+    Result (*read_visual_rig_node)(void*,EntityId,std::uint32_t,RigNodeSnapshot*) noexcept=nullptr;
+    Result (*admit_presentation_proxies)(void*,std::uint64_t,const PresentationProxySpec*,std::uint32_t) noexcept=nullptr;
+    Result (*apply_presentation_proxies)(void*,std::uint64_t,const PresentationProxyCommand*,std::uint32_t) noexcept=nullptr;
+    Result (*read_presentation_proxy)(void*,EntityId,PresentationProxySnapshot*) noexcept=nullptr;
 };
 
 inline constexpr std::size_t host_api_v1_size = offsetof(HostApi, read_entity);
@@ -775,6 +826,11 @@ inline constexpr std::size_t host_api_v1_legacy_extent = offsetof(HostApi, reque
 inline constexpr const char* local_first_person_v1_opt_in = "vice_enable_local_first_person_v1";
 inline constexpr std::size_t host_api_v1_local_first_person_extent=offsetof(HostApi, read_gamepad);
 inline constexpr const char* gamepad_v1_opt_in="vice_enable_gamepad_v1";
+inline constexpr std::size_t host_api_v1_gamepad_extent=offsetof(HostApi,set_visual_joint_offsets);
+inline constexpr std::size_t host_api_v1_visual_joint_extent=offsetof(HostApi,read_visual_rig_node)+sizeof(decltype(HostApi::read_visual_rig_node));
+inline constexpr const char* visual_joint_offsets_v1_opt_in="vice_enable_visual_joint_offsets_v1";
+inline constexpr std::size_t host_api_v1_presentation_proxy_extent=offsetof(HostApi,read_presentation_proxy)+sizeof(decltype(HostApi::read_presentation_proxy));
+inline constexpr const char* presentation_proxies_v1_opt_in="vice_enable_presentation_proxies_v1";
 
 struct ModuleApi {
     std::uint32_t abi_version = module::abi_version;
@@ -805,6 +861,31 @@ public:
         return host_->read_gamepad(host_->context,&output);
     }
 
+    [[nodiscard]] Result set_visual_joint_offsets(EntityId root,const VisualJointOffset* offsets,std::uint32_t count) const noexcept {
+        if(!host_||host_->size<offsetof(HostApi,set_visual_joint_offsets)+sizeof(host_->set_visual_joint_offsets)||!host_->set_visual_joint_offsets)
+            return Result::unavailable;
+        if(count>max_visual_joint_offsets||(count&&!offsets))return Result::invalid_argument;
+        return host_->set_visual_joint_offsets(host_->context,root,offsets,count);
+    }
+    [[nodiscard]] Result read_visual_rig_node(EntityId root,std::uint32_t node,RigNodeSnapshot& output) const noexcept {
+        if(!host_||host_->size<offsetof(HostApi,read_visual_rig_node)+sizeof(host_->read_visual_rig_node)||!host_->read_visual_rig_node)
+            return Result::unavailable;
+        return host_->read_visual_rig_node(host_->context,root,node,&output);
+    }
+    [[nodiscard]] Result admit_presentation_proxies(std::uint64_t activation,const PresentationProxySpec* specs,std::uint32_t count) const noexcept {
+        if(!host_||host_->size<offsetof(HostApi,admit_presentation_proxies)+sizeof(host_->admit_presentation_proxies)||!host_->admit_presentation_proxies)return Result::unavailable;
+        if(!activation||!specs||!count||count>max_presentation_proxy_specs)return Result::invalid_argument;
+        return host_->admit_presentation_proxies(host_->context,activation,specs,count);
+    }
+    [[nodiscard]] Result apply_presentation_proxies(std::uint64_t activation,const PresentationProxyCommand* commands,std::uint32_t count) const noexcept {
+        if(!host_||host_->size<offsetof(HostApi,apply_presentation_proxies)+sizeof(host_->apply_presentation_proxies)||!host_->apply_presentation_proxies)return Result::unavailable;
+        if(!activation||!commands||!count||count>max_presentation_proxy_specs)return Result::invalid_argument;
+        return host_->apply_presentation_proxies(host_->context,activation,commands,count);
+    }
+    [[nodiscard]] Result read_presentation_proxy(EntityId id,PresentationProxySnapshot& output) const noexcept {
+        if(!host_||host_->size<offsetof(HostApi,read_presentation_proxy)+sizeof(host_->read_presentation_proxy)||!host_->read_presentation_proxy)return Result::unavailable;
+        return host_->read_presentation_proxy(host_->context,id,&output);
+    }
     [[nodiscard]] Result request_local_first_person(const LocalFirstPersonRequest& request) const noexcept {
         if (!host_ || host_->size < offsetof(HostApi, request_local_first_person) +
                                        sizeof(host_->request_local_first_person) ||

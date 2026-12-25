@@ -3736,6 +3736,18 @@ bool RuntimeSceneRenderer::render_legacy(
             std::optional<world::RigPart> rig;
             if (instance.entity!=*local_viewer) {
                 if (const auto mesh_owner=world.find(instance.entity)) rig=world.rig_part(*mesh_owner);
+                // Ephemeral rigid-node cosmetics use the exact projected
+                // readback for local-camera self-visibility only. Never
+                // invent or modify a physical World rig-part binding.
+                if(!rig&&resident_scene.presentation_proxy_receipt){
+                    const auto& receipt=*resident_scene.presentation_proxy_receipt;
+                    for(std::size_t i=0;i<receipt.count;++i){
+                        const auto& v=receipt.entries[i];
+                        if(v.entity==instance.entity&&v.status==ProxyRenderStatus::listed&&!v.visual_attachment_root.is_nil()){
+                            rig=world::RigPart{v.visual_attachment_root,v.node};break;
+                        }
+                    }
+                }
             }
             // Only the local viewer or its near rig parts may be omitted.
             primary_hidden[instance_index]=primary_local_view_hides(*local_viewer,instance.entity,rig,
