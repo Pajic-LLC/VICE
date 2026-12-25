@@ -3,6 +3,7 @@
 #include <vice/runtime/visibility.hpp>
 
 #include "runtime_light_transform.hpp"
+#include "vehicle_lamp_projection.hpp"
 
 #include <vice/math/math.hpp>
 
@@ -118,7 +119,7 @@ RuntimeRenderResidentSceneBuildResult build_runtime_render_resident_scene(
     const float aspect_ratio
 ) {
     RuntimeRenderResidentSceneBuildResult result;
-    result.scene.snapshot = world.snapshot(world::ComponentPayloadSnapshot::render);
+    result.scene.snapshot = detail::vehicle_lamp_render_snapshot(world);
     auto residency_build = build_runtime_render_residency(result.scene.snapshot);
     if (!residency_build) {
         result.diagnostics = std::move(residency_build.diagnostics);
@@ -141,7 +142,9 @@ RuntimeRenderResidentSceneBuildResult build_runtime_render_resident_scene(
             if (reference.role == world::ResourceRole::render_mesh) mesh = reference.resource;
             if (reference.role == world::ResourceRole::render_material) material = reference.resource;
         }
-        if(const auto owner=world.find(entity.persistent_id)) material=world.resource_reference(*owner,world::ResourceRole::render_material);
+        if (!entity.material.is_nil()) {
+            if (const auto owner=world.find(entity.persistent_id)) material=world.resource_reference(*owner,world::ResourceRole::render_material);
+        }
         if (mesh.has_value()) {
             result.scene.meshes.push_back(RenderMeshInstance{
                 .entity = entity.persistent_id,
