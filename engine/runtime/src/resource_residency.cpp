@@ -6,11 +6,13 @@
 #include <algorithm>
 #include <array>
 #include <cstddef>
+#include <cmath>
 #include <cstdint>
 #include <limits>
 #include <optional>
 #include <span>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 
 namespace vice::runtime {
@@ -40,6 +42,18 @@ namespace {
     const world::RegionFidelity right
 ) noexcept {
     return fidelity_priority(left) >= fidelity_priority(right) ? left : right;
+}
+
+[[nodiscard]] bool valid_priority(const RuntimeResourceResidencyPriority value) noexcept {
+    return value == RuntimeResourceResidencyPriority::ordinary ||
+        value == RuntimeResourceResidencyPriority::interactive;
+}
+
+[[nodiscard]] RuntimeResourceResidencyPriority higher_priority(
+    const RuntimeResourceResidencyPriority left,
+    const RuntimeResourceResidencyPriority right
+) noexcept {
+    return static_cast<std::uint8_t>(left) >= static_cast<std::uint8_t>(right) ? left : right;
 }
 
 [[nodiscard]] std::optional<world::ResourceId> texture_resource(
@@ -81,7 +95,8 @@ RuntimeResourceResidencyBuildResult build_runtime_resource_residency_plan(
 
     for (const auto& candidate : candidates) {
         if (!candidate.resource.valid() || candidate.bytes == 0U ||
-            candidate.fidelity == world::RegionFidelity::inactive) {
+            candidate.fidelity == world::RegionFidelity::inactive || !valid_priority(candidate.priority) ||
+            std::isnan(candidate.interactive_distance) || candidate.interactive_distance < 0.0) {
             result.diagnostics = "Runtime resource residency received an invalid candidate.";
             return result;
         }
@@ -96,6 +111,13 @@ RuntimeResourceResidencyBuildResult build_runtime_resource_residency_plan(
             return result;
         }
         found->second.fidelity = higher_fidelity(found->second.fidelity, candidate.fidelity);
+        // Ordinary uses cannot move a shared interactive resource closer.
+        if (candidate.priority == RuntimeResourceResidencyPriority::interactive) {
+            found->second.interactive_distance = found->second.priority == RuntimeResourceResidencyPriority::interactive
+                ? std::min(found->second.interactive_distance, candidate.interactive_distance)
+                : candidate.interactive_distance;
+        }
+        found->second.priority = higher_priority(found->second.priority, candidate.priority);
     }
 
     std::vector<RuntimeResourceResidencyCandidate> ordered;
@@ -105,6 +127,9 @@ RuntimeResourceResidencyBuildResult build_runtime_resource_residency_plan(
         const int left_priority = fidelity_priority(left.fidelity);
         const int right_priority = fidelity_priority(right.fidelity);
         if (left_priority != right_priority) return left_priority > right_priority;
+        if (left.priority != right.priority) return static_cast<std::uint8_t>(left.priority) > static_cast<std::uint8_t>(right.priority);
+        if (left.priority == RuntimeResourceResidencyPriority::interactive && left.interactive_distance != right.interactive_distance)
+            return left.interactive_distance < right.interactive_distance;
         return resource_less(left.resource, right.resource);
     });
 
@@ -122,6 +147,32 @@ RuntimeResourceResidencyBuildResult build_runtime_resource_residency_plan(
     return result;
 }
 
+std::vector<world::PersistentId> runtime_interactive_render_entities(
+    const RuntimeRenderResidentScene& scene
+) {
+    using Set = std::unordered_set<world::PersistentId, world::PersistentIdHash>;
+    Set roots;
+    Set explicit_parts(scene.additional_interactive_entities.begin(), scene.additional_interactive_entities.end());
+    for (const auto& entity : scene.snapshot.entities) {
+        if (entity.spatial_state && (entity.character || entity.vehicle)) roots.insert(entity.persistent_id);
+    }
+    std::vector<world::PersistentId> result;
+    result.reserve(roots.size() + explicit_parts.size());
+    for (const auto& entity : scene.snapshot.entities) {
+        if (!entity.spatial_state) continue;
+        if (roots.contains(entity.persistent_id) ||
+            (entity.rig_part && roots.contains(entity.rig_part->root)) ||
+            explicit_parts.contains(entity.persistent_id)) {
+            result.push_back(entity.persistent_id);
+        }
+    }
+    std::sort(result.begin(), result.end(), [](const auto& left, const auto& right) {
+        return left.bytes() < right.bytes();
+    });
+    result.erase(std::unique(result.begin(), result.end()), result.end());
+    return result;
+}
+
 RuntimeRenderResourceResidencyBuildResult build_runtime_render_resource_residency(
     const RuntimeRenderResidentScene& scene,
     const CookedMeshCatalog& meshes,
@@ -131,23 +182,49 @@ RuntimeRenderResourceResidencyBuildResult build_runtime_render_resource_residenc
 ) {
     RuntimeRenderResourceResidencyBuildResult result;
 
-    using FidelityMap = std::unordered_map<world::ResourceId, world::RegionFidelity, world::ResourceIdHash>;
-    const auto register_fidelity = [](FidelityMap& map, world::ResourceId resource, world::RegionFidelity fidelity) {
-        const auto [entry, inserted] = map.try_emplace(resource, fidelity);
-        if (!inserted) entry->second = higher_fidelity(entry->second, fidelity);
+    struct Importance {
+        world::RegionFidelity fidelity;
+        RuntimeResourceResidencyPriority priority;
+        double interactive_distance;
     };
-    FidelityMap mesh_fidelities;
+    using ImportanceMap = std::unordered_map<world::ResourceId, Importance, world::ResourceIdHash>;
+    const auto prioritized = runtime_interactive_render_entities(scene);
+    const auto instance_importance = [&](const RenderMeshInstance& instance, world::RegionFidelity fidelity) {
+        const bool interactive = std::binary_search(prioritized.begin(), prioritized.end(), instance.entity,
+            [](const auto& left, const auto& right) { return left.bytes() < right.bytes(); });
+        double distance = std::numeric_limits<double>::infinity();
+        if (interactive && scene.interactive_camera_position && world::finite(*scene.interactive_camera_position)) {
+            const auto& position = instance.spatial.global_position;
+            const auto& camera = *scene.interactive_camera_position;
+            const auto measured = std::hypot(position.x-camera.x, position.y-camera.y, position.z-camera.z);
+            if (std::isfinite(measured)) distance = measured;
+        }
+        return Importance{fidelity, interactive ? RuntimeResourceResidencyPriority::interactive : RuntimeResourceResidencyPriority::ordinary, distance};
+    };
+    const auto register_importance = [](ImportanceMap& map, world::ResourceId resource, const Importance importance) {
+        const auto [entry, inserted] = map.try_emplace(resource, importance);
+        if (!inserted) {
+            entry->second.fidelity = higher_fidelity(entry->second.fidelity, importance.fidelity);
+            if (importance.priority == RuntimeResourceResidencyPriority::interactive) {
+                entry->second.interactive_distance = entry->second.priority == RuntimeResourceResidencyPriority::interactive
+                    ? std::min(entry->second.interactive_distance, importance.interactive_distance)
+                    : importance.interactive_distance;
+            }
+            entry->second.priority = higher_priority(entry->second.priority, importance.priority);
+        }
+    };
+    ImportanceMap mesh_importances;
     for (const auto& instance : scene.meshes) {
         const auto fidelity = scene.residency.fidelity(instance.spatial.region);
         if (!fidelity.has_value() || *fidelity == world::RegionFidelity::inactive) {
             result.diagnostics = "Runtime resident mesh references a nonresident region.";
             return result;
         }
-        register_fidelity(mesh_fidelities, instance.mesh, *fidelity);
+        register_importance(mesh_importances, instance.mesh, instance_importance(instance,*fidelity));
     }
     std::vector<RuntimeResourceResidencyCandidate> geometry_candidates;
-    geometry_candidates.reserve(mesh_fidelities.size());
-    for (const auto& [resource, fidelity] : mesh_fidelities) {
+    geometry_candidates.reserve(mesh_importances.size());
+    for (const auto& [resource, importance] : mesh_importances) {
         const auto* const mesh = meshes.find(resource);
         if (mesh == nullptr) {
             result.diagnostics = "Runtime World references missing cooked mesh `" +
@@ -169,7 +246,9 @@ RuntimeRenderResourceResidencyBuildResult build_runtime_render_resource_residenc
         geometry_candidates.push_back(RuntimeResourceResidencyCandidate{
             .resource = resource,
             .bytes = total_bytes,
-            .fidelity = fidelity,
+            .fidelity = importance.fidelity,
+            .priority = importance.priority,
+            .interactive_distance = importance.interactive_distance,
         });
     }
 
@@ -183,16 +262,16 @@ RuntimeRenderResourceResidencyBuildResult build_runtime_render_resource_residenc
     }
     result.residency.geometry = std::move(geometry.plan);
 
-    FidelityMap material_fidelities;
+    ImportanceMap material_importances;
     for (const auto& instance : scene.meshes) {
         if (!instance.material.has_value() || !result.residency.geometry.resident(instance.mesh)) continue;
         const auto fidelity = scene.residency.fidelity(instance.spatial.region);
         if (!fidelity.has_value() || *fidelity == world::RegionFidelity::inactive) continue;
-        register_fidelity(material_fidelities, *instance.material, *fidelity);
+        register_importance(material_importances, *instance.material, instance_importance(instance,*fidelity));
     }
     std::vector<RuntimeResourceResidencyCandidate> texture_candidates;
-    texture_candidates.reserve(material_fidelities.size() * 4U);
-    for (const auto& [resource, fidelity] : material_fidelities) {
+    texture_candidates.reserve(material_importances.size() * 4U);
+    for (const auto& [resource, importance] : material_importances) {
         const auto* const material = materials.find(resource);
         if (material == nullptr) {
             result.diagnostics = "Runtime World references missing cooked material `" +
@@ -223,7 +302,9 @@ RuntimeRenderResourceResidencyBuildResult build_runtime_render_resource_residenc
             texture_candidates.push_back(RuntimeResourceResidencyCandidate{
                 .resource = *texture_id,
                 .bytes = bytes,
-                .fidelity = fidelity,
+                .fidelity = importance.fidelity,
+                .priority = importance.priority,
+                .interactive_distance = importance.interactive_distance,
             });
         }
     }

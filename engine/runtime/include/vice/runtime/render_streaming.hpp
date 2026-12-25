@@ -3,6 +3,7 @@
 #include <vice/runtime/render_residency.hpp>
 #include <vice/runtime/scene.hpp>
 
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -14,6 +15,11 @@ struct RuntimeRenderResidentScene {
     std::vector<RenderMeshInstance> meshes;
     std::vector<RuntimeLight> lights;
     std::vector<RuntimeReflectionProbe> reflection_probes;
+    // Authored render-only vehicle children admitted by the public vehicle
+    // importer relation contract. Entity IDs survive skin/geometry aliases.
+    std::vector<world::PersistentId> additional_interactive_entities;
+    // The actual local runtime camera (including attachment), not a game ID.
+    std::optional<world::GlobalPosition> interactive_camera_position;
 };
 
 struct RuntimeRenderResidentSceneBuildResult {

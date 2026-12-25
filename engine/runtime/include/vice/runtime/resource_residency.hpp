@@ -4,16 +4,26 @@
 #include <vice/runtime/texture.hpp>
 
 #include <cstdint>
+#include <limits>
 #include <span>
 #include <string>
 #include <vector>
 
 namespace vice::runtime {
 
+// Interactive authored actors and their presentation assets receive a bounded
+// first admission within their existing region fidelity. No resource bypasses
+// the configured budget.
+enum class RuntimeResourceResidencyPriority : std::uint8_t { ordinary, interactive };
+
 struct RuntimeResourceResidencyCandidate {
     world::ResourceId resource{};
     std::uint64_t bytes = 0U;
     world::RegionFidelity fidelity = world::RegionFidelity::inactive;
+    RuntimeResourceResidencyPriority priority = RuntimeResourceResidencyPriority::ordinary;
+    // Nearest actual camera distance among interactive uses; infinity means
+    // unavailable. Ordinary resources keep the existing stable-ID ordering.
+    double interactive_distance = std::numeric_limits<double>::infinity();
 };
 
 struct RuntimeResourceResidencyPlan {
@@ -51,6 +61,12 @@ struct RuntimeRenderResourceResidencyBuildResult {
         return diagnostics.empty();
     }
 };
+
+// Typed actor roots, rig parts and validated vehicle presentation children.
+// Sorted stable IDs; no arbitrary entity/UUID heuristic.
+[[nodiscard]] std::vector<world::PersistentId> runtime_interactive_render_entities(
+    const RuntimeRenderResidentScene& scene
+);
 
 [[nodiscard]] RuntimeRenderResourceResidencyBuildResult build_runtime_render_resource_residency(
     const RuntimeRenderResidentScene& scene,

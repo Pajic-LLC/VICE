@@ -1,7 +1,10 @@
 #include <vice/runtime/render_streaming.hpp>
 #include <vice/world/world.hpp>
 
+#include <algorithm>
+#include <cstdint>
 #include <cstdlib>
+#include <vector>
 #include <iostream>
 #include <optional>
 #include <string_view>
@@ -154,6 +157,7 @@ int main() {
 
     auto build = runtime::build_runtime_render_resident_scene(world_state);
     require(static_cast<bool>(build), "initial resident scene builds");
+    require(build.scene.interactive_camera_position == inactive_region.origin, "actual local camera ranks interactive geometry");
     require(build.scene.residency.regions.size() == 2U, "full and reduced regions are resident");
     require(build.scene.residency.regions[0].region == full_region.id, "resident regions sort by RegionId");
     require(build.scene.residency.regions[0].cell == full_region.streaming_cell, "full region keeps cell identity");
@@ -223,6 +227,66 @@ int main() {
     const auto small_build = runtime::build_runtime_render_resident_scene(small_world);
     require(static_cast<bool>(small_build) && small_build.scene.meshes.size() == 1U,
         "single full region keeps existing small-world behavior");
+
+    // Generated neutral vehicles: the canonical upstream importer schema,
+    // not a model name, game relation or arbitrary linked city prop, classifies
+    // independently authored render parts for the shared resource planner.
+    using K = world::ComponentValueKind;
+    const auto kind = required_id("4a422162-09ab-48e9-a7bd-400100000001");
+    const world::ComponentTypeDesc part{{required_id("4a422162-09ab-48e9-a7bd-400100000002")},
+        "Vehicle render part",1,{{1,K::real,"pivot_x"},{2,K::real,"pivot_y"},{3,K::real,"pivot_z"},
+        {4,K::integer,"wheel_slot"},{5,K::real,"rest_suspension"},{6,K::boolean,"roll"}}};
+    const world::ComponentTypeDesc steering{{required_id("4a422162-09ab-48e9-a7bd-400100000003")},
+        "Steering column",1,{{1,K::real,"pivot_x"},{2,K::real,"pivot_y"},{3,K::real,"pivot_z"},
+        {4,K::real,"axis_x"},{5,K::real,"axis_y"},{6,K::real,"axis_z"},{7,K::real,"ratio"},{8,K::real,"lock"}}};
+    const world::ComponentPayload wheel_component{part.id,1,{{1,0.0},{2,0.0},{3,0.0},{4,std::int64_t{0}},{5,0.0},{6,true}}};
+    const world::ComponentPayload steering_component{steering.id,1,{{1,0.0},{2,0.0},{3,0.0},{4,0.0},
+        {5,0.0},{6,1.0},{7,1.0},{8,0.5}}};
+    require(world_state.register_component_type(part) && world_state.register_component_type(steering), "canonical vehicle schemas register");
+    auto car_id=required_id("82000000-0000-4000-8000-000000000001");
+    auto other_car_id=required_id("82000000-0000-4000-8000-000000000002");
+    const auto add_car=[&](world::PersistentId id) {
+        auto car=add_mesh(id,inactive_region,inactive_region.origin.x+5.0);
+        world::RigidBox box; box.half_extents={0.85F,0.25F,1.8F};
+        require(world_state.set_rigid_box(car,box) && world_state.set_vehicle(car,{}), "dynamic vehicle root");
+    };
+    add_car(car_id); add_car(other_car_id);
+    const auto wheel_id=required_id("82000000-0000-4000-8000-000000000003");
+    const auto steering_id=required_id("82000000-0000-4000-8000-000000000004");
+    const auto bare_id=required_id("82000000-0000-4000-8000-000000000005");
+    const auto wrong_parent_id=required_id("82000000-0000-4000-8000-000000000006");
+    const auto off_id=required_id("82000000-0000-4000-8000-000000000007");
+    const auto duplicate_id=required_id("82000000-0000-4000-8000-000000000008");
+    const auto physical_id=required_id("82000000-0000-4000-8000-000000000009");
+    const auto ambiguous_id=required_id("82000000-0000-4000-8000-00000000000a");
+    for (auto id : {wheel_id,steering_id,bare_id,wrong_parent_id,duplicate_id,physical_id,ambiguous_id}) {
+        const auto entity=add_mesh(id,inactive_region,inactive_region.origin.x+8.0);
+        if (id==physical_id) require(world_state.set_rigid_box(entity,{}), "physical linked part");
+    }
+    add_mesh(off_id,full_region,full_region.origin.x+8.0);
+    const auto link=[&](world::PersistentId owner, world::PersistentId child,
+                        const std::optional<world::ComponentPayload>& payload) {
+        const world::RelationKey key{owner,kind,child};
+        require(world_state.add_relation(key), "authored vehicle edge");
+        if (payload) require(world_state.set_relation_component(key,*payload), "typed vehicle edge");
+        return key;
+    };
+    link(car_id,wheel_id,wheel_component);
+    link(car_id,steering_id,steering_component);
+    link(car_id,bare_id,std::nullopt);
+    link(reduced_mesh_id,wrong_parent_id,wheel_component);
+    link(car_id,off_id,wheel_component);
+    link(car_id,duplicate_id,wheel_component);
+    link(other_car_id,duplicate_id,wheel_component);
+    link(car_id,physical_id,wheel_component);
+    auto ambiguous=link(car_id,ambiguous_id,wheel_component);
+    require(world_state.set_relation_component(ambiguous,steering_component), "ambiguous role fixture");
+    const auto vehicle_build=runtime::build_runtime_render_resident_scene(world_state);
+    require(static_cast<bool>(vehicle_build), "typed interactive scene builds");
+    require(vehicle_build.scene.additional_interactive_entities == std::vector{wheel_id,steering_id},
+        "only unique resident, typed render-only vehicle children get interactive nomination");
+    require(find_mesh(vehicle_build.scene,bare_id) && find_mesh(vehicle_build.scene,physical_id),
+        "unprioritized ordinary render meshes still render");
 
     (void)full_mesh;
     return 0;

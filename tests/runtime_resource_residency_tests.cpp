@@ -84,5 +84,105 @@ int main() {
         require(!static_cast<bool>(plan), "conflicting shared-resource byte sizes are rejected");
     }
 
+    // The actual renderer assigns generated skin aliases late UUIDs. A full
+    // region's static map must not win merely because its ID sorts first.
+    const auto skin_alias = resource("fadf534b-494e-4000-8000-000000000001");
+    using Priority = runtime::RuntimeResourceResidencyPriority;
+    {
+        const runtime::RuntimeResourceResidencyCandidate candidates[]{
+            {.resource = low_id, .bytes = 6U, .fidelity = world::RegionFidelity::full},
+            {.resource = skin_alias, .bytes = 6U, .fidelity = world::RegionFidelity::full,
+                 .priority = Priority::interactive},
+        };
+        const auto plan = runtime::build_runtime_resource_residency_plan(candidates, 6U);
+        require(static_cast<bool>(plan) && plan.plan.resident(skin_alias) && !plan.plan.resident(low_id),
+            "interactive high-ID skin stays resident in constrained same-region budget");
+        require(plan.plan.resident_bytes == 6U && plan.plan.budget_bytes == 6U, "priority never exceeds budget");
+    }
+    {
+        const runtime::RuntimeResourceResidencyCandidate candidates[]{
+            {.resource = low_id, .bytes = 4U, .fidelity = world::RegionFidelity::full},
+            {.resource = skin_alias, .bytes = 4U, .fidelity = world::RegionFidelity::full},
+            {.resource = skin_alias, .bytes = 4U, .fidelity = world::RegionFidelity::full,
+                 .priority = Priority::interactive},
+        };
+        const auto plan = runtime::build_runtime_resource_residency_plan(candidates, 4U);
+        require(static_cast<bool>(plan) && plan.plan.resident(skin_alias) && plan.plan.resident_bytes == 4U,
+            "shared interactive resource elevates priority without double charging");
+    }
+    {
+        const runtime::RuntimeResourceResidencyCandidate candidates[]{
+            {.resource = low_id, .bytes = 4U, .fidelity = world::RegionFidelity::full},
+            {.resource = skin_alias, .bytes = 4U, .fidelity = world::RegionFidelity::reduced,
+                 .priority = Priority::interactive},
+        };
+        const auto plan = runtime::build_runtime_resource_residency_plan(candidates, 4U);
+        require(static_cast<bool>(plan) && plan.plan.resident(low_id) && !plan.plan.resident(skin_alias),
+            "existing full-versus-reduced fidelity ordering retained");
+    }
+    {
+        const runtime::RuntimeResourceResidencyCandidate candidates[]{
+            {.resource = low_id, .bytes = 4U, .fidelity = world::RegionFidelity::full},
+            {.resource = skin_alias, .bytes = 8U, .fidelity = world::RegionFidelity::full,
+                 .priority = Priority::interactive},
+        };
+        const auto plan = runtime::build_runtime_resource_residency_plan(candidates, 4U);
+        require(static_cast<bool>(plan) && plan.plan.resident(low_id) && !plan.plan.resident(skin_alias),
+            "oversized interactive resource does not violate hard cap");
+    }
+    {
+        const runtime::RuntimeResourceResidencyCandidate candidates[]{
+            {.resource = low_id, .bytes = 4U, .fidelity = world::RegionFidelity::full,
+                 .priority = Priority::interactive, .interactive_distance = 50.0},
+            {.resource = skin_alias, .bytes = 4U, .fidelity = world::RegionFidelity::full,
+                 .priority = Priority::interactive, .interactive_distance = 4.0},
+        };
+        const auto plan = runtime::build_runtime_resource_residency_plan(candidates, 4U);
+        require(static_cast<bool>(plan) && plan.plan.resident(skin_alias) && !plan.plan.resident(low_id),
+            "near-camera interactive asset wins even with a later UUID");
+    }
+    {
+        const runtime::RuntimeResourceResidencyCandidate candidates[]{
+            {.resource = low_id, .bytes = 4U, .fidelity = world::RegionFidelity::full,
+                 .interactive_distance = 0.0}, // ordinary proximity must not elevate
+            {.resource = high_id, .bytes = 4U, .fidelity = world::RegionFidelity::full,
+                 .priority = Priority::interactive, .interactive_distance = 5.0},
+            {.resource = low_id, .bytes = 4U, .fidelity = world::RegionFidelity::full,
+                 .priority = Priority::interactive, .interactive_distance = 15.0},
+        };
+        const auto plan = runtime::build_runtime_resource_residency_plan(candidates, 4U);
+        require(static_cast<bool>(plan) && plan.plan.resident(high_id) && !plan.plan.resident(low_id),
+            "shared ordinary occurrence does not fabricate nearer interactive distance");
+    }
+    {
+        const runtime::RuntimeResourceResidencyCandidate candidates[]{
+            {.resource = low_id, .bytes = 4U, .fidelity = world::RegionFidelity::full,
+                 .priority = Priority::interactive, .interactive_distance = -1.0},
+        };
+        require(!runtime::build_runtime_resource_residency_plan(candidates, 4U), "invalid interactive distance rejected");
+    }
+    {
+        runtime::RuntimeRenderResidentScene scene;
+        auto actor = resource("90000000-0000-4000-8000-000000000011").value;
+        auto skin = resource("90000000-0000-4000-8000-000000000012").value;
+        auto car = resource("90000000-0000-4000-8000-000000000013").value;
+        auto wheel = resource("90000000-0000-4000-8000-000000000014").value;
+        auto unrelated = resource("90000000-0000-4000-8000-000000000015").value;
+        auto nonspatial = resource("90000000-0000-4000-8000-000000000016").value;
+        auto unknown = resource("90000000-0000-4000-8000-000000000017").value;
+        const world::SpatialState spatial{{0,0,0},world::RegionId{1}};
+        world::SnapshotEntity actor_row{};actor_row.persistent_id=actor;actor_row.spatial_state=spatial;actor_row.character=world::Character{};
+        world::SnapshotEntity skin_row{};skin_row.persistent_id=skin;skin_row.spatial_state=spatial;skin_row.rig_part=world::RigPart{actor,1};
+        world::SnapshotEntity car_row{};car_row.persistent_id=car;car_row.spatial_state=spatial;car_row.vehicle=world::Vehicle{};
+        world::SnapshotEntity wheel_row{};wheel_row.persistent_id=wheel;wheel_row.spatial_state=spatial;
+        world::SnapshotEntity unrelated_row{};unrelated_row.persistent_id=unrelated;unrelated_row.spatial_state=spatial;
+        world::SnapshotEntity nonspatial_row{};nonspatial_row.persistent_id=nonspatial;nonspatial_row.character=world::Character{};
+        scene.snapshot.entities={unrelated_row,wheel_row,skin_row,actor_row,nonspatial_row,car_row};
+        scene.additional_interactive_entities={wheel,wheel,unknown};
+        const auto actual=runtime::runtime_interactive_render_entities(scene);
+        require(actual==std::vector<world::PersistentId>{actor,skin,car,wheel},
+            "typed roots, their rig parts and admitted vehicle child IDs only; unknown and nonspatial excluded");
+    }
+
     return 0;
 }
