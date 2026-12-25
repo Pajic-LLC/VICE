@@ -93,6 +93,11 @@ class RegistryTests(unittest.TestCase):
             check_registry_transition(current,{**current,"consumers":current["consumers"][:1]})
         with self.assertRaisesRegex(Invalid,"downgraded"):
             check_registry_transition(current,previous)
+        for field,value in (("branch","other"),("workflow",".github/workflows/fake.yml")):
+            moved = copy.deepcopy(current)
+            moved["consumers"][0][field] = value
+            with self.subTest(field=field), self.assertRaisesRegex(Invalid,"cannot silently change"):
+                check_registry_transition(current,moved)
         private = {**h,"repository":"Pajic-LLC/PrivateTest"}
         with self.assertRaisesRegex(Invalid,"no known job contract"):
             check_registry({**REGISTRY,"consumers":[private]})
@@ -167,7 +172,7 @@ class EvidenceTests(unittest.TestCase):
         self.run = f"repos/{REPO}/actions/runs/5678"
         self.jobs = f"{self.run}/jobs?filter=latest&per_page=100"
         self.responses = {
-            self.jobs: {"jobs": [{"name": name, "status": "completed", "conclusion": "success"}
+            self.jobs: {"total_count": len(self.consumers[REPO]["required_jobs"]), "jobs": [{"name": name, "status": "completed", "conclusion": "success"}
                                  for name in self.consumers[REPO]["required_jobs"]]},
             self.candidate: locked(ENGINE_SHA), self.live: locked(ENGINE_SHA),
             self.run: run_record(5678, CONSUMER_SHA, self.consumers[REPO]["workflow"]),
@@ -231,11 +236,15 @@ class EvidenceTests(unittest.TestCase):
             [selected,{**selected,"conclusion":"failure"},*green["jobs"][1:]],
         ):
             with self.subTest(scenario=scenario):
-                self.responses[self.jobs] = {"jobs":scenario}
+                self.responses[self.jobs] = {"total_count":len(scenario),"jobs":scenario}
                 problems = audit(self.responses.__getitem__, ENGINE_SHA, self.consumers, self.evidence)
                 self.assertIn("missing successful jobs",problems[0])
         self.responses[self.jobs] = green
         self.assertEqual(audit(self.responses.__getitem__, ENGINE_SHA, self.consumers, self.evidence),[])
+        for bad_count in (None, True, len(green["jobs"])+1, len(green["jobs"])-1):
+            self.responses[self.jobs] = {**green,"total_count":bad_count}
+            self.assertIn("truncated latest job records",
+                          audit(self.responses.__getitem__,ENGINE_SHA,self.consumers,self.evidence)[0])
 
     def test_lock_rejects_fork_and_branch_alias(self):
         for data in (locked(ENGINE_SHA, "https://github.com/fork/VICE.git"), locked("main")):
@@ -250,7 +259,7 @@ class EvidenceTests(unittest.TestCase):
         jobs = f"{path}/jobs?filter=latest&per_page=100"
         responses = {
             path: run_record(1234, ENGINE_SHA, ENGINE_WORKFLOW),
-            jobs: {"jobs": [{"name": job, "status": "completed", "conclusion": "success"} for job in sorted(ENGINE_JOBS)]},
+            jobs: {"total_count":len(ENGINE_JOBS),"jobs": [{"name": job, "status": "completed", "conclusion": "success"} for job in sorted(ENGINE_JOBS)]},
         }
         check_engine(Path("."), PUBLISHED, responses.__getitem__)
         responses[jobs]["jobs"][0]["conclusion"] = "skipped"

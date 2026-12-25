@@ -115,6 +115,8 @@ def check_registry_transition(previous_data, current_data):
         require(name.lower() in current_by_lower,
                 f"{name}: registered consumer cannot silently disappear from release evidence")
         new = current_by_lower[name.lower()]
+        require(all(item[scope] == new[scope] for scope in ("branch", "lock_path", "workflow")),
+                f"{name}: existing registry branch, lock path and workflow cannot silently change")
         require(set(item["required_jobs"]) <= set(new["required_jobs"]),
                 f"{name}: registered required jobs cannot be weakened")
     # Once the public versioned registry exists, both maintained targets are mandatory.
@@ -227,6 +229,8 @@ def check_run(get, repo, expected, receipt, workflow, jobs=None):
         available = response.get("jobs")
         require(isinstance(available, list) and all(isinstance(job, dict) for job in available),
                 f"{repo}: run {receipt} has unavailable job records")
+        require(type(response.get("total_count")) is int and response["total_count"] == len(available),
+                f"{repo}: run {receipt} has incomplete or truncated latest job records")
         # A repeated required name is ambiguous evidence, not an invitation to
         # choose one passing record or infer success from overall run status.
         passed = set()
