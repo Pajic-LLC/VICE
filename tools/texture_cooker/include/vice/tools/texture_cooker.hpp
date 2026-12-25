@@ -48,6 +48,10 @@ struct CookResult {
 
 [[nodiscard]] ParseResult parse_source_manifest(std::string_view source_text);
 [[nodiscard]] ImageDecodeResult decode_ppm(std::span<const std::byte> bytes);
+// Bounded 8-bit PNG intake for embedded authoring inputs, before allocating pixels.
+// Ordinary texture cooking retains its existing input contract.
+[[nodiscard]] ImageDecodeResult decode_embedded_png(std::span<const std::byte> bytes,
+                                                    std::size_t pixel_budget);
 [[nodiscard]] CookResult cook(const TextureSource& source, std::span<const std::byte> image_bytes);
 [[nodiscard]] bool write_asset(
     const std::filesystem::path& path,

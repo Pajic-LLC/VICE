@@ -105,7 +105,7 @@ part-specific diagnostic rather than guessed.
 
 ### Opt-in skin swatches
 
-Select `"surface": "skin"` in a VICE material mapping for opaque, dielectric skin. This uses the renderer’s skin-specific red/green/blue wrapped direct diffuse lobe and its 0.028 normal-incidence dielectric reflectance. Supply authored base color in sRGB, roughness/normal data in linear, with metallic zero and opaque alpha. No material is classified by its name or color. The default remains ordinary opaque PBR. This is an opaque per-draw approximation, not thickness-based subsurface transport, a strand hair BSDF, or support for textured skeletal imports not otherwise available in the rig pipeline.
+Select `"surface": "skin"` in a VICE material mapping for opaque, dielectric skin. This uses the renderer’s skin-specific red/green/blue wrapped direct diffuse lobe and its 0.028 normal-incidence dielectric reflectance. Supply authored base color in sRGB, roughness/normal data in linear, with metallic zero and opaque alpha. No material is classified by its name or color. The default remains ordinary opaque PBR. This is an opaque per-draw approximation, not thickness-based subsurface transport, a strand hair BSDF, or support for skin-specific skeletal materials. The weighted rig intake's derivative normal-approximation mode has its own explicit admission checks. The separate rig importer has an explicit bounded opaque metallic/roughness PBR intake; see [weighted skeletal presentation](../../docs/architecture/weighted-skeletal-presentation.md).
 
 To check the staged skin and ordinary surfaces with identical inputs on macOS, run `python tools/render_reference/skin_mapping_gate.py --tools <native-build>/tools --out <new-scratch-directory>` with NumPy and Pillow installed.
 

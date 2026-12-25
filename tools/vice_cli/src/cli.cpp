@@ -881,9 +881,11 @@ CommandResult execute(
     const CommandEnvironment& environment
 ) {
     if(arguments.size()>=2U&&arguments[0]=="rig"&&arguments[1]=="import"){
-        if(arguments.size()!=6)return failure(exit_usage,"rig.import","Usage: vice rig import <embedded.gltf|glb> <new-directory> <rig-uuid> <root-uuid>");
+        const bool derived = arguments.size() == 8 && arguments[6] == "--textured-pbr" && arguments[7] == "--derive-normal-tangents";
+        const bool pbr = (arguments.size() == 7 && arguments[6] == "--textured-pbr") || derived;
+        if(arguments.size()!=6 && !pbr)return failure(exit_usage,"rig.import","Usage: vice rig import <embedded.gltf|glb> <new-directory> <rig-uuid> <root-uuid> [--textured-pbr [--derive-normal-tangents]]");
         const auto id=world::PersistentId::parse(arguments[4]),root=world::PersistentId::parse(arguments[5]);if(!id||!root)return failure(exit_validation,"rig.import","Invalid rig/root UUID.");std::string d;
-        if(!tools::import_rig(std::filesystem::path{arguments[2]},std::filesystem::path{arguments[3]},{*id},*root,&d))return failure(exit_validation,"rig.import",d);
+        if(!tools::import_rig(std::filesystem::path{arguments[2]},std::filesystem::path{arguments[3]},{*id},*root,&d,{.textured_pbr = pbr, .derive_normal_tangents = derived}))return failure(exit_validation,"rig.import",d);
         return CommandResult{.exit_code=exit_success,.json=response_json("rig.import",true,{},"{\"state\":\"imported\"}")};
     }
     if (arguments.size() >= 2U && arguments[0] == "world" && arguments[1] == "edit") {

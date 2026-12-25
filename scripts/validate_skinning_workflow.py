@@ -94,6 +94,68 @@ def validate(vice, native):
             imported(name, document, data, False)
         result["passed"].append("malformed_and_unsupported_skin_inputs_never_partially_publish")
 
+        fixture = example.parent.parent / "tests/rig_pbr_import_fixture.gltf"
+        authored = root / "standard-pbr"
+        base_args = [str(vice), "rig", "import", str(fixture)]
+        ids = ["a4000000-0000-4000-8000-000000000200",
+               "a2000000-0000-4000-8000-000000000003"]
+        legacy = root / "legacy-pbr"
+        old = subprocess.run([*base_args, str(legacy), *ids],
+                             capture_output=True, text=True, timeout=60)
+        if old.returncode == 0 or legacy.exists():
+            raise RuntimeError("Textured material must remain an explicit import opt-in")
+        fresh = subprocess.run([*base_args, str(authored), *ids, "--textured-pbr"],
+                               capture_output=True, text=True, timeout=60)
+        if fresh.returncode:
+            raise RuntimeError(f"Textured rig import through the normal CLI failed: {fresh.stdout} {fresh.stderr}")
+        files = list((authored / "materials").glob("*.vmat"))
+        if (len(files) != 1 or "fragment vice_surface_fs" not in files[0].read_text() or
+                "resource render_material " not in (authored / "bindings.vworld").read_text() or
+                len(list((authored / "textures").glob("*.vtex"))) != 4):
+            raise RuntimeError("Textured CLI import did not stage the complete material/source bindings")
+        # Check the normal GLB path too: convert the original generated fixture's
+        # own embedded BIN, never resolve external images or change its channels.
+        container = json.loads(fixture.read_text())
+        payload = base64.b64decode(container["buffers"][0].pop("uri").split(",", 1)[1], validate=True)
+        packet = json.dumps(container, separators=(",", ":")).encode()
+        packet += b" " * (-len(packet) % 4)
+        payload += b"\x00" * (-len(payload) % 4)
+        glb = root / "standard-pbr.glb"
+        glb.write_bytes(struct.pack("<4sII", b"glTF", 2, 12+8+len(packet)+8+len(payload)) +
+                        struct.pack("<I4s", len(packet), b"JSON") + packet +
+                        struct.pack("<I4s", len(payload), b"BIN\x00") + payload)
+        binary = root / "binary-pbr"
+        run = subprocess.run([str(vice), "rig", "import", str(glb), str(binary), *ids, "--textured-pbr"],
+                             capture_output=True, text=True, timeout=60)
+        if run.returncode:
+            raise RuntimeError(f"Textured GLB import failed: {run.stdout} {run.stderr}")
+        def inventory(path):
+            return {str(file.relative_to(path)): file.read_bytes()
+                    for file in path.rglob("*") if file.is_file()}
+        if inventory(binary) != inventory(authored):
+            raise RuntimeError("Same embedded textures must stage identically from glTF or GLB")
+        result["passed"].append("ordinary_rig_cli_textured_pbr_opt_in_glb_parity_and_legacy_rejection")
+        normal_doc = json.loads(fixture.read_text())
+        normal_doc["materials"][0]["normalTexture"] = {"index": 3, "scale": .6}
+        normal_src = root / "normal-map.gltf"
+        normal_src.write_text(json.dumps(normal_doc, separators=(",", ":")))
+        n_args = [str(vice), "rig", "import", str(normal_src)]
+        unsupported = root / "normal-no-tangent-permission"
+        reject = subprocess.run([*n_args, str(unsupported), *ids, "--textured-pbr"],
+                                capture_output=True, text=True, timeout=60)
+        if reject.returncode == 0 or unsupported.exists():
+            raise RuntimeError("Missing authored tangent must not be silently accepted")
+        derived = root / "normal-derived"
+        run = subprocess.run([*n_args, str(derived), *ids, "--textured-pbr", "--derive-normal-tangents"],
+                             capture_output=True, text=True, timeout=60)
+        if run.returncode:
+            raise RuntimeError(f"Explicit derivative normal-map import failed: {run.stdout} {run.stderr}")
+        normal_material = next((derived / "materials").glob("*.vmat")).read_text().splitlines()
+        scale = next(line for line in normal_material if line.startswith("normal_scale "))
+        if abs(float(scale.split()[1]) - .6) > 1e-6:
+            raise RuntimeError("Normal-map metadata did not survive the normal import")
+        result["passed"].append("ordinary_rig_cli_explicit_missing_tangent_opt_in")
+
     if native:
         observed = result["observed"]
         walk, ride, resumed = observed["walking"], observed["driving"]["character"], observed["resumed_exit"]["character"]

@@ -562,6 +562,30 @@ ImageDecodeResult decode_ppm(const std::span<const std::byte> bytes) {
     return result;
 }
 
+ImageDecodeResult decode_embedded_png(const std::span<const std::byte> bytes,
+                                     const std::size_t pixel_budget) {
+    constexpr std::array<unsigned char, 16> signature{137,80,78,71,13,10,26,10,0,0,0,13,73,72,68,82};
+    if (bytes.size() < 33U || bytes.size() > 16U * 1024U * 1024U ||
+        !std::equal(signature.begin(), signature.end(), bytes.begin(),
+                    [](unsigned char a, std::byte b) { return a == std::to_integer<unsigned char>(b); }) ||
+        std::to_integer<unsigned>(bytes[24]) != 8U) {
+        return {std::nullopt, "Embedded rig maps require an 8-bit PNG (up to 16 MiB)."};
+    }
+    int width = 0, height = 0, channels = 0;
+    if (!stbi_info_from_memory(reinterpret_cast<const stbi_uc*>(bytes.data()),
+                               static_cast<int>(bytes.size()), &width, &height, &channels) ||
+        width <= 0 || height <= 0 || width > 4096 || height > 4096 ||
+        static_cast<std::size_t>(width) * static_cast<std::size_t>(height) > pixel_budget) {
+        return {std::nullopt, "Embedded rig map dimensions or aggregate pixel budget exceeded."};
+    }
+    auto image = decode_png(bytes);
+    if (image.image && (image.image->width != static_cast<std::uint32_t>(width) ||
+                        image.image->height != static_cast<std::uint32_t>(height))) {
+        return {std::nullopt, "Embedded PNG dimensions changed during decode."};
+    }
+    return image;
+}
+
 CookResult cook(
     const TextureSource& source,
     const std::span<const std::byte> image_bytes

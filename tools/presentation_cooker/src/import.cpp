@@ -13,6 +13,7 @@
 #include <unordered_map>
 #include <unordered_set>
 #include <vice/tools/presentation_cooker.hpp>
+#include "rig_pbr_import.hpp"
 namespace vice::tools {
 namespace {
 world::PersistentId derived(world::PersistentId seed, unsigned kind, std::uint32_t index) {
@@ -57,11 +58,63 @@ struct Budget {
 struct Vertex {
     float p[3]{}, n[3]{0, 1, 0}, color[3]{1, 1, 1}, uv[2]{};
 };
+// Validate the actual bind triangle chart against the existing V3 shader's
+// derivative frame. Do not claim an unrelated authored tangent basis matches.
+using D3 = std::array<double, 3>;
+D3 vec(const float *v) { return {v[0],v[1],v[2]}; }
+D3 minus(D3 a,D3 b) { return {a[0]-b[0],a[1]-b[1],a[2]-b[2]}; }
+D3 times(D3 a,double x) { return {a[0]*x,a[1]*x,a[2]*x}; }
+double dot(D3 a,D3 b) { return a[0]*b[0]+a[1]*b[1]+a[2]*b[2]; }
+D3 cross(D3 a,D3 b) { return {a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]}; }
+bool unit_direction(D3 &a) {
+    const auto n=dot(a,a);
+    if (!std::isfinite(n)||n<=1.e-24) return false;
+    a=times(a,1/std::sqrt(n));return true;
+}
+bool normal_frame(const std::vector<Vertex> &vertices, const std::uint32_t *ids,
+                  const std::vector<std::array<float,4>> &authored, std::uint32_t base) {
+    const auto &v0=vertices[ids[0]],&v1=vertices[ids[1]],&v2=vertices[ids[2]];
+    const auto e1=minus(vec(v1.p),vec(v0.p)),e2=minus(vec(v2.p),vec(v0.p));
+    const double u1=double(v1.uv[0])-v0.uv[0], v1d=double(v1.uv[1])-v0.uv[1],
+                 u2=double(v2.uv[0])-v0.uv[0], v2d=double(v2.uv[1])-v0.uv[1];
+    const double det=u1*v2d-v1d*u2;
+    // Relative chart threshold reflects the derivative shader's determinant
+    // guard. Missing or collinear geometry has no meaningful tangent basis.
+    const auto area=cross(e1,e2);
+    if (!std::isfinite(det)||std::abs(det)<=1.e-4*std::hypot(u1,v1d)*std::hypot(u2,v2d)||
+        !std::isfinite(dot(area,area))||dot(area,area)<=1.e-24) return false;
+    const double sign=det<0 ? -1 : 1;
+    auto tangent=times(minus(times(e1,v2d),times(e2,v1d)),sign);
+    auto bitangent=times(minus(times(e2,u1),times(e1,u2)),sign);
+    if (!unit_direction(tangent)||!unit_direction(bitangent)) return false;
+    for (unsigned corner=0;corner<3;++corner) {
+        const auto &vertex=vertices[ids[corner]];
+        auto n=vec(vertex.n);
+        if (!unit_direction(n)) return false;
+        auto t=minus(tangent,times(n,dot(n,tangent)));
+        if (!unit_direction(t)) return false;
+        const auto perp=cross(n,t);
+        const double handed=dot(perp,bitangent);
+        if (!std::isfinite(handed)||std::abs(handed)<=1.e-4) return false;
+        if (!authored.empty()) {
+            const auto &input=authored[ids[corner]-base];
+            auto wanted=vec(input.data());
+            if (!std::isfinite(dot(wanted,wanted))||std::abs(dot(wanted,wanted)-1)>0.02||
+                std::abs(dot(n,wanted))>0.02||
+                (input[3]!=1.F&&input[3]!=-1.F)||
+                input[3]!=(handed<0 ? -1.F : 1.F)||!unit_direction(wanted)||dot(wanted,t)<0.995)
+                return false;
+        }
+    }
+    return true;
+}
 } // namespace
 bool import_rig(const std::filesystem::path &source, const std::filesystem::path &output,
-                world::ResourceId id, world::PersistentId root, std::string *d) {
+                world::ResourceId id, world::PersistentId root, std::string *d, RigImportOptions import_options) {
     if (!id.valid() || root.is_nil())
         return fail(d, "Rig and root UUIDs must be non-nil.");
+    if (import_options.derive_normal_tangents && !import_options.textured_pbr)
+        return fail(d, "Derivative normal frames require --textured-pbr.");
     std::error_code ec;
     const auto bytes = std::filesystem::file_size(source, ec);
     if (ec || bytes > rig_import_source_bytes)
@@ -81,6 +134,9 @@ bool import_rig(const std::filesystem::path &source, const std::filesystem::path
         data->animations_count == 0 || data->animations_count > 64 || data->scenes_count != 1)
         return fail(d,
                     "Import supports one scene, 1-128 nodes, up to 128 skins and 1-64 animations.");
+    if (import_options.textured_pbr &&
+        (data->extensions_required_count != 0 || data->extensions_used_count != 0))
+        return fail(d, "Textured rig import supports core glTF only; declared extensions are unsupported.");
     std::size_t buffer_bytes = 0;
     for (std::size_t i = 0; i < data->buffers_count; ++i) {
         const auto &b = data->buffers[i];
@@ -132,9 +188,17 @@ bool import_rig(const std::filesystem::path &source, const std::filesystem::path
     presentation::Rig rig;
     rig.id = id;
     std::map<std::uint32_t, std::string> mesh_files;
+    std::map<std::uint32_t, world::ResourceId> mesh_materials;
+    RigPbrImport pbr{id};
     std::size_t imported_vertices = 0, imported_indices = 0, imported_keys = 0;
     for (std::size_t i = 0; i < nodes.size(); ++i) {
         const auto *n = nodes[i];
+        // Reject even an incorrectly undeclared instancing extension rather
+        // than silently importing one ordinary mesh in place of many.
+        if (import_options.textured_pbr &&
+            (n->has_mesh_gpu_instancing || n->extensions_count ||
+             (n->mesh && n->mesh->extensions_count)))
+            return fail(d, "Textured rig node/mesh extensions and GPU instancing are unsupported.");
         if (n->has_matrix || n->weights_count ||
             (n->has_scale && (n->scale[0] != n->scale[1] || n->scale[0] != n->scale[2])))
             return fail(d, "Rig nodes require uniform TRS; matrices and morph weights are "
@@ -154,6 +218,14 @@ bool import_rig(const std::filesystem::path &source, const std::filesystem::path
             std::vector<std::uint32_t> triangles;
             presentation::Skin skin;
             skin.node = static_cast<std::uint32_t>(i);
+            bool pbr_uv = false, pbr_normal = false;
+            if (import_options.textured_pbr) {
+                world::ResourceId material{};
+                if (!pbr.prepare(*data, *n->mesh, material, pbr_uv, pbr_normal, d))
+                    return false;
+                if (material.valid())
+                    mesh_materials.emplace(static_cast<std::uint32_t>(i), material);
+            }
             if (n->skin) {
                 const auto &source_skin = *n->skin;
                 if (!source_skin.joints_count || source_skin.joints_count > 128)
@@ -181,7 +253,7 @@ bool import_rig(const std::filesystem::path &source, const std::filesystem::path
                     return fail(
                         d, "Rig geometry requires uncompressed triangles without morph targets.");
                 const cgltf_accessor *positions = nullptr, *normals = nullptr, *colors = nullptr,
-                                     *uv = nullptr;
+                                     *uv = nullptr, *tangents = nullptr;
                 const cgltf_accessor *joints[2]{}, *weights[2]{};
                 for (std::size_t a = 0; a < primitive.attributes_count; ++a) {
                     const auto &attr = primitive.attributes[a];
@@ -193,6 +265,8 @@ bool import_rig(const std::filesystem::path &source, const std::filesystem::path
                         colors = attr.data;
                     else if (attr.type == cgltf_attribute_type_texcoord && attr.index == 0)
                         uv = attr.data;
+                    else if (attr.type == cgltf_attribute_type_tangent)
+                        tangents = attr.data;
                     else if (attr.type == cgltf_attribute_type_joints ||
                              attr.type == cgltf_attribute_type_weights) {
                         if (!n->skin || attr.index < 0 || attr.index > 1)
@@ -213,6 +287,23 @@ bool import_rig(const std::filesystem::path &source, const std::filesystem::path
                 if (positions->count > rig_import_total_vertices - imported_vertices)
                     return fail(d, "Total imported vertex budget exceeded.");
                 imported_vertices += positions->count;
+                if (pbr_uv && (!uv || uv->type != cgltf_type_vec2 || uv->count != positions->count ||
+                               uv->is_sparse || !uv->buffer_view))
+                    return fail(d, "Textured rig material requires a dense TEXCOORD_0 on every primitive.");
+                std::vector<std::array<float,4>> authored_tangents;
+                if (pbr_normal) {
+                    if (!tangents && !import_options.derive_normal_tangents)
+                        return fail(d, "Normal map requires authored matching TANGENT, or explicit --derive-normal-tangents for absent tangents.");
+                    if (tangents && (tangents->type!=cgltf_type_vec4 || tangents->count!=positions->count ||
+                        tangents->component_type!=cgltf_component_type_r_32f || tangents->is_sparse || !tangents->buffer_view))
+                        return fail(d, "Normal-mapped rig requires a dense float VEC4 TANGENT stream.");
+                    if (tangents) {
+                        authored_tangents.resize(positions->count);
+                        for (std::size_t v=0;v<positions->count;++v)
+                            if (!cgltf_accessor_read_float(tangents,v,authored_tangents[v].data(),4))
+                                return fail(d, "Unreadable normal-map tangent stream.");
+                    }
+                }
                 if (n->skin) {
                     if (!joints[0] || !weights[0] ||
                         ((joints[1] != nullptr) != (weights[1] != nullptr)) ||
@@ -236,12 +327,14 @@ bool import_rig(const std::filesystem::path &source, const std::filesystem::path
                         }
                 }
                 float tint[4]{1, 1, 1, 1};
-                if (primitive.material) {
+                if (primitive.material && !import_options.textured_pbr) {
                     const auto &m = *primitive.material;
                     if (m.pbr_metallic_roughness.base_color_texture.texture ||
+                        m.pbr_metallic_roughness.metallic_roughness_texture.texture ||
+                        m.occlusion_texture.texture || m.normal_texture.texture || m.emissive_texture.texture ||
                         m.alpha_mode != cgltf_alpha_mode_opaque)
-                        return fail(d, "First character importer supports opaque vertex/base "
-                                       "colors; textured/translucent materials are rejected.");
+                        return fail(d, "Legacy character importer supports opaque vertex/base colors; use "
+                                       "--textured-pbr for its supported embedded opaque material profile.");
                     std::copy(m.pbr_metallic_roughness.base_color_factor,
                               m.pbr_metallic_roughness.base_color_factor + 4, tint);
                 }
@@ -314,6 +407,7 @@ bool import_rig(const std::filesystem::path &source, const std::filesystem::path
                 if (count > rig_import_total_indices - imported_indices)
                     return fail(d, "Total imported index budget exceeded.");
                 imported_indices += count;
+                const auto first_triangle=triangles.size();
                 for (std::size_t k = 0; k < count; ++k) {
                     const auto index =
                         primitive.indices ? cgltf_accessor_read_index(primitive.indices, k) : k;
@@ -321,6 +415,10 @@ bool import_rig(const std::filesystem::path &source, const std::filesystem::path
                         return fail(d, "Triangle index out of bounds.");
                     triangles.push_back(base + static_cast<std::uint32_t>(index));
                 }
+                if (pbr_normal)
+                    for (auto k=first_triangle;k<triangles.size();k+=3)
+                        if (!normal_frame(vertices,triangles.data()+k,authored_tangents,base))
+                            return fail(d, "Normal-map bind UV/tangent frame is degenerate or disagrees with the runtime derivative basis.");
             }
             if (vertices.empty() || triangles.empty())
                 return fail(d, "Rig mesh is empty.");
@@ -431,31 +529,40 @@ bool import_rig(const std::filesystem::path &source, const std::filesystem::path
             std::filesystem::remove_all(path, error);
         }
     } cleanup{temporary};
+    if (import_options.textured_pbr && !pbr.write_sources(temporary, d))
+        return false;
     std::ofstream rig_file(temporary / "character.vrig");
     rig_file << serialized;
-    if (!rig_file)
-        return fail(d, "Could not stage imported rig.");
     rig_file.close();
+    if (!rig_file)
+        return fail(d, "Could not stage/close imported rig.");
     std::ofstream bindings(temporary / "bindings.vworld");
     bindings << "vice-world-source 1\nregion 1 10 0 0 0 0 0 0 full none\nresource "
              << id.value.to_string() << '\n';
     for (const auto &n : rig.nodes)
         if (n.mesh.valid())
             bindings << "resource " << n.mesh.value.to_string() << '\n';
+    for (const auto &material : pbr.materials())
+        bindings << "resource " << material.value.to_string() << '\n';
     bindings << "entity " << root.to_string() << " spatial 0 0 0 1 animation "
              << id.value.to_string() << " 0 0 1 1 1\n";
     for (const auto &[index, mesh] : mesh_files) {
         std::ofstream file(temporary / ("node_" + std::to_string(index) + ".vmesh"));
         file << mesh;
+        file.close();
         if (!file)
-            return fail(d, "Could not stage imported mesh.");
+            return fail(d, "Could not stage/close imported mesh.");
         bindings << "entity " << derived(root, 0x20, index + 1).to_string()
                  << " spatial 0 0 0 1 rig_part " << root.to_string() << ' ' << index
-                 << " resource render_mesh " << rig.nodes[index].mesh.value.to_string() << '\n';
+                 << " resource render_mesh " << rig.nodes[index].mesh.value.to_string();
+        const auto material = mesh_materials.find(index);
+        if (material != mesh_materials.end())
+            bindings << " resource render_material " << material->second.value.to_string();
+        bindings << '\n';
     }
-    if (!bindings)
-        return fail(d, "Could not stage rig bindings.");
     bindings.close();
+    if (!bindings)
+        return fail(d, "Could not stage/close rig bindings.");
     if (std::filesystem::exists(output, ec) || ec)
         return fail(d, "Import destination was created concurrently.");
     std::filesystem::rename(temporary, output, ec);
