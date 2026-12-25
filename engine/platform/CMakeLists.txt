@@ -19,6 +19,7 @@ if(APPLE)
     vice_platform
     PRIVATE
       src/macos/dynamic_library.cpp
+      src/macos/gamepad.mm
       src/macos/file.cpp
       src/macos/platform.mm
       src/macos/process.mm
@@ -32,18 +33,21 @@ if(APPLE)
   )
   set_source_files_properties(
     src/macos/platform.mm
+    src/macos/gamepad.mm
     src/macos/process.mm
     PROPERTIES COMPILE_OPTIONS "-fobjc-arc"
   )
 
   find_library(APPKIT_FRAMEWORK AppKit REQUIRED)
   find_library(FOUNDATION_FRAMEWORK Foundation REQUIRED)
-  target_link_libraries(vice_platform PRIVATE ${APPKIT_FRAMEWORK} ${FOUNDATION_FRAMEWORK})
+  find_library(GAMECONTROLLER_FRAMEWORK GameController REQUIRED)
+  target_link_libraries(vice_platform PRIVATE ${APPKIT_FRAMEWORK} ${FOUNDATION_FRAMEWORK} ${GAMECONTROLLER_FRAMEWORK})
 elseif(WIN32)
   target_sources(
     vice_platform
     PRIVATE
       src/windows/dynamic_library.cpp
+      src/windows/gamepad.cpp
       src/windows/file.cpp
       src/windows/platform.cpp
       src/windows/process.cpp

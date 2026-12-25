@@ -49,6 +49,54 @@ near-contact margin. No support state is serialized or inferred from an entity's
 absolute height. The playground uses this query to gate jumping and inherit
 platform velocity. See ADR 0016 for semantics and limits.
 
+## Optional native local gamepad (ABI 1)
+
+Games may opt in to one shared local gamepad provider without copying a
+platform poller. Export this marker next to the normal game module entry point:
+
+```cpp
+extern "C" VICE_GAME_MODULE_EXPORT void vice_enable_gamepad_v1() noexcept {}
+```
+
+Read a freshly initialized `module::GamepadSnapshot` via
+`Context::read_gamepad(snapshot)`; it checks the append-only host extent and
+callback. On `unavailable` discard the old state (an older host, headless, or
+editor may have no provider). Use an existing game-owned adapter only as an
+explicit unavailable-host fallback, not both at once. No World or save state
+retains the device. The first-person extension independently retains its prior
+host extent; no existing ABI-1 event or callback changed.
+
+The native macOS GameController and Windows XInput providers sample one sticky
+connected controller, with face buttons by physical position (south/east/
+west/north), shoulders, D-pad, view/menu and stick clicks. Sticks are signed
+[-1,1] (+up and +right), triggers [0,1]. Games own mappings, output sensitivities,
+normal gameplay dead zones and keyboard coexistence. No automatic gameplay
+control, OS focus steal, global pairing or background input occurs.
+
+Each accepted game update receives a stable sample with sequence, held button
+mask and press/release masks since the preceding update. Read-only callbacks
+get held state and zero edges. Samples are applied only at their captured
+wall-clock boundary; skipped solver ticks retain pending input edges. An
+unarmed/focus-lost/unavailable/disconnected snapshot cancels a gesture; it is
+**not** an ordinary button release. On startup, observed disconnect,
+focus change or invalid/overflowed input, all edges clear and a connected
+neutral controller (no buttons, stick radial magnitude <= .15, triggers <=
+.045) must be observed before input is armed. A previously connected
+controller's cancellation remains unarmed through at least one accepted update;
+even a complete disconnect/neutral/reconnect during skipped solver ticks cannot
+hide that cancellation. A quick press+release between
+updates may set both masks in a single update. This polling path cannot detect
+an unobserved transition between native samples or a same-slot XInput device
+replacement invisible to XInput itself. The legacy keyboard/mouse event queue
+is unchanged.
+
+`vice_runtime_gamepad_input_tests` exercises neutral/reconnect/focus, queued
+timing, skipped updates, malformed input and keyboard coexistence with
+generated samples; `vice_runtime_gamepad_module_tests` loads all four combinations of optional
+input and first-person markers and checks exact host extents/callbacks without
+hardware. A native physical controller and focus-switch session remains a
+separate platform qualification step.
+
 ## Persistent game-defined components (Phase 7, Slice A)
 
 `Context::register_component_schema` registers or verifies an immutable `ComponentSchema` by UUID/version. Field IDs are stable numeric IDs; names are descriptive game content. Supported `ComponentKind` values are boolean, integer, real, text and opaque identifier. `read_component_schema` queries the definition. `ComponentData` has the schema type/version and up to 16 fixed-layout `ComponentValue` fields. Use `read_component`, `set_component` and `remove_component` with an owner's persistent ID.
