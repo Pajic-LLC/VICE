@@ -281,6 +281,21 @@ compare the same scene and exposure against the global path.
 
 ### Opt-in conventional texture startup ledger
 
+The runtime texture library indexes every cooked texture's canonical identity,
+mip/tile metadata and complete content fingerprint, streaming validation
+through a bounded scratch block without retaining RGBA payloads. Existing
+explicit eager catalog tools still decode full assets. The residency planner
+charges the exact complete authored texel byte count, not index memory.
+Conventional GPU uploads decode only newly admitted resources, compare the
+indexed file extent, fingerprint and layout, retain the original mip/color
+space and resampling behavior, and release CPU pixels after each synchronous
+upload. A changed or corrupt admitted source fails rather than silently using
+the residency fallback. Virtual texture tiles continue to use canonical
+metadata and the independently validated tile archive. This removes the
+persistent CPU texel catalog, not the GPU budget or other startup allocations;
+actual process-memory savings require a matched native measurement.
+
+
 Set the process-local environment variable `VICE_TEXTURE_STARTUP_MEMORY=1`
 for loading diagnostics. Each texture library initialization emits at most
 one tab-separated row to stderr, after its first successful, nonempty
@@ -301,6 +316,13 @@ the following order:
    first residency, each as an availability/value pair.
 6. Counter saturation flag; completed native staging observations; availability
    and maximum sampled device-wide allocation during those native observations.
+
+With the indexed runtime path, committed input bytes are the logical file
+extent validated once per catalog record, not conventional decode I/O.
+Retained texel capacity is zero; retained descriptor-vector capacity and
+temporary conventional admission decode vectors remain measured. The fixed
+streaming checksum scratch block is not an encoded vector and is not included
+in the vector-capacity peak.
 
 All sizes are bytes. A value with an availability flag of zero is unavailable,
 not a measurement of zero. Metal records a staging request while its backing
