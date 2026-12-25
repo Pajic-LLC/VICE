@@ -56,6 +56,11 @@ if(TARGET vice_render_material_cooker_lib)
 endif()
 
 if(TARGET vice_project_workflow)
+  add_executable(vice_project_material_shader_stage_tests project_material_shader_stage_tests.cpp)
+  target_compile_features(vice_project_material_shader_stage_tests PRIVATE cxx_std_23)
+  vice_enable_warnings(vice_project_material_shader_stage_tests)
+  add_test(NAME vice_project_material_shader_stage_tests COMMAND vice_project_material_shader_stage_tests)
+
   add_executable(vice_project_workflow_tests project_workflow_tests.cpp)
   target_link_libraries(
     vice_project_workflow_tests
@@ -78,6 +83,10 @@ if(TARGET vice_project_workflow)
   )
   target_compile_features(vice_project_build_workflow_tests PRIVATE cxx_std_23)
   vice_enable_warnings(vice_project_build_workflow_tests)
+  if(APPLE AND TARGET vice_player)
+    add_dependencies(vice_project_build_workflow_tests vice_player)
+    target_compile_definitions(vice_project_build_workflow_tests PRIVATE VICE_TEST_NATIVE_PLAYER="$<TARGET_FILE:vice_player>")
+  endif()
   add_test(NAME vice_project_build_workflow_tests COMMAND vice_project_build_workflow_tests)
 endif()
 
@@ -85,6 +94,7 @@ if(TARGET vice_dev_cli)
   add_executable(vice_dev_cli_runtime_host dev_cli_runtime_host.cpp)
   target_compile_features(vice_dev_cli_runtime_host PRIVATE cxx_std_23)
   vice_enable_warnings(vice_dev_cli_runtime_host)
+  vice_reserve_macos_package_slot(vice_dev_cli_runtime_host)
 
   add_executable(vice_dev_cli_tests dev_cli_tests.cpp)
   target_link_libraries(vice_dev_cli_tests PRIVATE VICE::DevCLI)

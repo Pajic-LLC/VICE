@@ -13,6 +13,7 @@ target_link_libraries(
 
 target_compile_features(vice_player PRIVATE cxx_std_23)
 vice_enable_warnings(vice_player)
+vice_reserve_macos_package_slot(vice_player)
 
 if(VICE_BUILD_TOOLS AND TARGET vice_project_workflow AND NOT TARGET vice_dev_cli)
   # Register the structured developer CLI after the real staged runtime host

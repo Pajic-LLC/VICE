@@ -1,3 +1,4 @@
+#include <vice/platform/process.hpp>
 #include <vice/platform/dynamic_library.hpp>
 #include <vice/project/workspace.hpp>
 #include <vice/runtime/package_metadata.hpp>
@@ -86,7 +87,16 @@ int main() {
     const auto runtime_host = root / "bin" / "vice_player";
     const std::string target_filename = "shared-build-game";
 #endif
+#ifdef VICE_TEST_NATIVE_PLAYER
+    std::filesystem::create_directories(runtime_host.parent_path(), error);
+    require(!error, "native runtime host directory");
+    std::filesystem::copy_file(VICE_TEST_NATIVE_PLAYER, runtime_host, error);
+    require(!error, "native runtime host copy");
+    const auto original_host_size = std::filesystem::file_size(runtime_host);
+    require(!runtime::load_staged_package_metadata(runtime_host), "original host is not stamped");
+#else
     write_text(runtime_host, "VICE runtime host placeholder\n");
+#endif
     const auto permissions = std::filesystem::status(runtime_host, error).permissions();
     require(!error, "read runtime host permissions");
     std::filesystem::permissions(
@@ -117,6 +127,18 @@ int main() {
     const auto staged_package = runtime::load_staged_package_metadata(no_module.game_executable);
     require(static_cast<bool>(staged_package), "staged package metadata loads");
     require(!staged_package.dade_required, "unprotected project remains unprotected");
+#ifdef VICE_TEST_NATIVE_PLAYER
+    const auto verify = [&](const std::filesystem::path& executable) {
+        platform::ProcessLaunchRequest request;
+        request.executable = "/usr/bin/codesign";
+        request.arguments = {"--verify", "--strict", executable.string()};
+        request.working_directory = executable.parent_path();
+        return platform::run_process(request);
+    };
+    require(static_cast<bool>(verify(no_module.game_executable)), "actual normal project build has a strict macOS signature");
+    require(std::filesystem::file_size(runtime_host) == original_host_size &&
+        !runtime::load_staged_package_metadata(runtime_host), "source runtime host remains unchanged");
+#endif
 
     const auto staged_world = expected_output / "content" /
         "84000000-0000-4000-8000-000000000001" / "worlds" / "main.vworldc";
@@ -168,6 +190,9 @@ int main() {
         ("shared-build-game" + std::string{platform::dynamic_library_extension()});
     require(with_module.game_module == expected_module, "staged game module path");
     require(std::filesystem::is_regular_file(expected_module), "compiled game module is staged");
+#ifdef VICE_TEST_NATIVE_PLAYER
+    require(static_cast<bool>(verify(with_module.game_executable)), "repeat normal macOS build retains strict signature");
+#endif
 
     std::filesystem::remove_all(root, error);
     require(!error, "temporary cleanup");

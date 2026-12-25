@@ -1,5 +1,7 @@
 #include <vice/tools/project_workflow.hpp>
 
+#include "material_shader_stage.hpp"
+
 #include <vice/platform/dynamic_library.hpp>
 #include <vice/platform/process.hpp>
 #include <vice/project/project.hpp>
@@ -288,19 +290,7 @@ namespace {
                 : "Cooked render material shader directory is missing: " + path_text(cooked_shader_root);
             return false;
         }
-        std::filesystem::create_directories(staged_shader_root, error);
-        if (error) {
-            diagnostics = "Could not create staged shader directory: " + error.message();
-            return false;
-        }
-        std::filesystem::copy(
-            cooked_shader_root,
-            staged_shader_root,
-            std::filesystem::copy_options::recursive |
-                std::filesystem::copy_options::overwrite_existing,
-            error
-        );
-        if (error) {
+        if (!detail::stage_material_shader_tree(cooked_shader_root, staged_shader_root, error)) {
             diagnostics = "Could not stage cooked render material shaders `" +
                 path_text(cooked_shader_root) + "`: " + error.message();
             return false;
@@ -442,17 +432,57 @@ ProjectBuildResult build_project(
     }
 
     std::string package_diagnostics;
+    runtime::PackageStampPlacement placement{};
     if (!runtime::stamp_staged_package_metadata(
             staged_executable,
             dade_requirement.required,
             dade_requirement.asset_id,
-            &package_diagnostics
+            &package_diagnostics,
+            &placement
         )) {
         cleanup_staging();
         return fail_build(
             std::move(result),
             "Could not protect staged package metadata: " + package_diagnostics
         );
+    }
+
+    if (placement == runtime::PackageStampPlacement::mach_o_section) {
+#if defined(__APPLE__)
+        // The linked metadata section is covered by the signature. Sign the
+        // private development staging copy only, and refuse publication if
+        // normal strict verification or the original metadata parser fails.
+        // A distribution build can later be signed with its release identity.
+        const auto signature_path = std::filesystem::absolute(staged_executable, error);
+        if (error) {
+            cleanup_staging();
+            return fail_build(std::move(result), "Could not resolve staged macOS player for signing: " + error.message());
+        }
+        platform::ProcessLaunchRequest signature;
+        signature.executable = "/usr/bin/codesign";
+        signature.working_directory = signature_path.parent_path();
+        signature.arguments = {"--force", "--sign", "-", "--timestamp=none", path_text(signature_path)};
+        const auto signed_player = platform::run_process(signature);
+        if (!signed_player) {
+            cleanup_staging();
+            return fail_build(std::move(result), process_failure("Could not sign staged macOS player", signed_player));
+        }
+        signature.arguments = {"--verify", "--strict", path_text(signature_path)};
+        const auto verified_player = platform::run_process(signature);
+        if (!verified_player) {
+            cleanup_staging();
+            return fail_build(std::move(result), process_failure("Could not verify staged macOS player", verified_player));
+        }
+        const auto stamped = runtime::load_staged_package_metadata(staged_executable);
+        if (!stamped || stamped.dade_required != dade_requirement.required ||
+            stamped.dade_asset_id != dade_requirement.asset_id) {
+            cleanup_staging();
+            return fail_build(std::move(result), "Signed macOS player metadata did not match its package ownership settings.");
+        }
+#else
+        cleanup_staging();
+        return fail_build(std::move(result), "A Mach-O package requires native macOS code signing.");
+#endif
     }
 
     const auto staged_manifest = staging_root / "vice.runtime.viceproj";
