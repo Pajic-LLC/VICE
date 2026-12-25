@@ -20,7 +20,14 @@ struct PresentationCookResult {
 [[nodiscard]] std::optional<presentation::Sound> import_wav(const std::filesystem::path &path,
                                                             world::ResourceId id,
                                                             std::string *diagnostics = nullptr);
+struct RigImportOptions {
+    // The old opaque vertex-color import remains the default.
+    bool textured_pbr = false;
+    // Explicit acknowledgment of derivative TBN, not full MikkTSpace parity.
+    bool derive_normal_tangents = false;
+};
 [[nodiscard]] bool import_rig(const std::filesystem::path &gltf,
                               const std::filesystem::path &output, world::ResourceId id,
-                              world::PersistentId root, std::string *diagnostics = nullptr);
+                              world::PersistentId root, std::string *diagnostics = nullptr,
+                              RigImportOptions options = {});
 } // namespace vice::tools

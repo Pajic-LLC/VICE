@@ -1,0 +1,3 @@
+#pragma once
+inline constexpr unsigned char rig_pbr_surface_shader[] = {
+@VICE_RIG_PBR_SHADER_BYTES@};

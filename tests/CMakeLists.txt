@@ -346,6 +346,13 @@ if(VICE_ENABLE_JOLT_RIGID_BODY)
 endif()
 
 if(VICE_BUILD_TOOLS)
+  add_executable(vice_rig_pbr_import_tests rig_pbr_import_tests.cpp)
+  target_link_libraries(vice_rig_pbr_import_tests PRIVATE VICE::PresentationCooker VICE::TextureCooker VICE::MeshCooker VICE::RenderMaterialCooker VICE::WorldCooker VICE::Runtime)
+  target_compile_features(vice_rig_pbr_import_tests PRIVATE cxx_std_23)
+  target_compile_definitions(vice_rig_pbr_import_tests PRIVATE VICE_TEXTURED_RIG_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/rig_pbr_import_fixture.gltf")
+  vice_enable_warnings(vice_rig_pbr_import_tests)
+  add_test(NAME vice_rig_pbr_import_tests COMMAND vice_rig_pbr_import_tests)
+
   add_executable(vice_environment_asset_tests environment_asset_tests.cpp)
   target_link_libraries(vice_environment_asset_tests PRIVATE VICE::EnvironmentCooker VICE::Render)
   target_compile_features(vice_environment_asset_tests PRIVATE cxx_std_23)
