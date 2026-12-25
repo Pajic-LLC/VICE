@@ -1,4 +1,5 @@
 #include <vice/runtime/module_loader.hpp>
+#include <vice/runtime/screen_overlay.hpp>
 #include <vice/presentation/system.hpp>
 #include <algorithm>
 #include <array>
@@ -1907,8 +1908,8 @@ module::Key module_key(platform::Key key) noexcept {
 class DynamicGameModule final : public GameModule {
 public:
     explicit DynamicGameModule(std::unique_ptr<platform::DynamicLibrary> library,
-                               bool offer_local_first_person,bool offer_gamepad) noexcept
-        : library_{std::move(library)},offer_gamepad_{offer_gamepad} {
+                               bool offer_local_first_person,bool offer_gamepad,bool offer_screen_overlay) noexcept
+        : library_{std::move(library)},offer_screen_overlay_{offer_screen_overlay},offer_gamepad_{offer_gamepad} {
         host_.size = offer_gamepad ? sizeof(host_) : offer_local_first_person
             ? module::host_api_v1_local_first_person_extent : module::host_api_v1_legacy_extent;
         if (offer_gamepad) host_.read_gamepad=&host_read_gamepad;
@@ -1986,6 +1987,7 @@ public:
     }
 
     [[nodiscard]] bool wants_local_gamepad() const noexcept override {return offer_gamepad_;}
+    [[nodiscard]] bool wants_screen_overlay() const noexcept override {return offer_screen_overlay_;}
 
     ~DynamicGameModule() override {
         if (api_.state != nullptr && api_.destroy != nullptr) {
@@ -2052,6 +2054,10 @@ public:
     void on_frame(GameContext& context, render::Color& clear_color) override {
         CallbackScope scope{bridge_, context, false};
         module::Frame frame;
+        const bool overlay=offer_screen_overlay_ && context.screen_overlay!=nullptr;
+        if (context.screen_overlay) *context.screen_overlay={};
+        frame.size=overlay?module::frame_v1_overlay_extent:module::frame_v1_pre_overlay_extent;
+        frame.overlay_capacity=overlay?module::screen_overlay_capacity:0;
         frame.offline_focus_available = context.offline_focus && context.offline_focus->available() ? 1U : 0U;
         frame.clear_color = module::Color{
             .red = clear_color.red,
@@ -2060,6 +2066,7 @@ public:
             .alpha = clear_color.alpha,
         };
         api_.frame(api_.state, &host_, &frame);
+        if (overlay) *context.screen_overlay=copy_screen_overlay(frame);
         if (context.offline_focus)
             context.offline_focus->request(frame.offline_focus_held == 1U, frame.background_blur_pixels);
         clear_color = render::Color{
@@ -2077,6 +2084,7 @@ public:
 
 private:
     std::unique_ptr<platform::DynamicLibrary> library_;
+    bool offer_screen_overlay_=false;
     module::ModuleApi api_{};
     HostBridge bridge_{};
     module::HostApi host_{};
@@ -2119,7 +2127,9 @@ GameModuleLoadResult load_game_module(const std::filesystem::path& path) {
     const auto load = reinterpret_cast<module::LoadFunction>(address);
     const bool offer_local_first_person=library->symbol(module::local_first_person_v1_opt_in,nullptr)!=0U;
     const bool offer_gamepad=library->symbol(module::gamepad_v1_opt_in,nullptr)!=0U;
-    auto module_instance = std::make_unique<DynamicGameModule>(std::move(library),offer_local_first_person,offer_gamepad);
+    const bool offer_screen_overlay=library->symbol(module::screen_overlay_v1_opt_in,nullptr)!=0U;
+    auto module_instance = std::make_unique<DynamicGameModule>(
+        std::move(library),offer_local_first_person,offer_gamepad,offer_screen_overlay);
     if (!module_instance->initialize(load, diagnostics)) {
         result.diagnostics = "Could not initialize game module `" + path.generic_string() + "`: " + diagnostics;
         return result;

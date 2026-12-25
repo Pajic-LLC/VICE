@@ -97,6 +97,16 @@ input and first-person markers and checks exact host extents/callbacks without
 hardware. A native physical controller and focus-switch session remains a
 separate platform qualification step.
 
+## Optional local screen overlay (ABI 1)
+
+Export `extern "C" VICE_GAME_MODULE_EXPORT void vice_enable_screen_overlay_v1() noexcept {}` to request the bounded local presentation tail. The game receives the exact old 32-byte Frame extent unless it opts in and a local viewer is present. In the read-only `on_frame` callback, check `module::screen_overlay_available(frame)`, write at most `frame.overlay_capacity` (32) `ScreenOverlayRect` entries, then set `overlay_count`. Every callback starts with an empty batch; no pointers, persistent HUD, input consumption, World mutations, or old-frame reuse. An invalid, nonfinite, out-of-bounds or oversized batch is discarded as a whole. Other Frame fields are unchanged.
+
+Rectangles are top-left normalized drawable coordinates `left, top, right, bottom` in [0,1] with strictly positive extent, RGBA display-encoded color and straight alpha [0,1]. Optional `corner_fraction` in [0,.5] is relative to the shorter physical-pixel edge. Zero alpha is valid and draws nothing. Later entries paint over earlier entries. The game owns design, actions, focus target and visibility, accessibility cues and progress mapping. A charge meter can use a track and a filled rectangle; skip the fill at zero charge. No font, text, icons, assets, world-to-screen projection, occlusion query or hit-testing is provided. Do not invent an on-screen anchor from planar gameplay coordinates.
+
+The local swapchain renderer lazily creates one small vertex upload and normal alpha-blended pipeline, draws approved geometry in the final tone-map render pass **after** world HDR lighting, blur, exposure, TAA and bloom, with no depth, no write to framebuffer alpha and no contribution to temporal history. Empty or invalid batches allocate nothing and do not add a draw. Offscreen reference capture and editor/headless hosts retain the original presentation. This route is for existing manually display-encoded UNORM swapchain formats; native shader/resource failures report a renderer error, never claim a successful overlay.
+
+`vice_runtime_screen_overlay_tests` checks bounded batch validation, exact pixel geometry, painter order, lazy no-op, alpha/depth/pipeline setup and one uploaded batch/draw using a simulated RHI. `vice_runtime_screen_overlay_module_tests` loads eight actual module fixture combinations to prove independent first-person/gamepad HostApi extents and legacy/opted-in Frame extents in both headless and local paths, update-only input edges, copy/clear and malformed-overlay behavior. Native pixel evidence and performance testing remain separate steps.
+
 ## Persistent game-defined components (Phase 7, Slice A)
 
 `Context::register_component_schema` registers or verifies an immutable `ComponentSchema` by UUID/version. Field IDs are stable numeric IDs; names are descriptive game content. Supported `ComponentKind` values are boolean, integer, real, text and opaque identifier. `read_component_schema` queries the definition. `ComponentData` has the schema type/version and up to 16 fixed-layout `ComponentValue` fields. Use `read_component`, `set_component` and `remove_component` with an owner's persistent ID.

@@ -351,6 +351,7 @@ struct RuntimeLegacyForwardSubmission {
     bool starts_masked_run = false;
 };
 
+struct ScreenOverlay;
 class RuntimeSceneRenderer final {
 public:
     RuntimeSceneRenderer();
@@ -376,6 +377,8 @@ public:
     // Transient world-image effect in the final tone map, before any game HUD.
     // Non-finite, negative and uncapped caller values cannot escape [0, 6].
     void set_background_blur_pixels(float pixels) noexcept;
+    // Optional copied screen geometry, drawn only into an interactive LDR target.
+    void set_screen_overlay(const ScreenOverlay& overlay) noexcept;
     void set_adaptive_exposure(bool enabled) noexcept;
     [[nodiscard]] bool set_exposure(
         float exposure,

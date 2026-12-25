@@ -58,6 +58,7 @@ struct LoadResult {
                                           jobs::Scheduler& jobs, rigid_body::AuthoredSimulation& physics,
                                           std::string& diagnostics);
 
+struct ScreenOverlay;
 struct GameContext {
     const project::Manifest& project;
     world::World& world;
@@ -69,12 +70,15 @@ struct GameContext {
     // Optional local host-owned record. Headless/capture hosts leave null.
     const module::GamepadSnapshot* local_gamepad = nullptr;
     bool local_gamepad_update = false;
+    // Local viewer only, copied from the read-only frame callback.
+    struct ScreenOverlay* screen_overlay = nullptr;
 };
 
 class GameModule {
 public:
     virtual ~GameModule() = default;
     [[nodiscard]] virtual bool wants_local_gamepad() const noexcept { return false; }
+    [[nodiscard]] virtual bool wants_screen_overlay() const noexcept {return false;}
 
     [[nodiscard]] virtual bool on_start(GameContext& context) {
         (void)context;

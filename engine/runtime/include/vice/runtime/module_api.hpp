@@ -149,6 +149,18 @@ struct Color {
     float alpha = 1.0F;
 };
 
+// Optional screen-space primitives. Coordinates refer to the drawable, with
+// top-left origin; color is display-encoded sRGB and straight alpha. No world
+// projection, text, textures, hit-testing or external asset references.
+inline constexpr std::uint32_t screen_overlay_capacity=32;
+struct ScreenOverlayRect {
+    float left=0,top=0,right=0,bottom=0;
+    float corner_fraction=0; // 0..0.5 times the shorter physical-pixel edge.
+    Color color{};
+};
+static_assert(sizeof(ScreenOverlayRect)==36);
+inline constexpr const char* screen_overlay_v1_opt_in="vice_enable_screen_overlay_v1";
+
 struct Frame {
     std::uint32_t size = sizeof(Frame);
     Color clear_color{};
@@ -157,7 +169,18 @@ struct Frame {
     std::uint32_t offline_focus_available = 0;
     std::uint32_t offline_focus_held = 0;
     float background_blur_pixels = 0;
+    // Offered only to modules exporting the opt-in marker, in a local
+    // viewer. Read size and capacity before writing. Fresh on every frame.
+    std::uint32_t overlay_capacity=0,overlay_count=0;
+    ScreenOverlayRect overlay[screen_overlay_capacity]{};
 };
+inline constexpr auto frame_v1_pre_overlay_extent=offsetof(Frame,overlay_capacity);
+inline constexpr auto frame_v1_overlay_extent=offsetof(Frame,overlay)+sizeof(Frame::overlay);
+static_assert(frame_v1_pre_overlay_extent==32);
+static_assert(frame_v1_overlay_extent==1192);
+[[nodiscard]] constexpr bool screen_overlay_available(const Frame& frame) noexcept {
+    return frame.size>=frame_v1_overlay_extent && frame.overlay_capacity==screen_overlay_capacity;
+}
 
 // ABI records contain values only, never engine handles or solver types.
 struct EntityId { std::uint8_t bytes[16]{}; };
