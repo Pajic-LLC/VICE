@@ -4,6 +4,8 @@ Use a separate emitter mesh and a real light. A texture can make a bulb look bri
 
 ## Author once per vehicle
 
+For separately authored source GLB optics, use the optional [read-only source-to-mount preflight](../../tools/blender_export/VEHICLE_LAMP_AUTHORING.md). It requires explicit verified geometry, original material bindings, local mount/optical-origin/aim markers and an exact destination metadata inventory; it cannot recover lamp geometry from a flattened body atlas.
+
 In the cooked World, attach the following typed schemas. UUIDs, names, version, field IDs and kinds are part of the contract.
 
 ```text
