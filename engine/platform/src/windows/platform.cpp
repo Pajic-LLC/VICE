@@ -149,6 +149,7 @@ public:
     [[nodiscard]] WindowId id() const noexcept override;
     [[nodiscard]] WindowMetrics metrics() const noexcept override;
     [[nodiscard]] bool visible() const noexcept override;
+    [[nodiscard]] bool focused() const noexcept override;
 
     void set_title(std::string_view title) override;
     void show() override;
@@ -344,6 +345,11 @@ WindowMetrics WinWindow::metrics() const noexcept {
 
 bool WinWindow::visible() const noexcept {
     return window_ != nullptr && IsWindowVisible(window_) != FALSE;
+}
+
+bool WinWindow::focused() const noexcept {
+    const auto focus=GetFocus();
+    return window_ && GetForegroundWindow()==window_ && focus && GetAncestor(focus,GA_ROOT)==window_;
 }
 
 void WinWindow::set_title(const std::string_view title) {

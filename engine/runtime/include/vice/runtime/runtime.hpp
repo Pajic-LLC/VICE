@@ -66,11 +66,15 @@ struct GameContext {
     OfflineFocus* offline_focus = nullptr;  // Native launcher only; null for capture, editor, unknown hosts.
     // Runtime-owned and available only during the writable update callback.
     std::optional<module::LocalFirstPersonRequest>* local_first_person_request = nullptr;
+    // Optional local host-owned record. Headless/capture hosts leave null.
+    const module::GamepadSnapshot* local_gamepad = nullptr;
+    bool local_gamepad_update = false;
 };
 
 class GameModule {
 public:
     virtual ~GameModule() = default;
+    [[nodiscard]] virtual bool wants_local_gamepad() const noexcept { return false; }
 
     [[nodiscard]] virtual bool on_start(GameContext& context) {
         (void)context;
