@@ -1,4 +1,5 @@
 #include <vice/runtime/module_loader.hpp>
+#include <vice/runtime/presentation_proxy_session.hpp>
 #include <vice/presentation/system.hpp>
 #include <algorithm>
 #include <array>
@@ -801,6 +802,56 @@ module::Result host_read_rig_node(void *value,module::EntityId id,std::uint32_t 
     result.position[2]=spatial->global_position.z+global.translation.z;
     result.rotation[0]=global.rotation.x;result.rotation[1]=global.rotation.y;result.rotation[2]=global.rotation.z;result.rotation[3]=global.rotation.w;result.scale=global.scale;
     *out=result;return module::Result::success;
+}
+module::Result host_admit_presentation_proxies(void* value,std::uint64_t activation,const module::PresentationProxySpec* specs,std::uint32_t count) noexcept {
+    const auto* b=current_bridge(value);if(!b||!b->context||!b->writable||!b->context->presentation_proxy_admit)return module::Result::wrong_phase;
+    auto* proxy=b->context->presentation_proxy_session;
+    return proxy?proxy->admit(b->context->world,activation,specs,count):module::Result::unavailable;
+}
+module::Result host_apply_presentation_proxies(void* value,std::uint64_t activation,const module::PresentationProxyCommand* commands,std::uint32_t count) noexcept {
+    const auto* b=current_bridge(value);if(!b||!b->context||!b->writable||!b->context->presentation_proxy_update)return module::Result::wrong_phase;
+    auto* proxy=b->context->presentation_proxy_session;return proxy?proxy->apply(b->context->world,activation,commands,count):module::Result::unavailable;
+}
+module::Result host_read_presentation_proxy(void* value,module::EntityId id,module::PresentationProxySnapshot* out) noexcept {
+    const auto* b=current_bridge(value);if(!b||!b->context)return module::Result::wrong_phase;
+    if(!out||out->size!=sizeof(*out))return module::Result::invalid_argument;
+    auto* proxy=b->context->presentation_proxy_session;return proxy?proxy->read(b->context->world,id,*out):module::Result::unavailable;
+}
+module::Result host_set_visual_joint_offsets(void* value,module::EntityId id,const module::VisualJointOffset* offsets,std::uint32_t count) noexcept {
+    const auto* b=current_bridge(value);
+    if(!b||!b->context||!b->writable||!b->context->visual_joint_update)return module::Result::wrong_phase;
+    if(persistent_id(id).is_nil()||count>module::max_visual_joint_offsets||(count&&!offsets))return module::Result::invalid_argument;
+    if(!b->context->presentation)return module::Result::unavailable;
+    try {
+        std::array<world::LocalVisualRotationOffset,module::max_visual_joint_offsets> copied{};
+        for(std::uint32_t i=0;i<count;++i){
+            const auto& o=offsets[i];if(o.size!=sizeof(o))return module::Result::invalid_argument;
+            copied[i]={o.node,{o.delta.x,o.delta.y,o.delta.z,o.delta.w}};
+        }
+        return b->context->presentation->set_visual_rotations(persistent_id(id),{copied.data(),count})?
+            module::Result::success:module::Result::invalid_argument;
+    }catch(...){return module::Result::unavailable;}
+}
+module::Result host_read_visual_rig_node(void* value,module::EntityId id,std::uint32_t node,module::RigNodeSnapshot* out) noexcept {
+    const auto* b=current_bridge(value);if(!b||!b->context)return module::Result::wrong_phase;
+    if(!out||out->size<sizeof(*out)||persistent_id(id).is_nil()||node>=128)return module::Result::invalid_argument;
+    const auto entity=b->context->world.find(persistent_id(id));if(!entity)return module::Result::not_found;
+    if(!b->context->world.animation(*entity))return module::Result::no_animation;
+    if(!b->context->presentation)return module::Result::unavailable;
+    try{
+        const auto pose=b->context->presentation->visual_node_pose(persistent_id(id),node);
+        const auto spatial=b->context->world.spatial_state(*entity);
+        if(!pose||!spatial)return module::Result::invalid_argument;
+        const auto t=b->context->world.authored_transform(*entity).value_or(world::AuthoredTransform{});
+        if(t.scale.x!=t.scale.y||t.scale.x!=t.scale.z)return module::Result::invalid_argument;
+        const auto global=presentation::compose({{}, {t.rotation.x,t.rotation.y,t.rotation.z,t.rotation.w},t.scale.x},*pose);
+        module::RigNodeSnapshot result;result.node=node;result.physical=0;
+        result.position[0]=spatial->global_position.x+global.translation.x;
+        result.position[1]=spatial->global_position.y+global.translation.y;
+        result.position[2]=spatial->global_position.z+global.translation.z;
+        result.rotation[0]=global.rotation.x;result.rotation[1]=global.rotation.y;result.rotation[2]=global.rotation.z;result.rotation[3]=global.rotation.w;result.scale=global.scale;
+        *out=result;return module::Result::success;
+    }catch(...){return module::Result::unavailable;}
 }
 module::Result host_control_animation_mix(void *value,module::EntityId id,std::uint32_t base,std::uint32_t other,float weight,float rate) noexcept {
     const auto *b=current_bridge(value);
@@ -1907,11 +1958,13 @@ module::Key module_key(platform::Key key) noexcept {
 class DynamicGameModule final : public GameModule {
 public:
     explicit DynamicGameModule(std::unique_ptr<platform::DynamicLibrary> library,
-                               bool offer_local_first_person,bool offer_gamepad) noexcept
-        : library_{std::move(library)},offer_gamepad_{offer_gamepad} {
-        host_.size = offer_gamepad ? sizeof(host_) : offer_local_first_person
+                               bool offer_local_first_person,bool offer_gamepad,bool offer_visual_joint_offsets,bool offer_presentation_proxies) noexcept
+        : library_{std::move(library)},offer_gamepad_{offer_gamepad},offer_visual_joint_offsets_{offer_visual_joint_offsets},offer_presentation_proxies_{offer_presentation_proxies} {
+        host_.size = offer_presentation_proxies?module::host_api_v1_presentation_proxy_extent:offer_visual_joint_offsets?module::host_api_v1_visual_joint_extent:offer_gamepad ? module::host_api_v1_gamepad_extent : offer_local_first_person
             ? module::host_api_v1_local_first_person_extent : module::host_api_v1_legacy_extent;
         if (offer_gamepad) host_.read_gamepad=&host_read_gamepad;
+        if(offer_visual_joint_offsets){host_.set_visual_joint_offsets=&host_set_visual_joint_offsets;host_.read_visual_rig_node=&host_read_visual_rig_node;}
+        if(offer_presentation_proxies){host_.admit_presentation_proxies=&host_admit_presentation_proxies;host_.apply_presentation_proxies=&host_apply_presentation_proxies;host_.read_presentation_proxy=&host_read_presentation_proxy;}
         if (offer_local_first_person) host_.request_local_first_person=&host_request_local_first_person;
         host_.context = &bridge_;
         host_.world_entity_count = &host_entity_count;
@@ -1986,6 +2039,8 @@ public:
     }
 
     [[nodiscard]] bool wants_local_gamepad() const noexcept override {return offer_gamepad_;}
+    [[nodiscard]] bool wants_visual_joint_offsets() const noexcept override {return offer_visual_joint_offsets_;}
+    [[nodiscard]] bool wants_presentation_proxies() const noexcept override {return offer_presentation_proxies_;}
 
     ~DynamicGameModule() override {
         if (api_.state != nullptr && api_.destroy != nullptr) {
@@ -2080,7 +2135,7 @@ private:
     module::ModuleApi api_{};
     HostBridge bridge_{};
     module::HostApi host_{};
-    bool offer_gamepad_=false;
+    bool offer_gamepad_=false,offer_visual_joint_offsets_=false,offer_presentation_proxies_=false;
 };
 
 } // namespace
@@ -2119,7 +2174,9 @@ GameModuleLoadResult load_game_module(const std::filesystem::path& path) {
     const auto load = reinterpret_cast<module::LoadFunction>(address);
     const bool offer_local_first_person=library->symbol(module::local_first_person_v1_opt_in,nullptr)!=0U;
     const bool offer_gamepad=library->symbol(module::gamepad_v1_opt_in,nullptr)!=0U;
-    auto module_instance = std::make_unique<DynamicGameModule>(std::move(library),offer_local_first_person,offer_gamepad);
+    const bool offer_visual_joint_offsets=library->symbol(module::visual_joint_offsets_v1_opt_in,nullptr)!=0U;
+    const bool offer_presentation_proxies=library->symbol(module::presentation_proxies_v1_opt_in,nullptr)!=0U;
+    auto module_instance = std::make_unique<DynamicGameModule>(std::move(library),offer_local_first_person,offer_gamepad,offer_visual_joint_offsets,offer_presentation_proxies);
     if (!module_instance->initialize(load, diagnostics)) {
         result.diagnostics = "Could not initialize game module `" + path.generic_string() + "`: " + diagnostics;
         return result;

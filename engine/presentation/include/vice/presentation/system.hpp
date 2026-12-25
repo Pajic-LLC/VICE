@@ -47,6 +47,10 @@ class System {
     [[nodiscard]] std::optional<AudioProgramObservation> audio_program(world::PersistentId output) const;
 
     [[nodiscard]] std::optional<Pose> node_pose(world::PersistentId, std::uint32_t, bool physical) const;
+    // Explicit visual-only derived pose; existing base/physical readback is unchanged.
+    [[nodiscard]] std::optional<Pose> visual_node_pose(world::PersistentId,std::uint32_t) const;
+    [[nodiscard]] bool bound_to(const world::World&) const noexcept;
+    bool set_visual_rotations(world::PersistentId,std::span<const world::LocalVisualRotationOffset>);
     [[nodiscard]] std::optional<AnimationObservation> animation(world::PersistentId entity) const;
     [[nodiscard]] std::optional<AudioObservation> audio(world::PersistentId entity) const;
     // Deterministic stereo mixer, no device required; does not advance World time.

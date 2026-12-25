@@ -78,6 +78,12 @@ struct Sound {
                                       const world::AnimationPlayer &, std::vector<Pose> &);
 [[nodiscard]] bool sample_world_pose(const world::World &, world::EntityId root, const Rig &,
                                      std::uint32_t clip, double time, std::vector<Pose> &);
+// Derived visual-only pose: existing physics/base pose remains unchanged.
+// Renderer and the opt-in visual node readback use this same source.
+[[nodiscard]] bool sample_world_visual_pose(const world::World &,world::EntityId,const Rig&,
+                                            const world::AnimationPlayer&,std::vector<Pose>&);
+[[nodiscard]] bool sample_world_visual_pose(const world::World &,world::EntityId,const Rig&,
+                                            std::uint32_t,double,std::vector<Pose>&);
 [[nodiscard]] std::optional<Sound> read_pcm(const std::filesystem::path &path,
                                             std::string *diagnostics = nullptr);
 [[nodiscard]] bool write_pcm(const std::filesystem::path &path, const Sound &sound,

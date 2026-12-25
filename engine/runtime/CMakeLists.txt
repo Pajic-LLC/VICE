@@ -45,6 +45,8 @@ add_library(
     src/reflection_surface_guide.cpp
     src/render_residency.cpp
     src/render_streaming.cpp
+    src/presentation_proxies.cpp
+    src/presentation_proxy_session.cpp
     src/vehicle_lamp_projection.cpp
     src/resource_residency.cpp
     src/profile.cpp

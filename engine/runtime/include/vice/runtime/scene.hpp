@@ -22,6 +22,7 @@
 #include <vector>
 
 namespace vice::runtime {
+struct ProxyMeshCatalogueView;
 
 struct CookedMeshRecord {
     world::ResourceId resource_id{};
@@ -422,6 +423,7 @@ public:
     }
     [[nodiscard]] RuntimeRenderFrameProfile frame_profile() const noexcept { return frame_profile_; }
     [[nodiscard]] SkinningInfo skinning_info() const noexcept;
+    [[nodiscard]] ProxyMeshCatalogueView presentation_proxy_mesh_catalogue() const noexcept;
     [[nodiscard]] std::vector<SkinningObservation>
     skinning_observations(world::PersistentId endpoint) const;
     [[nodiscard]] render::Texture* reflection_surface_guide() const noexcept;

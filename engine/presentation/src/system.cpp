@@ -5,6 +5,7 @@
 #include <limits>
 #include <unordered_map>
 #include <vice/presentation/system.hpp>
+#include <vice/presentation/visual_offsets.hpp>
 namespace vice::presentation {
 namespace {
 bool fail(std::string *d, const char *s) {
@@ -411,6 +412,34 @@ std::optional<Pose> System::node_pose(world::PersistentId id, std::uint32_t node
             ? sample_blended_pose(rig->second,p->clip,p->time,p->blend_clip,p->blend_time,p->blend_weight,pose)
             : sample_pose(rig->second,p->clip,p->time,pose);
     return ok ? std::optional<Pose>{pose[node]} : std::nullopt;
+}
+bool System::bound_to(const world::World& world) const noexcept {return impl_->world==&world&&impl_->current();}
+std::optional<Pose> System::visual_node_pose(world::PersistentId id,std::uint32_t node) const {
+    if(!impl_->current())return std::nullopt;
+    const auto entity=impl_->world->find(id);
+    const auto p=entity?impl_->world->animation(*entity):std::nullopt;
+    if(!p)return std::nullopt;
+    const auto rig=impl_->rigs.find(p->rig);
+    if(rig==impl_->rigs.end()||node>=rig->second.nodes.size())return std::nullopt;
+    std::vector<Pose> pose;
+    if(!sample_world_visual_pose(*impl_->world,*entity,rig->second,*p,pose))return std::nullopt;
+    return pose[node];
+}
+bool System::set_visual_rotations(world::PersistentId id,std::span<const world::LocalVisualRotationOffset> offsets) {
+    if(!impl_->current()||offsets.size()>world::max_visual_rotation_offsets)return false;
+    const auto entity=impl_->world->find(id);
+    const auto p=entity?impl_->world->animation(*entity):std::nullopt;
+    if(!p||!active(*impl_->world,*entity))return false;
+    const auto rig=impl_->rigs.find(p->rig);
+    if(rig==impl_->rigs.end())return false;
+    if(offsets.empty())return impl_->world->store_visual_rotations(*entity,offsets);
+    const auto physical=impl_->world->physical_rig_bindings(id);
+    std::vector<std::uint32_t> protected_nodes;protected_nodes.reserve(physical.size());
+    for(const auto& r:physical)protected_nodes.push_back(r.binding.node);
+    std::vector<Pose> base,checked;
+    if(!sample_world_pose(*impl_->world,*entity,rig->second,*p,base)||
+       !apply_local_visual_rotation_offsets(rig->second,base,offsets,protected_nodes,checked))return false;
+    return impl_->world->store_visual_rotations(*entity,offsets);
 }
 bool System::control_animation_mix(world::PersistentId id, std::uint32_t clip,
                                    std::uint32_t other, float weight, float rate) {

@@ -298,4 +298,20 @@ RuntimeRenderResidentSceneBuildResult build_runtime_render_resident_scene(
     return result;
 }
 
+RuntimeRenderResidentSceneBuildResult build_runtime_render_resident_scene(
+    const world::World& world,float aspect_ratio,PresentationProxyRegistry& proxies,
+    std::uint64_t activation,std::uint64_t render_frame,ProxyMeshCatalogueView catalogue,
+    FinalVisualNodeReader final_nodes) {
+    auto result=build_runtime_render_resident_scene(world,aspect_ratio);
+    if(!result)return result;
+    const auto projection=proxies.project(world,activation,render_frame,catalogue,final_nodes);
+    ProxyMeshListReceipt receipt{};
+    if(!projection||!apply_presentation_proxy_projection(world,proxies,projection.projection,result.scene.meshes,receipt)){
+        result.scene={};result.diagnostics="Runtime presentation proxy scope or mesh-list projection unavailable.";
+        return result;
+    }
+    result.scene.presentation_proxy_receipt=receipt;
+    return result;
+}
+
 } // namespace vice::runtime

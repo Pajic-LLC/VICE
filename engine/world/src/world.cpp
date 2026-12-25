@@ -253,6 +253,8 @@ bool World::set_region_fidelity(const RegionId region_id, const RegionFidelity f
     if (found == regions_.end()) {
         return false;
     }
+    if(found->second.fidelity!=fidelity)
+        std::erase_if(visual_rotations_,[&](const auto& v){return v.second.region==region_id;});
     found->second.fidelity = fidelity;
     return true;
 }
@@ -294,6 +296,8 @@ bool World::set_spatial_state(const EntityId entity, const SpatialState state) {
     if ((!previous || previous->region != state.region) &&
         !link_endpoint_change_allowed(entity, state.region,
             slots_[entity.index].rigid_box ? std::optional{slots_[entity.index].rigid_box->motion} : std::nullopt)) return false;
+    if(previous&&previous->region!=state.region)
+        visual_rotations_.erase(slots_[entity.index].persistent_id);
     slots_[entity.index].spatial_state = state;
     return true;
 }

@@ -15,10 +15,12 @@
 #include <vice/platform/services.hpp>
 #include <vice/render/telemetry.hpp>
 #include <vice/runtime/scene.hpp>
+#include <vice/runtime/presentation_proxy_session.hpp>
 #include <vice/world/snapshot_file.hpp>
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <filesystem>
 #include <string>
 #include <vice/runtime/profile.hpp>
@@ -165,7 +167,7 @@ LoadResult load_project(const LaunchPaths& launch) {
 }
 
 GameModuleLifecycle::GameModuleLifecycle(GameModule& module, GameContext context) noexcept
-    : module_{&module}, context_{context} { context_.local_first_person_request=nullptr; context_.local_gamepad_update=false; }
+    : module_{&module}, context_{context} { context_.local_first_person_request=nullptr; context_.local_gamepad_update=false; context_.visual_joint_update=false; context_.presentation_proxy_admit=context_.presentation_proxy_update=false; }
 
 GameModuleLifecycle::~GameModuleLifecycle() {
     stop();
@@ -174,13 +176,21 @@ GameModuleLifecycle::~GameModuleLifecycle() {
 bool GameModuleLifecycle::start() {
     if (started_ || stopped_ || module_ == nullptr) return false;
     if (!context_.world.begin_causal_recording()) return false;
-    if (!module_->on_start(context_)) return false;
+    if(module_->wants_visual_joint_offsets())context_.world.clear_visual_rotations();
+    context_.presentation_proxy_admit=module_->wants_presentation_proxies()&&context_.presentation_proxy_session;
+    const bool accepted=module_->on_start(context_);
+    context_.presentation_proxy_admit=false;
+    if(!accepted){if(context_.presentation_proxy_session)context_.presentation_proxy_session->clear();return false;}
     started_ = true;
     return true;
 }
 
 void GameModuleLifecycle::event(const platform::Event& event) {
     if (!started_ || stopped_ || module_ == nullptr) return;
+    if(module_->wants_visual_joint_offsets()||module_->wants_presentation_proxies())if(const auto* focus=std::get_if<platform::WindowFocusChanged>(&event.payload)){
+        visual_joint_focused_=focus->focused;
+        if(!visual_joint_focused_&&module_->wants_visual_joint_offsets())context_.world.clear_visual_rotations();
+    }
     module_->on_event(context_, event);
 }
 
@@ -189,9 +199,14 @@ void GameModuleLifecycle::update(const double delta_seconds) {
     if (!started_ || stopped_ || module_ == nullptr) return;
     context_.local_first_person_request=&local_first_person_request_;
     context_.local_gamepad_update=true;
+    if(module_->wants_visual_joint_offsets()){
+        context_.world.begin_visual_rotation_epoch();
+        context_.visual_joint_update=visual_joint_focused_&&std::isfinite(delta_seconds)&&delta_seconds>0;
+    }
+    context_.presentation_proxy_update=module_->wants_presentation_proxies()&&context_.presentation_proxy_session&&visual_joint_focused_&&std::isfinite(delta_seconds)&&delta_seconds>0;
     struct EndUpdate {
         GameContext& context;
-        ~EndUpdate() { context.local_first_person_request=nullptr; context.local_gamepad_update=false; }
+        ~EndUpdate() { context.local_first_person_request=nullptr; context.local_gamepad_update=false; context.visual_joint_update=false; context.presentation_proxy_update=false; }
     } end_update{context_};
     module_->on_update(context_, delta_seconds);
 }
@@ -210,7 +225,11 @@ void GameModuleLifecycle::stop() {
     if (stopped_) return;
     context_.local_first_person_request=nullptr;
     local_first_person_request_.reset();
+    context_.visual_joint_update=false;
+    if(module_&&module_->wants_visual_joint_offsets())context_.world.clear_visual_rotations();
     if (started_ && module_ != nullptr) module_->on_stop(context_);
+    context_.presentation_proxy_update=context_.presentation_proxy_admit=false;
+    if(context_.presentation_proxy_session)context_.presentation_proxy_session->clear();
     if (context_.offline_focus) context_.offline_focus->request(false, 0);
     stopped_ = true;
 }
@@ -442,6 +461,11 @@ int run_native_game(
         gamepad_input.set_focus(window->focused());
         gamepad_snapshot=gamepad_input.held_only();
     }
+    PresentationProxySession presentation_proxies{scene_renderer.presentation_proxy_mesh_catalogue(),&presentation_service};
+    if(module.wants_presentation_proxies()&&config.session_authority==SessionAuthority::offline_local&&
+       !presentation_proxies.capture_authored_pool(*runtime_project.world)){
+        log(LogLevel::error,"Authored cosmetic presentation pool unavailable.");return 1;
+    }
     GameContext context{
         .project = runtime_project.manifest,
         .world = *runtime_project.world,
@@ -451,6 +475,7 @@ int run_native_game(
         .presentation = &presentation_service,
         .offline_focus = &ui_focus,
         .local_gamepad = gamepad ? &gamepad_snapshot : nullptr,
+        .presentation_proxy_session = module.wants_presentation_proxies()&&config.session_authority==SessionAuthority::offline_local?&presentation_proxies:nullptr,
     };
     GameModuleLifecycle lifecycle{module, context};
     if (!lifecycle.start()) {
@@ -654,6 +679,7 @@ int run_native_game(
         const auto render_frame=[&] {
             const auto view=lifecycle.resolve_local_view();
             const ScopedLocalFirstPerson presented(*runtime_project.world,view);
+            const ScopedPresentationProxySession cosmetics(*runtime_project.world,context.presentation_proxy_session);
             return scene_renderer.render(*runtime_project.world,*swapchain,metrics,clear_color,&scene_diagnostics);
         };
         if (drawable && !render_frame()) {

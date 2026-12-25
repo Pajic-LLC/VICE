@@ -21,9 +21,67 @@ bool World::advance_presentation_revision() noexcept {
             return false;
         if (next.compare_exchange_weak(v, v + 1, std::memory_order_relaxed)) {
             presentation_revision_ = v;
+            // Topology/service revision changes invalidate every previously
+            // submitted transient visual batch; never resurrect it after a
+            // rig or physical-binding change in the same update.
+            clear_visual_rotations();
             return true;
         }
     }
+}
+void World::begin_visual_rotation_epoch() noexcept {
+    if (visual_epoch_==std::numeric_limits<std::uint64_t>::max()) {visual_rotations_.clear();visual_epoch_=1;}
+    else ++visual_epoch_;
+    for(auto i=visual_rotations_.begin();i!=visual_rotations_.end();){
+        // Retain at most previous-epoch entries so unchanged batches reuse
+        // their revision, but a missing current batch samples base pose.
+        if(visual_epoch_-i->second.epoch>1)i=visual_rotations_.erase(i);else ++i;
+    }
+}
+void World::clear_visual_rotations() noexcept {visual_rotations_.clear();}
+const World::EphemeralVisualRotations* World::current_visual_rotations(EntityId root) const noexcept {
+    if(visual_rotations_.empty()||!visual_epoch_||!alive(root))return nullptr;
+    const auto id=persistent_id(root);const auto player=animation(root);const auto spatial=spatial_state(root);
+    if(!id||!player||!spatial)return nullptr;
+    const auto current=region(spatial->region);
+    if(!current||current->fidelity!=RegionFidelity::full)return nullptr;
+    const auto it=visual_rotations_.find(*id);
+    if(it==visual_rotations_.end())return nullptr;
+    const auto& value=it->second;
+    return value.epoch==visual_epoch_&&value.root==root&&value.rig==player->rig&&value.region==spatial->region?
+        &value:nullptr;
+}
+std::span<const LocalVisualRotationOffset> World::visual_rotations(EntityId root) const noexcept {
+    const auto* v=current_visual_rotations(root);return v?std::span<const LocalVisualRotationOffset>{v->offsets}:std::span<const LocalVisualRotationOffset>{};
+}
+std::uint64_t World::visual_rotation_revision(EntityId root) const noexcept {
+    const auto* v=current_visual_rotations(root);return v?v->revision:0;
+}
+bool World::store_visual_rotations(EntityId root,std::span<const LocalVisualRotationOffset> offsets) {
+    if(!visual_epoch_||!alive(root)||offsets.size()>max_visual_rotation_offsets)return false;
+    const auto id=persistent_id(root);const auto player=animation(root);const auto spatial=spatial_state(root);
+    if(!id||!player||!spatial)return false;
+    const auto current=region(spatial->region);
+    if(!current||current->fidelity!=RegionFidelity::full)return false;
+    if(offsets.empty()){visual_rotations_.erase(*id);return true;}
+    std::array<bool,128> seen{};
+    for(const auto& v:offsets){const auto q=v.delta;
+        const double n=double(q.x)*q.x+double(q.y)*q.y+double(q.z)*q.z+double(q.w)*q.w;
+        if(v.node>=seen.size()||seen[v.node]||!std::isfinite(n)||std::abs(n-1)>.001||std::abs(q.w)<.707F)return false;
+        seen[v.node]=true;
+    }
+    const auto old=visual_rotations_.find(*id);
+    const auto equal=[](const LocalVisualRotationOffset& a,const LocalVisualRotationOffset& b){
+        return a.node==b.node&&a.delta.x==b.delta.x&&a.delta.y==b.delta.y&&a.delta.z==b.delta.z&&a.delta.w==b.delta.w;
+    };
+    if(old!=visual_rotations_.end()&&old->second.root==root&&old->second.rig==player->rig&&old->second.region==spatial->region&&
+       old->second.offsets.size()==offsets.size()&&std::equal(offsets.begin(),offsets.end(),old->second.offsets.begin(),equal)){
+        old->second.epoch=visual_epoch_;return true;
+    }
+    if((old==visual_rotations_.end()&&visual_rotations_.size()>=64)||visual_serial_==std::numeric_limits<std::uint64_t>::max())return false;
+    EphemeralVisualRotations next{root,player->rig,spatial->region,visual_epoch_,visual_serial_+1,
+        std::vector<LocalVisualRotationOffset>(offsets.begin(),offsets.end())};
+    visual_rotations_.insert_or_assign(*id,std::move(next));++visual_serial_;return true;
 }
 bool validate_presentation(const WorldSnapshot &s, std::string *d) {
     if (std::none_of(s.entities.begin(), s.entities.end(),

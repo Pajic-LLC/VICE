@@ -14,6 +14,7 @@
 #include "runtime_light_transform.hpp"
 #include "vehicle_lamp_projection.hpp"
 #include <vice/runtime/scene.hpp>
+#include <vice/runtime/presentation_proxy_session.hpp>
 #include <vice/runtime/skinning.hpp>
 #include <vice/runtime/virtual_geometry.hpp>
 #include <vice/runtime/virtual_geometry_gpu_arena.hpp>
@@ -1245,6 +1246,9 @@ RuntimeRenderResidentSceneBuildResult build_runtime_render_resident_scene_with_v
     const float aspect
 ) {
     auto result = ::vice::runtime::build_runtime_render_resident_scene(world, aspect);
+    if(result)if(auto* proxies=ScopedPresentationProxySession::current(world);proxies&&!proxies->project(world,result.scene)){
+        result.scene={};result.diagnostics="Authored presentation proxy projection unavailable.";return result;
+    }
     if (result && active_virtual_geometry_context && active_virtual_geometry_context->skinning) {
         auto &context = *active_virtual_geometry_context;
         if (!context.skinning->apply(world, *context.catalog, result.scene.meshes,
@@ -1538,6 +1542,9 @@ RuntimeRayTracingTelemetry RuntimeSceneRenderer::ray_tracing_telemetry() const n
     return state_->ray_tracing_scene.telemetry();
 }
 
+ProxyMeshCatalogueView RuntimeSceneRenderer::presentation_proxy_mesh_catalogue() const noexcept {
+    return state_?presentation_proxy_catalogue(state_->catalog):ProxyMeshCatalogueView{};
+}
 bool RuntimeSceneRenderer::render(
     const world::World& world,
     render::Swapchain& swapchain,

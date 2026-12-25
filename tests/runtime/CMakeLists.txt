@@ -71,6 +71,27 @@ foreach(mode RANGE 0 3)
     VICE_RUNTIME_PAD_MODULE_${mode}="$<TARGET_FILE:vice_runtime_pad_module_${mode}>")
 endforeach()
 add_test(NAME vice_runtime_gamepad_module_tests COMMAND vice_runtime_gamepad_module_tests)
+# Independently exercise all three append-only host-table opt-ins, plus
+# actual update-only visual writes and physical/base readback isolation.
+add_executable(vice_runtime_visual_joint_module_tests ../runtime_visual_joint_module_tests.cpp)
+target_link_libraries(vice_runtime_visual_joint_module_tests PRIVATE VICE::Runtime)
+target_compile_features(vice_runtime_visual_joint_module_tests PRIVATE cxx_std_23)
+vice_enable_warnings(vice_runtime_visual_joint_module_tests)
+foreach(mode RANGE 0 7)
+  vice_add_runtime_module_fixture(vice_runtime_visual_joint_module_${mode} test_visual_joint_module.cpp)
+  target_compile_definitions(vice_runtime_visual_joint_module_${mode} PRIVATE VICE_VISUAL_JOINT_FIXTURE_MODE=${mode})
+  add_dependencies(vice_runtime_visual_joint_module_tests vice_runtime_visual_joint_module_${mode})
+  target_compile_definitions(vice_runtime_visual_joint_module_tests PRIVATE
+    VICE_RUNTIME_VISUAL_JOINT_MODULE_${mode}="$<TARGET_FILE:vice_runtime_visual_joint_module_${mode}>")
+endforeach()
+add_test(NAME vice_runtime_visual_joint_module_tests COMMAND vice_runtime_visual_joint_module_tests)
+add_executable(vice_runtime_visual_pose_tests ../runtime_visual_pose_tests.cpp)
+target_link_libraries(vice_runtime_visual_pose_tests PRIVATE VICE::Runtime)
+target_compile_features(vice_runtime_visual_pose_tests PRIVATE cxx_std_23)
+vice_enable_warnings(vice_runtime_visual_pose_tests)
+add_test(NAME vice_runtime_visual_pose_tests COMMAND vice_runtime_visual_pose_tests)
+
+
 
 add_executable(
   vice_runtime_render_material_tests
@@ -912,3 +933,16 @@ target_include_directories(vice_radio_selection_tests PRIVATE "${CMAKE_SOURCE_DI
 target_compile_features(vice_radio_selection_tests PRIVATE cxx_std_20)
 vice_enable_warnings(vice_radio_selection_tests)
 add_test(NAME vice_radio_selection_tests COMMAND vice_radio_selection_tests)
+
+add_executable(vice_runtime_presentation_proxy_tests ../runtime_presentation_proxy_tests.cpp)
+target_link_libraries(vice_runtime_presentation_proxy_tests PRIVATE VICE::Runtime)
+target_compile_features(vice_runtime_presentation_proxy_tests PRIVATE cxx_std_23)
+target_compile_definitions(vice_runtime_presentation_proxy_tests PRIVATE VICE_PROXY_TEST_ACTUAL_COLLECTOR=1)
+vice_enable_warnings(vice_runtime_presentation_proxy_tests)
+add_test(NAME vice_runtime_presentation_proxy_tests COMMAND vice_runtime_presentation_proxy_tests)
+
+add_executable(vice_runtime_presentation_proxy_session_tests ../runtime_presentation_proxy_session_tests.cpp)
+target_link_libraries(vice_runtime_presentation_proxy_session_tests PRIVATE VICE::Runtime)
+target_compile_features(vice_runtime_presentation_proxy_session_tests PRIVATE cxx_std_23)
+vice_enable_warnings(vice_runtime_presentation_proxy_session_tests)
+add_test(NAME vice_runtime_presentation_proxy_session_tests COMMAND vice_runtime_presentation_proxy_session_tests)

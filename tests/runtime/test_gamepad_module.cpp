@@ -64,7 +64,7 @@ extern "C" VICE_GAME_MODULE_EXPORT void vice_enable_gamepad_v1() noexcept {}
 #endif
 extern "C" VICE_GAME_MODULE_EXPORT bool vice_game_module_load(
     std::uint32_t version,const HostApi* host,ModuleApi* out) noexcept {
-    constexpr auto extent=wants_pad?sizeof(HostApi):
+    constexpr auto extent=wants_pad?host_api_v1_gamepad_extent:
         wants_camera?host_api_v1_local_first_person_extent:host_api_v1_legacy_extent;
     if (!host || host->size!=extent) return false;
     if constexpr (wants_pad || wants_camera)

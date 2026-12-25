@@ -26,17 +26,20 @@ int main(){
     if constexpr(sizeof(void*)==8) {
         static_assert(module::host_api_v1_legacy_extent==712U);
         static_assert(module::host_api_v1_local_first_person_extent==720U);
-        static_assert(sizeof(module::HostApi)==728U);
+        static_assert(module::host_api_v1_gamepad_extent==728U);
     }
     static_assert(sizeof(module::GamepadSnapshot)==64U);
     module::HostApi api;api.read_gamepad=&mocked_read;
     module::GamepadSnapshot snap;
     for(const auto extent:{module::host_api_v1_size,module::host_api_v1_legacy_extent,
-                          module::host_api_v1_local_first_person_extent, sizeof(api)-1}) {
+                          module::host_api_v1_local_first_person_extent, module::host_api_v1_gamepad_extent-1}) {
         api.size=static_cast<std::uint32_t>(extent);
         snap={};assert(module::Context(&api).read_gamepad(snap)==module::Result::unavailable&&!snap.connected);
     }
-    api.size=sizeof(api);assert(module::Context(&api).read_gamepad(snap)==module::Result::success&&snap.connected);
+    for(const auto extent:{module::host_api_v1_gamepad_extent,module::host_api_v1_visual_joint_extent,module::host_api_v1_presentation_proxy_extent}){
+        api.size=static_cast<std::uint32_t>(extent);snap={};
+        assert(module::Context(&api).read_gamepad(snap)==module::Result::success&&snap.connected);
+    }
     api.read_gamepad=nullptr;assert(module::Context(&api).read_gamepad(snap)==module::Result::unavailable);
 
     GamepadInput input;

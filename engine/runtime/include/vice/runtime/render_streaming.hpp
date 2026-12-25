@@ -2,6 +2,7 @@
 
 #include <vice/runtime/render_residency.hpp>
 #include <vice/runtime/scene.hpp>
+#include <vice/runtime/presentation_proxies.hpp>
 
 #include <optional>
 #include <string>
@@ -14,6 +15,7 @@ struct RuntimeRenderResidentScene {
     RuntimeRenderResidencyPlan residency;
     std::vector<RenderMeshInstance> meshes;
     std::vector<RuntimeLight> lights;
+    std::optional<ProxyMeshListReceipt> presentation_proxy_receipt;
     std::vector<RuntimeReflectionProbe> reflection_probes;
     // Authored render-only vehicle children admitted by the public vehicle
     // importer relation contract. Entity IDs survive skin/geometry aliases.
@@ -39,5 +41,10 @@ struct RuntimeRenderResidentSceneBuildResult {
     const world::World& world,
     float aspect_ratio
 );
+
+[[nodiscard]] RuntimeRenderResidentSceneBuildResult build_runtime_render_resident_scene(
+    const world::World& world,float aspect_ratio,PresentationProxyRegistry& proxies,
+    std::uint64_t activation,std::uint64_t render_frame,ProxyMeshCatalogueView catalogue,
+    FinalVisualNodeReader final_nodes={});
 
 } // namespace vice::runtime
