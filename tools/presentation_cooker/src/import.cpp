@@ -134,8 +134,9 @@ bool import_rig(const std::filesystem::path &source, const std::filesystem::path
         data->animations_count == 0 || data->animations_count > 64 || data->scenes_count != 1)
         return fail(d,
                     "Import supports one scene, 1-128 nodes, up to 128 skins and 1-64 animations.");
-    if (import_options.textured_pbr && data->extensions_required_count != 0)
-        return fail(d, "Textured rig import does not implicitly enable required glTF extensions.");
+    if (import_options.textured_pbr &&
+        (data->extensions_required_count != 0 || data->extensions_used_count != 0))
+        return fail(d, "Textured rig import supports core glTF only; declared extensions are unsupported.");
     std::size_t buffer_bytes = 0;
     for (std::size_t i = 0; i < data->buffers_count; ++i) {
         const auto &b = data->buffers[i];
@@ -192,6 +193,12 @@ bool import_rig(const std::filesystem::path &source, const std::filesystem::path
     std::size_t imported_vertices = 0, imported_indices = 0, imported_keys = 0;
     for (std::size_t i = 0; i < nodes.size(); ++i) {
         const auto *n = nodes[i];
+        // Reject even an incorrectly undeclared instancing extension rather
+        // than silently importing one ordinary mesh in place of many.
+        if (import_options.textured_pbr &&
+            (n->has_mesh_gpu_instancing || n->extensions_count ||
+             (n->mesh && n->mesh->extensions_count)))
+            return fail(d, "Textured rig node/mesh extensions and GPU instancing are unsupported.");
         if (n->has_matrix || n->weights_count ||
             (n->has_scale && (n->scale[0] != n->scale[1] || n->scale[0] != n->scale[2])))
             return fail(d, "Rig nodes require uniform TRS; matrices and morph weights are "
@@ -526,9 +533,9 @@ bool import_rig(const std::filesystem::path &source, const std::filesystem::path
         return false;
     std::ofstream rig_file(temporary / "character.vrig");
     rig_file << serialized;
-    if (!rig_file)
-        return fail(d, "Could not stage imported rig.");
     rig_file.close();
+    if (!rig_file)
+        return fail(d, "Could not stage/close imported rig.");
     std::ofstream bindings(temporary / "bindings.vworld");
     bindings << "vice-world-source 1\nregion 1 10 0 0 0 0 0 0 full none\nresource "
              << id.value.to_string() << '\n';
@@ -542,8 +549,9 @@ bool import_rig(const std::filesystem::path &source, const std::filesystem::path
     for (const auto &[index, mesh] : mesh_files) {
         std::ofstream file(temporary / ("node_" + std::to_string(index) + ".vmesh"));
         file << mesh;
+        file.close();
         if (!file)
-            return fail(d, "Could not stage imported mesh.");
+            return fail(d, "Could not stage/close imported mesh.");
         bindings << "entity " << derived(root, 0x20, index + 1).to_string()
                  << " spatial 0 0 0 1 rig_part " << root.to_string() << ' ' << index
                  << " resource render_mesh " << rig.nodes[index].mesh.value.to_string();
@@ -552,9 +560,9 @@ bool import_rig(const std::filesystem::path &source, const std::filesystem::path
             bindings << " resource render_material " << material->second.value.to_string();
         bindings << '\n';
     }
-    if (!bindings)
-        return fail(d, "Could not stage rig bindings.");
     bindings.close();
+    if (!bindings)
+        return fail(d, "Could not stage/close rig bindings.");
     if (std::filesystem::exists(output, ec) || ec)
         return fail(d, "Import destination was created concurrently.");
     std::filesystem::rename(temporary, output, ec);

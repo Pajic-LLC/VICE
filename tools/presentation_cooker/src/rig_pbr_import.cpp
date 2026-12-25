@@ -162,7 +162,7 @@ bool RigPbrImport::prepare(const cgltf_data &data, const cgltf_mesh &mesh,
         if (mesh.primitives[i].mappings_count || mesh.primitives[i].extensions_count)
             return fail(d,"Textured rig material variants or primitive extensions are unsupported.");
     }
-    if (!m) return true;
+    if (!m) return fail(d,"Textured PBR requires an explicit authored material; the implicit glTF default is unsupported.");
     const auto index=static_cast<std::size_t>(m-data.materials);
     if (index>=data.materials_count || index>=65535)
         return fail(d,"Textured rig material index is invalid.");
@@ -258,6 +258,9 @@ bool RigPbrImport::write_sources(const std::filesystem::path &root, std::string 
         if (ec) return false;
         std::ofstream out(path,std::ios::binary);
         out.write(bytes.data(),static_cast<std::streamsize>(bytes.size()));
+        // A buffered write may look successful until its final flush/close.
+        // Ensure no incomplete staged resource can be published by rename.
+        out.close();
         return static_cast<bool>(out);
     };
     for (const auto &[index,source] : sources_) {

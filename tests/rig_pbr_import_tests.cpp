@@ -176,5 +176,24 @@ int main() {
     negative("scale",changed(good,"\"name\":\"joint\"","\"name\":\"joint\",\"scale\":[1,2,1]"));
     negative("split-material",changed(good,"\"indices\":6,\"material\":0","\"indices\":6"));
     negative("required-extension",changed(good,"\"scene\":0","\"extensionsRequired\":[\"KHR_texture_transform\"],\"scene\":0"));
+    const auto actual_instances=changed(good,R"("mesh":0,"skin":0)",
+        R"("mesh":0,"skin":0,"extensions":{"EXT_mesh_gpu_instancing":{"attributes":{"TRANSLATION":8}}})");
+    const auto rejected_with=[&](const std::string &name,const std::string &document,std::string_view why) {
+        negative(name,document);
+        assert(d.find(why)!=std::string::npos);
+    };
+    rejected_with("optional-instancing",changed(actual_instances,R"("scene":0)",
+        R"("extensionsUsed":["EXT_mesh_gpu_instancing"],"scene":0)"),"declared extensions");
+    rejected_with("undeclared-instancing",actual_instances,"GPU instancing");
+    rejected_with("unknown-optional-extension",changed(good,R"("scene":0)",
+        R"("extensionsUsed":["EXT_unsupported_neutral"],"scene":0)"),"declared extensions");
+    const auto materialless=changed(changed(good,R"("indices":6,"material":0)",R"("indices":6)"),
+        R"("indices":6,"material":0)",R"("indices":6)");
+    rejected_with("implicit-material",materialless,"explicit authored material");
+    // This opt-in is stricter; the ordinary materialless rig stays supported.
+    assert(import(tmp/"implicit-material.gltf",tmp/"legacy-materialless",false));
+    assert(!std::filesystem::exists(tmp/"legacy-materialless/materials"));
+    for (const auto &row:std::filesystem::directory_iterator(tmp))
+        assert(row.path().filename().string().rfind(".vice-rig-import-",0)!=0);
     std::cout<<"Textured rig: deterministic opaque PBR staging, four cooked texture maps, material binding, moving skin UV/color stability, explicit normal frames and atomic rejection cases.\n";
 }
