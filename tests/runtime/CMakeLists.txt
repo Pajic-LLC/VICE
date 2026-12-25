@@ -892,6 +892,13 @@ else()
 endif()
 add_test(NAME vice_stick_emote_tests COMMAND vice_stick_emote_tests)
 
+# Shared standard movement, orbit/chase and vehicle intent policy.
+add_executable(vice_standard_gameplay_controls_tests ../standard_gameplay_controls_tests.cpp)
+target_include_directories(vice_standard_gameplay_controls_tests PRIVATE "${CMAKE_SOURCE_DIR}/engine/runtime/include")
+target_compile_features(vice_standard_gameplay_controls_tests PRIVATE cxx_std_23)
+vice_enable_warnings(vice_standard_gameplay_controls_tests)
+add_test(NAME vice_standard_gameplay_controls_tests COMMAND vice_standard_gameplay_controls_tests)
+
 # Shared module radio presentation and semantic keyboard wheel; tests are
 # synthetic and never open a device or private media.
 add_executable(vice_radio_wheel_module_tests ../runtime_radio_wheel_module_tests.cpp)

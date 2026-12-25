@@ -68,6 +68,15 @@ void pad_edges(){
     check(!a.go(p)&&!a.s.active(),"invalid telemetry cannot commit");
     a.go(pad(29));a.go(pad(30,hold,hold,0,1,0));
     check(!a.go(pad(31,0))&&!a.s.active(),"missing authoritative release cannot tune");
+    // A delayed older packet must never regress the authoritative high-water
+    // mark and make its following historic neutral/edge appear fresh.
+    a.go(pad(32));a.go(pad(33,hold,hold,0,1,0));
+    check(!a.go(pad(10))&&!a.s.active(),"reverse sequence cancels");
+    check(!a.go(pad(11))&&!a.go(pad(12,hold,hold,0,1,0))&&!a.go(pad(13,0,0,hold))&&!a.s.active(),"historic neutral and edge do not rearm");
+    a.go(pad(34,0,0,hold));check(!a.go(pad(35,hold,hold))&&!a.s.active(),"release alone cannot rearm an ambiguous transport");
+    a.go(pad(36));a.go(pad(37,hold,hold,0,1,0));
+    check(a.go(pad(38,0,0,hold))==2,"new clean physical neutral above high-water rearms");
+
 }
 void keyboard_ownership(){
     Step a;a.go(pad(1));

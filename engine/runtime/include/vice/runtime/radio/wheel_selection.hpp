@@ -65,7 +65,7 @@ public:
 class Selector {
     Selection selection_;
     std::uint64_t last_sequence_=0;
-    bool seen_=false,pad_ready_=false,keyboard_owned_tick_=false,owns_tick_=false;
+    bool seen_=false,pad_ready_=false,require_neutral_=false,keyboard_owned_tick_=false,owns_tick_=false;
     static bool valid(const module::GamepadSnapshot& p) noexcept {
         constexpr std::uint32_t mask=(1U<<14U)-1U;
         auto stick=[](float a){return std::isfinite(a)&&a>=-1.F&&a<=1.F;};
@@ -75,9 +75,12 @@ class Selector {
             stick(p.left_x)&&stick(p.left_y)&&stick(p.right_x)&&stick(p.right_y)&&
             trigger(p.left_trigger)&&trigger(p.right_trigger);
     }
-    void cancel_pad() noexcept {
+    void observe_sequence(std::uint64_t sequence) noexcept {
+        if(sequence&&(!seen_||sequence>last_sequence_)){last_sequence_=sequence;seen_=true;}
+    }
+    void cancel_pad(bool require_neutral=true) noexcept {
         if(owner()==Owner::pad){selection_.cancel();owns_tick_=true;}
-        pad_ready_=false;
+        pad_ready_=false;require_neutral_=require_neutral_||require_neutral;
     }
 public:
     [[nodiscard]] bool active() const noexcept{return selection_.active();}
@@ -86,7 +89,7 @@ public:
     [[nodiscard]] int aimed_slot() const noexcept{return selection_.aimed_slot();}
     [[nodiscard]] bool owns_input() const noexcept{return active()||owns_tick_;}
     void cancel() noexcept{
-        owns_tick_=owns_tick_||active();selection_.cancel();pad_ready_=false;
+        owns_tick_=owns_tick_||active();selection_.cancel();pad_ready_=false;require_neutral_=true;
         keyboard_owned_tick_=false;
     }
     template<class Receiver> std::optional<int> keyboard(const KeyboardWheelIntent& intent,bool eligible,int tuned,
@@ -122,12 +125,12 @@ public:
         // Consume the keyboard claim for exactly this update, including a
         // keyboard commit/cancel. A new pad press cannot steal the same tick.
         const bool keyboard_owned=std::exchange(keyboard_owned_tick_,false);
-        if(!eligible){cancel();return std::nullopt;}
+        if(!eligible){cancel();if(p.size>=sizeof(p))observe_sequence(p.sequence);return std::nullopt;}
         if(!valid(p)){
             cancel_pad();
             // Retain an observed transport sequence if present; an invalid
             // snapshot never supplies a release or a neutral re-arm.
-            if(p.sequence!=0){last_sequence_=p.sequence;seen_=true;}
+            if(p.size>=sizeof(p))observe_sequence(p.sequence);
             return std::nullopt;
         }
         if(seen_&&p.sequence==last_sequence_){
@@ -135,20 +138,26 @@ public:
             return std::nullopt; // do not replay edge bits
         }
         if(seen_&&(p.sequence<last_sequence_||p.sequence-last_sequence_!=1)){
-            cancel_pad();last_sequence_=p.sequence;return std::nullopt;
+            cancel_pad();observe_sequence(p.sequence);return std::nullopt;
         }
-        last_sequence_=p.sequence;seen_=true;
+        observe_sequence(p.sequence);
         const bool hold=(p.buttons&hold_bit)!=0,press=(p.pressed&hold_bit)!=0,release=(p.released&hold_bit)!=0;
         // Whole press/release between accepted updates or release/repress in
         // one update is ambiguous. Never infer a completed visible selection.
         if((press&&release)||(hold&&release)||(!hold&&press)){cancel_pad();return std::nullopt;}
-        if(!hold&&owner()!=Owner::pad){pad_ready_=true;return std::nullopt;}
+        if(!hold&&owner()!=Owner::pad){
+            const bool neutral=p.buttons==0&&p.pressed==0&&p.released==0&&
+                std::hypot(p.left_x,p.left_y)<=.15F&&std::hypot(p.right_x,p.right_y)<=.15F&&
+                p.left_trigger<=.045F&&p.right_trigger<=.045F;
+            if(!require_neutral_||neutral){pad_ready_=true;require_neutral_=false;}
+            return std::nullopt;
+        }
         if(hold&&press&&pad_ready_&&!keyboard_owned&&owner()==Owner::none)
             (void)selection_.begin(Owner::pad,tuned,receiver);
         if(hold)pad_ready_=false;
         if(owner()!=Owner::pad)return std::nullopt;
         owns_tick_=true;
-        if(((p.buttons|p.pressed)&cancel_bit)!=0){cancel_pad();return std::nullopt;}
+        if(((p.buttons|p.pressed)&cancel_bit)!=0){cancel_pad(false);return std::nullopt;}
         if(!hold){
             if(!release){cancel_pad();return std::nullopt;}
             pad_ready_=true;return selection_.finish(Owner::pad,receiver);
