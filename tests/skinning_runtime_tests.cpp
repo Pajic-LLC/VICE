@@ -176,7 +176,7 @@ int main() {
         save_bytes(folder/("surface-"+std::to_string(material_number)+".vmatc"),encoded.bytes);
     };
     add_material(30,20);add_material(31,40);add_material(32,50);
-    require(materials.load(folder)&&textures.load(folder), "fixture material/texture catalog load");
+    require(materials.load(folder)&&textures.load_indexed(folder), "fixture material/indexed texture catalog load");
     auto textured=constrained;
     textured.meshes[0].material=world::ResourceId{id(31)};
     textured.meshes[1].material=world::ResourceId{id(30)};

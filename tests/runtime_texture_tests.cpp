@@ -178,9 +178,28 @@ int main() {
     if (!library.initialize(*device, root, &diagnostics, true) || !diagnostics.empty()) return 1;
     auto* const full_texture = library.find(resource);
     if (full_texture == nullptr || full_texture->mip_levels() != asset.mip_levels.size() ||
-        library.resident_bytes() != asset.rgba8.size()) {
+        library.resident_bytes() != asset.rgba8.size() ||
+        !library.catalog().find(resource)->asset.rgba8.empty()) {
         return 1;
     }
+
+    runtime::detail::RuntimeTextureLibrary deferred;
+    if (!deferred.initialize(*device, root, &diagnostics, false) ||
+        deferred.resident_bytes() != 0U || deferred.find(resource) ||
+        !deferred.catalog().find(resource) || !deferred.catalog().find(resource)->asset.rgba8.empty() ||
+        deferred.catalog().find(resource)->texel_bytes() != asset.rgba8.size()) return 1;
+    const world::ResourceId selected[]{resource};
+    if (!deferred.set_residency(selected, &diagnostics) ||
+        !deferred.find(resource) || deferred.resident_bytes() != asset.rgba8.size() ||
+        !deferred.catalog().find(resource)->asset.rgba8.empty()) return 1;
+    if (!deferred.set_residency({}, &diagnostics) || deferred.find(resource) || deferred.resident_bytes() != 0U) return 1;
+    auto corrupt = encoded.bytes;
+    corrupt.back() ^= std::byte{1U};
+    if (!write_bytes(texture_path, corrupt) || deferred.set_residency(selected, &diagnostics) ||
+        deferred.find(resource) || diagnostics.empty()) return 1;
+    if (!write_bytes(texture_path, encoded.bytes) || !deferred.set_residency(selected, &diagnostics) ||
+        deferred.resident_bytes() != asset.rgba8.size()) return 1;
+    if (!deferred.set_residency({}, &diagnostics) || deferred.resident_bytes() != 0U) return 1;
 
     const auto directory = render::load_virtual_texture_archive_directory(archive_path);
     if (!directory.directory.has_value() ||
@@ -188,6 +207,9 @@ int main() {
         directory.directory->tiles.size() < 3U) {
         return 1;
     }
+
+    if (!catalog.load_indexed(root) || !catalog.find(resource)->asset.rgba8.empty() ||
+        !render::virtual_texture_archive_matches_asset(*directory.directory, catalog.find(resource)->asset)) return 1;
 
     const auto first_descriptor = directory.directory->tiles[0U];
     const auto second_descriptor = directory.directory->tiles[1U];

@@ -247,6 +247,31 @@ private:
     std::size_t position_ = 0U;
 };
 
+// Same reader contract as the contiguous decoder, but metadata is consumed
+// incrementally from a seekable cooked file. No size-dependent pixel buffer.
+class FileLayoutReader final {
+public:
+    FileLayoutReader(std::ifstream& input, const std::uint64_t remaining) noexcept
+        : input_{input}, size_{remaining} {}
+    bool read_u8(std::uint8_t& value) { return read_scalar<1U>([&](Reader& r){ return r.read_u8(value); }); }
+    bool read_u32(std::uint32_t& value) { return read_scalar<4U>([&](Reader& r){ return r.read_u32(value); }); }
+    bool read_u64(std::uint64_t& value) { return read_scalar<8U>([&](Reader& r){ return r.read_u64(value); }); }
+    [[nodiscard]] std::uint64_t remaining() const noexcept { return size_ - position_; }
+private:
+    template<std::size_t N, typename Read>
+    bool read_scalar(Read read) {
+        std::array<std::byte, N> bytes;
+        if (remaining() < N || !input_.read(reinterpret_cast<char*>(bytes.data()), static_cast<std::streamsize>(N))) return false;
+        Reader reader{bytes};
+        if (!read(reader)) return false;
+        position_ += N;
+        return true;
+    }
+    std::ifstream& input_;
+    std::uint64_t size_ = 0U;
+    std::uint64_t position_ = 0U;
+};
+
 } // namespace
 
 std::uint32_t texture_mip_count(const TextureAsset& asset) noexcept {
@@ -359,44 +384,11 @@ TextureAssetEncodeResult encode_texture_asset(const TextureAsset& asset) {
 
 namespace {
 
-TextureAssetDecodeResult decode_texture_asset_impl(
-    const std::span<const std::byte> bytes,
-    std::vector<std::byte>* const owned_file,
-    TextureStartupMemoryLedger* const ledger
-) {
-    // A regular cooked file already owns the source. Reuse it once its checksum
-    // has passed; span callers never relinquish ownership and must still copy.
-    const auto take_pixels = [&](TextureAsset& asset, std::span<const std::byte> pixels) {
-        const auto owned_capacity = ledger && owned_file ? owned_file->capacity() : 0U;
-        const auto descriptors = ledger
-            ? asset.mip_levels.capacity() * sizeof(TextureMipLevel) +
-              asset.virtual_tiles.capacity() * sizeof(VirtualTextureTile)
-            : 0U;
-
-        // Tiny assets can have descriptors larger than their texels. Do not
-        // hold an oversized vector for their entire time in the catalog.
-        if (owned_file && owned_file->capacity() - pixels.size() <= pixels.size() / 256U) {
-            // The vector owns the same allocation before and after the move.
-            // Never report it simultaneously as encoded and decoded.
-            if (ledger) ledger->observe_decode(owned_capacity, 0U, descriptors);
-            const auto count = pixels.size();
-            if (count) std::memmove(owned_file->data(), pixels.data(), count);
-            owned_file->resize(count);
-            asset.rgba8 = std::move(*owned_file);
-            if (ledger) ledger->observe_decode(0U, asset.rgba8.capacity(), descriptors);
-        } else {
-            asset.rgba8.assign(pixels.begin(), pixels.end());
-            if (ledger) ledger->observe_decode(owned_capacity, asset.rgba8.capacity(), descriptors);
-        }
-    };
-    TextureAssetDecodeResult result;
-    if (bytes.size() < common_prefix_size ||
-        !std::equal(texture_magic.begin(), texture_magic.end(), bytes.begin())) {
-        result.diagnostics = "Texture asset header is invalid.";
-        return result;
-    }
-
-    Reader reader{bytes.subspan(texture_asset_magic_size)};
+// One canonical layout parser serves span/full-file decoding and indexed
+// streaming validation, so supported versions and descriptor bounds agree.
+template<typename LayoutReader>
+TextureAssetMetadataResult decode_texture_layout(LayoutReader& reader, const std::uint64_t file_bytes) {
+    TextureAssetMetadataResult result;
     TextureAsset asset;
     std::uint64_t stored_payload_fingerprint = 0U;
     if (!reader.read_u32(asset.version)) {
@@ -420,7 +412,7 @@ TextureAssetDecodeResult decode_texture_asset_impl(
 
     std::uint8_t color_space = 0U;
     if (asset.version == texture_asset_format_version_v1) {
-        if (bytes.size() < v1_header_size || !reader.read_u32(asset.width) ||
+        if (file_bytes < v1_header_size || !reader.read_u32(asset.width) ||
             !reader.read_u32(asset.height) || !reader.read_u8(color_space)) {
             result.diagnostics = "Texture v1 metadata is incomplete.";
             return result;
@@ -432,22 +424,16 @@ TextureAssetDecodeResult decode_texture_asset_impl(
             result.diagnostics = "Texture v1 metadata or payload size is invalid.";
             return result;
         }
-        const auto pixels = bytes.last(static_cast<std::size_t>(expected));
-        if (fingerprint(pixels) != stored_payload_fingerprint) {
-            result.diagnostics = "Texture v1 pixel fingerprint does not match.";
-            return result;
-        }
-        take_pixels(asset, pixels);
-        result.asset = std::move(asset);
+        result.metadata = TextureAssetMetadata{std::move(asset),
+            {file_bytes, v1_header_size, expected, stored_payload_fingerprint}};
         return result;
     }
 
-    if (asset.version != texture_asset_format_version_v2 || bytes.size() < v2_header_size) {
+    if (asset.version != texture_asset_format_version_v2 || file_bytes < v2_header_size) {
         result.diagnostics = "Texture asset version is unsupported.";
         return result;
     }
 
-    const std::size_t fingerprint_tail_offset = texture_asset_magic_size + reader.position();
     std::uint32_t mip_count = 0U;
     std::uint32_t tile_count = 0U;
     if (!reader.read_u32(asset.width) || !reader.read_u32(asset.height) ||
@@ -506,25 +492,100 @@ TextureAssetDecodeResult decode_texture_asset_impl(
         result.diagnostics = "Texture v2 pixel payload size is invalid.";
         return result;
     }
-    const std::size_t payload_offset = bytes.size() - reader.remaining();
-    const auto pixels = bytes.subspan(payload_offset, static_cast<std::size_t>(expected_payload));
-    if (fingerprint(bytes.subspan(fingerprint_tail_offset)) != stored_payload_fingerprint) {
-        result.diagnostics = "Texture v2 content fingerprint does not match.";
-        return result;
-    }
     if (!validate_v2_layout(asset, expected_payload)) {
         result.diagnostics = "Texture v2 mip or tile layout is non-canonical.";
         return result;
     }
 
-    take_pixels(asset, pixels);
-    result.asset = std::move(asset);
+    result.metadata = TextureAssetMetadata{std::move(asset),
+        {file_bytes, file_bytes - reader.remaining(), expected_payload, stored_payload_fingerprint}};
+    return result;
+}
+
+[[nodiscard]] bool matching_layout(const TextureAsset& a, const TextureAsset& b) noexcept {
+    return a.version == b.version && a.stable_id == b.stable_id &&
+        a.source_fingerprint == b.source_fingerprint && a.width == b.width &&
+        a.height == b.height && a.color_space == b.color_space &&
+        a.mip_levels == b.mip_levels && a.virtual_tiles == b.virtual_tiles;
+}
+
+[[nodiscard]] std::uint64_t checksum_offset(const TextureAssetMetadata& metadata) noexcept {
+    return metadata.layout.version == texture_asset_format_version_v1
+        ? metadata.identity.payload_offset : common_prefix_size;
+}
+
+[[nodiscard]] const char* checksum_failure(const TextureAssetMetadata& metadata) noexcept {
+    return metadata.layout.version == texture_asset_format_version_v1
+        ? "Texture v1 pixel fingerprint does not match." : "Texture v2 content fingerprint does not match.";
+}
+
+TextureAssetDecodeResult decode_texture_asset_impl(
+    const std::span<const std::byte> bytes,
+    std::vector<std::byte>* const owned_file,
+    TextureStartupMemoryLedger* const ledger,
+    const TextureAsset* indexed_layout = nullptr,
+    const TextureAssetFileIdentity* indexed_identity = nullptr
+) {
+    // A regular cooked file already owns the source. Reuse it once its checksum
+    // has passed; span callers never relinquish ownership and must still copy.
+    const auto take_pixels = [&](TextureAsset& asset, std::span<const std::byte> pixels) {
+        const auto owned_capacity = ledger && owned_file ? owned_file->capacity() : 0U;
+        const auto descriptors = ledger
+            ? asset.mip_levels.capacity() * sizeof(TextureMipLevel) +
+              asset.virtual_tiles.capacity() * sizeof(VirtualTextureTile)
+            : 0U;
+
+        // Tiny assets can have descriptors larger than their texels. Do not
+        // hold an oversized vector for their entire time in the catalog.
+        if (owned_file && owned_file->capacity() - pixels.size() <= pixels.size() / 256U) {
+            // The vector owns the same allocation before and after the move.
+            // Never report it simultaneously as encoded and decoded.
+            if (ledger) ledger->observe_decode(owned_capacity, 0U, descriptors);
+            const auto count = pixels.size();
+            if (count) std::memmove(owned_file->data(), pixels.data(), count);
+            owned_file->resize(count);
+            asset.rgba8 = std::move(*owned_file);
+            if (ledger) ledger->observe_decode(0U, asset.rgba8.capacity(), descriptors);
+        } else {
+            asset.rgba8.assign(pixels.begin(), pixels.end());
+            if (ledger) ledger->observe_decode(owned_capacity, asset.rgba8.capacity(), descriptors);
+        }
+    };
+    TextureAssetDecodeResult result;
+    if (bytes.size() < common_prefix_size ||
+        !std::equal(texture_magic.begin(), texture_magic.end(), bytes.begin())) {
+        result.diagnostics = "Texture asset header is invalid.";
+        return result;
+    }
+    Reader reader{bytes.subspan(texture_asset_magic_size)};
+    auto parsed = decode_texture_layout(reader, bytes.size());
+    if (!parsed) {
+        result.diagnostics = std::move(parsed.diagnostics);
+        return result;
+    }
+    auto& metadata = *parsed.metadata;
+    if ((indexed_identity && metadata.identity != *indexed_identity) ||
+        (indexed_layout && !matching_layout(metadata.layout, *indexed_layout))) {
+        result.diagnostics = "Cooked texture identity or canonical layout changed since indexing.";
+        return result;
+    }
+    if (fingerprint(bytes.subspan(static_cast<std::size_t>(checksum_offset(metadata)))) !=
+        metadata.identity.content_fingerprint) {
+        result.diagnostics = checksum_failure(metadata);
+        return result;
+    }
+    const auto pixels = bytes.subspan(static_cast<std::size_t>(metadata.identity.payload_offset),
+        static_cast<std::size_t>(metadata.identity.texel_bytes));
+    take_pixels(metadata.layout, pixels);
+    result.asset = std::move(metadata.layout);
     return result;
 }
 
 TextureAssetDecodeResult load_texture_asset_impl(
     const std::filesystem::path& path, TextureStartupMemoryLedger* const ledger,
-    std::uint64_t* const input_bytes
+    std::uint64_t* const input_bytes,
+    const TextureAsset* indexed_layout = nullptr,
+    const TextureAssetFileIdentity* indexed_identity = nullptr
 ) {
     if (input_bytes) *input_bytes = 0U;
     TextureAssetDecodeResult result;
@@ -539,8 +600,12 @@ TextureAssetDecodeResult load_texture_asset_impl(
     const auto decode_file = [&] {
         if (input_bytes) *input_bytes = raw.size();
         if (ledger) ledger->observe_decode(raw.capacity(), 0U, 0U);
-        return decode_texture_asset_impl(raw, &raw, ledger);
+        return decode_texture_asset_impl(raw, &raw, ledger, indexed_layout, indexed_identity);
     };
+    if (indexed_identity && (length < 0 || static_cast<std::uint64_t>(length) != indexed_identity->file_bytes)) {
+        result.diagnostics = "Cooked texture file extent changed since indexing.";
+        return result;
+    }
     if (length < 0) {
         // Nonseekable streams used to work, too. Read in bounded blocks
         // without growing the allocation beyond the cooked-format limit.
@@ -586,6 +651,69 @@ TextureAssetDecodeResult load_texture_asset_impl(
     return decode_file();
 }
 } // namespace
+
+TextureAssetMetadataResult load_texture_asset_metadata(const std::filesystem::path& path) {
+    TextureAssetMetadataResult result;
+    std::ifstream input{path, std::ios::binary | std::ios::ate};
+    if (!input) {
+        result.diagnostics = "Could not open indexed cooked texture: " + path.string();
+        return result;
+    }
+    const auto extent = input.tellg();
+    if (extent < static_cast<std::streamoff>(common_prefix_size) ||
+        static_cast<std::uintmax_t>(extent) > max_cooked_texture_file_bytes() ||
+        !input.seekg(0, std::ios::beg)) {
+        result.diagnostics = "Indexed cooked texture file extent is invalid.";
+        return result;
+    }
+    std::array<std::byte, texture_asset_magic_size> magic;
+    if (!input.read(reinterpret_cast<char*>(magic.data()), static_cast<std::streamsize>(magic.size())) ||
+        magic != texture_magic) {
+        result.diagnostics = "Texture asset header is invalid.";
+        return result;
+    }
+    const auto file_bytes = static_cast<std::uint64_t>(extent);
+    FileLayoutReader reader{input, file_bytes - texture_asset_magic_size};
+    auto parsed = decode_texture_layout(reader, file_bytes);
+    if (!parsed) return parsed;
+
+    const auto offset = checksum_offset(*parsed.metadata);
+    if (!input.seekg(static_cast<std::streamoff>(offset), std::ios::beg)) {
+        result.diagnostics = "Could not read indexed texture fingerprint range.";
+        return result;
+    }
+    std::array<std::byte, 64U * 1024U> scratch;
+    std::uint64_t remaining = file_bytes - offset;
+    std::uint64_t hash = fnv_offset_basis;
+    while (remaining != 0U) {
+        const auto count = static_cast<std::size_t>(std::min<std::uint64_t>(remaining, scratch.size()));
+        if (!input.read(reinterpret_cast<char*>(scratch.data()), static_cast<std::streamsize>(count))) {
+            result.diagnostics = "Indexed texture fingerprint range is truncated.";
+            return result;
+        }
+        for (const auto byte : std::span<const std::byte>{scratch}.first(count)) {
+            hash ^= std::to_integer<std::uint8_t>(byte);
+            hash *= fnv_prime;
+        }
+        remaining -= count;
+    }
+    if (input.peek() != std::char_traits<char>::eof() || input.bad()) {
+        result.diagnostics = "Indexed texture extent changed during validation.";
+        return result;
+    }
+    if (hash != parsed.metadata->identity.content_fingerprint) {
+        result.diagnostics = checksum_failure(*parsed.metadata);
+        return result;
+    }
+    return parsed;
+}
+
+TextureAssetDecodeResult load_texture_asset_matching(
+    const std::filesystem::path& path, const TextureAsset& layout,
+    const TextureAssetFileIdentity& identity, TextureStartupMemoryLedger* ledger
+) {
+    return load_texture_asset_impl(path, ledger, nullptr, &layout, &identity);
+}
 
 TextureAssetDecodeResult decode_texture_asset(std::span<const std::byte> bytes) {
     return decode_texture_asset_impl(bytes, nullptr, nullptr);

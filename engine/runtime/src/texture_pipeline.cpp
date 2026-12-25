@@ -24,17 +24,34 @@
 namespace vice::runtime {
 
 bool CookedTextureCatalog::load(const std::filesystem::path& content_root) {
-    return load_impl(content_root, nullptr);
+    return load_impl(content_root, nullptr, false);
 }
 
 bool CookedTextureCatalog::load_observed(
     const std::filesystem::path& content_root, render::TextureStartupMemoryLedger& ledger
 ) {
-    return load_impl(content_root, &ledger);
+    return load_impl(content_root, &ledger, false);
+}
+
+bool CookedTextureCatalog::load_indexed(
+    const std::filesystem::path& content_root, render::TextureStartupMemoryLedger* const ledger
+) {
+    return load_impl(content_root, ledger, true);
+}
+
+render::TextureAssetDecodeResult CookedTextureCatalog::load_indexed_payload(
+    const world::ResourceId resource_id, render::TextureStartupMemoryLedger* const ledger
+) const {
+    const auto* const record = find(resource_id);
+    if (record == nullptr || !record->indexed_identity) {
+        return {{}, "Runtime texture is missing or not indexed."};
+    }
+    return render::load_texture_asset_matching(record->path, record->asset, *record->indexed_identity, ledger);
 }
 
 bool CookedTextureCatalog::load_impl(
-    const std::filesystem::path& content_root, render::TextureStartupMemoryLedger* const ledger
+    const std::filesystem::path& content_root, render::TextureStartupMemoryLedger* const ledger,
+    const bool indexed
 ) {
     records_.clear();
     diagnostics_.clear();
@@ -50,7 +67,8 @@ bool CookedTextureCatalog::load_impl(
     std::unordered_set<world::ResourceId, world::ResourceIdHash> seen;
     std::filesystem::recursive_directory_iterator iterator{
         content_root,
-        std::filesystem::directory_options::skip_permission_denied,
+        indexed ? std::filesystem::directory_options::none :
+            std::filesystem::directory_options::skip_permission_denied,
         error,
     };
     const std::filesystem::recursive_directory_iterator end;
@@ -64,18 +82,39 @@ bool CookedTextureCatalog::load_impl(
             diagnostics_ = "Could not enumerate runtime textures: " + error.message();
             return false;
         }
-        if (!iterator->is_regular_file() || iterator->path().extension() != ".vtexc") continue;
-
-        std::uint64_t input_bytes = 0U;
-        auto loaded = ledger != nullptr
-            ? render::load_texture_asset_observed(iterator->path(), *ledger, input_bytes)
-            : render::load_texture_asset(iterator->path());
-        if (!loaded.asset.has_value()) {
-            diagnostics_ = "Could not load cooked runtime texture `" +
-                iterator->path().generic_string() + "`: " + loaded.diagnostics;
+        if (iterator->path().extension() != ".vtexc") continue;
+        const bool regular = iterator->is_regular_file(error);
+        if (error) {
+            diagnostics_ = "Could not inspect runtime texture path: " + error.message();
             return false;
         }
-        const world::ResourceId resource{world::PersistentId{loaded.asset->stable_id}};
+        if (!regular) continue;
+
+        std::uint64_t input_bytes = 0U;
+        render::TextureAsset asset;
+        std::optional<render::TextureAssetFileIdentity> identity;
+        if (indexed) {
+            auto loaded = render::load_texture_asset_metadata(iterator->path());
+            if (!loaded) {
+                diagnostics_ = "Could not index cooked runtime texture `" +
+                    iterator->path().generic_string() + "`: " + loaded.diagnostics;
+                return false;
+            }
+            identity = loaded.metadata->identity;
+            input_bytes = identity->file_bytes;
+            asset = std::move(loaded.metadata->layout);
+        } else {
+            auto loaded = ledger != nullptr
+                ? render::load_texture_asset_observed(iterator->path(), *ledger, input_bytes)
+                : render::load_texture_asset(iterator->path());
+            if (!loaded) {
+                diagnostics_ = "Could not load cooked runtime texture `" +
+                    iterator->path().generic_string() + "`: " + loaded.diagnostics;
+                return false;
+            }
+            asset = std::move(*loaded.asset);
+        }
+        const world::ResourceId resource{world::PersistentId{asset.stable_id}};
         if (!resource.valid()) {
             diagnostics_ = "Cooked runtime texture has no stable ID: " +
                 iterator->path().generic_string();
@@ -89,14 +128,19 @@ bool CookedTextureCatalog::load_impl(
         records_.push_back(CookedTextureRecord{
             .resource_id = resource,
             .path = iterator->path(),
-            .asset = std::move(*loaded.asset),
+            .asset = std::move(asset),
+            .indexed_identity = identity,
         });
         if (ledger != nullptr) {
-            const auto& asset = records_.back().asset;
-            ledger->commit_texture(input_bytes, asset.rgba8.capacity(),
-                asset.mip_levels.capacity() * sizeof(render::TextureMipLevel) +
-                asset.virtual_tiles.capacity() * sizeof(render::VirtualTextureTile));
+            const auto& retained = records_.back().asset;
+            ledger->commit_texture(input_bytes, retained.rgba8.capacity(),
+                retained.mip_levels.capacity() * sizeof(render::TextureMipLevel) +
+                retained.virtual_tiles.capacity() * sizeof(render::VirtualTextureTile));
         }
+    }
+    if (error) {
+        diagnostics_ = "Could not enumerate runtime textures: " + error.message();
+        return false;
     }
     return true;
 }
@@ -157,23 +201,23 @@ namespace {
 
 [[nodiscard]] std::unique_ptr<render::Texture> create_texture(
     render::Device& device,
-    const CookedTextureRecord& record,
+    const render::TextureAsset& asset,
     render::TextureStartupMemoryLedger* const ledger
 ) {
-    const std::uint32_t mip_count = render::texture_mip_count(record.asset);
+    const std::uint32_t mip_count = render::texture_mip_count(asset);
     if (mip_count == 0U) return nullptr;
 
     render::TextureDesc desc;
     desc.dimension = render::TextureDimension::d2;
-    desc.width = record.asset.width;
-    desc.height = record.asset.height;
+    desc.width = asset.width;
+    desc.height = asset.height;
     desc.depth = 1U;
     // Virtual texture tiles keep round-up extents. Hardware images use round-down extents.
     const auto native_mips = static_cast<std::uint32_t>(std::bit_width(std::max(desc.width, desc.height)));
     desc.mip_levels = std::min(mip_count, native_mips);
     desc.array_layers = 1U;
     desc.sample_count = 1U;
-    desc.format = record.asset.color_space == render::TextureColorSpace::srgb
+    desc.format = asset.color_space == render::TextureColorSpace::srgb
         ? render::TextureFormat::rgba8_unorm_srgb
         : render::TextureFormat::rgba8_unorm;
     desc.usage = render::TextureUsage::sampled | render::TextureUsage::copy_destination;
@@ -182,13 +226,13 @@ namespace {
     if (!texture) return nullptr;
 
     for (std::uint32_t mip_level = 0U; mip_level < desc.mip_levels; ++mip_level) {
-        auto pixels = render::texture_mip_rgba8(record.asset, mip_level);
-        const std::uint32_t cooked_width = record.asset.version == render::texture_asset_format_version_v2
-            ? record.asset.mip_levels[mip_level].width
-            : record.asset.width;
-        const std::uint32_t cooked_height = record.asset.version == render::texture_asset_format_version_v2
-            ? record.asset.mip_levels[mip_level].height
-            : record.asset.height;
+        auto pixels = render::texture_mip_rgba8(asset, mip_level);
+        const std::uint32_t cooked_width = asset.version == render::texture_asset_format_version_v2
+            ? asset.mip_levels[mip_level].width
+            : asset.width;
+        const std::uint32_t cooked_height = asset.version == render::texture_asset_format_version_v2
+            ? asset.mip_levels[mip_level].height
+            : asset.height;
         const std::uint64_t expected_size = static_cast<std::uint64_t>(cooked_width) * cooked_height * 4U;
         if (pixels.empty() || pixels.size() != expected_size) return nullptr;
 
@@ -334,12 +378,12 @@ bool RuntimeTextureLibrary::initialize(
     }
     if (auto* const ledger = state_->startup_ledger.get()) {
         ledger->before_catalog(texture_backend_sample(device));
-        if (!state_->catalog.load_observed(content_root, *ledger)) {
+        if (!state_->catalog.load_indexed(content_root, ledger)) {
             state_->startup_ledger.reset();
             return fail(state_->catalog.diagnostics());
         }
         ledger->after_catalog(texture_backend_sample(device));
-    } else if (!state_->catalog.load(content_root)) {
+    } else if (!state_->catalog.load_indexed(content_root)) {
         return fail(state_->catalog.diagnostics());
     }
 
@@ -408,8 +452,15 @@ bool RuntimeTextureLibrary::set_residency(
 
     for (const auto resource : resources) {
         if (state_->textures.contains(resource)) continue;
-        const auto* const record = state_->catalog.find(resource);
-        auto texture = create_texture(*state_->device, *record, state_->startup_ledger.get());
+        // Decode only the newly admitted resource. The verified full CPU pixel
+        // vector has this single upload lifetime and then immediately dies.
+        auto loaded = state_->catalog.load_indexed_payload(resource, state_->startup_ledger.get());
+        if (!loaded) {
+            state_->startup_ledger.reset();
+            return fail("Could not decode resident GPU texture `" + resource.value.to_string() +
+                "`: " + loaded.diagnostics);
+        }
+        auto texture = create_texture(*state_->device, *loaded.asset, state_->startup_ledger.get());
         if (!texture) {
             state_->startup_ledger.reset();
             return fail("Could not upload resident GPU texture `" + resource.value.to_string() + "`." );
@@ -452,7 +503,7 @@ std::uint64_t RuntimeTextureLibrary::resident_bytes() const noexcept {
     std::uint64_t bytes = 0U;
     for (const auto& entry : state_->textures) {
         const auto* const record = state_->catalog.find(entry.first);
-        if (record != nullptr) bytes += static_cast<std::uint64_t>(record->asset.rgba8.size());
+        if (record != nullptr) bytes += record->texel_bytes();
     }
     return bytes;
 }

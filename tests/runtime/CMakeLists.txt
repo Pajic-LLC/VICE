@@ -118,6 +118,13 @@ target_compile_features(vice_runtime_texture_tests PRIVATE cxx_std_23)
 vice_enable_warnings(vice_runtime_texture_tests)
 add_test(NAME vice_runtime_texture_tests COMMAND vice_runtime_texture_tests)
 
+add_executable(vice_runtime_texture_index_tests ../runtime_texture_index_tests.cpp)
+target_link_libraries(vice_runtime_texture_index_tests PRIVATE VICE::Runtime)
+target_compile_features(vice_runtime_texture_index_tests PRIVATE cxx_std_23)
+vice_enable_warnings(vice_runtime_texture_index_tests)
+add_test(NAME vice_runtime_texture_index_tests COMMAND vice_runtime_texture_index_tests)
+
+
 add_executable(
   vice_runtime_gpu_virtual_texture_feedback_tests
   ../runtime_gpu_virtual_texture_feedback_tests.cpp
@@ -872,3 +879,15 @@ if(TARGET vice_world_cooker_lib)
     endif()
   endif()
 endif()
+
+# Observed shared L3+R3 chord/gesture: header-only, no native polling or renderer.
+add_executable(vice_stick_emote_tests ../runtime_stick_emote_tests.cpp)
+target_include_directories(vice_stick_emote_tests PRIVATE "${CMAKE_SOURCE_DIR}/engine/runtime/include")
+target_compile_features(vice_stick_emote_tests PRIVATE cxx_std_20)
+vice_enable_warnings(vice_stick_emote_tests)
+if(MSVC)
+  target_compile_options(vice_stick_emote_tests PRIVATE /UNDEBUG)
+else()
+  target_compile_options(vice_stick_emote_tests PRIVATE -UNDEBUG)
+endif()
+add_test(NAME vice_stick_emote_tests COMMAND vice_stick_emote_tests)

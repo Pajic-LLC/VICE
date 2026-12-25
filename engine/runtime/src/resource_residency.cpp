@@ -293,7 +293,7 @@ RuntimeRenderResourceResidencyBuildResult build_runtime_render_resource_residenc
                     texture_id->value.to_string() + "`.";
                 return result;
             }
-            const std::uint64_t bytes = static_cast<std::uint64_t>(texture->asset.rgba8.size());
+            const std::uint64_t bytes = texture->texel_bytes();
             if (bytes == 0U) {
                 result.diagnostics = "Runtime cooked texture has invalid residency byte size `" +
                     texture_id->value.to_string() + "`.";
