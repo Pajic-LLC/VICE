@@ -19,3 +19,5 @@ On declared two-sided sheets, the material pass uses the source glTF `doubleSide
 A lamp's opaque housing or original lighting atlas remains its unchanged imported material. A cover must be a distinct authored transmissive primitive. A mixed glass/housing mesh or texture name does not establish a usable cover or an independently controllable emitter. Separately declared `emitters` are only optic-role candidates; mounting, signaling and game controls are not inferred or enabled here.
 
 Use the same `stage_material.py`, `stage_meshes.py` and ordinary project cook already documented in the static pipeline. Keep pane and cover geometry under the declared chassis and author any required fixed vehicle render-child attachment in the existing vehicle role group. Ordinary untagged bundles continue through the legacy paths.
+
+To power separated lamp elements and drive actual mounted spotlights through the renderer, see [shared runtime vehicle lamp bindings](../../docs/architecture/vehicle-lamps.md). Binding a bulb is separate from classifying its cover.

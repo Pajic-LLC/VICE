@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <new>
+#include <optional>
 
 #if defined(_WIN32)
 #define VICE_GAME_MODULE_EXPORT __declspec(dllexport)
@@ -893,6 +894,24 @@ public:
         if(!host_ || host_->size<offsetof(HostApi,control_vehicle)+sizeof(host_->control_vehicle) || !host_->control_vehicle)return Result::unavailable;
         return host_->control_vehicle(host_->context,id,throttle,steering,brake);
     }
+    // Persisted per carrier (no global toggle, new ABI slots or input binding).
+    // Adopt authored/saved state when switching cars; submit only resolved modes.
+    [[nodiscard]] Result read_vehicle_lamp_mode(EntityId carrier,bool& headlamps,bool& reverse_gear,bool& service_brake) const noexcept {
+        ComponentData mode{};
+        const auto result=vehicle_lamp_row(carrier,mode);
+        if (result==Result::success) { headlamps=mode.fields[0].boolean!=0; reverse_gear=mode.fields[1].boolean!=0; service_brake=mode.fields[2].boolean!=0; }
+        return result;
+    }
+    [[nodiscard]] Result set_vehicle_lamp_mode(EntityId carrier,bool headlamps,bool reverse_gear,bool service_brake) const noexcept {
+        ComponentData mode{};
+        const auto result=vehicle_lamp_row(carrier,mode);
+        if (result!=Result::success) return result;
+        if (mode.fields[0].boolean==headlamps && mode.fields[1].boolean==reverse_gear && mode.fields[2].boolean==service_brake) return Result::success;
+        mode.fields[0].boolean=headlamps?1U:0U;
+        mode.fields[1].boolean=reverse_gear?1U:0U;
+        mode.fields[2].boolean=service_brake?1U:0U;
+        return set_component(carrier,mode);
+    }
     [[nodiscard]] Result read_character_attachment(EntityId id,CharacterAttachmentSnapshot& output) const noexcept {
         if(!host_ || host_->size<offsetof(HostApi,read_character_attachment)+sizeof(host_->read_character_attachment)||!host_->read_character_attachment)return Result::unavailable;
         return host_->read_character_attachment(host_->context,id,&output);
@@ -1339,7 +1358,78 @@ public:
     }
 
 private:
+    [[nodiscard]] Result vehicle_lamp_row(EntityId carrier, ComponentData& mode) const noexcept {
+        constexpr EntityId type{{0x1d,0xb2,0xef,0x12,0xee,0xbf,0x42,0xc9,0xb6,0xb5,0x23,0x5e,0x67,0x1b,0x6c,0xfb}};
+        ComponentSchema schema{};
+        auto r=read_component_schema(type,schema);
+        if (r!=Result::success) return r;
+        const auto match=[](const auto& actual, const auto& expected) {
+            for (std::size_t i=0; i<sizeof(expected); ++i) if (actual[i]!=expected[i]) return false;
+            return true;
+        };
+        const auto same_id=[](EntityId a, EntityId b) { for (std::size_t i=0; i<16; ++i) if (a.bytes[i]!=b.bytes[i]) return false; return true; };
+        if (schema.size<sizeof(ComponentSchema) || !same_id(schema.type,type) || schema.version!=1 || schema.field_count!=3 || !match(schema.name,"Vehicle lamp state") ||
+            schema.fields[0].id!=1 || schema.fields[1].id!=2 ||
+            schema.fields[0].kind!=ComponentKind::boolean || schema.fields[1].kind!=ComponentKind::boolean ||
+            !match(schema.fields[0].name,"headlamps") || !match(schema.fields[1].name,"reverse_gear") || schema.fields[2].id!=3 ||
+            schema.fields[2].kind!=ComponentKind::boolean || !match(schema.fields[2].name,"service_brake")) return Result::invalid_argument;
+        r=read_component(carrier,type,mode);
+        if (r!=Result::success) return r;
+        if (mode.size<sizeof(ComponentData) || !same_id(mode.type,type) || mode.fields[0].boolean>1 || mode.fields[1].boolean>1 || mode.fields[2].boolean>1 || mode.version!=1 || mode.field_count!=3 || mode.fields[0].id!=1 || mode.fields[1].id!=2 ||
+            mode.fields[0].kind!=ComponentKind::boolean || mode.fields[1].kind!=ComponentKind::boolean || mode.fields[2].id!=3 ||
+            mode.fields[2].kind!=ComponentKind::boolean) return Result::invalid_argument;
+        return Result::success;
+    }
+
     const HostApi* host_ = nullptr;
+};
+
+// Header-only, optional driver convenience over checked typed component rows; no ABI change.
+// Never creates a missing row or writes to an unconfigured carrier. Call only
+// on the owning writable simulation tick after a successful driving command.
+#define VICE_GAME_SDK_VEHICLE_LAMP_DRIVER_V1 1
+class VehicleLampDriver {
+    EntityId carrier_{};
+    bool tracked_=false, available_=false, reverse_=false, brake_=false;
+    [[nodiscard]] bool same(EntityId id) const noexcept {
+        if(!tracked_) return false;
+        for(std::size_t i=0;i<sizeof(id.bytes);++i) if(id.bytes[i]!=carrier_.bytes[i]) return false;
+        return true;
+    }
+public:
+    void forget() noexcept { *this=VehicleLampDriver{}; }
+    // nullopt means gearbox unchanged, not "forward": e.g. coasting in reverse.
+    // The caller releases the previous carrier before assuming another.
+    template<class C>
+    Result apply(C& c,EntityId carrier,bool toggle,std::optional<bool> gear,bool service) noexcept {
+        if (!same(carrier)) { forget(); tracked_=true; carrier_=carrier; }
+        else {
+            if (!available_) return Result::unavailable;
+            if (!toggle && (!gear || *gear==reverse_) && service==brake_) return Result::success;
+        }
+        bool head=false,rev=false,brake=false;
+        auto result=c.read_vehicle_lamp_mode(carrier,head,rev,brake);
+        if (result!=Result::success) {
+            // A missing authoring contract is normal. Retry transient errors;
+            // require an explicit re-entry for a missing capability/row.
+            if(result==Result::unavailable||result==Result::no_component||result==Result::not_found||result==Result::invalid_argument)
+                available_=false;
+            else forget();
+            return result;
+        }
+        const bool next=gear.value_or(rev);
+        if (toggle || rev!=next || brake!=service) {
+            result=c.set_vehicle_lamp_mode(carrier,toggle?!head:head,next,service);
+            if (result!=Result::success) {forget();return result;}
+        }
+        available_=true; reverse_=next; brake_=service;
+        return Result::success;
+    }
+    template<class C>
+    void release(C& c,EntityId carrier) noexcept {
+        if(same(carrier)&&available_) (void)apply(c,carrier,false,false,false);
+        forget();
+    }
 };
 
 class Game {

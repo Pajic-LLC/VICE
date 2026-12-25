@@ -52,6 +52,8 @@ public:
     bool set_component(EntityId entity,ComponentPayload payload);
     bool remove_component(EntityId entity,ComponentTypeId type);
     [[nodiscard]] std::optional<ComponentPayload> component(EntityId entity,ComponentTypeId type) const;
+    // Borrowed for read-only traversal. Invalidated by World mutation; never store in a render frame.
+    [[nodiscard]] const ComponentPayload* component_view(EntityId entity, ComponentTypeId type) const noexcept;
     [[nodiscard]] std::vector<ComponentPayload> components(EntityId entity) const;
     [[nodiscard]] std::size_t component_payload_count() const noexcept {return component_payload_count_;}
     bool unregister_component_type(ComponentTypeId id);
