@@ -20,6 +20,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - run: python3 -m unittest discover -s scripts -p 'test_check_engine_channel.py'
-      - run: python3 scripts/check_engine_channel.py --check-engine --check-public-evidence
+      - run: python3 scripts/check_engine_channel.py --check-engine --check-public-evidence --previous-channel-ref "$PREVIOUS_CHANNEL_REF"
         env:
           GH_TOKEN: ${{ github.token }}
+          PREVIOUS_CHANNEL_REF: ${{ github.event.pull_request.base.sha || github.event.before }}
