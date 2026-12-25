@@ -1,3 +1,5 @@
+#include "final_frame_capture.hpp"
+
 #include <vice/runtime/gameplay_clock.hpp>
 #include <vice/runtime/runtime.hpp>
 #if defined(VICE_REFERENCE_GAMEPLAY)
@@ -232,6 +234,13 @@ int capture(char** argv, bool timing_only, bool gameplay) {
         view <= static_cast<unsigned>(runtime::RuntimeLightingView::ray_reflection_radiance),
         "Capture settings out of range");
 
+    const char* final_setting = std::getenv("VICE_REFERENCE_FINAL_FRAME");
+    const bool final_frame_only = final_setting != nullptr;
+    require(!final_frame_only ||
+        reference::valid_final_frame_request(final_setting, gameplay, fixed_camera.has_value() && inspection.empty(),
+            timing_only, count, std::getenv("VICE_REFERENCE_REALTIME_SECONDS") != nullptr),
+        "VICE_REFERENCE_FINAL_FRAME=1 requires image capture with one fixed camera (no camera list), fixed ticks and at least two frames");
+
     auto loaded = runtime::load_project({.manifest = argv[1], .cooked_cache_root = argv[2]});
     require(loaded.project.has_value(), loaded.diagnostics);
     auto& world = *loaded.project->world;
@@ -354,7 +363,13 @@ int capture(char** argv, bool timing_only, bool gameplay) {
         if (!rendered) throw std::runtime_error(diagnostics);
     };
     for (unsigned i = 0; i < warmup; ++i) draw();
-    renderer.set_lighting_view(static_cast<runtime::RuntimeLightingView>(view));
+    const auto lighting_view = static_cast<runtime::RuntimeLightingView>(view);
+    if (!final_frame_only) {
+        renderer.set_lighting_view(lighting_view);
+    } else {
+        std::cout << "VICE final frame capture contract: 1; frame=" << count - 1U
+                  << "; view=" << view << "; exposure=" << exposure << '\n';
+    }
     std::ofstream stats{directory / "frames.csv"};
     std::ofstream legacy_stats;
     if (profile_legacy_forward) {
@@ -380,7 +395,9 @@ int capture(char** argv, bool timing_only, bool gameplay) {
         require(audio.good() && timing.good(),"Could not open the real-time capture tracks");
         timing << "frame,seconds,tick\n" << std::fixed << std::setprecision(6);
     }
+#if defined(VICE_REFERENCE_GAMEPLAY)
     const auto origin = std::chrono::steady_clock::now();
+#endif
     for (unsigned i = 0; i < count; ++i) {
         const auto update_start = std::chrono::steady_clock::now();
 #if defined(VICE_REFERENCE_GAMEPLAY)
@@ -405,6 +422,9 @@ int capture(char** argv, bool timing_only, bool gameplay) {
             require(world.set_spatial_state(*camera, pose), "Could not set the capture camera pose");
         }
         if (!inspection.empty()) fixed_camera = inspection.at(i);
+        const auto final = reference::final_frame_capture(i, count, view == 0U);
+        if (final_frame_only && final.select_diagnostic_view)
+            renderer.set_lighting_view(lighting_view);
         const auto start = std::chrono::steady_clock::now();
         draw();
         const auto elapsed = std::chrono::duration<double, std::milli>(
@@ -458,8 +478,16 @@ int capture(char** argv, bool timing_only, bool gameplay) {
             }
             require(legacy_stats.good(), "Could not write the legacy forward profile");
         }
-        if (timing_only) continue;
+        if (timing_only || (final_frame_only && !final.capture)) continue;
         const auto prefix = std::to_string(i);
+        if (final_frame_only) {
+            write_image(renderer.raw_scene_color(), directory / (prefix + "-raw.rgba16f"), true);
+            if (final.read_display) {
+                write_image(renderer.resolved_scene_color(), directory / (prefix + "-resolved.rgba16f"), true);
+                write_image(target.get(), directory / (prefix + "-display.ppm"), false);
+            }
+            continue;
+        }
         if (gameplay) {
             if (std::getenv("VICE_GAMEPLAY_LINEAR") != nullptr) {
                 write_image(renderer.raw_scene_color(), directory / (prefix + "-raw.rgba16f"), true);

@@ -3,6 +3,12 @@
   "repository": "Pajic-LLC/VICE",
   "consumers": [
     {
+      "repository": "Pajic-LLC/CRASHOUT",
+      "branch": "main",
+      "lock_path": "vice.lock.json",
+      "workflow": ".github/workflows/ci.yml"
+    },
+    {
       "repository": "leonpajicc/ProjectHialeah",
       "branch": "main",
       "lock_path": "vice.lock.json",

@@ -129,6 +129,7 @@ ParseResult parse_source_manifest(const std::string_view source_text) {
     bool fragment_seen = false;
     bool color_seen = false;
     bool metallic_seen = false;
+    bool imported_thin_glass_two_sided = false;
     bool roughness_seen = false;
     bool texture_seen = false;
     bool normal_texture_seen = false;
@@ -226,6 +227,13 @@ ParseResult parse_source_manifest(const std::string_view source_text) {
                 return result;
             }
             metallic_seen = true;
+        } else if (keyword == "thin_glass_two_sided") {
+            std::string enabled;
+            if (imported_thin_glass_two_sided || !(values >> enabled) || enabled != "1") {
+                fail("thin_glass_two_sided must be a single opt-in value of 1.");
+                return result;
+            }
+            imported_thin_glass_two_sided = true;
         } else if (keyword == "roughness") {
             if (roughness_seen || !(values >> parsed.roughness) || !std::isfinite(parsed.roughness) ||
                 parsed.roughness < 0.0F || parsed.roughness > 1.0F) {
@@ -426,12 +434,22 @@ ParseResult parse_source_manifest(const std::string_view source_text) {
         return result;
     }
 
-    if (parsed.fragment_entry == "vice_colored_architectural_glass_fs" &&
+    if ((parsed.fragment_entry == "vice_colored_architectural_glass_fs" ||
+         parsed.fragment_entry == "vice_imported_thin_glass_fs") &&
         (parsed.version != render_material_source_format_version_v5 ||
          parsed.shader_source.generic_string() != "shaders/vice_surface_v3.hlsl" ||
          parsed.vertex_entry != "vice_surface_vs" || parsed.metallic != 0.0F)) {
         result.diagnostics = "Colored architectural glass requires the standard dielectric V5 bindings.";
         return result;
+    }
+    if (imported_thin_glass_two_sided) {
+        if (parsed.fragment_entry != "vice_imported_thin_glass_fs") {
+            result.diagnostics = "thin_glass_two_sided is only valid for the imported thin dielectric.";
+            return result;
+        }
+        // Opt-in dielectric only: this entry has no metalness lobe. Keep the
+        // V5 archive and runtime uniform layouts unchanged.
+        parsed.metallic = 1.0F;
     }
     if (parsed.fragment_entry == "vice_window_room_fs") {
         if (parsed.version != render_material_source_format_version_v5 ||

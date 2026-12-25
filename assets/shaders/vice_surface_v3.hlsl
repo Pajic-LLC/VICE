@@ -1044,12 +1044,22 @@ struct ViceColoredGlassOutput {
 // One sorted HDR draw. Color blends as R + T_rgb * D; alpha tracks
 // scalar coverage for the existing temporal resolve. Only this opt-in
 // entry interprets authored base RGB as single-pass transmittance.
-ViceColoredGlassOutput vice_colored_architectural_glass_fs(
-    VertexOut input, bool front_face : SV_IsFrontFace
+ViceColoredGlassOutput vice_evaluate_thin_glass(
+    VertexOut input, bool front_face, bool imported
 ) {
-    if (!front_face) discard;
+    // The imported dielectric uses the otherwise-unused metallic scalar only
+    // as the cooker's typed thin_glass_two_sided bit. Legacy stock stays one-sided.
+    if (!front_face && !(imported && metallic == 1.0)) discard;
     const float4 tint = base_color_texture.Sample(material_sampler, input.uv) * base_color;
-    const float3 normal = vice_surface_normal(input, true);
+    // Opt-in import keeps linear glTF coverage separate from material transport:
+    // RGBA base contains authored RGB + coverage, ORM R contains transmission,
+    // G contains roughness, B selects alpha blend (zero means opaque coverage).
+    const float4 optical = imported
+        ? orm_texture.Sample(material_sampler, input.uv) : float4(0.0, 1.0, 0.0, 1.0);
+    const float alpha_coverage = (imported && optical.b > 0.5) ? saturate(tint.a) : 1.0;
+    if (imported && alpha_coverage <= 0.0) discard;
+    // Flip the entire tangent frame for the other side of the same thin sheet.
+    const float3 normal = vice_surface_normal(input, front_face);
     const float3 eye = normalize(camera_position.xyz - input.world_position);
     const float cosine = saturate(dot(normal, eye));
     const float ior = 1.5;
@@ -1057,13 +1067,17 @@ ViceColoredGlassOutput vice_colored_architectural_glass_fs(
     const float s = (cosine - ior * refracted_cosine) / (cosine + ior * refracted_cosine);
     const float p = (ior * cosine - refracted_cosine) / (ior * cosine + refracted_cosine);
     const float f = 0.5 * (s * s + p * p);
-    const float3 medium = pow((1.0 - saturate(tint.a)) * saturate(tint.rgb), rcp(refracted_cosine));
+    const float source_transmission = imported ? saturate(optical.r) : (1.0 - saturate(tint.a));
+    const float3 medium = pow(source_transmission * saturate(tint.rgb), rcp(refracted_cosine));
     const float3 bounce = f * medium;
     const float through = 1.0 - f;
-    const float3 transmission = (through * through) * medium / max(1.0 - bounce * bounce, 1e-5);
-    const float3 reflectance = f + transmission * bounce;
+    const float3 layer_transmission = (through * through) * medium / max(1.0 - bounce * bounce, 1e-5);
+    const float3 transmission = imported ? lerp(1.0.xxx, layer_transmission, alpha_coverage) : layer_transmission;
+    const float3 layer_reflectance = f + layer_transmission * bounce;
+    const float3 reflectance = imported ? layer_reflectance * alpha_coverage : layer_reflectance;
     const float coverage = saturate(1.0 - dot(transmission, float3(.2126, .7152, .0722)));
-    const float surface_roughness = saturate(roughness * orm_texture.Sample(material_sampler, input.uv).g);
+    const float mapped_roughness = imported ? optical.g : orm_texture.Sample(material_sampler, input.uv).g;
+    const float surface_roughness = saturate(roughness * mapped_roughness);
     const uint inspection = (uint)ambient_occlusion_metadata.w;
     float3 outgoing = 0.0;
     if (inspection == 1) outgoing = tint.rgb * coverage;
@@ -1081,10 +1095,11 @@ ViceColoredGlassOutput vice_colored_architectural_glass_fs(
                 f0, reference_albedo, 0.0, cosine, surface_roughness, 1.0) +
             vice_environment_source_2(input.model_position, normal, direction,
                 f0, reference_albedo, 0.0, cosine, surface_roughness, 1.0);
-        outgoing = inspection == 8 ? reflected : reflected * (reflectance / fresnel_schlick(cosine, f0).r);
+        outgoing = inspection == 8 ? (imported ? reflected * alpha_coverage : reflected)
+                                   : reflected * (reflectance / fresnel_schlick(cosine, f0).r);
         if (inspection == 0) {
             outgoing += emissive_texture.Sample(material_sampler, input.uv).rgb *
-                emissive_color.rgb * emissive_intensity;
+                emissive_color.rgb * emissive_intensity * alpha_coverage;
         }
     }
     ViceColoredGlassOutput result;
@@ -1092,6 +1107,16 @@ ViceColoredGlassOutput vice_colored_architectural_glass_fs(
     result.transmission = float4(transmission, 1.0);
     return result;
 }
+
+ViceColoredGlassOutput vice_colored_architectural_glass_fs(
+    VertexOut input, bool front_face : SV_IsFrontFace
+) { return vice_evaluate_thin_glass(input, front_face, false); }
+
+// Same transparent forward pass for every view. No camera-dependent pane
+// material selected; the viewing normal supplies the natural Fresnel change.
+ViceColoredGlassOutput vice_imported_thin_glass_fs(
+    VertexOut input, bool front_face : SV_IsFrontFace
+) { return vice_evaluate_thin_glass(input, front_face, true); }
 
 // Each front-facing quad supplies one chart with u across the pane
 // and v from ceiling (0) to floor (1). No scene rays or extra geometry.

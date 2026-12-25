@@ -56,9 +56,52 @@ python tools/blender_export/cooked_audit.py --assets project/assets \
   --report build/cooked-fidelity.json
 ```
 
+For tagged vehicle bundles, the same material step reads [authored optics and lamp covers](VEHICLE_OPTICS.md).
+
 The static bindings report retains the glTF node hierarchy and associates each primitive with its VICE material ID and its cookable triangle chunks. Use that report when placing resources in a VICE World. Use one UV set per native primitive. Other UVs and authored tangents remain in the GLB. VICE computes a tangent frame from the selected UV winding. The material stager converts Blender normal green to that convention. Set `normal_y` to `vice` for prepared runtime maps. Original texture bytes remain in the package. Runtime texture outputs use RGBA8 or RGB8. Combined maps must already share a resolution and UV layout.
 
 Available material surfaces are `opaque`, `skin`, `blend`, `architectural_glass`, `thin_foliage`, `masked_foliage`, `masked_hair_cards` and `water`. Architectural glass uses the blended pass and prefiltered reflection probes. Author a closed pane with outward-facing normals. Plain untextured architectural glass defaults to zero absorption, not zero Fresnel reflection. Set a small base alpha for tinted extinction. Explicit base factors and bound color or alpha textures keep their authored absorption. Alpha-masked foliage still uses translucent compositing with opaque scene depth, coverage-aware mips and two-sided shading. Alpha-aware shadow, motion and ray visibility need a separate renderer path. Use `--geometry streamed` for static assets subject to a matched full-geometry comparison.
+
+## Automatic tagged vehicle visuals on the normal static path
+
+Keep the standard export, material stage, mesh stage and project build
+commands above. No additional vehicle CLI is required. A tagged asset uses:
+
+- The existing Blender scene custom property **vice_vehicle**, exported to
+  scene.vice.vehicle in scene.vice.json.
+- Unique **vice_vehicle_node** custom properties on the exact author-selected
+  objects. The normal Blender exporter already carries these application
+  properties through the standard glTF node extras field. Object names,
+  display labels and untagged nodes never assign a role.
+
+The authored group has format **vice.vehicle-authoring.tagged.v1** and uses
+the fields in [Vehicle authoring](VEHICLE_AUTHORING.md), with stable string
+tags instead of numeric glTF indices for **chassis_node**, **body_mesh_nodes**,
+each **pivot_node**, **mesh_nodes**, and the optional **shaft_tip_node**.
+The normal staging namespace flag supplies the UUID namespace, the bundle's
+existing verified GLB entry seals the source, and the group identifies the
+existing World carrier UUID. Place an optional **destination_inventory**
+inside the group to verify World target entity/resource/registry clearance.
+These identifiers come from author/deployment metadata, not an assumed
+vehicle role or a filename.
+
+The ordinary mesh stage now automatically resolves these explicit tags, bakes
+each linked primitive around its authored pivot, and adds its native dense
+mesh resources and typed vehicle placements to the usual bindings report.
+Independent material primitives keep their original material mapping.
+Claimed geometry is marked as delegated in the report to avoid a static
+duplicate; fixed body and unrelated meshes keep their existing path. The
+optional optics subfield is independent of mesh/authority validation. Without
+the group, existing normal and strict output remains unchanged.
+
+This generic stage writes mesh sources and the normal placement report; it
+does not directly overwrite an existing World, alter vehicle dynamics,
+choose optics, or rewrite the authored model. The existing project authoring
+surface must place these typed rows under the declared carrier and verify the
+destination IDs before build. A failed tagged admission never publishes a
+partial set of meshes. A split mesh and actual authored pivot/shaft are
+required for cabin steering. Merged or mislabeled sources are held with a
+part-specific diagnostic rather than guessed.
 
 ### Opt-in skin swatches
 

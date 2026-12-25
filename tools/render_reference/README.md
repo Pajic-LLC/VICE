@@ -242,3 +242,32 @@ Run `python tools/render_reference/masked_hair_native_gate.py --vice <cooker> --
 Set `VICE_REFERENCE_CAMERA_LIST` to a text file with exactly one camera per captured frame. Each line contains `x y z qx qy qz qw vertical_fov_degrees near far` in engine coordinates. The quaternion must be normalized. Use fixed-tick gameplay, a zero camera step and positive exposure. Omit `VICE_REFERENCE_FIXED_CAMERA` and `VICE_REFERENCE_REALTIME_SECONDS`. The warmup uses the first pose.
 
 A single scene load serves all viewpoints. Temporal history can survive a cut. Repeat the pose for several frames and inspect the final frame. Use the recorded camera coordinates in frames.csv to check alignment. Test traversal separately with no camera override. Timing-only runs reject a camera list.
+
+#### Isolate foreground material response and shade without contaminating history
+
+For a static fixed-tick gameplay comparison, add
+`VICE_REFERENCE_FINAL_FRAME=1` together with the single fixed camera setting. A camera list is deliberately rejected: changing views mid-run does not isolate the history of one pose. Supply
+the same sky-only input tape and camera, lens, positive exposure, resolution,
+render profile, warmup and frame count in separate processes. Earlier scene
+frames remain in beauty mode after any sky selection. The requested lighting
+view is applied only on the last frame, so its albedo/debug colors cannot feed
+a later diffuse GI or reflection history as if they were scene radiance. Keep
+enough beauty frames after the sky changes for history to settle; 24 is a useful
+starting check, not a universal convergence threshold.
+
+The capture prints `VICE final frame capture contract: 1` with the final index,
+view and exposure. It retains the full frame CSV. View 0 writes final raw and
+resolved linear RGB plus a display image. Other views write **raw linear only**;
+a TAA-composited display image could mix with beauty history. Read the terminal
+frame's sky and pose from the CSV and compare exact build inputs. Don't include
+sky, silhouettes, or blended foreground occluders in opaque-surface masks.
+
+Start with view 0 for appearance, 1 (albedo), 3 (roughness, metalness, material
+AO), 4 (direct diffuse), 6 (directional visibility), and 12 (total indirect
+diffuse on indexed opaque PBR). Add views 7 (traced diffuse), 8 (environment/
+probe diffuse), and 9 (ray AO) where indirect dominates the shaded sample.
+Compare linear luminance on fixed sunlit and shaded parts of the same matte
+material, along with a far and near patch of one nighttime fixture pool.
+Directional visibility is not a measurement of spot shadow visibility.
+Interpret results before changing any authored lights, material maps or
+exposure. This capture mode leaves runtime rendering and defaults unchanged.
