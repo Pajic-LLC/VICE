@@ -16,6 +16,13 @@ ENGINE_URL = f"https://github.com/{ENGINE}.git"
 OWNER_ALLOWLIST = {"pajic-llc", "leonpajicc"}
 ENGINE_WORKFLOW = ".github/workflows/ci.yml"
 ENGINE_JOBS = {"macOS ARM64", "Windows x64", "Rendering reference fixtures and metrics"}
+# Mandatory job floors also make historical schema-1 public registries auditable.
+KNOWN_CONSUMER_JOBS = {
+    "pajic-llc/crashout": {"Verify engine is on VICE main", "presentation-contract",
+                          "macOS ARM64", "Windows x64"},
+    "leonpajicc/projecthialeah": {"metadata", "native-fixture (macos-15, ARM64)",
+                                "native-fixture (windows-2025, X64)"},
+}
 
 
 class Invalid(ValueError):
@@ -66,12 +73,13 @@ def run_id(value):
 
 def check_registry(data):
     schema(data, "version repository consumers", "consumer registry")
-    require(type(data["version"]) is int and data["version"] == 1 and data["repository"] == ENGINE,
+    require(type(data["version"]) is int and data["version"] in {1, 2} and data["repository"] == ENGINE,
             "unsupported VICE consumer registry")
     require(isinstance(data["consumers"], list), "expected a consumer list")
     consumers = {}
     for item in data["consumers"]:
-        schema(item, "repository branch lock_path workflow", "consumer")
+        versioned = data["version"] == 2
+        schema(item, "repository branch lock_path workflow" + (" required_jobs" if versioned else ""), "consumer")
         repo, branch, workflow = item["repository"], item["branch"], item["workflow"]
         require(isinstance(repo, str) and re.fullmatch(r"[A-Za-z0-9-]+/[A-Za-z0-9][A-Za-z0-9_.-]*", repo)
                 and repo.lower().split("/")[0] in OWNER_ALLOWLIST and repo.lower() != ENGINE.lower(), "repository not allowed")
@@ -81,8 +89,38 @@ def check_registry(data):
         require(isinstance(workflow, str) and re.fullmatch(r"\.github/workflows/[A-Za-z0-9_.-]+\.ya?ml", workflow),
                 "unsupported consumer workflow path")
         require(repo.lower() not in {key.lower() for key in consumers}, "duplicate consumer repository")
-        consumers[repo] = item
+        floor = KNOWN_CONSUMER_JOBS.get(repo.lower(), set())
+        if versioned:
+            names = item["required_jobs"]
+            require(isinstance(names, list) and bool(names), f"{repo}: required native jobs must be declared")
+            require(all(isinstance(name, str) and 1 <= len(name) <= 200
+                        and name == name.strip() and all(ord(c) >= 32 and ord(c) != 127 for c in name)
+                        for name in names), f"{repo}: invalid required job name")
+            require(len(set(names)) == len(names), f"{repo}: duplicate required job")
+            required = set(names)
+            require(floor <= required, f"{repo}: mandatory native jobs cannot be removed")
+        else:
+            require(bool(floor), f"{repo}: historical registry has no known job contract; use schema 2 with required_jobs")
+            required = floor
+        consumers[repo] = {**item, "required_jobs": sorted(required)}
     return consumers
+
+
+def check_registry_transition(previous_data, current_data):
+    previous = check_registry(previous_data)
+    current = check_registry(current_data)
+    require(current_data["version"] >= previous_data["version"], "consumer registry schema cannot be downgraded")
+    current_by_lower = {name.lower(): item for name, item in current.items()}
+    for name, item in previous.items():
+        require(name.lower() in current_by_lower,
+                f"{name}: registered consumer cannot silently disappear from release evidence")
+        new = current_by_lower[name.lower()]
+        require(set(item["required_jobs"]) <= set(new["required_jobs"]),
+                f"{name}: registered required jobs cannot be weakened")
+    # Once the public versioned registry exists, both maintained targets are mandatory.
+    if current_data["version"] == 2 and set(KNOWN_CONSUMER_JOBS) & set(current_by_lower):
+        require(set(KNOWN_CONSUMER_JOBS) <= set(current_by_lower),
+                "public versioned registry must include both maintained consumers")
 
 
 def check_receipts(data, consumers):
@@ -136,7 +174,7 @@ def git_is_ancestor(root, older, newer):
                            older, newer], check=False, capture_output=True).returncode == 0
 
 
-def check_prior_git_state(root, prior_ref, current):
+def check_prior_git_state(root, prior_ref, current, current_registry_data=None):
     prior_ref = revision(prior_ref)
     require(prior_ref != "0" * 40, "previous channel Git commit is unavailable")
     def previous_file(name):
@@ -145,7 +183,10 @@ def check_prior_git_state(root, prior_ref, current):
         require(result.returncode == 0, f"previous release/{name} is unavailable at {prior_ref}")
         return parse_json(result.stdout)
 
-    previous_consumers = check_registry(previous_file("consumers.json"))
+    previous_registry_data = previous_file("consumers.json")
+    previous_consumers = check_registry(previous_registry_data)
+    if current_registry_data is not None:
+        check_registry_transition(previous_registry_data, current_registry_data)
     previous = previous_file("validated-engine.json")
     check_channel(previous, previous_consumers)
     check_transition(previous, current, lambda older, newer: git_is_ancestor(root, older, newer))
@@ -183,7 +224,16 @@ def check_run(get, repo, expected, receipt, workflow, jobs=None):
             f"{repo}: run {receipt} is from the wrong workflow")
     if jobs:
         response = get(f"{path}/jobs?filter=latest&per_page=100")
-        passed = {job.get("name") for job in response.get("jobs", []) if job.get("conclusion") == "success"}
+        available = response.get("jobs")
+        require(isinstance(available, list) and all(isinstance(job, dict) for job in available),
+                f"{repo}: run {receipt} has unavailable job records")
+        # A repeated required name is ambiguous evidence, not an invitation to
+        # choose one passing record or infer success from overall run status.
+        passed = set()
+        for name in jobs:
+            found = [job for job in available if job.get("name") == name]
+            if len(found) == 1 and found[0].get("status") == "completed" and found[0].get("conclusion") == "success":
+                passed.add(name)
         require(jobs <= passed, f"{repo}: run {receipt} is missing successful jobs: {', '.join(sorted(jobs - passed))}")
 
 
@@ -207,7 +257,9 @@ def lock_revision(get, item, ref):
 
 def check_consumer(get, item, receipt, target, engine_version=None):
     repo = item["repository"]
-    check_run(get, repo, receipt["revision"], receipt["run_id"], item["workflow"])
+    jobs = item.get("required_jobs")
+    require(isinstance(jobs, list) and bool(jobs), f"{repo}: required consumer job contract unavailable")
+    check_run(get, repo, receipt["revision"], receipt["run_id"], item["workflow"], set(jobs))
     actual, actual_version = lock_identity(get, item, receipt["revision"])
     require(actual == target, f"{repo}: tested commit did not pin {target}")
     require(engine_version is None or actual_version == engine_version,
@@ -251,12 +303,16 @@ def main(argv=None):
     args = parser.parse_args(argv)
     root = Path(__file__).resolve().parents[1]
     try:
-        consumers = check_registry(read_json(root / "release/consumers.json"))
+        registry_data = read_json(root / "release/consumers.json")
+        consumers = check_registry(registry_data)
+        if registry_data["version"] == 2:
+            require(set(KNOWN_CONSUMER_JOBS) <= {name.lower() for name in consumers},
+                    "public versioned registry must include both maintained consumers")
         data = read_json(root / "release/validated-engine.json")
         sha = check_channel(data, consumers)
         engine_version = data.get("engine_version")
         if args.previous_channel_ref is not None:
-            check_prior_git_state(root, args.previous_channel_ref, data)
+            check_prior_git_state(root, args.previous_channel_ref, data, registry_data)
         require(bool(args.private_registry) == bool(args.private_evidence),
                 "private registry and private evidence must be supplied together")
         require(not args.private_registry or args.audit_consumers, "private receipts are only for a private consumer audit")
