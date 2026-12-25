@@ -12,6 +12,7 @@
 #include <vice/runtime/render_streaming.hpp>
 
 #include "runtime_light_transform.hpp"
+#include "vehicle_lamp_projection.hpp"
 #include <vice/runtime/scene.hpp>
 #include <vice/runtime/skinning.hpp>
 #include <vice/runtime/virtual_geometry.hpp>

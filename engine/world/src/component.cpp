@@ -228,6 +228,10 @@ bool World::erase_payload(std::vector<ComponentPayload> &data, ComponentTypeId t
     return true;
 }
 std::optional<ComponentPayload> World::component(EntityId entity, ComponentTypeId type) const {
+    if (const auto* value=component_view(entity,type)) return *value;
+    return {};
+}
+const ComponentPayload* World::component_view(EntityId entity, ComponentTypeId type) const noexcept {
     if (!alive(entity))
         return {};
     const auto &data = slots_[entity.index].components;
@@ -235,7 +239,7 @@ std::optional<ComponentPayload> World::component(EntityId entity, ComponentTypeI
         std::lower_bound(data.begin(), data.end(), type, [](const auto &a, ComponentTypeId b) {
             return a.type.value.bytes() < b.value.bytes();
         });
-    return found != data.end() && found->type == type ? std::optional{*found} : std::nullopt;
+    return found != data.end() && found->type == type ? &*found : nullptr;
 }
 std::vector<ComponentPayload> World::components(EntityId entity) const {
     return alive(entity) ? slots_[entity.index].components : std::vector<ComponentPayload>{};

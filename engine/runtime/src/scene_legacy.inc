@@ -1296,7 +1296,7 @@ const std::string& CookedMeshCatalog::diagnostics() const noexcept {
 
 std::vector<RenderMeshInstance> collect_render_mesh_instances(const world::World& world) {
     std::vector<RenderMeshInstance> instances;
-    const auto snapshot = world.snapshot(world::ComponentPayloadSnapshot::render);
+    const auto snapshot = detail::vehicle_lamp_render_snapshot(world);
     for (const auto& entity : snapshot.entities) {
         if (!entity.spatial_state.has_value()) continue;
         std::optional<world::ResourceId> mesh;
@@ -1306,7 +1306,9 @@ std::vector<RenderMeshInstance> collect_render_mesh_instances(const world::World
             if (reference.role == world::ResourceRole::render_mesh) mesh = reference.resource;
             if (reference.role == world::ResourceRole::render_material) material = reference.resource;
         }
-        if(const auto owner=world.find(entity.persistent_id)) material=world.resource_reference(*owner,world::ResourceRole::render_material);
+        if (!entity.material.is_nil()) {
+            if (const auto owner=world.find(entity.persistent_id)) material=world.resource_reference(*owner,world::ResourceRole::render_material);
+        }
         if (!mesh.has_value()) continue;
         instances.push_back(RenderMeshInstance{
             .entity = entity.persistent_id,
@@ -1322,7 +1324,7 @@ std::vector<RenderMeshInstance> collect_render_mesh_instances(const world::World
 std::vector<RuntimeLight> collect_runtime_lights(const world::World& world) {
     std::vector<RuntimeLight> lights;
     lights.reserve(max_runtime_lights);
-    const auto snapshot = world.snapshot(world::ComponentPayloadSnapshot::render);
+    const auto snapshot = detail::vehicle_lamp_render_snapshot(world);
     for (const auto& entity : snapshot.entities) {
         if (lights.size() >= max_runtime_lights) break;
         if (!entity.spatial_state.has_value() || !entity.light.has_value() || !entity.light->enabled) {
