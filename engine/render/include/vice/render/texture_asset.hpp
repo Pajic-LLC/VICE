@@ -94,6 +94,40 @@ struct TextureAssetDecodeResult {
     }
 };
 
+// Verified cooked-file metadata. The layout contains canonical mip/tile
+// descriptors but deliberately no RGBA payload. File identity preserves the
+// existing content fingerprint contract for subsequent on-demand decode.
+struct TextureAssetFileIdentity {
+    std::uint64_t file_bytes = 0U;
+    std::uint64_t payload_offset = 0U;
+    std::uint64_t texel_bytes = 0U;
+    std::uint64_t content_fingerprint = 0U;
+
+    friend bool operator==(const TextureAssetFileIdentity&, const TextureAssetFileIdentity&) = default;
+};
+
+struct TextureAssetMetadata {
+    TextureAsset layout;
+    TextureAssetFileIdentity identity;
+};
+
+struct TextureAssetMetadataResult {
+    std::optional<TextureAssetMetadata> metadata;
+    std::string diagnostics;
+
+    [[nodiscard]] explicit operator bool() const noexcept { return metadata.has_value(); }
+};
+
+// Validates the entire v1/v2 file and canonical descriptors using a bounded
+// streaming checksum, retaining no pixel bytes.
+[[nodiscard]] TextureAssetMetadataResult load_texture_asset_metadata(const std::filesystem::path& path);
+// Revalidate the original content fingerprint and exact canonical layout on
+// admission, then decode using the ordinary full asset path.
+[[nodiscard]] TextureAssetDecodeResult load_texture_asset_matching(
+    const std::filesystem::path& path, const TextureAsset& layout,
+    const TextureAssetFileIdentity& identity, TextureStartupMemoryLedger* ledger = nullptr
+);
+
 [[nodiscard]] TextureAssetEncodeResult encode_texture_asset(const TextureAsset& asset);
 [[nodiscard]] TextureAssetDecodeResult decode_texture_asset(std::span<const std::byte> bytes);
 [[nodiscard]] TextureAssetDecodeResult load_texture_asset(const std::filesystem::path& path);
