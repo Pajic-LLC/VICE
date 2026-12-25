@@ -30,6 +30,10 @@ The Editor writes this stamp after it copies the runtime host into the game outp
 
 The stamp includes a SHA-256 integrity value for the stamped fields. VICE finds exactly one valid stamp in the executable, so platform signing data may be added after the stamp. VICE checks the stamp before it parses the staged project manifest, before it loads the DADE provider, and before it loads project game code.
 
+On macOS, the ordinary VICE player link reserves a 320-byte file-backed `__DATA,__vicepkg` section. Project build replaces the empty reserved bytes only on the private staged executable, then ad-hoc signs and strictly verifies that development copy before publishing the stage. It checks the same unique version-1 metadata record again after signing. It never appends after the Mach-O signature or modifies the original player. Missing/malformed slots and unsupported universal/legacy Mach-O players require rebuilding a supported thin VICE host, not truncating or patching a signature. A distribution build must still receive its authorized release signature and any required notarization. Non-Mach-O package formats retain the existing trailer convention.
+
+Compiler/converter capture logs remain in the cook cache rather than being copied into the game shader package; compiled shaders, reflection and manifests remain part of the runtime content.
+
 Development launches that explicitly pass a project manifest still read `dade.asset` directly. They do not require a staged package stamp.
 
 ## Provider location

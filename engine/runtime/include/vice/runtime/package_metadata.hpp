@@ -16,11 +16,17 @@ struct StagedPackageMetadata {
     }
 };
 
+enum class PackageStampPlacement {
+    legacy_trailer,
+    mach_o_section, // in-place; the private staged copy needs a new signature
+};
+
 [[nodiscard]] bool stamp_staged_package_metadata(
     const std::filesystem::path& executable,
     bool dade_required,
     std::string_view dade_asset_id,
-    std::string* diagnostics = nullptr
+    std::string* diagnostics = nullptr,
+    PackageStampPlacement* placement = nullptr
 );
 
 [[nodiscard]] StagedPackageMetadata load_staged_package_metadata(

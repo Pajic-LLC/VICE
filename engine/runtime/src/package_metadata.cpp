@@ -8,6 +8,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <fstream>
+#include <optional>
 #include <span>
 #include <string>
 #include <utility>
@@ -72,6 +73,137 @@ void write_u32_le(
         (static_cast<std::uint32_t>(bytes[offset + 1U]) << 8U) |
         (static_cast<std::uint32_t>(bytes[offset + 2U]) << 16U) |
         (static_cast<std::uint32_t>(bytes[offset + 3U]) << 24U);
+}
+
+// The linked slot is deliberately *not* a metadata record until packaging.
+// Keeping an exact section rather than an EOF trailer preserves Mach-O
+// __LINKEDIT/LC_CODE_SIGNATURE layout. Never append to a recognized Mach-O,
+// including unsupported 32-bit, byte-swapped or multi-architecture files.
+[[nodiscard]] std::uint32_t load_u32(
+    const std::span<const std::uint8_t> bytes, const std::size_t offset
+) noexcept {
+    return static_cast<std::uint32_t>(bytes[offset]) |
+        (static_cast<std::uint32_t>(bytes[offset + 1U]) << 8U) |
+        (static_cast<std::uint32_t>(bytes[offset + 2U]) << 16U) |
+        (static_cast<std::uint32_t>(bytes[offset + 3U]) << 24U);
+}
+
+[[nodiscard]] std::uint64_t load_u64(
+    const std::span<const std::uint8_t> bytes, const std::size_t offset
+) noexcept {
+    return static_cast<std::uint64_t>(load_u32(bytes, offset)) |
+        (static_cast<std::uint64_t>(load_u32(bytes, offset + 4U)) << 32U);
+}
+
+[[nodiscard]] bool fixed_name(
+    const std::span<const std::uint8_t> bytes, const std::size_t offset,
+    const std::string_view name
+) noexcept {
+    for (std::size_t i = 0U; i < 16U; ++i) {
+        const auto value = i < name.size() ? static_cast<std::uint8_t>(name[i]) : 0U;
+        if (bytes[offset + i] != value) return false;
+    }
+    return true;
+}
+
+[[nodiscard]] bool within(std::uint64_t offset, std::uint64_t count, std::uint64_t extent) noexcept {
+    return offset <= extent && count <= extent - offset;
+}
+
+[[nodiscard]] bool find_package_slot(
+    const std::filesystem::path& executable, std::optional<std::uint64_t>& slot,
+    std::string& diagnostics
+) {
+    constexpr std::uint32_t mh_magic64 = 0xfeedfacfU;
+    constexpr std::size_t header_size = 32U, segment_size = 72U, section_size = 80U;
+    const auto fail = [&](const char* message) { diagnostics = message; return false; };
+    std::ifstream input{executable, std::ios::binary | std::ios::ate};
+    if (!input || input.tellg() < 0) return fail("Could not inspect staged executable layout.");
+    const auto extent = static_cast<std::uint64_t>(static_cast<std::streamoff>(input.tellg()));
+    std::array<std::uint8_t, header_size> header{};
+    if (extent < 4U) return true;
+    input.seekg(0);
+    input.read(reinterpret_cast<char*>(header.data()), 4);
+    if (!input) return fail("Could not inspect staged executable magic.");
+    const auto magic = load_u32(header, 0U);
+    switch (magic) {
+    case mh_magic64: break;
+    // Known Mach-O and universal magics cannot fall through to an appended
+    // record. Per-slice metadata for universal builds is not supported yet.
+    case 0xfeedfaceU: case 0xcefaedfeU: case 0xcffaedfeU:
+    case 0xcafebabeU: case 0xbebafecaU: case 0xcafebabfU: case 0xbfbafecaU:
+        return fail("VICE packaging requires a thin 64-bit little-endian Mach-O.");
+    default: return true; // Existing non-Mach-O trailer format.
+    }
+    if (extent < header_size) return fail("Truncated Mach-O header.");
+    input.read(reinterpret_cast<char*>(header.data() + 4U), header_size - 4U);
+    if (!input) return fail("Could not read Mach-O header.");
+    const auto cpu = load_u32(header, 4U);
+    if ((cpu != 0x01000007U && cpu != 0x0100000cU) || load_u32(header, 12U) != 2U) {
+        return fail("VICE packaging requires a supported Mach-O executable.");
+    }
+    const auto ncmds = load_u32(header, 16U);
+    const auto cmd_bytes = load_u32(header, 20U);
+    if (!ncmds || ncmds > cmd_bytes / 8U || cmd_bytes > 4U * 1024U * 1024U ||
+        !within(header_size, cmd_bytes, extent)) return fail("Invalid Mach-O load command extent.");
+    std::vector<std::uint8_t> commands(cmd_bytes);
+    input.read(reinterpret_cast<char*>(commands.data()), static_cast<std::streamsize>(commands.size()));
+    if (!input) return fail("Could not read Mach-O load commands.");
+    const auto data_start = static_cast<std::uint64_t>(header_size) + cmd_bytes;
+    std::optional<std::uint64_t> signature_offset;
+    std::size_t at = 0U;
+    for (std::uint32_t i = 0; i < ncmds; ++i) {
+        if (!within(at, 8U, commands.size())) return fail("Truncated Mach-O load command.");
+        const auto kind = load_u32(commands, at);
+        const auto size = load_u32(commands, at + 4U);
+        if (size < 8U || size % 8U || !within(at, size, commands.size())) {
+            return fail("Invalid Mach-O load command size.");
+        }
+        if (kind == 0x19U) { // LC_SEGMENT_64
+            if (size < segment_size) return fail("Truncated Mach-O segment command.");
+            const auto count = load_u32(commands, at + 64U);
+            if (static_cast<std::uint64_t>(segment_size) + static_cast<std::uint64_t>(count) * section_size != size) {
+                return fail("Invalid Mach-O section table.");
+            }
+            const auto segment_offset = load_u64(commands, at + 40U);
+            const auto segment_extent = load_u64(commands, at + 48U);
+            for (std::uint32_t j = 0U; j < count; ++j) {
+                const auto row = at + segment_size + static_cast<std::size_t>(j) * section_size;
+                if (!fixed_name(commands, row, "__vicepkg")) continue;
+                const auto offset = static_cast<std::uint64_t>(load_u32(commands, row + 48U));
+                if (slot || !fixed_name(commands, at + 8U, "__DATA") ||
+                    !fixed_name(commands, row + 16U, "__DATA") ||
+                    load_u64(commands, row + 40U) != stamp_size ||
+                    (load_u32(commands, row + 64U) & 0xffU) != 0U ||
+                    offset < data_start || !within(offset, stamp_size, extent) ||
+                    !within(segment_offset, segment_extent, extent) ||
+                    offset < segment_offset || !within(offset - segment_offset, stamp_size, segment_extent)) {
+                    return fail("Invalid or duplicate Mach-O VICE package section.");
+                }
+                slot = offset;
+            }
+        } else if (kind == 0x1dU) { // LC_CODE_SIGNATURE
+            if (size != 16U || signature_offset) return fail("Invalid Mach-O signature command.");
+            const auto offset = load_u32(commands, at + 8U);
+            const auto length = load_u32(commands, at + 12U);
+            if (offset < data_start || !length || !within(offset, length, extent)) {
+                return fail("Invalid Mach-O signature extent.");
+            }
+            signature_offset = offset;
+        }
+        at += size;
+    }
+    if (at != commands.size() || !slot ||
+        (signature_offset && !within(*slot, stamp_size, *signature_offset))) {
+        return fail("Missing or invalid linked Mach-O VICE package slot. Rebuild the VICE player.");
+    }
+    std::array<std::uint8_t, stamp_size> placeholder{};
+    input.seekg(static_cast<std::streamoff>(*slot));
+    input.read(reinterpret_cast<char*>(placeholder.data()), static_cast<std::streamsize>(placeholder.size()));
+    if (!input || !std::all_of(placeholder.begin(), placeholder.end(), [](auto v) { return v == 'V'; })) {
+        return fail("Mach-O VICE package slot is not the reserved uninitialized record.");
+    }
+    return true;
 }
 
 [[nodiscard]] std::array<std::uint8_t, digest_size> sha256(
@@ -244,7 +376,8 @@ bool stamp_staged_package_metadata(
     const std::filesystem::path& executable,
     const bool dade_required,
     const std::string_view dade_asset_id,
-    std::string* diagnostics
+    std::string* diagnostics,
+    PackageStampPlacement* placement
 ) {
     const auto fail = [&](std::string message) {
         if (diagnostics != nullptr) *diagnostics = std::move(message);
@@ -277,7 +410,16 @@ bool stamp_staged_package_metadata(
     std::copy(digest.begin(), digest.end(), stamp.begin() + static_cast<std::ptrdiff_t>(digest_offset));
     std::copy(end_magic.begin(), end_magic.end(), stamp.begin() + static_cast<std::ptrdiff_t>(end_magic_offset));
 
-    std::ofstream output{executable, std::ios::binary | std::ios::app};
+    std::optional<std::uint64_t> slot;
+    std::string layout_diagnostics;
+    if (!find_package_slot(executable, slot, layout_diagnostics)) return fail(std::move(layout_diagnostics));
+    std::fstream output;
+    if (slot) {
+        output.open(executable, std::ios::binary | std::ios::in | std::ios::out);
+        if (output) output.seekp(static_cast<std::streamoff>(*slot));
+    } else {
+        output.open(executable, std::ios::binary | std::ios::out | std::ios::app);
+    }
     if (!output) {
         return fail("Could not open staged executable to write VICE package metadata.");
     }
@@ -290,6 +432,9 @@ bool stamp_staged_package_metadata(
         return fail("Could not write VICE package metadata to staged executable.");
     }
 
+    if (placement != nullptr) {
+        *placement = slot ? PackageStampPlacement::mach_o_section : PackageStampPlacement::legacy_trailer;
+    }
     if (diagnostics != nullptr) diagnostics->clear();
     return true;
 }
