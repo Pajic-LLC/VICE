@@ -2,6 +2,8 @@
 #include <fstream>
 #include <iostream>
 #include <vice/presentation/system.hpp>
+#include <vice/render/material_asset.hpp>
+#include <vice/render/texture_asset.hpp>
 #include <vice/runtime/debug.hpp>
 #include <vice/runtime/resource_residency.hpp>
 #include <vice/runtime/skinning.hpp>
@@ -90,6 +92,11 @@ int main() {
                     w.set_rig_part(*w.find(id(n + 2)), {id(n), 0}),
                 "root/part state");
     }
+    require(w.set_character(*w.find(id(1)), world::Character{}), "interactive weighted character root");
+    const auto scenery = w.create_entity(id(5));
+    require(scenery && w.set_spatial_state(*scenery, {{1e12 + 5, 0, 0}, {1}}) &&
+                w.set_resource_reference(*scenery, {world::ResourceRole::render_mesh, {id(11)}}),
+            "ordinary static instance in the same full region");
     render::MeshAsset mesh;
     mesh.version = 2;
     mesh.stable_id = id(11).bytes();
@@ -127,6 +134,67 @@ int main() {
     require(residency && residency.residency.geometry.resident_bytes ==
                              2 * (2 * 3 * sizeof(render::MeshVertex) + 3 * sizeof(std::uint32_t)),
             "geometry residency charges previous-position streams");
+    // The real skin cache generated first[0]'s late UUID. A smaller ordinary
+    // bind mesh must not displace this typed interactive skin under pressure.
+    auto constrained = scene;
+    constrained.snapshot = w.snapshot(world::ComponentPayloadSnapshot::render);
+    constrained.interactive_camera_position = world::GlobalPosition{1e12, 0, 0};
+    constrained.meshes.push_back({id(5), {id(11)}, {}, *w.spatial_state(*scenery), {}});
+    runtime::RuntimeRenderResourceBudgets tight;
+    tight.geometry_bytes = 2 * 3 * sizeof(render::MeshVertex) + 3 * sizeof(std::uint32_t);
+    const auto priority_plan = runtime::build_runtime_render_resource_residency(constrained, catalog, materials, textures, tight);
+    require(priority_plan && priority_plan.residency.geometry.resident(first[0].mesh) &&
+                !priority_plan.residency.geometry.resident(first[1].mesh) &&
+                !priority_plan.residency.geometry.resident({id(11)}) &&
+                priority_plan.residency.geometry.resident_bytes == tight.geometry_bytes,
+            "active generated skin alias retained before ordinary assets, including previous-stream budget");
+
+    // Build genuine small cooked texture/material catalog fixtures. The skin
+    // and a separately authored vehicle presentation coat material each have
+    // four surface dependencies. Lower UUID ordinary textures cannot starve
+    // their base, normal, ORM or emissive channels at this exact texture cap.
+    const auto save_bytes = [&](const std::filesystem::path& path, const auto& bytes) {
+        std::ofstream file(path, std::ios::binary);
+        file.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+        require(file.good(), "fixture cooked file written");
+    };
+    const auto add_material = [&](unsigned material_number, unsigned texture_first) {
+        for (unsigned i = 0; i < 4; ++i) {
+            render::TextureAsset tex;
+            tex.stable_id=id(texture_first+i).bytes();tex.source_fingerprint=1;tex.width=1;tex.height=1;
+            tex.color_space=(i==1||i==2)?render::TextureColorSpace::linear:render::TextureColorSpace::srgb;
+            tex.rgba8.assign(4,std::byte{0x7f});
+            const auto encoded=render::encode_texture_asset(tex);require(bool(encoded), "fixture texture encodes");
+            save_bytes(folder/("surface-"+std::to_string(texture_first+i)+".vtexc"),encoded.bytes);
+        }
+        render::RenderMaterialAsset mat;
+        mat.stable_id=id(material_number).bytes();mat.source_fingerprint=1;
+        mat.vertex_shader_manifest="fixture.vert.vice.json";mat.fragment_shader_manifest="fixture.frag.vice.json";
+        mat.base_color_texture=id(texture_first).bytes();mat.normal_texture=id(texture_first+1).bytes();
+        mat.orm_texture=id(texture_first+2).bytes();mat.emissive_texture=id(texture_first+3).bytes();
+        const auto encoded=render::encode_render_material_asset(mat);require(bool(encoded), "fixture material encodes");
+        save_bytes(folder/("surface-"+std::to_string(material_number)+".vmatc"),encoded.bytes);
+    };
+    add_material(30,20);add_material(31,40);add_material(32,50);
+    require(materials.load(folder)&&textures.load(folder), "fixture material/texture catalog load");
+    auto textured=constrained;
+    textured.meshes[0].material=world::ResourceId{id(31)};
+    textured.meshes[1].material=world::ResourceId{id(30)};
+    textured.meshes[2].material=world::ResourceId{id(30)};
+    world::SnapshotEntity coat;coat.persistent_id=id(6);coat.spatial_state=world::SpatialState{{1e12+6,0,0},{1}};
+    textured.snapshot.entities.push_back(coat);textured.additional_interactive_entities.push_back(id(6));
+    textured.meshes.push_back({id(6),{id(11)},world::ResourceId{id(32)},*coat.spatial_state,{}});
+    runtime::RuntimeRenderResourceBudgets texture_tight;
+    texture_tight.texture_bytes=8*4;
+    const auto texture_plan=runtime::build_runtime_render_resource_residency(textured,catalog,materials,textures,texture_tight);
+    require(texture_plan && texture_plan.residency.textures.resident_bytes==texture_tight.texture_bytes,
+            "interactive surface texture plan obeys exact budget");
+    for(unsigned i=0;i<4;++i){
+        require(texture_plan.residency.textures.resident({id(40+i)})&&
+                    texture_plan.residency.textures.resident({id(50+i)})&&
+                    !texture_plan.residency.textures.resident({id(20+i)}),
+                "all skin/vehicle coat base, normal, ORM and emissive textures beat ordinary UUIDs");
+    }
     require(first[0].spatial.global_position.x == 1e12 + 1 &&
                 near(catalog.find(first[0].mesh)->asset.vertices[0].position[0], 0),
             "double root coordinates; mesh node transform ignored for skin");

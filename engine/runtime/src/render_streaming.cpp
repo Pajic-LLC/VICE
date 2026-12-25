@@ -24,6 +24,69 @@ namespace {
     return {value.x * scale, value.y * scale, value.z * scale};
 }
 
+// These public, reserved relation types match the upstream vehicle importer
+// (vehicle_import_preflight.py / VEHICLE_AUTHORING.md), not any particular
+// game, chassis ID, resource name, mesh or material. Ordinary game relations
+// must not be able to nominate unrelated city geometry as interactive.
+[[nodiscard]] std::vector<world::PersistentId> vehicle_render_children(
+    const world::World& world, const world::WorldSnapshot& snapshot,
+    const RuntimeRenderResidencyPlan& residency
+) {
+    using K = world::ComponentValueKind;
+    static const auto kind = *world::PersistentId::parse("4a422162-09ab-48e9-a7bd-400100000001");
+    static const world::ComponentTypeDesc part{
+        {*world::PersistentId::parse("4a422162-09ab-48e9-a7bd-400100000002")}, "Vehicle render part", 1,
+        {{1,K::real,"pivot_x"}, {2,K::real,"pivot_y"}, {3,K::real,"pivot_z"},
+         {4,K::integer,"wheel_slot"}, {5,K::real,"rest_suspension"}, {6,K::boolean,"roll"}}
+    };
+    static const world::ComponentTypeDesc steering{
+        {*world::PersistentId::parse("4a422162-09ab-48e9-a7bd-400100000003")}, "Steering column", 1,
+        {{1,K::real,"pivot_x"}, {2,K::real,"pivot_y"}, {3,K::real,"pivot_z"},
+         {4,K::real,"axis_x"}, {5,K::real,"axis_y"}, {6,K::real,"axis_z"},
+         {7,K::real,"ratio"}, {8,K::real,"lock"}}
+    };
+    const bool has_parts = world.component_type(part.id) == part;
+    const bool has_steering = world.component_type(steering.id) == steering;
+    if (!has_parts && !has_steering) return {};
+    const auto entity_less = [](const auto& entity, const world::PersistentId id) {
+        return entity.persistent_id.bytes() < id.bytes();
+    };
+    const auto typed = [&](const world::RelationKey& edge, const world::ComponentTypeDesc& schema) {
+        const auto payload = world.relation_component(edge, schema.id);
+        return payload && world::valid_component_payload(*payload, schema);
+    };
+    std::vector<world::PersistentId> claims;
+    for (const auto& parent : snapshot.entities) {
+        if (!parent.vehicle || !parent.spatial_state || !residency.resident(parent.spatial_state->region)) continue;
+        for (const auto& edge : world.relations_for(parent.persistent_id, world::RelationDirection::outgoing, kind)) {
+            const bool render_part = has_parts && typed(edge, part);
+            const bool column = has_steering && typed(edge, steering);
+            if (render_part == column) continue; // Missing or ambiguous authored role.
+            const auto child = std::lower_bound(snapshot.entities.begin(), snapshot.entities.end(), edge.object, entity_less);
+            if (child == snapshot.entities.end() || child->persistent_id != edge.object ||
+                !child->spatial_state || !residency.resident(child->spatial_state->region) ||
+                child->rigid_box || child->character || child->vehicle || child->rig_part ||
+                child->camera || child->light || child->reflection_probe || child->audio_emitter ||
+                child->distance_link || child->powered_hinge || child->dependency || child->character_attachment) continue;
+            bool mesh = false, collision = false;
+            for (const auto& ref : child->resource_references) {
+                mesh |= ref.role == world::ResourceRole::render_mesh && ref.resource.valid();
+                collision |= ref.role == world::ResourceRole::static_collision_mesh;
+            }
+            if (mesh && !collision) claims.push_back(child->persistent_id);
+        }
+    }
+    std::sort(claims.begin(), claims.end(), [](const auto a, const auto b) {return a.bytes() < b.bytes();});
+    std::vector<world::PersistentId> children;
+    // A render-only child must have a single valid typed vehicle owner.
+    for (auto first = claims.begin(); first != claims.end();) {
+        const auto last = std::find_if(first, claims.end(), [&](const auto id) {return id != *first;});
+        if (last == first + 1) children.push_back(*first);
+        first = last;
+    }
+    return children;
+}
+
 [[nodiscard]] double camera_distance_in_ranges_squared(
     const RuntimeLight& light, const world::GlobalPosition camera
 ) noexcept {
@@ -128,6 +191,9 @@ RuntimeRenderResidentSceneBuildResult build_runtime_render_resident_scene(
     result.scene.residency = std::move(residency_build.plan);
     const auto camera = world.primary_camera();
     const auto camera_spatial = camera ? local_camera_spatial(world,*camera) : std::nullopt;
+    if (camera_spatial) result.scene.interactive_camera_position = camera_spatial->global_position;
+    result.scene.additional_interactive_entities =
+        vehicle_render_children(world, result.scene.snapshot, result.scene.residency);
 
     for (const auto& entity : result.scene.snapshot.entities) {
         if (!entity.spatial_state.has_value() ||
