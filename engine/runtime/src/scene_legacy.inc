@@ -1247,7 +1247,7 @@ bool CookedMeshCatalog::load(const std::filesystem::path& content_root) {
         }
         if (!iterator->is_regular_file() || iterator->path().extension() != ".vmeshc") continue;
 
-        const auto loaded = render::load_mesh_asset(iterator->path());
+        auto loaded = render::load_mesh_asset(iterator->path());
         if (!loaded.asset.has_value()) {
             diagnostics_ = "Could not load cooked runtime mesh `" +
                 iterator->path().generic_string() + "`: " + loaded.diagnostics;

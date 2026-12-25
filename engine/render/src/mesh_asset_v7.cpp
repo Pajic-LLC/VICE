@@ -428,6 +428,60 @@ MeshAssetDecodeResult decode_mesh_asset(const std::span<const std::byte> bytes) 
     return decode_v7(bytes);
 }
 
+MeshAssetHeaderResult load_mesh_asset_header(const std::filesystem::path& path) {
+    MeshAssetHeaderResult result;
+    const auto fail = [&](const char* message) {
+        result.diagnostics = std::string{message} + ": " + path.string();
+        return result;
+    };
+    // v2–v7 share this exact common stable-ID prefix. The runtime already
+    // rejects v1 resources without stable IDs. Do not allocate by file size.
+    constexpr std::size_t identity_offset =
+        mesh_asset_magic_size + sizeof(std::uint32_t) * 3U + sizeof(std::uint64_t);
+    constexpr std::size_t prefix_size = identity_offset + mesh_stable_id_size;
+    constexpr std::uint32_t vertex_limit = 4'000'000U, index_limit = 12'000'000U;
+    std::ifstream input{path, std::ios::binary | std::ios::ate};
+    if (!input || input.tellg() < static_cast<std::streamoff>(prefix_size)) {
+        return fail("Cooked mesh asset identity header is unavailable or truncated");
+    }
+    const auto extent = static_cast<std::uint64_t>(static_cast<std::streamoff>(input.tellg()));
+    std::array<std::byte, prefix_size> bytes{};
+    input.seekg(0);
+    input.read(reinterpret_cast<char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+    if (!input || !std::equal(mesh_magic.begin(), mesh_magic.end(), bytes.begin())) {
+        return fail("Cooked mesh asset identity header magic is invalid");
+    }
+    MeshAssetHeader header;
+    if (!read_u32_at(bytes, mesh_asset_magic_size, header.version) ||
+        header.version < mesh_asset_format_version_v2 || header.version > mesh_asset_format_version ||
+        !read_u32_at(bytes, mesh_asset_magic_size + 4U, header.vertex_count) ||
+        !read_u32_at(bytes, mesh_asset_magic_size + 8U, header.index_count) ||
+        !read_u64_at(bytes, mesh_asset_magic_size + 12U, header.source_fingerprint) ||
+        header.vertex_count < 3U || header.vertex_count > vertex_limit ||
+        header.index_count < 3U || header.index_count > index_limit || header.index_count % 3U != 0U) {
+        return fail("Cooked mesh asset identity header has unsupported version or invalid counts");
+    }
+    for (std::size_t i = 0U; i < mesh_stable_id_size; ++i) {
+        header.stable_id[i] = std::to_integer<std::uint8_t>(bytes[identity_offset + i]);
+    }
+    if (!valid(header.stable_id)) return fail("Cooked mesh asset has no stable ID");
+
+    // Check a conservative lower extent from bounded counts; full payload,
+    // meshlet, proxy, page and fingerprint validation remains the decoder's
+    // responsibility when the asset is actually requested.
+    const std::uint64_t minimum_header = header.version >= mesh_asset_format_version_v6
+        ? header_size_v6 + (header.version == mesh_asset_format_version_v7 ? stream_footer_bytes : 0U)
+        : (header.version == mesh_asset_format_version_v5 ? header_size_v5
+            : (header.version == mesh_asset_format_version_v4 ? prefix_size + 12U : prefix_size));
+    const std::uint64_t vertex_extent =
+        header.version == mesh_asset_format_version_v2 ? 24U : sizeof(MeshVertex);
+    const std::uint64_t minimum_extent = minimum_header +
+        vertex_extent * header.vertex_count + sizeof(std::uint32_t) * static_cast<std::uint64_t>(header.index_count);
+    if (extent < minimum_extent) return fail("Cooked mesh asset is shorter than its base geometry extent");
+    result.header = header;
+    return result;
+}
+
 MeshAssetDecodeResult load_mesh_asset(const std::filesystem::path& path) {
     MeshAssetDecodeResult result;
     std::ifstream input{path, std::ios::binary};
