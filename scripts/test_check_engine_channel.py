@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 from check_engine_channel import (
     ENGINE, ENGINE_JOBS, ENGINE_URL, ENGINE_WORKFLOW, Invalid, audit, check_channel,
-    check_engine, check_registry, lock_revision, parse_json,
+    check_engine, check_prior_git_state, check_registry, check_transition, lock_revision, parse_json, semantic_version,
 )
 
 
@@ -33,9 +33,13 @@ def run_record(run_id, sha, path, result="success"):
     return {"id": run_id, "head_sha": sha, "path": path, "status": "completed", "conclusion": result}
 
 
-def locked(sha, url=ENGINE_URL):
-    content = json.dumps({"version": 1, "repository": url, "revision": sha}).encode()
+def locked(sha, url=ENGINE_URL, **fields):
+    content = json.dumps({"version": 1, "repository": url, "revision": sha, **fields}).encode()
     return {"encoding": "base64", "content": base64.b64encode(content).decode()}
+
+
+def versioned(channel, engine_version):
+    return {**channel, "version": 2, "engine_version": engine_version}
 
 
 class RegistryTests(unittest.TestCase):
@@ -71,6 +75,60 @@ class RegistryTests(unittest.TestCase):
             parse_json('{"revision": "a", "revision": "b"}')
 
 
+class VersionTests(unittest.TestCase):
+    def test_stable_semver_is_numeric_and_canonical(self):
+        self.assertGreater(semantic_version("0.10.0"), semantic_version("0.9.99"))
+        self.assertGreater(semantic_version("1.0.0"), semantic_version("0.999.4"))
+        for value in ("v1.2.3", "1.02.3", "1.0", "1.2.3-alpha", "1.2.3+build", "１.2.3",
+                      "1.2.3 ", "-1.2.3", "1.2.3.4", 1, True, None):
+            with self.subTest(value=value), self.assertRaises(Invalid):
+                semantic_version(value)
+
+    def test_exact_channel_schema_with_version_once_published(self):
+        consumers = check_registry(REGISTRY)
+        self.assertIsNone(check_channel(versioned(EMPTY, None), consumers))
+        self.assertEqual(check_channel(versioned(PUBLISHED, "0.1.0"), consumers), ENGINE_SHA)
+        for document in (versioned(EMPTY, "0.1.0"), versioned(PUBLISHED, None),
+                         {**EMPTY, "engine_version": None}, {**EMPTY, "version": 2},
+                         {**versioned(PUBLISHED, "0.1.0"), "consumers": {}},
+                         {**versioned(PUBLISHED, "0.1.0"), "version": True}):
+            with self.subTest(document=document), self.assertRaises(Invalid):
+                check_channel(document, consumers)
+
+    def test_first_publication_and_grandfathered_input(self):
+        check_transition(EMPTY, versioned(EMPTY, None), lambda *_: self.fail("no ancestry yet"))
+        check_transition(versioned(EMPTY, None), versioned(PUBLISHED, "0.1.0"),
+                         lambda *_: self.fail("no ancestry yet"))
+        check_transition(PUBLISHED, versioned(PUBLISHED, "0.1.0"), lambda *_: self.fail("unchanged"))
+
+    def test_requires_monotonic_semver_and_actual_descendant(self):
+        before = versioned(PUBLISHED, "0.9.12")
+        advanced = {**versioned(PUBLISHED, "0.10.0"), "revision": OLD_SHA}
+        check_transition(before, advanced, lambda older, newer: (older, newer) == (ENGINE_SHA, OLD_SHA))
+        check_transition(before, {**before, "engine_run_id": 999}, lambda *_: self.fail("unchanged"))
+        for document, ancestor, expected in (
+            (advanced, False, "descend"),
+            ({**advanced, "engine_version": "0.9.12"}, True, "greater"),
+            ({**advanced, "engine_version": "0.9.11"}, True, "greater"),
+            ({**advanced, "revision": ENGINE_SHA}, True, "retain"),
+            (versioned(EMPTY, None), True, "unpublished"),
+            (PUBLISHED, True, "downgraded"),
+        ):
+            with self.subTest(document=document), self.assertRaisesRegex(Invalid, expected):
+                check_transition(before, document, lambda *_: ancestor)
+
+    @patch("check_engine_channel.subprocess.run")
+    def test_prior_must_be_exact_git_commit_and_available(self, run):
+        with self.assertRaisesRegex(Invalid, "full lowercase"):
+            check_prior_git_state(Path("."), "main", versioned(EMPTY, None))
+        with self.assertRaisesRegex(Invalid, "unavailable"):
+            check_prior_git_state(Path("."), "0" * 40, versioned(EMPTY, None))
+        run.assert_not_called()
+        run.return_value.returncode = 128
+        with self.assertRaisesRegex(Invalid, "consumers.json is unavailable"):
+            check_prior_git_state(Path("."), OLD_SHA, versioned(EMPTY, None))
+
+
 class EvidenceTests(unittest.TestCase):
     def setUp(self):
         self.consumers = check_registry(REGISTRY)
@@ -91,6 +149,24 @@ class EvidenceTests(unittest.TestCase):
         self.assertEqual(len(errors), 2)
         self.assertIn("tested commit did not pin", errors[0])
         self.assertIn("current pin not aligned", errors[1])
+
+    def test_versioned_evidence_and_live_lock_require_exact_tuple(self):
+        expect = "0.2.0"
+        self.responses[self.candidate] = locked(ENGINE_SHA, engine_version=expect)
+        self.responses[self.live] = locked(ENGINE_SHA, engine_version=expect)
+        self.assertEqual(audit(self.responses.__getitem__, ENGINE_SHA, self.consumers, self.evidence, expect), [])
+        self.responses[self.candidate] = locked(ENGINE_SHA, engine_version="0.3.0")
+        self.responses[self.live] = locked(ENGINE_SHA)
+        errors = audit(self.responses.__getitem__, ENGINE_SHA, self.consumers, self.evidence, expect)
+        self.assertEqual(len(errors), 2)
+        self.assertIn("tested lock has engine_version 0.3.0", errors[0])
+        self.assertIn("current pin not aligned", errors[1])
+        self.assertEqual(audit(self.responses.__getitem__, ENGINE_SHA, self.consumers, self.evidence), [])
+        self.responses[self.candidate] = locked(OLD_SHA, engine_version=expect)
+        self.responses[self.live] = locked(ENGINE_SHA, engine_version=None)
+        errors = audit(self.responses.__getitem__, ENGINE_SHA, self.consumers, self.evidence, expect)
+        self.assertIn("did not pin", errors[0])
+        self.assertIn("without leading zeros", errors[1])
 
     def test_audit_does_not_hide_read_permission_failures(self):
         del self.responses[self.live]

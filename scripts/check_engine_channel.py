@@ -52,6 +52,13 @@ def revision(value):
     return value
 
 
+def semantic_version(value):
+    require(isinstance(value, str) and len(value) <= 80 and
+            re.fullmatch(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)", value),
+            "expected stable engine_version MAJOR.MINOR.PATCH without leading zeros")
+    return tuple(int(part) for part in value.split("."))
+
+
 def run_id(value):
     require(type(value) is int and value > 0, "expected a positive GitHub Actions run ID")
     return value
@@ -87,15 +94,61 @@ def check_receipts(data, consumers):
 
 
 def check_channel(data, consumers):
-    schema(data, "version revision engine_run_id consumers", "validated engine")
-    require(type(data["version"]) is int and data["version"] == 1, "unsupported validated-engine version")
+    require(isinstance(data, dict) and type(data.get("version")) is int and data["version"] in {1, 2},
+            "unsupported validated-engine version")
+    versioned = data["version"] == 2
+    fields = "version revision engine_run_id consumers" + (" engine_version" if versioned else "")
+    schema(data, fields, "validated engine")
     if data["revision"] is None:
-        require(data["engine_run_id"] is None and data["consumers"] == {}, "unpublished channel cannot contain receipts")
+        require(data["engine_run_id"] is None and data["consumers"] == {} and data.get("engine_version") is None,
+                "unpublished channel cannot contain a version or receipts")
     else:
         revision(data["revision"])
+        if versioned:
+            semantic_version(data["engine_version"])
         run_id(data["engine_run_id"])
         check_receipts(data["consumers"], consumers)
     return data["revision"]
+
+
+def check_transition(previous, current, is_ancestor):
+    # Both documents were schema/registry-validated from their own exact Git trees.
+    require(current["version"] >= previous["version"], "validated-engine schema cannot be downgraded")
+    old_sha = previous["revision"]
+    if old_sha is None:
+        return
+    new_sha = current["revision"]
+    require(new_sha is not None, "an existing validated engine cannot be silently unpublished")
+    old_version = previous.get("engine_version")
+    if old_version is not None:
+        new_version = current["engine_version"]
+        if new_sha == old_sha:
+            require(new_version == old_version, "an unchanged engine revision must retain its version")
+        else:
+            require(semantic_version(new_version) > semantic_version(old_version),
+                    "a new engine revision requires a greater semantic version")
+    if new_sha != old_sha:
+        require(is_ancestor(old_sha, new_sha), "the next validated engine must descend from the previous revision")
+
+
+def git_is_ancestor(root, older, newer):
+    return subprocess.run(["git", "-C", str(root), "merge-base", "--is-ancestor",
+                           older, newer], check=False, capture_output=True).returncode == 0
+
+
+def check_prior_git_state(root, prior_ref, current):
+    prior_ref = revision(prior_ref)
+    require(prior_ref != "0" * 40, "previous channel Git commit is unavailable")
+    def previous_file(name):
+        result = subprocess.run(["git", "-C", str(root), "show", f"{prior_ref}:release/{name}"],
+                                check=False, capture_output=True, text=True)
+        require(result.returncode == 0, f"previous release/{name} is unavailable at {prior_ref}")
+        return parse_json(result.stdout)
+
+    previous_consumers = check_registry(previous_file("consumers.json"))
+    previous = previous_file("validated-engine.json")
+    check_channel(previous, previous_consumers)
+    check_transition(previous, current, lambda older, newer: git_is_ancestor(root, older, newer))
 
 
 def api(path):
@@ -134,7 +187,7 @@ def check_run(get, repo, expected, receipt, workflow, jobs=None):
         require(jobs <= passed, f"{repo}: run {receipt} is missing successful jobs: {', '.join(sorted(jobs - passed))}")
 
 
-def lock_revision(get, item, ref):
+def lock_identity(get, item, ref):
     repo = item["repository"]
     route = f"repos/{repo}/contents/{quote(item['lock_path'], safe='/')}?{urlencode({'ref': ref})}"
     data = get(route)
@@ -142,28 +195,39 @@ def lock_revision(get, item, ref):
     lock = parse_json(base64.b64decode("".join(data["content"].split()), validate=True))
     require(type(lock.get("version")) is int and lock["version"] == 1 and lock.get("repository") == ENGINE_URL,
             f"{repo}: lock must pin the official VICE repository")
-    return revision(lock.get("revision"))
+    lock_version = lock.get("engine_version")
+    if "engine_version" in lock:
+        semantic_version(lock_version)
+    return revision(lock.get("revision")), lock_version
 
 
-def check_consumer(get, item, receipt, target):
+def lock_revision(get, item, ref):
+    return lock_identity(get, item, ref)[0]
+
+
+def check_consumer(get, item, receipt, target, engine_version=None):
     repo = item["repository"]
     check_run(get, repo, receipt["revision"], receipt["run_id"], item["workflow"])
-    require(lock_revision(get, item, receipt["revision"]) == target,
-            f"{repo}: tested commit did not pin {target}")
+    actual, actual_version = lock_identity(get, item, receipt["revision"])
+    require(actual == target, f"{repo}: tested commit did not pin {target}")
+    require(engine_version is None or actual_version == engine_version,
+            f"{repo}: tested lock has engine_version {actual_version}, expected {engine_version}")
 
 
-def audit(get, channel_revision, consumers, receipts):
+def audit(get, channel_revision, consumers, receipts, engine_version=None):
     problems = []
     for repo, item in consumers.items():
         receipt = receipts[repo]
         try:
-            check_consumer(get, item, receipt, channel_revision)
+            check_consumer(get, item, receipt, channel_revision, engine_version)
         except (Invalid, ValueError, KeyError, TypeError) as error:
             problems.append(f"{repo}: invalid candidate evidence: {error}")
         try:
-            live = lock_revision(get, item, item["branch"])
+            live, live_version = lock_identity(get, item, item["branch"])
             require(live == channel_revision,
                     f"{repo}:{item['branch']} is at {live}, expected {channel_revision}")
+            require(engine_version is None or live_version == engine_version,
+                    f"{repo}:{item['branch']} has engine_version {live_version}, expected {engine_version}")
         except (Invalid, ValueError, KeyError, TypeError) as error:
             problems.append(f"{repo}: current pin not aligned: {error}")
     return problems
@@ -171,9 +235,8 @@ def audit(get, channel_revision, consumers, receipts):
 
 def check_engine(root, data, get):
     sha = data["revision"]
-    result = subprocess.run(["git", "-C", str(root), "merge-base", "--is-ancestor",
-                             sha, "refs/remotes/origin/main"], check=False, capture_output=True)
-    require(result.returncode == 0, "engine revision is not reachable from origin/main; fetch main or promote the candidate first")
+    require(git_is_ancestor(root, sha, "refs/remotes/origin/main"),
+            "engine revision is not reachable from origin/main; fetch main or promote the candidate first")
     check_run(get, ENGINE, sha, data["engine_run_id"], ENGINE_WORKFLOW, ENGINE_JOBS)
 
 
@@ -184,12 +247,16 @@ def main(argv=None):
     parser.add_argument("--audit-consumers", action="store_true", help="verify consumer CI and flag live pin drift (read-only)")
     parser.add_argument("--private-registry", type=Path, help="authorized private consumer registry, never commit to public VICE")
     parser.add_argument("--private-evidence", type=Path, help="authorized private validated-engine receipt file")
+    parser.add_argument("--previous-channel-ref", help="verify the release transition from this full Git commit")
     args = parser.parse_args(argv)
     root = Path(__file__).resolve().parents[1]
     try:
         consumers = check_registry(read_json(root / "release/consumers.json"))
         data = read_json(root / "release/validated-engine.json")
         sha = check_channel(data, consumers)
+        engine_version = data.get("engine_version")
+        if args.previous_channel_ref is not None:
+            check_prior_git_state(root, args.previous_channel_ref, data)
         require(bool(args.private_registry) == bool(args.private_evidence),
                 "private registry and private evidence must be supplied together")
         require(not args.private_registry or args.audit_consumers, "private receipts are only for a private consumer audit")
@@ -201,23 +268,26 @@ def main(argv=None):
             check_engine(root, data, api)
         if args.check_public_evidence:
             for repo, item in consumers.items():
-                check_consumer(public_api, item, data["consumers"][repo], sha)
+                check_consumer(public_api, item, data["consumers"][repo], sha, engine_version)
         if args.audit_consumers:
             receipts = data["consumers"]
             if args.private_registry:
                 private = check_registry(read_json(args.private_registry))
                 evidence = read_json(args.private_evidence)
-                require(check_channel(evidence, private) == sha and evidence["engine_run_id"] == data["engine_run_id"],
-                        "private evidence must attest the exact public VICE target and upstream CI")
+                require(check_channel(evidence, private) == sha and evidence["engine_run_id"] == data["engine_run_id"]
+                        and evidence.get("engine_version") == engine_version,
+                        "private evidence must attest the exact public VICE version, target and upstream CI")
                 require(not {repo.lower() for repo in private} & {repo.lower() for repo in consumers},
                         "private registry cannot override a public consumer")
                 consumers = {**consumers, **private}
                 receipts = {**receipts, **evidence["consumers"]}
-            problems = audit(api, sha, consumers, receipts)
+            problems = audit(api, sha, consumers, receipts, engine_version)
             require(not problems, "\n".join(problems))
-            print(f"Verified candidate checks and live locks for {len(consumers)} registered consumers at {sha}.")
+            target = f"VICE {engine_version} ({sha})" if engine_version else sha
+            print(f"Verified candidate checks and live locks for {len(consumers)} registered consumers at {target}.")
         else:
-            print(f"Validated engine channel revision: {sha}")
+            target = f"{engine_version} ({sha})" if engine_version else sha
+            print(f"Validated engine channel: {target}")
         return 0
     except (ValueError, OSError, KeyError, TypeError) as error:
         print(f"VICE channel: {error}", file=sys.stderr)
