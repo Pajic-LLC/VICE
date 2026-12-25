@@ -217,6 +217,7 @@ public:
     [[nodiscard]] WindowId id() const noexcept override;
     [[nodiscard]] WindowMetrics metrics() const noexcept override;
     [[nodiscard]] bool visible() const noexcept override;
+    [[nodiscard]] bool focused() const noexcept override;
 
     void set_title(std::string_view title) override;
     void set_debug_overlay(std::string_view text) override;
@@ -518,6 +519,10 @@ WindowMetrics MacWindow::metrics() const noexcept {
 
 bool MacWindow::visible() const noexcept {
     return window_ != nil && [window_ isVisible] == YES;
+}
+
+bool MacWindow::focused() const noexcept {
+    return window_!=nil && [window_ isKeyWindow] && [NSApp isActive];
 }
 
 void MacWindow::set_title(const std::string_view title) {

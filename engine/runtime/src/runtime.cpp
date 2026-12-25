@@ -1,5 +1,6 @@
 #include <vice/runtime/gameplay_clock.hpp>
 #include <vice/runtime/gameplay_input.hpp>
+#include <vice/runtime/gamepad_input.hpp>
 #include <vice/runtime/runtime.hpp>
 #include <vice/presentation/system.hpp>
 #if defined(VICE_RUNTIME_AUTHORED_PHYSICS)
@@ -163,7 +164,7 @@ LoadResult load_project(const LaunchPaths& launch) {
 }
 
 GameModuleLifecycle::GameModuleLifecycle(GameModule& module, GameContext context) noexcept
-    : module_{&module}, context_{context} { context_.local_first_person_request=nullptr; }
+    : module_{&module}, context_{context} { context_.local_first_person_request=nullptr; context_.local_gamepad_update=false; }
 
 GameModuleLifecycle::~GameModuleLifecycle() {
     stop();
@@ -186,9 +187,10 @@ void GameModuleLifecycle::update(const double delta_seconds) {
     local_first_person_request_.reset();
     if (!started_ || stopped_ || module_ == nullptr) return;
     context_.local_first_person_request=&local_first_person_request_;
+    context_.local_gamepad_update=true;
     struct EndUpdate {
         GameContext& context;
-        ~EndUpdate() { context.local_first_person_request=nullptr; }
+        ~EndUpdate() { context.local_first_person_request=nullptr; context.local_gamepad_update=false; }
     } end_update{context_};
     module_->on_update(context_, delta_seconds);
 }
@@ -444,6 +446,14 @@ int run_native_game(
     }
     bool audio_start_attempted=false;
     OfflineFocus ui_focus{config.session_authority};
+    // No hardware is opened by old modules or noninteractive capture/simulation hosts.
+    auto gamepad=module.wants_local_gamepad() ? platform::GamepadDevice::create() : nullptr;
+    GamepadInput gamepad_input;
+    module::GamepadSnapshot gamepad_snapshot;
+    if (gamepad) {
+        gamepad_input.set_focus(window->focused());
+        gamepad_snapshot=gamepad_input.held_only();
+    }
     GameContext context{
         .project = runtime_project.manifest,
         .world = *runtime_project.world,
@@ -452,6 +462,7 @@ int run_native_game(
 #endif
         .presentation = &presentation_service,
         .offline_focus = &ui_focus,
+        .local_gamepad = gamepad ? &gamepad_snapshot : nullptr,
     };
     GameModuleLifecycle lifecycle{module, context};
     if (!lifecycle.start()) {
@@ -524,6 +535,10 @@ int run_native_game(
             if (const auto* focus = std::get_if<platform::WindowFocusChanged>(&event.payload);
                 focus && same_window(focus->window, window->id())) {
                 ui_focus.window_focused(focus->focused);
+                if (gamepad) {
+                    gamepad_input.set_focus(focus->focused);
+                    gamepad_snapshot=gamepad_input.held_only();
+                }
             }
 #if defined(VICE_RUNTIME_AUTHORED_PHYSICS)
             if (physics) {
@@ -555,7 +570,21 @@ int run_native_game(
         }
         if (!running) break;
 
+        platform::RawGamepad pad;
+        if (gamepad) {
+            gamepad_input.set_focus(window->focused());
+            if (gamepad_input.focused()) {
+                pad=gamepad->sample();
+                // Never publish a sample captured across a focus transition.
+                gamepad_input.set_focus(window->focused());
+            }
+            gamepad_snapshot=gamepad_input.held_only();
+        }
         const auto poll_time = core::monotonic_now();
+        if (gamepad && gamepad_input.focused()) {
+            (void)gamepad_input.push(poll_time,pad);
+            gamepad_snapshot=gamepad_input.held_only();
+        }
         clock.tick(poll_time);
         const double delta_seconds = std::min(clock.delta_seconds(), 0.25);
         last_frame_seconds = clock.delta_seconds();
@@ -576,13 +605,18 @@ int run_native_game(
         unsigned simulated_ticks = 0;
         double simulated_seconds = 0;
         for (unsigned tick = 0; tick < ticks; ++tick) {
+            auto input_boundary=poll_time;
 #if defined(VICE_RUNTIME_AUTHORED_PHYSICS)
             if (fixed) {
                 const auto age = gameplay_clock.tick_age(ticks - tick - 1U);
-                const auto boundary = poll_time - std::chrono::duration_cast<core::TimeDuration>(age);
-                gameplay_input.deliver_through(boundary, deliver);
+                input_boundary = poll_time - std::chrono::duration_cast<core::TimeDuration>(age);
+                gameplay_input.deliver_through(input_boundary, deliver);
             }
 #endif
+            if (gamepad) {
+                gamepad_input.deliver_through(input_boundary);
+                gamepad_snapshot=gamepad_input.held_only();
+            }
             // Deliver input at every wall tick, even when the solver is slowed.
             // The mixer is also wall-clocked so the radio remains uninterrupted.
             if (fixed && !ui_focus.consume_fixed_wall_tick()) {
@@ -601,7 +635,9 @@ int run_native_game(
                 exit_code = 1;
                 break;
             }
+            if (gamepad) gamepad_snapshot=gamepad_input.take_for_update();
             lifecycle.update(game_step);
+            if (gamepad) gamepad_snapshot=gamepad_input.held_only();
 #if defined(VICE_RUNTIME_AUTHORED_PHYSICS)
             if (physics) {
                 std::string physics_diagnostics;

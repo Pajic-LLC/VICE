@@ -42,6 +42,15 @@ struct CallbackScope {
 HostBridge* current_bridge(void* value) noexcept {
     return active_bridge == value ? active_bridge : nullptr;
 }
+module::Result host_read_gamepad(void* value,module::GamepadSnapshot* output) noexcept {
+    const auto* bridge=current_bridge(value);
+    if (!bridge || !bridge->context) return module::Result::wrong_phase;
+    if (!output || output->size<sizeof(*output)) return module::Result::invalid_argument;
+    if (!bridge->context->local_gamepad) return module::Result::unavailable;
+    *output=*bridge->context->local_gamepad;
+    if (!bridge->context->local_gamepad_update) output->pressed=output->released=0;
+    return module::Result::success;
+}
 module::Result host_request_local_first_person(
     void* value,const module::LocalFirstPersonRequest* request
 ) noexcept {
@@ -1898,9 +1907,11 @@ module::Key module_key(platform::Key key) noexcept {
 class DynamicGameModule final : public GameModule {
 public:
     explicit DynamicGameModule(std::unique_ptr<platform::DynamicLibrary> library,
-                               bool offer_local_first_person) noexcept
-        : library_{std::move(library)} {
-        host_.size = offer_local_first_person ? sizeof(host_) : module::host_api_v1_legacy_extent;
+                               bool offer_local_first_person,bool offer_gamepad) noexcept
+        : library_{std::move(library)},offer_gamepad_{offer_gamepad} {
+        host_.size = offer_gamepad ? sizeof(host_) : offer_local_first_person
+            ? module::host_api_v1_local_first_person_extent : module::host_api_v1_legacy_extent;
+        if (offer_gamepad) host_.read_gamepad=&host_read_gamepad;
         if (offer_local_first_person) host_.request_local_first_person=&host_request_local_first_person;
         host_.context = &bridge_;
         host_.world_entity_count = &host_entity_count;
@@ -1973,6 +1984,8 @@ public:
         host_.read_rig_node=&host_read_rig_node;host_.control_animation_mix=&host_control_animation_mix;host_.read_animation=&host_read_animation;host_.control_animation=&host_control_animation;
         host_.read_audio=&host_read_audio;host_.control_audio=&host_control_audio;host_.set_character_facing=&host_set_character_facing;
     }
+
+    [[nodiscard]] bool wants_local_gamepad() const noexcept override {return offer_gamepad_;}
 
     ~DynamicGameModule() override {
         if (api_.state != nullptr && api_.destroy != nullptr) {
@@ -2067,6 +2080,7 @@ private:
     module::ModuleApi api_{};
     HostBridge bridge_{};
     module::HostApi host_{};
+    bool offer_gamepad_=false;
 };
 
 } // namespace
@@ -2104,7 +2118,8 @@ GameModuleLoadResult load_game_module(const std::filesystem::path& path) {
 
     const auto load = reinterpret_cast<module::LoadFunction>(address);
     const bool offer_local_first_person=library->symbol(module::local_first_person_v1_opt_in,nullptr)!=0U;
-    auto module_instance = std::make_unique<DynamicGameModule>(std::move(library),offer_local_first_person);
+    const bool offer_gamepad=library->symbol(module::gamepad_v1_opt_in,nullptr)!=0U;
+    auto module_instance = std::make_unique<DynamicGameModule>(std::move(library),offer_local_first_person,offer_gamepad);
     if (!module_instance->initialize(load, diagnostics)) {
         result.diagnostics = "Could not initialize game module `" + path.generic_string() + "`: " + diagnostics;
         return result;

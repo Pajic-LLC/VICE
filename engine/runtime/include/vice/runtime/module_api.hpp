@@ -120,6 +120,28 @@ struct Event {
     double delta_y = 0.0;
 };
 
+// Gamepad positions are semantic and platform-independent. The game owns
+// their actions; no keyboard event, controller label or vendor ID is invented.
+enum class GamepadButton : std::uint32_t {
+    face_south=1U<<0U, face_east=1U<<1U, face_west=1U<<2U, face_north=1U<<3U,
+    left_shoulder=1U<<4U, right_shoulder=1U<<5U, dpad_up=1U<<6U, dpad_down=1U<<7U,
+    dpad_left=1U<<8U, dpad_right=1U<<9U, view=1U<<10U, menu=1U<<11U,
+    left_thumb=1U<<12U, right_thumb=1U<<13U,
+};
+[[nodiscard]] constexpr std::uint32_t gamepad_mask(GamepadButton b) noexcept {
+    return static_cast<std::uint32_t>(b);
+}
+struct GamepadSnapshot {
+    std::uint32_t size=sizeof(GamepadSnapshot);
+    std::uint32_t connected=0, focused=0, armed=0;
+    std::uint32_t buttons=0, pressed=0, released=0, reserved=0;
+    // Increases once per accepted simulation update, never per read/frame.
+    std::uint64_t sequence=0;
+    // Signed sticks: right/up positive; triggers [0,1]. No action deadzone.
+    float left_x=0,left_y=0,right_x=0,right_y=0,left_trigger=0,right_trigger=0;
+};
+static_assert(sizeof(GamepadSnapshot)==64U);
+
 struct Color {
     float red = 0.0F;
     float green = 0.0F;
@@ -742,12 +764,16 @@ struct HostApi {
     Result (*set_audio_program_listener_relative)(void *, EntityId output, std::uint32_t enabled) noexcept = nullptr;
     // Optional append-only V1 extension; offered only to an opted-in module.
     Result (*request_local_first_person)(void *, const LocalFirstPersonRequest *) noexcept = nullptr;
+    // Opt-in local-input-only tail; caller owns the output, no retained pointers.
+    Result (*read_gamepad)(void *, GamepadSnapshot *) noexcept = nullptr;
 };
 
 inline constexpr std::size_t host_api_v1_size = offsetof(HostApi, read_entity);
 inline constexpr std::size_t host_api_v1_legacy_extent = offsetof(HostApi, request_local_first_person);
 // Export a C function with this name to opt in; the host tests presence only.
 inline constexpr const char* local_first_person_v1_opt_in = "vice_enable_local_first_person_v1";
+inline constexpr std::size_t host_api_v1_local_first_person_extent=offsetof(HostApi, read_gamepad);
+inline constexpr const char* gamepad_v1_opt_in="vice_enable_gamepad_v1";
 
 struct ModuleApi {
     std::uint32_t abi_version = module::abi_version;
@@ -771,6 +797,12 @@ class Context final {
 public:
     explicit Context(const HostApi* host) noexcept : host_{host} {}
     using AudioProgramSnapshot = module::AudioProgramSnapshot;
+
+    [[nodiscard]] Result read_gamepad(GamepadSnapshot& output) const noexcept {
+        if (!host_ || host_->size<offsetof(HostApi,read_gamepad)+sizeof(host_->read_gamepad) || !host_->read_gamepad)
+            return Result::unavailable;
+        return host_->read_gamepad(host_->context,&output);
+    }
 
     [[nodiscard]] Result request_local_first_person(const LocalFirstPersonRequest& request) const noexcept {
         if (!host_ || host_->size < offsetof(HostApi, request_local_first_person) +

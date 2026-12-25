@@ -27,6 +27,8 @@ public:
     [[nodiscard]] virtual WindowId id() const noexcept = 0;
     [[nodiscard]] virtual WindowMetrics metrics() const noexcept = 0;
     [[nodiscard]] virtual bool visible() const noexcept = 0;
+    // Default is fail-closed for noninteractive/test implementations.
+    [[nodiscard]] virtual bool focused() const noexcept { return false; }
 
     virtual void set_title(std::string_view title) = 0;
     // Native developer HUD. Platforms without a compositor use the title bar.
