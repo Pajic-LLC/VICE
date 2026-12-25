@@ -2153,6 +2153,7 @@ struct RuntimeSceneRenderer::State {
     };
 
     render::Device* device = nullptr;
+    detail::ScreenOverlayPass screen_overlay;
     CookedMeshCatalog catalog;
     RuntimeSkinningCache skinning;
     detail::RuntimeMaterialLibrary materials;
@@ -3208,6 +3209,10 @@ bool RuntimeSceneRenderer::set_resource_budgets(
     state_->resource_budgets = budgets;
     if (diagnostics != nullptr) diagnostics->clear();
     return true;
+}
+
+void RuntimeSceneRenderer::set_screen_overlay(const ScreenOverlay& overlay) noexcept {
+    if (state_) state_->screen_overlay.set(overlay);
 }
 
 bool RuntimeSceneRenderer::render_legacy(
@@ -5989,6 +5994,15 @@ bool RuntimeSceneRenderer::render_legacy(
             }
             state_->exposure_tick = tick;
             state_->exposure_write_index = 1U-state_->exposure_write_index;
+            // Prepare only on the local swapchain route, after world effects
+            // and before the final LDR pass. No overlay work for stock modules,
+            // offscreen reference capture, editor or empty/invalid batches.
+            if (swapchain != nullptr &&
+                !state_->screen_overlay.prepare(*state_->device,swapchain->color_format(),
+                    metrics.drawable_width,metrics.drawable_height)) {
+                set_diagnostics(diagnostics, "VICE Runtime could not prepare explicit game overlay.");
+                return false;
+            }
             render::RenderPassDesc presentation_pass;
             presentation_pass.clear_color = render::Color{0.0F, 0.0F, 0.0F, 1.0F};
             const bool began = target != nullptr
@@ -6020,6 +6034,7 @@ bool RuntimeSceneRenderer::render_legacy(
                     *state_->tone_map_sampler
                 ) ||
                 !commands->draw(3U) ||
+                (swapchain != nullptr && !state_->screen_overlay.draw(*commands)) ||
                 !commands->end_render_pass() ||
                 (swapchain != nullptr && !commands->present(*swapchain))) {
                 set_diagnostics(diagnostics, "VICE Runtime could not execute the tone-map presentation pass.");

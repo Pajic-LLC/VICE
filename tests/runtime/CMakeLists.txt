@@ -28,6 +28,20 @@ foreach(mode RANGE 0 3)
   vice_add_runtime_module_fixture(vice_runtime_pad_module_${mode} test_gamepad_module.cpp)
   target_compile_definitions(vice_runtime_pad_module_${mode} PRIVATE VICE_GAMEPAD_FIXTURE_MODE=${mode})
 endforeach()
+foreach(mode RANGE 0 7)
+  vice_add_runtime_module_fixture(vice_overlay_module_${mode} test_screen_overlay_module.cpp)
+  target_compile_definitions(vice_overlay_module_${mode} PRIVATE VICE_OVERLAY_FIXTURE_MODE=${mode})
+endforeach()
+add_executable(vice_runtime_screen_overlay_module_tests ../runtime_screen_overlay_module_tests.cpp)
+target_link_libraries(vice_runtime_screen_overlay_module_tests PRIVATE VICE::Runtime)
+target_compile_features(vice_runtime_screen_overlay_module_tests PRIVATE cxx_std_23)
+vice_enable_warnings(vice_runtime_screen_overlay_module_tests)
+foreach(mode RANGE 0 7)
+  add_dependencies(vice_runtime_screen_overlay_module_tests vice_overlay_module_${mode})
+  target_compile_definitions(vice_runtime_screen_overlay_module_tests PRIVATE
+    VICE_OVERLAY_MODE_${mode}="$<TARGET_FILE:vice_overlay_module_${mode}>")
+endforeach()
+add_test(NAME vice_runtime_screen_overlay_module_tests COMMAND vice_runtime_screen_overlay_module_tests)
 
 add_executable(
   vice_runtime_tests

@@ -2,6 +2,7 @@
 #include <vice/runtime/gameplay_input.hpp>
 #include <vice/runtime/gamepad_input.hpp>
 #include <vice/runtime/runtime.hpp>
+#include <vice/runtime/screen_overlay.hpp>
 #include <vice/presentation/system.hpp>
 #if defined(VICE_RUNTIME_AUTHORED_PHYSICS)
 #include <vice/jobs/jobs.hpp>
@@ -454,6 +455,8 @@ int run_native_game(
         gamepad_input.set_focus(window->focused());
         gamepad_snapshot=gamepad_input.held_only();
     }
+    ScreenOverlay overlay;
+    const bool game_overlay=module.wants_screen_overlay();
     GameContext context{
         .project = runtime_project.manifest,
         .world = *runtime_project.world,
@@ -463,6 +466,7 @@ int run_native_game(
         .presentation = &presentation_service,
         .offline_focus = &ui_focus,
         .local_gamepad = gamepad ? &gamepad_snapshot : nullptr,
+        .screen_overlay = game_overlay?&overlay:nullptr,
     };
     GameModuleLifecycle lifecycle{module, context};
     if (!lifecycle.start()) {
@@ -657,6 +661,7 @@ int run_native_game(
         if (exit_code != 0) break;
         render::Color clear_color = config.clear_color;
         lifecycle.frame(clear_color);
+        if (game_overlay) scene_renderer.set_screen_overlay(overlay);
         scene_renderer.set_background_blur_pixels(ui_focus.blur_pixels());
         const auto render_begin = std::chrono::steady_clock::now();
         last_update_seconds = std::chrono::duration<double>(render_begin - update_begin).count();
