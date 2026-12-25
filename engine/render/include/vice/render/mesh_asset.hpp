@@ -146,6 +146,24 @@ struct MeshAssetDecodeResult {
     std::string diagnostics;
 };
 
+// Bounded common-header identity for indexing cooked files without decoding
+// geometry. This is not payload validation; a selected resource must still
+// pass the complete version-specific load_mesh_asset decoder.
+struct MeshAssetHeader {
+    std::uint32_t version = 0;
+    MeshStableId stable_id{};
+    std::uint64_t source_fingerprint = 0;
+    std::uint32_t vertex_count = 0;
+    std::uint32_t index_count = 0;
+    friend bool operator==(const MeshAssetHeader&, const MeshAssetHeader&) = default;
+};
+
+struct MeshAssetHeaderResult {
+    std::optional<MeshAssetHeader> header;
+    std::string diagnostics;
+};
+
+[[nodiscard]] MeshAssetHeaderResult load_mesh_asset_header(const std::filesystem::path& path);
 [[nodiscard]] MeshAssetDecodeResult decode_mesh_asset(std::span<const std::byte> bytes);
 [[nodiscard]] MeshAssetDecodeResult load_mesh_asset(const std::filesystem::path& path);
 

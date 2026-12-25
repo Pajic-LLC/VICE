@@ -6,6 +6,7 @@
 #if defined(VICE_RUNTIME_AUTHORED_PHYSICS)
 #include <vice/jobs/jobs.hpp>
 #include <vice/rigid_body/authored_simulation.hpp>
+#include "collision_mesh_index.hpp"
 #endif
 
 #include <vice/core/log.hpp>
@@ -252,27 +253,14 @@ bool reset_project_physics(world::World& world, const std::filesystem::path& coo
                            jobs::Scheduler& jobs, rigid_body::AuthoredSimulation& physics,
                            std::string& diagnostics) {
 #if defined(VICE_RUNTIME_AUTHORED_PHYSICS)
-    CookedMeshCatalog catalog;
+    detail::CollisionMeshIndex catalog;
     bool has_catalog = false;
     const auto load_mesh = [&](const world::ResourceId id) -> std::optional<rigid_body::TriangleMeshShapeDesc> {
         if (!has_catalog) {
             has_catalog = catalog.load(cooked_content_root);
             if (!has_catalog) return std::nullopt;
         }
-        const auto* record = catalog.find(id);
-        if (!record) return std::nullopt;
-        rigid_body::TriangleMeshShapeDesc mesh;
-        mesh.vertices.reserve(record->asset.vertices.size());
-        for (const auto& vertex : record->asset.vertices) {
-            mesh.vertices.push_back({vertex.position[0], vertex.position[1], vertex.position[2]});
-        }
-        mesh.indices = record->asset.indices;
-        if (mesh.indices.empty()) {
-            mesh.indices.reserve(mesh.vertices.size());
-            for (std::size_t i = 0; i < mesh.vertices.size(); ++i)
-                mesh.indices.push_back(static_cast<std::uint32_t>(i));
-        }
-        return mesh;
+        return catalog.load_shape(id);
     };
     const bool ok = physics.reset(world, jobs, &diagnostics, load_mesh);
     if (!ok && !catalog.diagnostics().empty()) diagnostics += " " + catalog.diagnostics();
