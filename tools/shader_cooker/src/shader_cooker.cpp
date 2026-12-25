@@ -820,7 +820,8 @@ std::string make_cache_key(
     hash_append(material, shader_stage_name(request.stage));
     hash_append(material, cook_target_name(request.target));
     if (request.stage == ShaderStage::fragment &&
-        request.entry_point == "vice_colored_architectural_glass_fs") {
+        (request.entry_point == "vice_colored_architectural_glass_fs" ||
+         request.entry_point == "vice_imported_thin_glass_fs")) {
         hash_append(material, "dual_source_transmission_v1");
     }
     hash_append(material, request.shader_model);
@@ -1043,7 +1044,8 @@ CookResult cook(const CookRequest& request) {
             converter_command += " --root-signature " + shell_quote_path(*root_signature_path);
         }
         if (request.stage == ShaderStage::fragment &&
-            request.entry_point == "vice_colored_architectural_glass_fs") {
+            (request.entry_point == "vice_colored_architectural_glass_fs" ||
+         request.entry_point == "vice_imported_thin_glass_fs")) {
             converter_command += " --dual-source-blending-support=forceEnabled";
         }
         const ProcessResult converter_result = run_capture(converter_command, converter_log);

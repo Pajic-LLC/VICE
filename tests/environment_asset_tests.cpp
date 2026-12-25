@@ -3,7 +3,9 @@
 
 #include <algorithm>
 #include <cassert>
+#include <cmath>
 #include <cstddef>
+#include <numbers>
 #include <span>
 #include <string>
 
@@ -110,6 +112,33 @@ int main() {
     assert(red_bits(sun_texel) == 0x7bffU); // Maximum finite binary16.
     for (std::size_t texel = 64U * 32U; texel < specular.size() / 8U; ++texel) {
         assert(red_bits(texel) >= 0x3c00U && red_bits(texel) < 0x7400U); // [1, 16384).
+    }
+
+    // A direct, scene-linear cook of one bright source: even at 4:1 reduction
+    // its flux must survive when its centre misses the destination's sample.
+    for (const unsigned factor : {2U, 4U}) {
+        auto downsampled_source = hdr_source;
+        downsampled_source.specular_width = 64U / factor;
+        downsampled_source.specular_height = 32U / factor;
+        const auto downsampled = tools::environment_cooker::cook(
+            downsampled_source, std::as_bytes(std::span<const char>{hdr.data(), hdr.size()})
+        );
+        assert(downsampled.success);
+        const auto asset = render::decode_environment_asset(downsampled.bytes);
+        assert(asset.asset.has_value());
+        const auto& pixels = asset.asset->specular_rgba16f;
+        const auto row = 15U / factor;
+        const auto offset = (row * downsampled_source.specular_width + 40U / factor) * 8U;
+        const unsigned half = std::to_integer<unsigned>(pixels[offset]) |
+            (std::to_integer<unsigned>(pixels[offset + 1U]) << 8U);
+        assert(half > 0x3c00U && half < 0x7bffU);
+        const double value = std::ldexp(1.0 + static_cast<double>(half & 1023U) / 1024.0,
+                                        static_cast<int>(half >> 10U) - 15);
+        const double step = std::numbers::pi / 32.0;
+        const double expected = 1.0 + (131072.0 - 1.0) *
+            (std::cos(15.0 * step) - std::cos(16.0 * step)) /
+            ((std::cos(row * factor * step) - std::cos((row + 1U) * factor * step)) * factor);
+        assert(std::abs(value - expected) / expected < 0.001);
     }
 
     std::string sun_manifest = global_manifest;

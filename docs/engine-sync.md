@@ -12,6 +12,12 @@ VICE owns reusable runtime code, rendering, shaders, common authoring and cook t
 
 The initial channel intentionally has a null revision until there is validated evidence. It does not instruct projects to change pins. Keep the existing lock schema: version 1, `repository: https://github.com/Pajic-LLC/VICE.git`, and a full `revision`.
 
+### Compatibility gates for the vehicle-import and rendering-tool updates
+
+- **Authoring and cooking:** ordinary untagged vehicle imports stay on the existing path. Authored roles and optics are opt-in; they do not create World placements or enable controls. Cook the exact engine's imported thin-glass shader and descriptor together on each native target before selecting that material. Old or untagged materials stay on their existing shader path. See [vehicle authoring](../tools/blender_export/VEHICLE_AUTHORING.md) and [vehicle optics](../tools/blender_export/VEHICLE_OPTICS.md).
+- **Lighting:** the HDR cooker preserves small bright sources in reduced sharp panorama levels. Existing environment binaries remain readable. Re-cook HDR environments to pick up the changed pixels; compare matched reference frames before accepting a visual change. The settled final-frame capture option is independent of this cooker change, is opt-in, and is not compatible with a camera list.
+- **Consumer admission:** CRASHOUT must pass its engine-pin, presentation, macOS ARM64 and Windows x64 jobs. Hialeah must pass metadata and both OS/architecture fixture jobs. For each, confirm the tested commit's exact lock and inspect native job results; a skipped or canceled native job is not evidence. Do not publish either project as aligned until both their stable locks and the new engine's evidence match. Keep downstream game assets and gameplay out of the reusable engine change.
+
 ## Registrations and drift audit
 
 [consumers.json](../release/consumers.json) lists public stable acceptance branches. Active production branches used to stage engine changes are not a second stable channel; verify their exact pin when testing, then promote through the project PR. If a project supports two distinct stable channels, register them separately in the release process before treating both as shipping targets. Add future VICE games to the registry at onboarding. Keep private repository, branch, lock and CI details out of public VICE, including PR comments and logs. Record those approvals in the private project surfaces. Missing private evidence is a rollout blocker, not permission to publish its details.
