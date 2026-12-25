@@ -1,18 +1,29 @@
 {
-  "version": 1,
+  "version": 2,
   "repository": "Pajic-LLC/VICE",
   "consumers": [
     {
       "repository": "Pajic-LLC/CRASHOUT",
       "branch": "main",
       "lock_path": "vice.lock.json",
-      "workflow": ".github/workflows/ci.yml"
+      "workflow": ".github/workflows/ci.yml",
+      "required_jobs": [
+        "Verify engine is on VICE main",
+        "presentation-contract",
+        "macOS ARM64",
+        "Windows x64"
+      ]
     },
     {
       "repository": "leonpajicc/ProjectHialeah",
       "branch": "main",
       "lock_path": "vice.lock.json",
-      "workflow": ".github/workflows/foundation.yml"
+      "workflow": ".github/workflows/foundation.yml",
+      "required_jobs": [
+        "metadata",
+        "native-fixture (macos-15, ARM64)",
+        "native-fixture (windows-2025, X64)"
+      ]
     }
   ]
 }
