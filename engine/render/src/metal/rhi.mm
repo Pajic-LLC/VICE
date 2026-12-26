@@ -3,6 +3,7 @@
 #import "pass_profile.hpp"
 
 #import <AppKit/AppKit.h>
+#import <CoreGraphics/CoreGraphics.h>
 #import <Metal/Metal.h>
 #import <QuartzCore/CAMetalLayer.h>
 #import <dispatch/dispatch.h>
@@ -752,6 +753,21 @@ public:
 
     [[nodiscard]] TextureFormat color_format() const noexcept override {
         return TextureFormat::bgra8_unorm;
+    }
+
+    [[nodiscard]] bool tag_sdr_srgb_presentation() override {
+        @autoreleasepool {
+            if (layer_ == nil || [layer_ pixelFormat] != MTLPixelFormatBGRA8Unorm) return false;
+            CGColorSpaceRef srgb = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+            if (srgb == nullptr) return false;
+            // Layer metadata tells the compositor what the already-encoded
+            // bytes mean; BGRA8Unorm deliberately does not encode them again.
+            [layer_ setColorspace:srgb];
+            const CGColorSpaceRef configured = [layer_ colorspace];
+            const bool tagged = configured != nullptr && CFEqual(configured, srgb);
+            CGColorSpaceRelease(srgb);
+            return tagged;
+        }
     }
 
     bool resize(const platform::WindowMetrics metrics) override {
