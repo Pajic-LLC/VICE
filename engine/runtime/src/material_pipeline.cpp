@@ -703,6 +703,17 @@ bool RuntimeMaterialLibrary::set_texture_residency(
     return state_->textures.set_residency(resources, diagnostics);
 }
 
+bool RuntimeMaterialLibrary::set_texture_mip_residency(
+    const std::span<const RuntimeTextureResidencyRequest> resources,
+    std::string* const diagnostics
+) {
+    if (state_ == nullptr) {
+        set_diagnostics(diagnostics, "Runtime material library state is unavailable.");
+        return false;
+    }
+    return state_->textures.set_mip_residency(resources, diagnostics);
+}
+
 render::Texture* RuntimeMaterialLibrary::resolve_texture(
     const world::ResourceId resource_id,
     const RuntimeMaterialTextureChannel channel

@@ -73,19 +73,10 @@ namespace {
     return true;
 }
 
-} // namespace
-
-bool RuntimeResourceResidencyPlan::resident(const world::ResourceId resource) const noexcept {
-    return std::binary_search(resources.begin(), resources.end(), resource, resource_less);
-}
-
-RuntimeResourceResidencyBuildResult build_runtime_resource_residency_plan(
+[[nodiscard]] std::vector<RuntimeResourceResidencyCandidate> ordered_candidates(
     const std::span<const RuntimeResourceResidencyCandidate> candidates,
-    const std::uint64_t budget_bytes
+    std::string& diagnostics
 ) {
-    RuntimeResourceResidencyBuildResult result;
-    result.plan.budget_bytes = budget_bytes;
-
     std::unordered_map<
         world::ResourceId,
         RuntimeResourceResidencyCandidate,
@@ -97,8 +88,8 @@ RuntimeResourceResidencyBuildResult build_runtime_resource_residency_plan(
         if (!candidate.resource.valid() || candidate.bytes == 0U ||
             candidate.fidelity == world::RegionFidelity::inactive || !valid_priority(candidate.priority) ||
             std::isnan(candidate.interactive_distance) || candidate.interactive_distance < 0.0) {
-            result.diagnostics = "Runtime resource residency received an invalid candidate.";
-            return result;
+            diagnostics = "Runtime resource residency received an invalid candidate.";
+            return {};
         }
         const auto found = unique.find(candidate.resource);
         if (found == unique.end()) {
@@ -106,9 +97,9 @@ RuntimeResourceResidencyBuildResult build_runtime_resource_residency_plan(
             continue;
         }
         if (found->second.bytes != candidate.bytes) {
-            result.diagnostics = "Runtime resource residency received conflicting byte sizes for `" +
+            diagnostics = "Runtime resource residency received conflicting byte sizes for `" +
                 candidate.resource.value.to_string() + "`.";
-            return result;
+            return {};
         }
         found->second.fidelity = higher_fidelity(found->second.fidelity, candidate.fidelity);
         // Ordinary uses cannot move a shared interactive resource closer.
@@ -133,6 +124,25 @@ RuntimeResourceResidencyBuildResult build_runtime_resource_residency_plan(
         return resource_less(left.resource, right.resource);
     });
 
+    return ordered;
+}
+
+} // namespace
+
+bool RuntimeResourceResidencyPlan::resident(const world::ResourceId resource) const noexcept {
+    return std::binary_search(resources.begin(), resources.end(), resource, resource_less);
+}
+
+RuntimeResourceResidencyBuildResult build_runtime_resource_residency_plan(
+    const std::span<const RuntimeResourceResidencyCandidate> candidates,
+    const std::uint64_t budget_bytes
+) {
+    RuntimeResourceResidencyBuildResult result;
+    result.plan.budget_bytes = budget_bytes;
+
+    const auto ordered = ordered_candidates(candidates, result.diagnostics);
+    if (!result.diagnostics.empty()) return result;
+
     std::vector<world::ResourceId> admitted;
     admitted.reserve(ordered.size());
     std::uint64_t used = 0U;
@@ -143,6 +153,120 @@ RuntimeResourceResidencyBuildResult build_runtime_resource_residency_plan(
     }
     std::sort(admitted.begin(), admitted.end(), resource_less);
     result.plan.resources = std::move(admitted);
+    result.plan.resident_bytes = used;
+    return result;
+}
+
+RuntimeTextureResidencyBuildResult build_runtime_texture_residency_plan(
+    const std::span<const RuntimeResourceResidencyCandidate> candidates,
+    const CookedTextureCatalog& textures,
+    const std::uint64_t budget_bytes
+) {
+    RuntimeTextureResidencyBuildResult result;
+    result.plan.budget_bytes = budget_bytes;
+    const auto ordered = ordered_candidates(candidates, result.diagnostics);
+    if (!result.diagnostics.empty()) return result;
+    const auto baseline = build_runtime_resource_residency_plan(ordered, budget_bytes);
+    if (!baseline) {
+        result.diagnostics = baseline.diagnostics;
+        return result;
+    }
+
+    struct Choice {
+        const CookedTextureRecord* record = nullptr;
+        std::uint32_t first_mip = 0U;
+        std::uint64_t bytes = 0U;
+    };
+    std::vector<Choice> choices;
+    choices.reserve(ordered.size());
+    bool needs_tail = false;
+    for (const auto& candidate : ordered) {
+        const auto* const record = textures.find(candidate.resource);
+        if (record == nullptr || record->mip_tail_bytes(0U) != candidate.bytes) {
+            result.diagnostics = "Runtime texture mip residency received an invalid texture or byte count.";
+            return result;
+        }
+        needs_tail |= !baseline.plan.resident(candidate.resource) &&
+            record->asset.version == render::texture_asset_format_version_v2 &&
+            record->asset.mip_levels.size() > 1U;
+        choices.push_back(Choice{.record = record});
+    }
+    if (!needs_tail) {
+        result.plan = baseline.plan;
+        for (const auto resource : baseline.plan.resources) result.requests.push_back({resource, 0U});
+        return result;
+    }
+
+    // Preserve every previously admitted interactive image and any admitted
+    // one-mip image (which cannot provide a smaller authored tail).
+    std::uint64_t used = 0U;
+    for (std::size_t i = 0U; i < ordered.size(); ++i) {
+        const auto& candidate = ordered[i];
+        const auto& record = *choices[i].record;
+        if (baseline.plan.resident(candidate.resource) &&
+            (candidate.priority == RuntimeResourceResidencyPriority::interactive ||
+             record.asset.version == render::texture_asset_format_version_v1 ||
+             record.asset.mip_levels.size() <= 1U)) {
+            choices[i].bytes = candidate.bytes;
+            used += candidate.bytes;
+        }
+    }
+
+    const auto first_for_extent = [](const CookedTextureRecord& record, const std::uint32_t extent) {
+        std::size_t first = 0U;
+        const auto& levels = record.asset.mip_levels;
+        while (first + 1U < levels.size() &&
+            (levels[first].width > extent || levels[first].height > extent)) ++first;
+        return static_cast<std::uint32_t>(first);
+    };
+    // Find a common authored quality floor within remaining budget instead
+    // of allowing stable-ID order to starve late valid material textures.
+    std::uint32_t extent = 256U;
+    const auto can_admit_tails = [&](const std::uint32_t maximum_extent) {
+        auto bytes = used;
+        for (const auto& choice : choices) {
+            const auto& record = *choice.record;
+            if (choice.bytes != 0U || record.asset.version != render::texture_asset_format_version_v2 ||
+                record.asset.mip_levels.size() <= 1U) continue;
+            const auto tail = record.mip_tail_bytes(first_for_extent(record, maximum_extent));
+            if (!tail || *tail > budget_bytes - bytes) return false;
+            bytes += *tail;
+        }
+        return true;
+    };
+    while (extent > 1U && !can_admit_tails(extent)) extent /= 2U;
+    for (auto& choice : choices) {
+        const auto& record = *choice.record;
+        if (choice.bytes != 0U || record.asset.version != render::texture_asset_format_version_v2 ||
+            record.asset.mip_levels.size() <= 1U) continue;
+        const auto first = first_for_extent(record, extent);
+        const auto tail = record.mip_tail_bytes(first);
+        if (!tail || *tail > budget_bytes - used) continue;
+        used += *tail;
+        choice.first_mip = first;
+        choice.bytes = *tail;
+    }
+
+    // Invest remaining bytes in the original fidelity/interactive priority
+    // order, using the best complete authored tail that actually fits.
+    for (auto& choice : choices) {
+        const auto& record = *choice.record;
+        const auto start = choice.bytes != 0U ? choice.first_mip :
+            static_cast<std::uint32_t>(std::max<std::size_t>(record.asset.mip_levels.size(), 1U));
+        for (std::uint32_t level = 0U; level < start; ++level) {
+            const auto bytes = record.mip_tail_bytes(level);
+            if (!bytes || *bytes < choice.bytes || *bytes - choice.bytes > budget_bytes - used) continue;
+            used += *bytes - choice.bytes;
+            choice.first_mip = level;
+            choice.bytes = *bytes;
+            break;
+        }
+        if (choice.bytes != 0U) result.requests.push_back({record.resource_id, choice.first_mip});
+    }
+    std::sort(result.requests.begin(), result.requests.end(), [](const auto& left, const auto& right) {
+        return resource_less(left.resource, right.resource);
+    });
+    for (const auto& request : result.requests) result.plan.resources.push_back(request.resource);
     result.plan.resident_bytes = used;
     return result;
 }
@@ -309,8 +433,9 @@ RuntimeRenderResourceResidencyBuildResult build_runtime_render_resource_residenc
         }
     }
 
-    auto texture_plan = build_runtime_resource_residency_plan(
+    auto texture_plan = build_runtime_texture_residency_plan(
         texture_candidates,
+        textures,
         budgets.texture_bytes
     );
     if (!texture_plan) {
@@ -318,6 +443,7 @@ RuntimeRenderResourceResidencyBuildResult build_runtime_render_resource_residenc
         return result;
     }
     result.residency.textures = std::move(texture_plan.plan);
+    result.residency.texture_requests = std::move(texture_plan.requests);
     return result;
 }
 

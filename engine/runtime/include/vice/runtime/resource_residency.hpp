@@ -48,9 +48,25 @@ struct RuntimeResourceResidencyBuildResult {
     std::uint64_t budget_bytes
 );
 
+struct RuntimeTextureResidencyBuildResult {
+    RuntimeResourceResidencyPlan plan;
+    std::vector<RuntimeTextureResidencyRequest> requests;
+    std::string diagnostics;
+    [[nodiscard]] explicit operator bool() const noexcept { return diagnostics.empty(); }
+};
+
+// Preserve existing full interactive admissions; under pressure, reserve
+// genuine authored parent mips before ordinary full-resolution upgrades.
+[[nodiscard]] RuntimeTextureResidencyBuildResult build_runtime_texture_residency_plan(
+    std::span<const RuntimeResourceResidencyCandidate> candidates,
+    const CookedTextureCatalog& textures,
+    std::uint64_t budget_bytes
+);
+
 struct RuntimeRenderResourceResidency {
     RuntimeResourceResidencyPlan geometry;
     RuntimeResourceResidencyPlan textures;
+    std::vector<RuntimeTextureResidencyRequest> texture_requests;
 };
 
 struct RuntimeRenderResourceResidencyBuildResult {
