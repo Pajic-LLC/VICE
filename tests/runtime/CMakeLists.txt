@@ -946,3 +946,11 @@ target_link_libraries(vice_runtime_presentation_proxy_session_tests PRIVATE VICE
 target_compile_features(vice_runtime_presentation_proxy_session_tests PRIVATE cxx_std_23)
 vice_enable_warnings(vice_runtime_presentation_proxy_session_tests)
 add_test(NAME vice_runtime_presentation_proxy_session_tests COMMAND vice_runtime_presentation_proxy_session_tests)
+
+
+# Shared opt-in typed ambient actor scheduling; neutral synthetic callbacks.
+add_executable(vice_ambient_population_tests ../runtime_ambient_population_tests.cpp)
+target_include_directories(vice_ambient_population_tests PRIVATE "${CMAKE_SOURCE_DIR}/engine/runtime/include")
+target_compile_features(vice_ambient_population_tests PRIVATE cxx_std_20)
+vice_enable_warnings(vice_ambient_population_tests)
+add_test(NAME vice_ambient_population_tests COMMAND vice_ambient_population_tests)
