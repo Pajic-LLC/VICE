@@ -205,40 +205,6 @@ template <typename TextureResolver>
     return result;
 }
 
-[[nodiscard]] std::vector<RuntimeVirtualTextureTileKey> bootstrap_requests(
-    const CookedTextureCatalog& catalog,
-    const std::span<const world::ResourceId> textures
-) {
-    std::vector<RuntimeVirtualTextureTileKey> result;
-    for (const auto texture : textures) {
-        const auto* const record = catalog.find(texture);
-        if (record == nullptr || record->asset.mip_levels.empty()) continue;
-        std::size_t first_mip = 0U;
-        while (first_mip + 1U < record->asset.mip_levels.size() &&
-            (record->asset.mip_levels[first_mip].width > virtual_texture_bootstrap_extent ||
-             record->asset.mip_levels[first_mip].height > virtual_texture_bootstrap_extent)) {
-            ++first_mip;
-        }
-        for (std::size_t mip = first_mip; mip < record->asset.mip_levels.size(); ++mip) {
-            const auto& mip_desc = record->asset.mip_levels[mip];
-            const std::uint64_t end = static_cast<std::uint64_t>(mip_desc.first_tile) + mip_desc.tile_count;
-            if (end > record->asset.virtual_tiles.size()) return {};
-            for (std::uint64_t tile_index = mip_desc.first_tile; tile_index < end; ++tile_index) {
-                const auto& tile = record->asset.virtual_tiles[static_cast<std::size_t>(tile_index)];
-                result.push_back(RuntimeVirtualTextureTileKey{
-                    .texture = texture,
-                    .mip_level = tile.mip_level,
-                    .tile_x = tile.tile_x,
-                    .tile_y = tile.tile_y,
-                });
-            }
-        }
-    }
-    std::sort(result.begin(), result.end(), key_less);
-    result.erase(std::unique(result.begin(), result.end()), result.end());
-    return result;
-}
-
 [[nodiscard]] std::optional<std::uint64_t> tile_bytes(
     const CookedTextureCatalog& catalog,
     const RuntimeVirtualTextureTileKey& key
@@ -458,6 +424,121 @@ struct VirtualBindingBuild {
 
 } // namespace
 
+RuntimeVirtualTextureBootstrapPlan plan_runtime_virtual_texture_bootstrap(
+    const CookedTextureCatalog& catalog,
+    const std::span<const world::ResourceId> candidates,
+    const std::uint64_t budget_bytes,
+    const std::uint32_t preferred_extent
+) {
+    RuntimeVirtualTextureBootstrapPlan result;
+    std::vector<world::ResourceId> unique(candidates.begin(), candidates.end());
+    std::sort(unique.begin(), unique.end(), resource_less);
+    unique.erase(std::unique(unique.begin(), unique.end()), unique.end());
+
+    struct TextureTail {
+        const CookedTextureRecord* record = nullptr;
+        std::vector<std::uint64_t> bytes;
+    };
+    std::vector<TextureTail> admitted;
+    std::uint64_t root_bytes = 0U;
+    for (const auto id : unique) {
+        const auto* const record = catalog.find(id);
+        if (record == nullptr || record->asset.version != render::texture_asset_format_version_v2 ||
+            record->asset.mip_levels.empty()) {
+            result.conventional_fallbacks.push_back(id);
+            continue;
+        }
+
+        // The catalog already validates the canonical layout. Retain explicit
+        // bounds and byte checks here so no incomplete mip tail can be tagged.
+        const auto& asset = record->asset;
+        TextureTail tail{.record = record, .bytes = std::vector<std::uint64_t>(asset.mip_levels.size())};
+        bool valid = true;
+        std::uint64_t bytes = 0U;
+        for (std::size_t i = asset.mip_levels.size(); i > 0U; --i) {
+            const auto& mip = asset.mip_levels[i - 1U];
+            const std::uint64_t end = static_cast<std::uint64_t>(mip.first_tile) + mip.tile_count;
+            if (mip.tile_count == 0U || end > asset.virtual_tiles.size() ||
+                mip.payload_size == 0U || mip.payload_size > std::numeric_limits<std::uint64_t>::max() - bytes) {
+                valid = false;
+                break;
+            }
+            bytes += mip.payload_size;
+            tail.bytes[i - 1U] = bytes;
+        }
+        const auto& terminal = asset.mip_levels.back();
+        if (!valid || terminal.width != 1U || terminal.height != 1U || terminal.tile_count != 1U ||
+            terminal.payload_size != 4U || terminal.first_tile >= asset.virtual_tiles.size()) {
+            result.conventional_fallbacks.push_back(id);
+            continue;
+        }
+        const auto& root = asset.virtual_tiles[terminal.first_tile];
+        if (root.mip_level != asset.mip_levels.size() - 1U || root.tile_x != 0U || root.tile_y != 0U ||
+            root.width != 1U || root.height != 1U || tail.bytes.back() > budget_bytes - root_bytes) {
+            result.conventional_fallbacks.push_back(id);
+            continue;
+        }
+        root_bytes += tail.bytes.back();
+        result.textures.push_back(id);
+        admitted.push_back(std::move(tail));
+    }
+    if (admitted.empty()) return result;
+
+    // Reserve all admitted terminal tiles before upgrading any texture.
+    // Choose a shared mip extent, leaving one quarter of the fixed pool
+    // available for feedback-driven nearby refinements whenever possible.
+    // Never discard an otherwise affordable root merely for this soft reserve.
+    const std::uint64_t bootstrap_budget = std::max(root_bytes, budget_bytes - budget_bytes / 4U);
+    std::uint32_t extent = std::max(preferred_extent, 1U);
+    const auto first_for_extent = [](const TextureTail& tail, const std::uint32_t max_extent) {
+        const auto& levels = tail.record->asset.mip_levels;
+        std::size_t first = 0U;
+        while (first + 1U < levels.size() &&
+            (levels[first].width > max_extent || levels[first].height > max_extent)) {
+            ++first;
+        }
+        return first;
+    };
+    for (;;) {
+        std::uint64_t bytes = 0U;
+        bool fits = true;
+        for (const auto& tail : admitted) {
+            const auto requested = tail.bytes[first_for_extent(tail, extent)];
+            if (requested > bootstrap_budget - bytes) {
+                fits = false;
+                break;
+            }
+            bytes += requested;
+        }
+        if (fits) {
+            result.requested_bytes = bytes;
+            result.maximum_extent = extent;
+            break;
+        }
+        // At extent one only the previously admitted roots remain.
+        extent = std::max(extent / 2U, 1U);
+    }
+
+    for (const auto& tail : admitted) {
+        const auto& asset = tail.record->asset;
+        for (std::size_t level = first_for_extent(tail, extent); level < asset.mip_levels.size(); ++level) {
+            const auto& mip = asset.mip_levels[level];
+            const auto end = static_cast<std::uint64_t>(mip.first_tile) + mip.tile_count;
+            for (std::uint64_t index = mip.first_tile; index < end; ++index) {
+                const auto& tile = asset.virtual_tiles[static_cast<std::size_t>(index)];
+                result.requests.push_back(RuntimeVirtualTextureTileKey{
+                    .texture = tail.record->resource_id,
+                    .mip_level = tile.mip_level,
+                    .tile_x = tile.tile_x,
+                    .tile_y = tile.tile_y,
+                });
+            }
+        }
+    }
+    std::sort(result.requests.begin(), result.requests.end(), key_less);
+    return result;
+}
+
 void RuntimeGpuMaterialResourceTable::clear() noexcept {
     textures_.clear();
     samplers_.clear();
@@ -519,18 +600,16 @@ bool RuntimeGpuMaterialResourceTable::initialize(
         return false;
     }
     conventional_texture_count_ = textures_.size();
-    virtual_candidate_textures_ = virtual_candidate_textures(
-        plan, material_library.texture_catalog()
+    const auto candidates = virtual_candidate_textures(plan, material_library.texture_catalog());
+    auto bootstrap = plan_runtime_virtual_texture_bootstrap(
+        material_library.texture_catalog(), candidates,
+        virtual_texture_sampling_budget, virtual_texture_bootstrap_extent
     );
-    if (virtual_candidate_textures_.empty()) {
-        if (diagnostics != nullptr) diagnostics->clear();
-        return true;
-    }
-    virtual_bootstrap_requests_ = bootstrap_requests(
-        material_library.texture_catalog(), virtual_candidate_textures_
-    );
+    // Unadmitted candidates keep their existing conventional binding. All
+    // tagged candidates have a complete resident authored parent tail.
+    virtual_candidate_textures_ = std::move(bootstrap.textures);
+    virtual_bootstrap_requests_ = std::move(bootstrap.requests);
     if (virtual_bootstrap_requests_.empty()) {
-        virtual_candidate_textures_.clear();
         if (diagnostics != nullptr) diagnostics->clear();
         return true;
     }
