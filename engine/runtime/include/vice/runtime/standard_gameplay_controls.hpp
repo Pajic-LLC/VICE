@@ -41,16 +41,20 @@ inline float walk_speed(float strength,bool analog,bool sprint,bool jog) noexcep
 }
 // From authoritative ground-relative velocity, never an accumulated desired
 // speed. Original CRASHOUT analog acceleration/reversal and keyboard stop.
-inline Stick ground_velocity_command(Stick measured,Stick normalized_world_input,bool analog,bool sprint,bool jog,float seconds) noexcept {
-    if(!std::isfinite(measured.x)||!std::isfinite(measured.y)||!std::isfinite(seconds)||seconds<0)return {};
+inline Stick ground_velocity_command_at_pace(Stick measured,Stick normalized_world_input,bool analog,float speed,float seconds) noexcept {
+    if(!std::isfinite(measured.x)||!std::isfinite(measured.y)||!std::isfinite(seconds)||seconds<0||!std::isfinite(speed)||speed<0)return {};
     const auto m=normalize_demand(normalized_world_input);const float dt=std::min(seconds,.25F);
-    const float mag=std::hypot(m.x,m.y),speed=walk_speed(mag,analog,sprint,jog);
     const float x=m.x*speed,y=m.y*speed,dx=x-measured.x,dy=y-measured.y,d=std::hypot(dx,dy),dot=measured.x*x+measured.y*y;
     if(!std::isfinite(d))return {};
     const float demand=std::hypot(x,y);
     const float accel=(demand<.05F||!analog)?((demand<.05F||dot<0)?5.2F:3.15F):(dot<0?7.F:5.F);
     const float f=d>0?std::min(1.F,accel*dt/d):0.F;
     return {measured.x+dx*f,measured.y+dy*f};
+}
+// Keep all legacy consumers' analog strength-to-pace behavior unchanged.
+inline Stick ground_velocity_command(Stick measured,Stick normalized_world_input,bool analog,bool sprint,bool jog,float seconds) noexcept {
+    const auto m=normalize_demand(normalized_world_input);
+    return ground_velocity_command_at_pace(measured,normalized_world_input,analog,walk_speed(std::hypot(m.x,m.y),analog,sprint,jog),seconds);
 }
 inline float yaw_step(float x,float dt,bool first_person=false) noexcept {return std::isfinite(x)&&std::abs(x)<=1&&std::isfinite(dt)&&dt>=0&&dt<=.25F?-x*std::abs(x)*(first_person?3.1F:3.3F)*dt:0.F;}
 inline float pitch_step(float y,float dt,bool first_person=false) noexcept {return std::isfinite(y)&&std::abs(y)<=1&&std::isfinite(dt)&&dt>=0&&dt<=.25F?y*std::abs(y)*(first_person?1.62F:1.5F)*dt:0.F;}
