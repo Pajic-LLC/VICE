@@ -3256,6 +3256,7 @@ bool RuntimeSceneRenderer::render_legacy(
     render::Swapchain* const swapchain,
     render::Texture* const target,
     const platform::WindowMetrics metrics,
+    const platform::WindowMetrics output_metrics,
     const render::Color clear_color,
     std::string* const diagnostics
 ) {
@@ -3305,8 +3306,10 @@ bool RuntimeSceneRenderer::render_legacy(
     legacy_forward_profile_.clear();
     state_->direct_scene_constants.begin_frame();
 
-    const float aspect = static_cast<float>(metrics.drawable_width) /
-        static_cast<float>(metrics.drawable_height);
+    // Keep the exact presentation aspect even when one scene dimension rounds
+    // to a nearby integer pixel. The full-range tone-map UV maps it to output.
+    const float aspect = static_cast<float>(output_metrics.drawable_width) /
+        static_cast<float>(output_metrics.drawable_height);
     auto resident_scene_build = build_runtime_render_resident_scene(world, aspect);
     if (!resident_scene_build) {
         set_diagnostics(diagnostics, resident_scene_build.diagnostics);
@@ -6076,14 +6079,17 @@ bool RuntimeSceneRenderer::render_legacy(
             const bool began = target != nullptr
                 ? commands->begin_render_pass(*target, presentation_pass)
                 : commands->begin_render_pass(*swapchain, presentation_pass);
+            // Only the terminal presentation raster uses native drawable
+            // pixels. The source is already resolved/bloom-composited HDR at
+            // scene resolution; the existing linear sampler enlarges it.
             if (!began ||
                 !commands->set_viewport(render::Viewport{
-                    .width = static_cast<float>(metrics.drawable_width),
-                    .height = static_cast<float>(metrics.drawable_height),
+                    .width = static_cast<float>(output_metrics.drawable_width),
+                    .height = static_cast<float>(output_metrics.drawable_height),
                 }) ||
                 !commands->set_scissor_rect(render::ScissorRect{
-                    .width = metrics.drawable_width,
-                    .height = metrics.drawable_height,
+                    .width = output_metrics.drawable_width,
+                    .height = output_metrics.drawable_height,
                 }) ||
                 !commands->set_graphics_pipeline(*state_->tone_map_pipeline) ||
                 !commands->set_graphics_constant_buffer(

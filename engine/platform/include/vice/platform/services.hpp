@@ -25,6 +25,8 @@ public:
     virtual void request_quit() = 0;
 
     [[nodiscard]] virtual PlatformPaths paths() const = 0;
+    // Current process resident memory, not system-wide or GPU usage. Zero is unavailable.
+    [[nodiscard]] virtual std::uint64_t process_resident_memory_bytes() const noexcept { return 0U; }
 };
 
 } // namespace vice::platform

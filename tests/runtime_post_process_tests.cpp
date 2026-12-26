@@ -1,12 +1,15 @@
 #include <vice/runtime/post_process.hpp>
 #include <vice/runtime/scene.hpp>
 
+#include <array>
 #include <cmath>
+#include <cstddef>
 #include <cstdlib>
 #include <filesystem>
 #include <iostream>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace {
 
@@ -333,6 +336,61 @@ int main() {
         "Runtime renderer allocates TAA and bloom frame targets"
     );
     require(diagnostics.empty(), "Runtime renderer resize diagnostics");
+
+    // Actual backend scene graph and existing terminal tone-map, not a mocked
+    // resolution calculator. Keep one native-size target while changing the
+    // scene size; the full destination must still be covered.
+    auto output = device->create_texture(render::TextureDesc{
+        .width = 1344U,
+        .height = 756U,
+        .format = render::TextureFormat::bgra8_unorm,
+        .usage = render::TextureUsage::color_attachment | render::TextureUsage::copy_source,
+        .debug_name = "Independent presentation-size fixture",
+    });
+    require(output != nullptr, "native presentation target allocates");
+    world::World empty_world;
+    auto options = renderer.render_diagnostics();
+    options.ray_reflections = false;
+    options.ray_ambient_occlusion = false;
+    options.build_ray_scene = false;
+    renderer.set_render_diagnostics(options);
+    auto gi = renderer.ray_diffuse_gi_settings();
+    gi.enabled = false;
+    require(renderer.set_ray_diffuse_gi_settings(gi, &diagnostics), "neutral fixture disables unrelated GI");
+    const auto verify_scene = [&](runtime::RenderResolution mode, std::uint32_t w, std::uint32_t h) {
+        const bool rendered = renderer.render_offscreen(empty_world, *output, mode,
+            {0.12F, 0.16F, 0.2F, 1.0F}, &diagnostics);
+        require(rendered, diagnostics);
+        require(diagnostics.empty(), "actual independently-sized render diagnostics");
+        for (const auto* texture : {renderer.raw_scene_color(), renderer.resolved_scene_color(),
+                                    renderer.motion_vector_buffer()}) {
+            require(texture && texture->width() == w && texture->height() == h,
+                "raw, temporal and motion textures have actual scene dimensions");
+        }
+        require(output->width() == 1344U && output->height() == 756U, "destination unchanged");
+        // Metal implements Texture::read_2d; D3D12 currently does not. Windows
+        // still executes the actual production scene/terminal render above.
+        if (device->backend() == render::Backend::metal) {
+            std::vector<std::byte> pixels(static_cast<std::size_t>(output->width()) * output->height() * 4U);
+            require(output->read_2d(pixels), "Metal native presentation readback");
+            const std::array<std::size_t,5> witnesses{
+                0U, output->width()-1U,
+                static_cast<std::size_t>(output->height()-1U)*output->width(),
+                static_cast<std::size_t>(output->height())*output->width()-1U,
+                static_cast<std::size_t>(output->height()/2U)*output->width()+output->width()/2U,
+            };
+            for (const auto pixel : witnesses) {
+                const auto i = pixel*4U;
+                const auto sum = std::to_integer<unsigned>(pixels[i]) +
+                    std::to_integer<unsigned>(pixels[i+1U]) + std::to_integer<unsigned>(pixels[i+2U]);
+                require(sum > 0U && std::to_integer<unsigned>(pixels[i+3U]) == 255U,
+                    "tone-map covers every native corner and center (no cropped scene-sized viewport)");
+            }
+        }
+    };
+    verify_scene(runtime::RenderResolution::p720, 1280U, 720U);
+    verify_scene(runtime::RenderResolution::native, 1344U, 756U);
+    verify_scene(runtime::RenderResolution::p720, 1280U, 720U);
 
     std::filesystem::remove_all(root, error);
     require(!error, "temporary cleanup");

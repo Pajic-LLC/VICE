@@ -24,6 +24,7 @@
 #include <filesystem>
 #include <string>
 #include <vice/runtime/profile.hpp>
+#include <vice/runtime/developer_hud_host.hpp>
 #include <cstdlib>
 #include <fstream>
 #include <iomanip>
@@ -166,8 +167,43 @@ LoadResult load_project(const LaunchPaths& launch) {
     return result;
 }
 
+world::PersistentId current_developer_vehicle_carrier(const world::World& world,
+    const std::optional<module::DeveloperVehicleTelemetry>& packet,bool local_focused) noexcept {
+    if(!local_focused||!packet||!valid_developer_vehicle_packet(*packet)||packet->world_ticks!=world.world_clock().ticks)return {};
+    const auto to_id=[](module::EntityId id) {world::PersistentId::Bytes bytes{};std::copy(std::begin(id.bytes),std::end(id.bytes),bytes.begin());return world::PersistentId{bytes};};
+    const auto a=world.find(to_id(packet->actor));
+    const auto carrier=to_id(packet->carrier);
+    const auto c=world.find(carrier);
+    if(!a||!c||!world.vehicle(*c))return {};
+    const auto attachment=world.character_attachment(*a);
+    return attachment&&attachment->carrier==carrier?carrier:world::PersistentId{};
+}
+
+std::optional<DeveloperVehicleHudSample> read_developer_vehicle_hud(const world::World& world,
+    const rigid_body::AuthoredSimulation* physics,const std::optional<module::DeveloperVehicleTelemetry>& packet,bool local_focused) noexcept {
+#if defined(VICE_RUNTIME_AUTHORED_PHYSICS)
+    const auto carrier=current_developer_vehicle_carrier(world,packet,local_focused);
+    if(carrier.is_nil()||!physics)return {};
+    const auto observed=physics->vehicle(carrier);
+    if(!observed)return {};
+    DeveloperVehicleHudSample sample;
+    // Actual post-step readback. The module cannot supply these fields.
+    sample.speed_mps=observed->forward_speed;
+    sample.throttle=observed->state.throttle;sample.brake=observed->state.brake;sample.steering=observed->state.steering;
+    float wheel_sum=0.F;bool wheels_finite=true;
+    for(const auto& wheel:observed->wheels){wheels_finite=wheels_finite&&std::isfinite(wheel.longitudinal_force);wheel_sum+=wheel.longitudinal_force;}
+    if(wheels_finite&&std::isfinite(wheel_sum))sample.realized_force_n=wheel_sum;
+    if(packet->flags&module::developer_vehicle_rpm)sample.modeled_rpm=packet->modeled_rpm;
+    if(packet->flags&module::developer_vehicle_gear)sample.modeled_gear=packet->modeled_gear;
+    if(packet->flags&module::developer_vehicle_force)sample.requested_force_n=packet->requested_force_n;
+    return sample;
+#else
+    (void)world;(void)physics;(void)packet;(void)local_focused;return {};
+#endif
+}
+
 GameModuleLifecycle::GameModuleLifecycle(GameModule& module, GameContext context) noexcept
-    : module_{&module}, context_{context} { context_.local_first_person_request=nullptr; context_.local_gamepad_update=false; context_.visual_joint_update=false; context_.presentation_proxy_admit=context_.presentation_proxy_update=false; }
+    : module_{&module}, context_{context} { context_.local_first_person_request=nullptr; context_.local_gamepad_update=false; context_.visual_joint_update=false; context_.presentation_proxy_admit=context_.presentation_proxy_update=false; context_.developer_vehicle_hud_update=false; if(context_.developer_vehicle_hud)context_.developer_vehicle_hud->reset(); }
 
 GameModuleLifecycle::~GameModuleLifecycle() {
     stop();
@@ -191,12 +227,15 @@ void GameModuleLifecycle::event(const platform::Event& event) {
         visual_joint_focused_=focus->focused;
         if(!visual_joint_focused_&&module_->wants_visual_joint_offsets())context_.world.clear_visual_rotations();
     }
+    if(context_.developer_vehicle_hud)if(const auto* focus=std::get_if<platform::WindowFocusChanged>(&event.payload);focus&&!focus->focused)context_.developer_vehicle_hud->reset();
     module_->on_event(context_, event);
 }
 
 void GameModuleLifecycle::update(const double delta_seconds) {
     local_first_person_request_.reset();
+    if(context_.developer_vehicle_hud)context_.developer_vehicle_hud->reset();
     if (!started_ || stopped_ || module_ == nullptr) return;
+    context_.developer_vehicle_hud_update=context_.developer_vehicle_hud&&context_.offline_focus&&context_.offline_focus->available()&&std::isfinite(delta_seconds)&&delta_seconds>0;
     context_.local_first_person_request=&local_first_person_request_;
     context_.local_gamepad_update=true;
     if(module_->wants_visual_joint_offsets()){
@@ -206,7 +245,7 @@ void GameModuleLifecycle::update(const double delta_seconds) {
     context_.presentation_proxy_update=module_->wants_presentation_proxies()&&context_.presentation_proxy_session&&visual_joint_focused_&&std::isfinite(delta_seconds)&&delta_seconds>0;
     struct EndUpdate {
         GameContext& context;
-        ~EndUpdate() { context.local_first_person_request=nullptr; context.local_gamepad_update=false; context.visual_joint_update=false; context.presentation_proxy_update=false; }
+        ~EndUpdate() { context.local_first_person_request=nullptr; context.local_gamepad_update=false; context.visual_joint_update=false; context.presentation_proxy_update=false; context.developer_vehicle_hud_update=false; }
     } end_update{context_};
     module_->on_update(context_, delta_seconds);
 }
@@ -226,6 +265,8 @@ void GameModuleLifecycle::stop() {
     context_.local_first_person_request=nullptr;
     local_first_person_request_.reset();
     context_.visual_joint_update=false;
+    context_.developer_vehicle_hud_update=false;
+    if(context_.developer_vehicle_hud)context_.developer_vehicle_hud->reset();
     if(module_&&module_->wants_visual_joint_offsets())context_.world.clear_visual_rotations();
     if (started_ && module_ != nullptr) module_->on_stop(context_);
     context_.presentation_proxy_update=context_.presentation_proxy_admit=false;
@@ -466,6 +507,8 @@ int run_native_game(
        !presentation_proxies.capture_authored_pool(*runtime_project.world)){
         log(LogLevel::error,"Authored cosmetic presentation pool unavailable.");return 1;
     }
+    const bool hud=developer_hud_enabled(config.development_debug_hud,std::getenv("VICE_RUNTIME_HUD"));
+    std::optional<module::DeveloperVehicleTelemetry> developer_vehicle_packet;
     GameContext context{
         .project = runtime_project.manifest,
         .world = *runtime_project.world,
@@ -476,6 +519,7 @@ int run_native_game(
         .offline_focus = &ui_focus,
         .local_gamepad = gamepad ? &gamepad_snapshot : nullptr,
         .presentation_proxy_session = module.wants_presentation_proxies()&&config.session_authority==SessionAuthority::offline_local?&presentation_proxies:nullptr,
+        .developer_vehicle_hud = hud&&config.session_authority==SessionAuthority::offline_local?&developer_vehicle_packet:nullptr,
     };
     GameModuleLifecycle lifecycle{module, context};
     if (!lifecycle.start()) {
@@ -485,8 +529,10 @@ int run_native_game(
 
     bool running = true;
     auto metrics = window->metrics();
+    auto selected_render_resolution = config.render_resolution;
     bool drawable = metrics.drawable_width > 0U && metrics.drawable_height > 0U;
-    if (drawable && !scene_renderer.resize(metrics, &scene_diagnostics)) {
+    if (drawable && !scene_renderer.resize(
+            runtime_render_extent(metrics, selected_render_resolution), &scene_diagnostics)) {
         log(LogLevel::error, "VICE Runtime could not size the scene: " + scene_diagnostics);
         return 1;
     }
@@ -521,14 +567,46 @@ int run_native_game(
     };
     observe(RuntimeExecutionState::starting, 0.0, 0.0, 0.0);
 
-    const auto* hud_flag = std::getenv("VICE_RUNTIME_HUD");
-    const bool hud = hud_flag && std::string_view{hud_flag} == "1";
+    DeveloperHudState developer_hud{hud};
+    DeveloperHudSnapshot hud_snapshot{};
+    bool hud_redraw=true;
+    std::string hud_resolution_status;
+#if defined(VICE_RUNTIME_AUTHORED_PHYSICS)
+    world::PersistentId hud_carrier;
+    const auto packet_carrier=[&] {
+        return current_developer_vehicle_carrier(*runtime_project.world,developer_vehicle_packet,hud&&window->focused()&&ui_focus.available());
+    };
+#endif
+    const auto refresh_hud=[&] {
+        if(!hud)return;
+        hud_snapshot.profile=review_profile_name(config.review_profile);
+        hud_snapshot.presentation=metrics;
+        hud_snapshot.scene=runtime_render_extent(metrics,selected_render_resolution);
+        if (drawable) {
+            if (const auto* actual = scene_renderer.raw_scene_color()) {
+                hud_snapshot.scene.drawable_width = actual->width();
+                hud_snapshot.scene.drawable_height = actual->height();
+            }
+        }
+        hud_snapshot.resolution=selected_render_resolution;
+        hud_snapshot.status=hud_resolution_status;
+        const auto resident=platform_services->process_resident_memory_bytes();
+        hud_snapshot.process_resident_bytes=resident?std::optional{resident}:std::nullopt;
+        hud_snapshot.vehicle.reset();
+#if defined(VICE_RUNTIME_AUTHORED_PHYSICS)
+        hud_snapshot.vehicle=read_developer_vehicle_hud(*runtime_project.world,physics.get(),developer_vehicle_packet,hud&&window->focused()&&ui_focus.available());
+        hud_carrier=packet_carrier();
+#endif
+        window->set_debug_overlay(developer_hud_label(hud_snapshot,developer_hud.menu_open()));
+        hud_redraw=false;
+    };
+    refresh_hud();
     RuntimeProfileHistory history;
     std::ofstream trace;
     if (const char* path = std::getenv("VICE_RUNTIME_TRACE"); path && *path) {
         trace.open(path, std::ios::out | std::ios::noreplace);
         if (!trace) log(LogLevel::error, "Cannot create a new runtime trace file.");
-        else trace << "frame,profile,width,height,wall_ms,sim_ms,update_ms,render_wall_ms,gpu_ms,device_bytes,fixed_ticks,discarded_ms,clock_ms\n";
+        else trace << "frame,profile,width,height,wall_ms,sim_ms,update_ms,render_wall_ms,gpu_ms,device_bytes,fixed_ticks,discarded_ms,clock_ms,render_width,render_height,resolution\n";
     }
     double hud_elapsed = 0;
     auto previous_end = core::monotonic_now();
@@ -544,6 +622,58 @@ int run_native_game(
     while (running) {
         platform::Event event{platform::QuitRequested{}};
         while (platform_services->poll_event(event)) {
+            const auto developer_action=developer_hud.handle(event,window->id());
+            hud_redraw=hud_redraw||developer_action.redraw;
+            if (developer_action.resolution) {
+                const auto requested = *developer_action.resolution;
+                if (requested != selected_render_resolution) {
+                    const auto previous_scene = runtime_render_extent(metrics, selected_render_resolution);
+                    const auto next_scene = runtime_render_extent(metrics, requested);
+                    const bool scene_changes = previous_scene.drawable_width != next_scene.drawable_width ||
+                        previous_scene.drawable_height != next_scene.drawable_height;
+                    if (!drawable || !scene_changes) {
+                        // No GPU work or swapchain reallocation for the same pixel extent.
+                        selected_render_resolution = requested;
+                        hud_resolution_status.clear();
+                    } else {
+                        continuous = false;
+                        history.clear();
+                        hud_elapsed = 0.0;
+                        if (!render_device->wait_idle()) {
+                            log(LogLevel::error, "VICE Runtime could not synchronize before changing scene resolution.");
+                            running = false;
+                            exit_code = 1;
+                            break;
+                        }
+                        if (scene_renderer.resize(next_scene, &scene_diagnostics)) {
+                            selected_render_resolution = requested;
+                            hud_resolution_status.clear();
+                        } else {
+                            // Allocation can fail on a large native preset. Do not
+                            // publish a selection that wasn't applied; reset and
+                            // recreate the previous scene to restore all constants
+                            // and temporal resources if possible.
+                            const auto failed = scene_diagnostics;
+                            if (!scene_renderer.resize(platform::WindowMetrics{}, &scene_diagnostics) ||
+                                !scene_renderer.resize(previous_scene, &scene_diagnostics)) {
+                                log(LogLevel::error, "VICE Runtime could not restore the previous scene resolution: " +
+                                    scene_diagnostics);
+                                running = false;
+                                exit_code = 1;
+                                break;
+                            }
+                            hud_resolution_status = "Could not select " +
+                                std::string{render_resolution_name(requested)} + "; kept " +
+                                std::string{render_resolution_name(selected_render_resolution)};
+                            log(LogLevel::error, hud_resolution_status + ": " + failed);
+                        }
+                    }
+                } else {
+                    hud_resolution_status.clear();
+                }
+                hud_redraw = true;
+            }
+            if(developer_action.consumed)continue;
             const auto decision = classify_event(event, window->id());
             if (const auto* focus = std::get_if<platform::WindowFocusChanged>(&event.payload);
                 focus && same_window(focus->window, window->id())) {
@@ -566,10 +696,12 @@ int run_native_game(
             if (decision.resize.has_value()) {
                 continuous = false;
                 history.clear();
+                hud_elapsed = 0.0;
                 metrics = *decision.resize;
                 drawable = metrics.drawable_width > 0U && metrics.drawable_height > 0U;
                 if (drawable && (!render_device->wait_idle() || !swapchain->resize(metrics) ||
-                    !scene_renderer.resize(metrics, &scene_diagnostics))) {
+                    !scene_renderer.resize(runtime_render_extent(metrics, selected_render_resolution),
+                        &scene_diagnostics))) {
                     log(
                         LogLevel::error,
                         scene_diagnostics.empty()
@@ -582,6 +714,10 @@ int run_native_game(
             }
         }
         if (!running) break;
+        if(hud&&drawable&&(hud_redraw||metrics!=hud_snapshot.presentation)) {
+            if(!continuous){hud_snapshot.fps.reset();hud_snapshot.frame_ms.reset();hud_snapshot.p95_ms.reset();hud_snapshot.update_ms.reset();hud_snapshot.render_wall_ms.reset();hud_snapshot.gpu_completed_ms.reset();hud_snapshot.device_allocated_bytes.reset();}
+            refresh_hud();
+        }
 
         platform::RawGamepad pad;
         if (gamepad) {
@@ -668,6 +804,11 @@ int run_native_game(
             }
         }
         if (exit_code != 0) break;
+        // Never wait for the half-second performance refresh after a carrier
+        // swap, detach, stale publication or focus loss.
+#if defined(VICE_RUNTIME_AUTHORED_PHYSICS)
+        if(hud&&drawable&&packet_carrier()!=hud_carrier)refresh_hud();
+#endif
         render::Color clear_color = config.clear_color;
         lifecycle.frame(clear_color);
         scene_renderer.set_background_blur_pixels(ui_focus.blur_pixels());
@@ -680,7 +821,8 @@ int run_native_game(
             const auto view=lifecycle.resolve_local_view();
             const ScopedLocalFirstPerson presented(*runtime_project.world,view);
             const ScopedPresentationProxySession cosmetics(*runtime_project.world,context.presentation_proxy_session);
-            return scene_renderer.render(*runtime_project.world,*swapchain,metrics,clear_color,&scene_diagnostics);
+            return scene_renderer.render(*runtime_project.world,*swapchain,metrics,
+                selected_render_resolution,clear_color,&scene_diagnostics);
         };
         if (drawable && !render_frame()) {
             log(LogLevel::error, "VICE Runtime could not render the game frame: " + scene_diagnostics);
@@ -713,24 +855,25 @@ int run_native_game(
                           << ',' << last_update_seconds * 1000 << ',' << last_render_seconds * 1000
                           << ',' << gpu_ms << ',' << bytes << ',' << (fixed ? simulated_ticks : 0)
                           << ',' << (last_frame_seconds - delta_seconds) * 1000
-                          << ',' << last_frame_seconds * 1000 << '\n';
+                          << ',' << last_frame_seconds * 1000;
+                    const auto* rendered = scene_renderer.raw_scene_color();
+                    trace << ',' << (rendered ? rendered->width() : 0U)
+                          << ',' << (rendered ? rendered->height() : 0U)
+                          << ',' << render_resolution_name(selected_render_resolution) << '\n';
                 }
                 if (hud_elapsed >= 0.5) {
                     hud_elapsed = 0;
                     if (trace.is_open()) trace.flush();
                     if (hud) {
                         const auto cadence = measure_cadence(history.snapshot());
-                        std::ostringstream label;
-                        label << std::fixed << std::setprecision(1) << " VICE  /  " << profile
-                              << "  " << metrics.drawable_width << 'x' << metrics.drawable_height
-                              << "   " << cadence.frames_per_second << " FPS   P95 "
-                              << cadence.p95_seconds * 1000 << " ms   n=" << history.size()
-                              << "\n Update " << last_update_seconds * 1000 << " ms   Render "
-                              << last_render_seconds * 1000 << " ms   GPU ";
-                        if (gpu_ms > 0) label << gpu_ms << " ms";
-                        else label << "n/a";
-                        if (bytes) label << "   Device " << bytes / 1048576U << " MiB ";
-                        window->set_debug_overlay(label.str());
+                        hud_snapshot.fps=cadence.frames_per_second;
+                        hud_snapshot.frame_ms=interval*1000;
+                        hud_snapshot.p95_ms=cadence.p95_seconds*1000;
+                        hud_snapshot.update_ms=last_update_seconds*1000;
+                        hud_snapshot.render_wall_ms=last_render_seconds*1000;
+                        hud_snapshot.gpu_completed_ms=gpu_ms>0?std::optional{gpu_ms}:std::nullopt;
+                        hud_snapshot.device_allocated_bytes=bytes?std::optional{bytes}:std::nullopt;
+                        refresh_hud();
                     }
                 }
             }
