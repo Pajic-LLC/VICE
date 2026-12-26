@@ -49,8 +49,9 @@ void pad_edges(){
     check(!a.go(pad(3,hold,hold,0,1,0))&&a.s.active(),"same update never replays edge");
     check(a.go(pad(4,0,0,hold))==2&&!a.s.active()&&a.s.owns_input(),"real release commits only preview and consumes tick");
     check(!a.go(pad(5))&&!a.s.owns_input(),"ordinary subsequent update released");
-    a.go(pad(6,hold,hold,0,0,-1));a.go(pad(7,hold|off,off));
-    check(a.s.preview()==-1&&a.go(pad(8,0,0,hold|off))==-1,"X selects explicit off, release tunes off");
+    a.go(pad(6,hold,hold,0,0,-1));
+    check(a.go(pad(7,hold|off,off,0,1,0))==-1&&a.s.preview()==-1&&a.s.active()&&a.s.owns_input(),"physical X direct Off while held, even with look");
+    check(!a.go(pad(8,0,0,hold|off))&&!a.s.active()&&a.s.owns_input(),"release no second tune");
     a.go(pad(9,hold,hold,0,1,0));a.go(pad(10,hold|cancel,cancel));
     check(!a.s.active()&&!a.go(pad(11,0,0,hold|cancel)),"B cancels, release not tune");
     check(!a.go(pad(12,0,hold,hold))&&!a.s.active(),"whole tick press/release never opens");
@@ -78,6 +79,49 @@ void pad_edges(){
     check(a.go(pad(38,0,0,hold))==2,"new clean physical neutral above high-water rearms");
 
 }
+void direct_off_extended(){
+    Step a;a.go(pad(1));
+    a.go(pad(2,hold,hold,0,1,0));
+    check(a.go(pad(3,hold|off,off,0,-1,0))==-1,"X immediate direct off");
+    check(!a.go(pad(3,hold|off,off)),"duplicate X edge no retune");
+    check(!a.go(pad(4,hold|off,0,0,0,1))&&a.s.preview()==-1,"held X and aim freeze Off");
+    check(!a.go(pad(5,hold,0,off,-1,0))&&a.s.preview()==-1,"release X held menu freeze");
+    check(!a.go(pad(6,hold|off,off,0,1,0))&&a.s.preview()==-1,"second X still no duplicate tune");
+    check(!a.go(pad(7,off,0,hold))&&!a.s.active()&&a.s.owns_input(),"menu release while X held consumes");
+    check(!a.go(pad(8,hold|off,hold))&&!a.s.active(),"preheld off not clean rearm");
+    a.go(pad(9,0,0,hold|off));a.go(pad(10));
+    check(!a.go(pad(11,off,off))&&!a.s.active(),"outside X not radio");
+    check(!a.go(pad(12,hold|off,hold,0,1,0))&&a.s.preview()==2,"preheld X does not retroactively mute");
+    check(!a.go(pad(13,hold,0,off,1,0))&&a.s.preview()==2,"release preheld X no tune");
+    check(a.go(pad(14,0,0,hold))==2,"legacy selected station release");
+    a.go(pad(15));a.go(pad(16,hold,hold,0,1,0));
+    check(!a.go(pad(17,off,off,hold))&&!a.s.active(),"ambiguous same-tick X + menu release cancels");
+}
+void physical_keyboard(){
+    using K=module::Key;using E=module::EventKind;
+    Step a;KeyboardWheel key;
+    const auto ev=[&](K k,bool down,bool repeat=false){
+        module::Event e{};e.kind=E::key;e.code=static_cast<unsigned>(k);e.flags=(down?1U:0U)|(repeat?2U:0U);
+        return key.event(e,true,a.s.owner()==Owner::pad);};
+    std::uint64_t seq=0;
+    const auto tick=[&]{return a.go(pad(++seq),true,0,key.take(true,a.s.owner()==Owner::pad));};
+    tick();check(!ev(K::x,true),"outside x remains gameplay");
+    check(ev(K::t,true)&&!tick()&&a.s.active(),"T opens");
+    check(ev(K::x,true,true)&&!tick(),"preheld key repeat no immediate Off");
+    check(ev(K::x,false)&&!tick(),"X release not Off");
+    check(ev(K::x,true)&&tick()==-1&&a.s.active()&&a.s.preview()==-1,"T+X immediate off");
+    check(ev(K::right,true)&&!tick()&&a.s.preview()==-1,"keyboard cycle frozen");
+    check(ev(K::x,true,true)&&!tick(),"keyboard repeat no action");
+    check(ev(K::t,false)&&!tick()&&!a.s.active(),"T release no retune");
+    ev(K::x,false);tick();ev(K::t,true);tick();ev(K::digit_0,true);
+    check(!tick()&&a.s.preview()==-1,"old zero tile hover");
+    ev(K::t,false);check(tick()==-1,"old zero tile release commits");
+    // Opening a pad-owned wheel makes keyboard X a consumed, non-owning key.
+    const auto p=a.go(pad(++seq,hold,hold,0,1,0));check(!p&&a.s.owner()==Owner::pad,"physical pad owns");
+    check(ev(K::x,true),"mixed X consumed by owner");
+    check(!a.go(pad(++seq,hold,0,0,1,0),true,0,key.take(true,true))&&a.s.preview()==2,"keyboard cannot steal pad");
+    check(a.go(pad(++seq,0,0,hold),true,0,key.take(true,true))==2,"pad own release");
+}
 void keyboard_ownership(){
     Step a;a.go(pad(1));
     KeyboardWheelIntent k{};k.open=k.owns_input=true;
@@ -100,4 +144,4 @@ void keyboard_ownership(){
 
 }
 }
-int main(){sectors();pad_edges();keyboard_ownership();std::cout<<"PASS shared radio sector, sparse selection, exact authoritative edge/owner cancellation and release\n";}
+int main(){sectors();pad_edges();keyboard_ownership();direct_off_extended();physical_keyboard();std::cout<<"PASS shared radio sector, sparse selection, exact authoritative edge/owner cancellation, immediate X Off, no late retune and physical rearm\n";}
