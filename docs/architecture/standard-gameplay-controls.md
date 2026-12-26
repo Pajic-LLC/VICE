@@ -25,6 +25,16 @@ camera and vehicle roles.
 - `Handling` maps owned throttle/brake/steering intent, based on measured
   chassis telemetry. It does not directly set a chassis pose or replace
   VICE's vehicle solver. Reverse requires an actual low-speed transition.
+- Consumers that want an explicit pace button can opt into
+  `vice/runtime/explicit_foot_pace.hpp`. With one authoritative 120-Hz
+  semantic action stream, held action selects jog, a short tap followed
+  by a new press within the bounded window selects sprint, and repeated
+  presses renew sprint. Modal/context ownership, invalid edges, or
+  stopping cancel sprint; an action held through context cancellation
+  must release before ordinary pace can rearm. No device button or
+  game binding is imposed. `ground_velocity_command_at_pace` uses the
+  same measured acceleration policy with an explicitly supplied speed;
+  legacy analog and keyboard consumers retain their existing behavior.
 - Game modules arbitrate context-specific buttons and modal UI before calling
   the policy. Invalid/stale state and focus loss must not generate movement,
   camera switches, interactions or observations. Failed host lens writes
