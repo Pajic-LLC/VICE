@@ -2318,7 +2318,7 @@ bool RuntimeSceneRenderer::initialize(
         return false;
     }
     if (!state_->skinning.reset(content_root, diagnostics)) return false;
-    auto gpu_meshlet_build = build_runtime_gpu_meshlet_table_plan(state_->catalog.records());
+    auto gpu_meshlet_build = build_runtime_visibility_meshlet_table_plan(state_->catalog.records());
     if (!gpu_meshlet_build) {
         set_diagnostics(diagnostics, gpu_meshlet_build.diagnostics);
         return false;

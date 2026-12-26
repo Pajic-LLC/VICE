@@ -152,8 +152,12 @@ std::optional<std::uint32_t> RuntimeGpuMeshletTablePlan::mesh_index(
     return static_cast<std::uint32_t>(std::distance(mesh_ids.begin(), found));
 }
 
-RuntimeGpuMeshletTableBuildResult build_runtime_gpu_meshlet_table_plan(
-    const std::span<const CookedMeshRecord> meshes
+namespace {
+enum class MeshletStreams { all, visibility_only };
+
+RuntimeGpuMeshletTableBuildResult build_meshlet_plan(
+    const std::span<const CookedMeshRecord> meshes,
+    const MeshletStreams streams
 ) {
     RuntimeGpuMeshletTableBuildResult result;
     if (meshes.size() > std::numeric_limits<std::uint32_t>::max()) {
@@ -184,6 +188,9 @@ RuntimeGpuMeshletTableBuildResult build_runtime_gpu_meshlet_table_plan(
         }
     }
 
+    // Keep the same logical offsets in record-only and reconstruction tables.
+    std::size_t vertex_indices_seen = 0U;
+    std::size_t triangle_indices_seen = 0U;
     result.plan.meshes.reserve(ordered.size());
     result.plan.mesh_ids.reserve(ordered.size());
     for (std::size_t mesh_index = 0U; mesh_index < ordered.size(); ++mesh_index) {
@@ -210,14 +217,14 @@ RuntimeGpuMeshletTableBuildResult build_runtime_gpu_meshlet_table_plan(
             return result;
         }
         if (!append_fits_u32(result.plan.meshlets.size(), geometry.meshlets.size()) ||
-            !append_fits_u32(result.plan.vertex_indices.size(), geometry.vertex_indices.size()) ||
-            !append_fits_u32(result.plan.triangle_indices.size(), geometry.triangle_indices.size())) {
+            !append_fits_u32(vertex_indices_seen, geometry.vertex_indices.size()) ||
+            !append_fits_u32(triangle_indices_seen, geometry.triangle_indices.size())) {
             result.diagnostics = "Runtime GPU meshlet table exceeds the 32-bit flattened stream contract.";
             return result;
         }
 
-        const std::uint32_t vertex_base = static_cast<std::uint32_t>(result.plan.vertex_indices.size());
-        const std::uint32_t triangle_base = static_cast<std::uint32_t>(result.plan.triangle_indices.size());
+        const std::uint32_t vertex_base = static_cast<std::uint32_t>(vertex_indices_seen);
+        const std::uint32_t triangle_base = static_cast<std::uint32_t>(triangle_indices_seen);
         std::uint32_t expected_vertex_offset = 0U;
         std::uint32_t expected_triangle_offset = 0U;
         for (const auto& meshlet : geometry.meshlets) {
@@ -275,20 +282,37 @@ RuntimeGpuMeshletTableBuildResult build_runtime_gpu_meshlet_table_plan(
 
         mesh_record.meshlet_count = static_cast<std::uint32_t>(geometry.meshlets.size());
         result.plan.meshes.push_back(mesh_record);
+        vertex_indices_seen += geometry.vertex_indices.size();
+        triangle_indices_seen += geometry.triangle_indices.size();
+        if (streams == MeshletStreams::visibility_only) continue;
+
         result.plan.vertex_indices.insert(
             result.plan.vertex_indices.end(),
             geometry.vertex_indices.begin(),
             geometry.vertex_indices.end()
         );
-        result.plan.triangle_indices.reserve(
-            result.plan.triangle_indices.size() + geometry.triangle_indices.size()
+        result.plan.triangle_indices.insert(
+            result.plan.triangle_indices.end(),
+            geometry.triangle_indices.begin(),
+            geometry.triangle_indices.end()
         );
-        for (const std::uint8_t local_index : geometry.triangle_indices) {
-            result.plan.triangle_indices.push_back(local_index);
-        }
     }
 
     return result;
+}
+
+} // namespace
+
+RuntimeGpuMeshletTableBuildResult build_runtime_gpu_meshlet_table_plan(
+    const std::span<const CookedMeshRecord> meshes
+) {
+    return build_meshlet_plan(meshes, MeshletStreams::all);
+}
+
+RuntimeGpuMeshletTableBuildResult build_runtime_visibility_meshlet_table_plan(
+    const std::span<const CookedMeshRecord> meshes
+) {
+    return build_meshlet_plan(meshes, MeshletStreams::visibility_only);
 }
 
 struct RuntimeGpuMeshletTable::State {
