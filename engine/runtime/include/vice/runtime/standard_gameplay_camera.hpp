@@ -161,8 +161,15 @@ public:
     was_driving_ = driving;
     framed_driving_=framed!=nullptr;
     if(framed){framed_carrier_=target;framed_region_=focus.region;}
-    const auto offset = pivot-tracked_;
-    tracked_ += offset*damp(seconds, inspect ? .08F : .115F);
+    // A vehicle can cover multiple metres over the old world-position
+    // smoothing horizon. Damping this absolute pivot makes the camera aim and
+    // cast its obstruction rays behind the actual car, increasingly with
+    // road speed. Lock the framed orbit's translational anchor to the fresh
+    // chassis observation; yaw, pitch, lens and unobstructed arm extension
+    // still supply intentional, time-based camera motion. Legacy walking and
+    // unframed vehicle policies retain their exact original damping.
+    if(framed) tracked_ = pivot;
+    else tracked_ += (pivot-tracked_)*damp(seconds, inspect ? .08F : .115F);
     shoulder_offset_ += (side-shoulder_offset_)*damp(seconds, .19F);
     const float sin_yaw = std::sin(yaw_), cos_yaw = std::cos(yaw_);
     const Point direction{-sin_yaw, -std::tan(pitch_), -cos_yaw};
@@ -173,8 +180,8 @@ public:
     float available = length;
     for (float lane : {-.13F, 0.F, .13F}) {
       // Cast just outside the capsule and its small physical accessories.
-      // The opted-in chassis excludes its carrier and casts from the actual
-      // smoothed camera boom center. Legacy foot/vehicle paths stay exact.
+      // The opted-in chassis excludes its carrier and casts from the fresh
+      // geometric camera boom center. Legacy foot/vehicle paths stay exact.
       const auto origin = framed ? tracked_ + lateral*lane : pivot + unit*.34 + lateral*lane;
       SolidRayQuery query;
       query.region = focus.region;

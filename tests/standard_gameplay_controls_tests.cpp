@@ -142,7 +142,7 @@ void chassis_orbit(){
     for(const auto& q:h.recent)check(orbit_id_equal(q.excluded,car.id)&&q.region==car.region,"all collision rays use exact chassis and region");
     for(unsigned i=0;i<3;++i){
         const double origin=(h.recent[0].origin[i]+h.recent[1].origin[i]+h.recent[2].origin[i])/3.;
-        check(near(origin,frame->center[i],.001),"three-lane collision rays originate at smoothed chassis center");
+        check(near(origin,frame->center[i],.001),"three-lane collision rays originate at actual chassis center");
     }
     const auto start_heading=camera.heading();
     // A full manual orbit with actual shaped right stick cannot reacquire
@@ -206,5 +206,78 @@ void chassis_orbit(){
     }
 }
 
+
+// Exercise the real shared controller, not a second implementation of its
+// camera math. Independent checks use the fresh authoritative chassis frame
+// and host-observed camera/rays over launch, turns, hard braking and reverse.
+void moving_chassis_orbit(){
+    constexpr VehicleOrbitBounds bounds{{-1.147F,-.727F,-2.647F},{1.147F,.950F,2.457F}};
+    const FirstPersonAnchors anchors{1.2F,{.3F,.385F,.12F},0};
+    constexpr std::array nominal_steps{1.F/30,1.F/60,1.F/120,0.F};
+    for(const float nominal_dt:nominal_steps){
+        Host h;Context c(&h.api);auto car=entity(2,2000,.72,-3000,.2F);
+        auto actor=entity(1,2000,.2,-3000);const auto view=entity(4,1999,2,-3005,.2F);
+        CameraController camera;
+        check(camera.restore(c,view.id,view,actor)&&camera.configure_vehicle_orbit(car.id,bounds),"moving chassis fixture restore and exact binding");
+        camera.sync_seat(view,actor,&car);
+        float elapsed=0.F;unsigned tick=0;
+        double maximum_pivot_error=0.;
+        auto verify=[&](float dt,bool obstructed){
+            const auto observed=vehicle_orbit_frame(car,bounds);check(observed.has_value(),"valid measured moving chassis frame");
+            check(camera.apply(c,view.id,actor.id,view,actor,&car,anchors,dt)==Result::success,"moving chassis camera apply");
+            const double range=std::hypot(observed->center[0]-h.pose.position[0],observed->center[1]-h.pose.position[1],observed->center[2]-h.pose.position[2]);
+            check(range>0.1&&range<12.,"moving orbit arm stays at measured car scale");
+            const auto forward=rotate_vector(h.pose.rotation,{0,0,-1});
+            const auto dot=((observed->center[0]-h.pose.position[0])*forward.x+
+              (observed->center[1]-h.pose.position[1])*forward.y+
+              (observed->center[2]-h.pose.position[2])*forward.z)/range;
+            check(dot>.99999,"moving orbit aims at fresh chassis not smoothed historical position");
+            double delta[3]{};
+            for(unsigned a=0;a<3;++a){
+                const double ray_center=(h.recent[0].origin[a]+h.recent[1].origin[a]+h.recent[2].origin[a])/3.;
+                delta[a]=ray_center-observed->center[a];
+            }
+            maximum_pivot_error=std::max(maximum_pivot_error,std::hypot(delta[0],delta[1],delta[2]));
+            check(maximum_pivot_error<.00001,"moving boom/collision anchor does not trail or lead with velocity");
+            for(const auto& ray:h.recent)check(orbit_id_equal(ray.excluded,car.id)&&ray.region==car.region,"moving rays exclude current carrier only");
+            if(obstructed)check(range<h.hit,"moving collision retracts before contact");
+            return range;
+        };
+        // Establish the original standard angular/lens/arm home in clear space.
+        for(unsigned i=0;i<240;++i){camera.advance({},{},{},&car,false,false,true,1.F/120);verify(1.F/120,false);}
+        for(;elapsed<12.F;){
+            const float dt=nominal_dt>0?nominal_dt:std::array{1.F/120,1.F/45,1.F/90,1.F/30}[tick%4];
+            elapsed+=dt;++tick;
+            const float speed=elapsed<4.F?12.F*elapsed:elapsed<5.F?48.F:
+                elapsed<8.F?48.F-21.F*(elapsed-5.F):-15.F+std::min(15.F,5.F*(elapsed-8.F));
+            const float yaw=.2F+(elapsed>2.F?std::min(elapsed-2.F,3.F)*.40F:0.F);
+            car.rotation[1]=std::sin(yaw*.5F);car.rotation[3]=std::cos(yaw*.5F);
+            car.linear_velocity={std::sin(yaw)*speed,0,std::cos(yaw)*speed};
+            car.position[0]+=car.linear_velocity.x*dt;car.position[2]+=car.linear_velocity.z*dt;
+            car.position[1]=.72+.06*std::sin(elapsed*3.F); // bounded suspension heave
+            // Deliberately move the attached actor offset independently; it cannot alter the boom.
+            actor.position[0]=car.position[0]+.3;actor.position[1]=car.position[1]-.6;actor.position[2]=car.position[2]-.2;
+            const Stick look=elapsed>5.5F&&elapsed<7.F?Stick{.85F,.15F}:Stick{};
+            const bool blocked=elapsed>8.2F&&elapsed<8.5F;
+            h.blocked=blocked;h.hit=.8F;
+            camera.advance({},look,{},&car,false,false,true,dt);
+            verify(dt,blocked);
+        }
+        check(std::abs(wrap(camera.heading()-heading(car)))<.05F,"moving manual orbit releases to original chassis rear recenter");
+        h.blocked=false;
+        for(unsigned i=0;i<180;++i){camera.advance({},{},{},&car,false,false,true,1.F/120);verify(1.F/120,false);}
+        const auto f=vehicle_orbit_frame(car,bounds);check(f.has_value(),"settled moved chassis");
+        check(verify(1.F/120,false)>=f->sphere_radius/std::sin(h.lens.vertical_fov_radians*.5F)-.002,
+              "moved chassis retains original unobstructed full-car framing");
+        check(camera.cycle(false)&&camera.cycle(false)&&camera.cycle(false)&&camera.first_person(),"moving carrier enters existing first person");
+        check(camera.apply(c,view.id,actor.id,view,actor,&car,anchors,1.F/120)==Result::success&&h.first==1&&
+              orbit_id_equal(h.last.carrier,car.id),"car cabin view unchanged after moving orbit");
+        const auto eye=rotate_vector(car.rotation,anchors.cabin_eye);
+        check(near(h.pose.position[0],car.position[0]+eye.x)&&near(h.pose.position[1],car.position[1]+eye.y)&&
+              near(h.pose.position[2],car.position[2]+eye.z),"moving first person retains exact authored eye");
+        std::cout<<"PASS actual shared controller moving chassis at dt="<<nominal_dt<<" maximum ray-pivot error="<<maximum_pivot_error<<"m\n";
+    }
 }
-int main(){standard_motion();held_basis_and_car();camera_parity();guarded_public_api();chassis_orbit();std::cout<<"Original standard controls, grounded velocity, stable camera basis, chase/collision/first person, steering/brake/recenter and ownership and opt-in full-chassis orbit/framing, collision, exact legacy and rejected-state recovery passed\n";return 0;}
+
+}
+int main(){standard_motion();held_basis_and_car();camera_parity();guarded_public_api();chassis_orbit();moving_chassis_orbit();std::cout<<"Original standard controls, grounded velocity, stable camera basis, chase/collision/first person, steering/brake/recenter and ownership and opt-in full-chassis orbit/framing, collision, exact legacy and rejected-state recovery passed\n";return 0;}
