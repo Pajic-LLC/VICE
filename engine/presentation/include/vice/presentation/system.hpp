@@ -44,6 +44,8 @@ class System {
     static constexpr std::size_t max_motor_layers = 24;
     bool bind_motor(world::PersistentId output, std::span<const MotorLayer> layers, float rpm);
     bool control_motor(world::PersistentId output, float rpm, float load, float boost, float gain);
+    bool motor_path(world::PersistentId output, float radial_mps, float cabin, float cutoff_hz);
+    bool motor_cue(world::PersistentId output, world::ResourceId sound, float gain);
     static constexpr std::size_t max_audio_program_cues = 128;
     // Cues use existing cooked emitter sound assets. The output's persisted time
     // is the looping program phase; only the mixer clock, not gameplay time, advances it.
@@ -71,6 +73,7 @@ class System {
     [[nodiscard]] bool enabled() const noexcept;
 
   private:
+    std::vector<float> mix_audio(std::size_t frames, bool stage) const;
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };

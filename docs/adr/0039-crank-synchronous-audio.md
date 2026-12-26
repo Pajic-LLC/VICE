@@ -1,6 +1,6 @@
 # 0039 Crank-synchronous vehicle audio
 
-Status — local candidate
+Status — opt-in development API
 
 ## Context
 
@@ -38,3 +38,34 @@ physics. Games with a simulated crank can send measured values directly.
 The implementation assumes periodic PCM with compatible phase and bandwidth.
 Very short recordings can still expose repeated noise. Test steady throttle
 and lift in addition to verifying the sample clock and invalid input handling.
+
+## Optional motor acoustics extension
+
+Export `extern "C" VICE_GAME_MODULE_EXPORT void vice_enable_motor_acoustics_v1() {}`
+to enable the original bank callbacks plus the two new callbacks below.
+The previous motor and developer HUD extents stay unchanged.
+
+* After binding a motor, call `motor_path(output, radial_mps, cabin, cutoff_hz)`.
+  Supply signed relative radial speed along the listener-to-source axis in
+  [-150,150] m/s, positive receding. Supply zero for co-moving cameras or
+  cuts. The received phase rate scales by 343/(343+radial_mps). Bank selection
+  still uses mechanical RPM. The emitter clock now represents received turns.
+  Cabin routing blends from normal world panning (0) to centered (1) for an
+  active emitter. The one-pole low pass accepts 50–24000 Hz, with 24000
+  bypassing it. Controls and stereo gains ramp across the next audio block.
+* Call `motor_cue(output, sound, gain)` on an event edge to play one cooked
+  mono sound once through the same path, independent of the looping bank gain.
+  Gain is in [0,1]. A new cue replaces the old one. Use zero with a valid
+  resource to cancel. Author soft edges. The cue advances even out of earshot.
+  Rebind after restore. Filter memory, cue position and paths are transient.
+* Optional `vice/runtime/combustion_voice.hpp` maps the ignition lifecycle
+  and linked drive into cue edges and a bank envelope. Configure one
+  CombustionVoice per combustion car. Start with emitter gain zero. Call
+  step once per 120 Hz tick, trigger the authored starter on start_cue,
+  cancel on cancel_cue and trigger release on stop_cue. Feed returned RPM,
+  load, boost and scaled gain to control_motor. Time the starter recording
+  to cover the full ignition delay plus blend_ticks. Author fast idle,
+  idle decay, rundown time and downshift load per car. These presentation
+  transients never authorize traction or override the simulated gear.
+  No environmental reflections, propagation delay or physical cabin model
+  are inferred from the scene.
