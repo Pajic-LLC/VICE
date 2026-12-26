@@ -125,6 +125,11 @@ void WorldBridge::orchestrate_characters(
             continue;
         }
 
+        // The retained original ID belongs to a solver-owned articulation;
+        // do not publish a missing capsule as a failed region transition.
+        if(record->reserved_region.valid()){
+            remove_activation_requests(owner);continue;
+        }
         const world::RegionId source_region_id = spatial->region;
         const auto source_desc = world.region(source_region_id);
         auto* source = find_region(source_region_id);

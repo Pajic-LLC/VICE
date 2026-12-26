@@ -176,6 +176,7 @@ ProxyProjectionResult PresentationProxyRegistry::project(const world::World& wor
     ProxyProjectionResult out{};
     if(!current(world,activation)||!render_frame||render_frame<=last_frame_)return out;
     auto& frame=out.projection;frame.world_=&world;frame.registry_=this;frame.bank_revision_=bank_revision_;frame.activation_=activation;frame.revision_=world_revision_;frame.frame_=render_frame;frame.count_=count_;
+    frame.ownership_revision_=world.articulated_ownership_revision();
     for(std::size_t i=0;i<count_;++i){
         const auto& e=entries_[i];auto& projection=frame.entries_[i];auto& view=projection.readback;
         if(world.find(e.id)!=e.handle||!eligible_proxy(world,e.handle)||world.rig_part(e.handle)!=e.rig_part||
@@ -202,6 +203,9 @@ ProxyProjectionResult PresentationProxyRegistry::project(const world::World& wor
             projection.sampled_root=e.rig_root;projection.root_spatial=world.spatial_state(e.rig_root);
             projection.root_transform=world.authored_transform(e.rig_root);projection.root_playback=world.animation(e.rig_root);
             projection.root_visual_rotation_revision=world.visual_rotation_revision(e.rig_root);
+            projection.root_articulated_pose_revision=world.articulated_pose_revision(e.rig_root);
+            const auto articulated=world.articulated_pose(e.rig_root);
+            if(articulated&&articulated->phase!=world::ArticulatedPosePhase::live)continue;
             // Existing authored skinned/rigid part is shown/hidden only. Its
             // mesh/topology and actual skinning path remain authoritative.
         }else if(e.state.placement==ProxyPlacement::free_pose){
@@ -214,23 +218,33 @@ ProxyProjectionResult PresentationProxyRegistry::project(const world::World& wor
             const auto root_spatial=world.spatial_state(binding.root);
             const auto root_transform=world.authored_transform(binding.root);
             const auto visual_revision=world.visual_rotation_revision(binding.root);
+            const auto articulated_revision=world.articulated_pose_revision(binding.root);
+            const auto articulated=world.articulated_pose(binding.root);
+            // Stamp even unavailable projections; a later release or solver
+            // publish must not consume a stale hide/list decision.
+            projection.sampled_root=binding.root;projection.root_spatial=root_spatial;
+            projection.root_transform=root_transform;projection.root_playback=actual;
+            projection.root_visual_rotation_revision=visual_revision;
+            projection.root_articulated_pose_revision=articulated_revision;
+            view.visual_attachment_root=binding.spec.root;view.node=binding.spec.node;
+            if(articulated&&articulated->phase!=world::ArticulatedPosePhase::live)continue;
             const auto sample=nodes.read(nodes.context,world,binding.spec.root,binding.spec.node,render_frame);
             if(!actual||!sample||sample->render_frame!=render_frame||sample->presentation_revision!=world_revision_||
                sample->root!=binding.spec.root||sample->root_handle!=binding.root||sample->rig!=binding.spec.rig||
                sample->node!=binding.spec.node||sample->playback!=*actual||sample->visual_rotation_revision!=visual_revision||
+               sample->articulated_pose_revision!=articulated_revision||sample->articulated_ownership_revision!=frame.ownership_revision_||
                world.animation(binding.root)!=actual||world.spatial_state(binding.root)!=root_spatial||
-               world.authored_transform(binding.root)!=root_transform||world.visual_rotation_revision(binding.root)!=visual_revision)continue;
+               world.authored_transform(binding.root)!=root_transform||world.visual_rotation_revision(binding.root)!=visual_revision||
+               world.articulated_pose_revision(binding.root)!=articulated_revision)continue;
             const auto placement=attach_pose(world,binding.root,e.region,transform.scale,
                 sample->root_space_visual_pose,binding.spec.local_offset);
             if(!placement)continue;
             view.spatial=placement->first;view.authored=placement->second;view.transform_override=true;
-            view.visual_attachment_root=binding.spec.root;view.node=binding.spec.node;
-            projection.sampled_root=binding.root;projection.root_spatial=root_spatial;
-            projection.root_transform=root_transform;projection.root_playback=actual;projection.root_visual_rotation_revision=visual_revision;
+
         }
         view.status=ProxyRenderStatus::listed; // candidate; final receipt validates actual mesh-list inclusion
     }
-    if(!current(world,activation)){out.status=ProxyStatus::invalid_scope;return out;}
+    if(!current(world,activation)||frame.ownership_revision_!=world.articulated_ownership_revision()){out.status=ProxyStatus::invalid_scope;return out;}
     last_frame_=render_frame;out.status=ProxyStatus::ok;return out;
 }
 bool PresentationProxyRegistry::accepts_projection(const world::World& world,const ProxyProjection& p) const noexcept {
@@ -258,7 +272,8 @@ bool apply_presentation_proxy_projection(const world::World& world,PresentationP
         if(e.sampled_root.valid()&&(world.find(e.readback.visual_attachment_root)!=e.sampled_root||
            world.spatial_state(e.sampled_root)!=e.root_spatial||
            world.authored_transform(e.sampled_root)!=e.root_transform||world.animation(e.sampled_root)!=e.root_playback||
-           world.visual_rotation_revision(e.sampled_root)!=e.root_visual_rotation_revision))return false;
+           world.visual_rotation_revision(e.sampled_root)!=e.root_visual_rotation_revision||
+           world.articulated_pose_revision(e.sampled_root)!=e.root_articulated_pose_revision))return false;
         for(std::size_t j=0;j<i;++j)if(entries[i].readback.entity==entries[j].readback.entity)return false;
     }
     for(std::size_t n=0;n<instances.size();++n)for(std::size_t i=0;i<entries.size();++i)

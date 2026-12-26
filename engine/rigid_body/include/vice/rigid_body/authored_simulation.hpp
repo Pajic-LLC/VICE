@@ -4,11 +4,13 @@
 
 #include <vice/rigid_body/debug.hpp>
 #include <vice/rigid_body/world_bridge.hpp>
+#include <vice/rigid_body/articulated_host_leases.hpp>
 
 #include <memory>
 #include <array>
 #include <string>
 
+namespace vice::presentation { class System; }
 namespace vice::rigid_body {
 // Symmetric World relation between a character and an excluded rigid body. Persisted by World relations.
 inline constexpr world::PersistentId character_collision_exclusion_kind{
@@ -68,7 +70,7 @@ struct CharacterObservation {
     world::PersistentId supporting_entity{};
     CharacterId id{};
 };
-enum class CharacterControlResult { applied, not_found, invalid_argument, inactive_region, reset_required, not_grounded, attached };
+enum class CharacterControlResult { applied, not_found, invalid_argument, inactive_region, reset_required, not_grounded, attached, temporarily_owned };
 
 enum class BodyControlResult { applied, not_found, invalid_argument, static_body, inactive_region, reset_required };
 
@@ -105,6 +107,17 @@ public:
                                                           bool enabled = true);
     [[nodiscard]] std::optional<CharacterObservation> character(world::PersistentId owner) const noexcept;
     [[nodiscard]] CharacterControlResult control_character(world::PersistentId owner, math::Vec3 horizontal, float jump_speed = 0);
+    // Engine-internal opt-in, no game-module ABI. Caller supplies an
+    // independently reviewed explicit physical profile, exact rig identity,
+    // and current sampled COM poses in admitted domain coordinates. No
+    // inferred skeleton shapes, default automatic activation or game claims.
+    [[nodiscard]] ragdoll::Result begin_articulation(world::PersistentId owner,world::ResourceId reviewed_rig,
+        ragdoll::Profile,const presentation::System& current_presentation,bool exclusive_normal_motion_handoff);
+    [[nodiscard]] ragdoll::Result recover_articulation(world::PersistentId owner,world::GlobalPosition candidate,
+        const world::AnimationPlayer& reviewed_return,const presentation::System& current_presentation,
+        bool recovery_transition_complete);
+    [[nodiscard]] articulated_host::Phase articulation_phase(world::PersistentId owner)const noexcept;
+    [[nodiscard]] bool articulation_checkpoint_allowed()const noexcept;
     [[nodiscard]] std::size_t character_count() const noexcept;
     [[nodiscard]] const simulation::Coordinator& coordinator() const noexcept;
     [[nodiscard]] std::size_t body_count() const noexcept;

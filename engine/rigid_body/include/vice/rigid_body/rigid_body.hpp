@@ -540,6 +540,7 @@ public:
     [[nodiscard]] std::size_t material_count() const noexcept;
     [[nodiscard]] std::size_t material_interaction_count() const noexcept;
     [[nodiscard]] std::size_t shape_count() const noexcept;
+    [[nodiscard]] bool has_shape(ShapeId) const noexcept;
     [[nodiscard]] std::size_t constraint_count() const noexcept;
 
 private:

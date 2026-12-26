@@ -66,7 +66,7 @@ bool World::set_physical_rig_binding(EntityId e, const PhysicalRigBinding &b) {
     const auto root = find(b.root);
     const auto body_position = spatial_state(e);
     const auto root_position = root ? spatial_state(*root) : std::nullopt;
-    if (!root || !animation(*root) || !body_position || !root_position ||
+    if (!root || articulated_owned(*root) || !animation(*root) || !body_position || !root_position ||
         body_position->region != root_position->region || !unit_scale(authored_transform(*root)))
         return false;
     const auto owner = *persistent_id(e);

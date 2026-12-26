@@ -1552,5 +1552,6 @@ std::size_t Domain::material_interaction_count() const noexcept {
 std::size_t Domain::shape_count() const noexcept {
     return impl_->shapes_.size();
 }
+bool Domain::has_shape(ShapeId id) const noexcept {return id&&impl_->find_shape(id)!=nullptr;}
 
 } // namespace vice::rigid_body

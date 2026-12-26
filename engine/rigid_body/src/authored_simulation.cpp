@@ -1,4 +1,5 @@
 #include <vice/rigid_body/authored_simulation.hpp>
+#include <vice/presentation/system.hpp>
 
 #include <algorithm>
 #include <cmath>
@@ -6,6 +7,7 @@
 #include <unordered_map>
 #include <tuple>
 #include <unordered_set>
+#include <atomic>
 
 namespace vice::rigid_body {
 namespace {
@@ -127,6 +129,25 @@ struct AuthoredSimulation::State {
     std::unordered_map<std::uint64_t, StaticMesh> static_meshes;
     std::vector<Body> bodies;
     std::unordered_map<world::PersistentId, std::size_t, world::PersistentIdHash> body_lookup;
+    // Declared after domains so sessions are destroyed before their domains
+    // on terminal host lifetime unload; reset is blocked while held.
+    struct ArticulatedRecord {
+        articulated_host::Lease token;
+        ragdoll::Profile profile;
+        std::unique_ptr<ragdoll::DomainSession> session;
+        world::AnimationPlayer original_playback;
+    };
+    std::unique_ptr<articulated_host::LeaseTable> articulation_leases;
+    std::uint64_t articulation_world_epoch=0,next_articulated_id=std::uint64_t{1}<<48;
+    std::vector<ArticulatedRecord> articulations;
+    ArticulatedRecord* active_articulation(world::PersistentId)noexcept;
+    const ArticulatedRecord* active_articulation(world::PersistentId)const noexcept;
+    void quarantine(ArticulatedRecord&)noexcept;
+    std::optional<world::PersistentId> articulated_part_owner(world::RegionId,simulation::ParticipantId)const noexcept;
+    bool peer_clear(world::PersistentId,world::RegionId,math::Vec3,float,float)const noexcept;
+    bool initial_peers_clear(world::PersistentId,world::RegionId,std::span<const ragdoll::Pose>,std::span<const ragdoll::Part>)const noexcept;
+    bool post_articulation()noexcept;
+    bool complete_articulated_return(ArticulatedRecord&,const world::AnimationPlayer&,bool);
     double accumulator = 0;
     bool unpublished_step = false;
 
@@ -192,6 +213,7 @@ struct AuthoredSimulation::State {
             if (body != participant_bodies.end()) result.supporting_entity = bodies[body->second].owner;
             else if (const auto mesh = static_meshes.find(state->ground_participant->value);
                      mesh != static_meshes.end()) result.supporting_entity = world->persistent_id(mesh->second.entity).value_or(world::PersistentId{});
+            else if(const auto articulated=articulated_part_owner(spatial->region,*state->ground_participant))result.supporting_entity=*articulated;
         }
         return result;
     }
@@ -236,14 +258,21 @@ struct AuthoredSimulation::State {
 
 #include "authored_vehicles.inc"
 #include "authored_attachments.inc"
+#include "authored_articulation.inc"
 
 AuthoredSimulation::AuthoredSimulation() : state_{std::make_unique<State>()} {}
 AuthoredSimulation::~AuthoredSimulation() = default;
 
 bool AuthoredSimulation::reset(world::World& world, jobs::Scheduler& jobs, std::string* diagnostics,
                                const CollisionMeshLoader& load_collision_mesh) {
+    if(!world.articulated_solver_clear()||!articulation_checkpoint_allowed())
+        return fail(diagnostics,"Cannot reset a live solver-owned articulated character.");
     auto next = std::make_unique<State>();
     next->world = &world;
+    next->articulation_world_epoch=next_world_articulation_epoch();
+    if(!next->articulation_world_epoch)return fail(diagnostics,"Articulation ownership epoch exhausted.");
+    next->articulation_leases=std::make_unique<articulated_host::LeaseTable>(next->articulation_world_epoch,articulated_host::Budget{},world.last_articulated_activation());
+    next->articulations.reserve(articulated_host::capacity);
     const auto snapshot = world.snapshot();
     next->material_revision=world.material_revision();
     std::unordered_map<world::PersistentId,simulation::MaterialId,world::PersistentIdHash> material_ids;
@@ -564,6 +593,7 @@ bool AuthoredSimulation::step(std::string* diagnostics) {
     if(!state_->drive_vehicles()) {state_->unpublished_step=true;return fail(diagnostics,"Could not apply vehicle forces; reset the simulation.");}
     state_->coordinator.step();
     state_->unpublished_step=true;
+    if(!state_->post_articulation())return fail(diagnostics,"Articulated solver pose ownership quarantined; cannot safely publish.");
     // Publish broken identity/state before handoff can move the released endpoints.
     for (const auto& region : state_->regions) {
         for (const auto& event : region.domain->constraint_break_events()) {
@@ -606,7 +636,7 @@ bool AuthoredSimulation::step(std::string* diagnostics) {
         record.expected_transform = state_->world->authored_transform(*entity);
     }
     state_->bridge.orchestrate_characters(*state_->world,state_->coordinator);
-    for (auto& c : state_->characters) if (!state_->publish_character(c)) return fail(diagnostics,"Could not publish authoritative character state.");
+    for (auto& c : state_->characters) if (!state_->world->articulated_owned(c.entity)&&!state_->publish_character(c)) return fail(diagnostics,"Could not publish authoritative character state.");
     state_->character_revision = state_->world->character_revision();
     if(!state_->publish_vehicles())return fail(diagnostics,"Could not publish vehicle state; reset the simulation.");
     state_->unpublished_step=false;
@@ -663,7 +693,7 @@ std::size_t AuthoredSimulation::character_count() const noexcept { return state_
 std::optional<CharacterObservation> AuthoredSimulation::character(world::PersistentId owner) const noexcept {
     if (!state_->world || state_->unpublished_step || state_->world->character_revision() != state_->character_revision || state_->world->attachment_revision()!=state_->attachment_revision) return std::nullopt;
     const auto found = state_->character_lookup.find(owner);
-    if (found == state_->character_lookup.end() || !state_->matches(state_->characters[found->second])) return std::nullopt;
+    if (found == state_->character_lookup.end() || state_->world->articulated_owned(state_->characters[found->second].entity) || !state_->matches(state_->characters[found->second])) return std::nullopt;
     return state_->observed_character(state_->characters[found->second]);
 }
 CharacterControlResult AuthoredSimulation::control_character(world::PersistentId owner, math::Vec3 horizontal, float jump_speed) {
@@ -674,6 +704,7 @@ CharacterControlResult AuthoredSimulation::control_character(world::PersistentId
     if (found == state_->character_lookup.end()) return CharacterControlResult::not_found;
     auto& record = state_->characters[found->second];
     if (state_->unpublished_step || state_->world->character_revision() != state_->character_revision || state_->world->attachment_revision()!=state_->attachment_revision || !state_->matches(record)) return CharacterControlResult::reset_required;
+    if(state_->world->articulated_owned(record.entity)||state_->active_articulation(owner))return CharacterControlResult::temporarily_owned;
     if(record.attachment)return CharacterControlResult::attached;
     const auto region = state_->world->region(record.expected_spatial.region);
     if (!region) return CharacterControlResult::reset_required;
@@ -731,6 +762,8 @@ std::optional<SolidRayHit> AuthoredSimulation::raycast_solid(
             [entity](const auto& item) { return item.second.entity == entity; });
         if (mesh != state_->static_meshes.end()) filter.exclude_participant = simulation::ParticipantId{mesh->first};
     }
+    if(const auto* a=state_->active_articulation(excluded);a&&a->token.id.region==region_id)
+        for(unsigned i=0;i<a->profile.count;++i)filter.excluded_participants.push_back(a->profile.parts[i].body);
     const auto hit = domain->raycast({{start->x, start->y, start->z}, unit, max_distance}, filter);
     if (!hit) return SolidRayHit{};
     world::PersistentId owner;
@@ -742,10 +775,15 @@ std::optional<SolidRayHit> AuthoredSimulation::raycast_solid(
         owner = *id;
     } else {
         const auto found = state_->participant_bodies.find(hit->participant.value);
-        if (found == state_->participant_bodies.end()) return std::nullopt;
-        const auto& body = state_->bodies[found->second];
-        if (!state_->matches(body) || body.expected_spatial.region != region_id) return std::nullopt;
-        owner = body.owner;
+        if(found==state_->participant_bodies.end()){
+            const auto articulated=state_->articulated_part_owner(region_id,hit->participant);
+            if(!articulated)return std::nullopt;
+            owner=*articulated;
+        }else{
+            const auto& body = state_->bodies[found->second];
+            if (!state_->matches(body) || body.expected_spatial.region != region_id) return std::nullopt;
+            owner = body.owner;
+        }
     }
     const auto point = world::to_global_position(
         {hit->point.x, hit->point.y, hit->point.z}, region->origin);
@@ -785,11 +823,16 @@ std::optional<BodySupport> AuthoredSimulation::body_support(const world::Persist
             support = *state_->world->persistent_id(mesh->second.entity);
         } else {
             const auto other = state_->participant_bodies.find(contact.participant.value);
-            if (other == state_->participant_bodies.end()) continue;
-            const auto& supporting = state_->bodies[other->second];
-            if (!state_->matches(supporting)) return std::nullopt;
-            if (supporting.expected_spatial.region != region->id) continue;
-            support = supporting.owner;
+            if(other==state_->participant_bodies.end()){
+                const auto articulated=state_->articulated_part_owner(region->id,contact.participant);
+                if(!articulated)continue;
+                support=*articulated;
+            }else{
+                const auto& supporting = state_->bodies[other->second];
+                if (!state_->matches(supporting)) return std::nullopt;
+                if (supporting.expected_spatial.region != region->id) continue;
+                support = supporting.owner;
+            }
         }
         const auto other_state = domain->second->body_state(contact.participant);
         if (!other_state) continue;

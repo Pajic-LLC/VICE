@@ -67,6 +67,9 @@ enum class ComponentPayloadSnapshot { include, omit, render };
 struct WorldSnapshot {
     // Read projections are intentionally incomplete and must never be restored or saved.
     bool component_payloads_included=true;
+    // In-memory observation guard only. Active solver-owned graphs are not
+    // represented by persistent World records and may not be encoded/restored.
+    bool articulated_solver_ownership_clear=true;
     std::vector<ComponentTypeDesc> component_types;
     std::vector<ResourceId> resources;
     std::vector<RegionDesc> regions;

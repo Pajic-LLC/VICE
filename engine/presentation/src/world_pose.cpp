@@ -2,6 +2,7 @@
 #include <cmath>
 #include <vice/presentation/assets.hpp>
 #include <vice/presentation/visual_offsets.hpp>
+#include <vice/presentation/articulated_pose_overlay.hpp>
 namespace vice::presentation {
 namespace {
 Pose inverse(Pose p) {
@@ -46,6 +47,27 @@ bool sample_world_pose(const world::World &w, world::EntityId root, const Rig &r
     const auto id = w.persistent_id(root);
     if (!id)
         return false;
+    if(const auto physical=w.articulated_pose(root)){
+        const auto position=w.spatial_state(root);const auto region=position?w.region(position->region):std::nullopt;
+        const auto transform=w.authored_transform(root).value_or(world::AuthoredTransform{});
+        if(physical->phase!=world::ArticulatedPosePhase::live||!position||!region||physical->rig!=rig.id||
+           w.has_physical_rig_bindings(*id)||transform.scale.x!=1||transform.scale.y!=1||transform.scale.z!=1)return false;
+        articulated::Frame frame;
+        frame.admitted_rig=physical->rig;frame.actor=*id;
+        frame.actor_generation=(static_cast<std::uint64_t>(root.index)<<32U)|root.generation;
+        frame.activation=physical->activation;frame.solver_tick=physical->solver_tick;
+        frame.domain_region=frame.actor_region=position->region;frame.domain_origin=region->origin;
+        frame.actor_root=position->global_position;
+        frame.actor_rotation={transform.rotation.x,transform.rotation.y,transform.rotation.z,transform.rotation.w};
+        std::array<articulated::DomainNodePose,articulated::max_driven_nodes> inputs{};
+        if(physical->nodes.size()>inputs.size())return false;
+        for(std::size_t i=0;i<physical->nodes.size();++i){
+            const auto& n=physical->nodes[i];inputs[i]={n.node,n.domain_position,n.domain_rotation};
+        }
+        articulated::Overlay overlay;
+        if(!articulated::apply(rig,sampled,frame,std::span{inputs.data(),physical->nodes.size()},overlay))return false;
+        out=std::move(overlay.poses);return true;
+    }
     const auto bindings = w.physical_rig_bindings(*id);
     if (bindings.empty()) {
         out = std::move(sampled);
@@ -107,6 +129,9 @@ bool sample_world_visual_pose(const world::World& w,world::EntityId root,const R
                               const world::AnimationPlayer& player,std::vector<Pose>& out) {
     std::vector<Pose> sampled;
     if(!sample_world_pose(w,root,rig,player,sampled))return false;
+    // A solver-owned character's current physical pose is authoritative.
+    // Cosmetic offset submissions are blocked during the lease.
+    if(w.articulated_owned(root)){out=std::move(sampled);return true;}
     const auto offsets=w.visual_rotations(root);
     if(offsets.empty()){out=std::move(sampled);return true;}
     const auto id=w.persistent_id(root);

@@ -79,7 +79,7 @@ struct FinalVisualNodeSample {
     std::uint32_t node=0;
     world::AnimationPlayer playback{};
     presentation::Pose root_space_visual_pose{};
-    std::uint64_t visual_rotation_revision=0;
+    std::uint64_t visual_rotation_revision=0,articulated_pose_revision=0,articulated_ownership_revision=0;
 };
 struct FinalVisualNodeReader {
     const void* context=nullptr;
@@ -111,21 +111,22 @@ struct ProxyProjectionEntry {
     std::optional<world::SpatialState> root_spatial;
     std::optional<world::AuthoredTransform> root_transform;
     std::optional<world::AnimationPlayer> root_playback;
-    std::uint64_t root_visual_rotation_revision=0;
+    std::uint64_t root_visual_rotation_revision=0,root_articulated_pose_revision=0;
 };
 class PresentationProxyRegistry;
 class ProxyProjection {
     friend class PresentationProxyRegistry;
     const world::World* world_=nullptr;
     const PresentationProxyRegistry* registry_=nullptr;
-    std::uint64_t activation_=0,revision_=0,frame_=0,bank_revision_=0;
+    std::uint64_t activation_=0,revision_=0,frame_=0,bank_revision_=0,ownership_revision_=0;
     std::array<ProxyProjectionEntry,max_presentation_proxies> entries_{};
     std::size_t count_=0;
 public:
     [[nodiscard]] std::uint64_t activation() const noexcept {return activation_;}
     [[nodiscard]] std::uint64_t frame() const noexcept {return frame_;}
     [[nodiscard]] bool current(const world::World& world) const noexcept {
-        return world_==&world&&activation_&&frame_&&revision_==world.presentation_revision();
+        return world_==&world&&activation_&&frame_&&revision_==world.presentation_revision()&&
+            ownership_revision_==world.articulated_ownership_revision();
     }
     [[nodiscard]] std::span<const ProxyProjectionEntry> entries() const noexcept {
         return {entries_.data(),count_};

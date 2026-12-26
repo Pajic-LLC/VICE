@@ -195,9 +195,12 @@ inline double roll_phase(double previous,bool grounded,double signed_ground_spee
     if(!std::isfinite(advance)||!std::isfinite(previous+advance))return previous;
     return std::remainder(previous+advance,2*pi);
 }
-inline std::optional<sdk::RenderMeshPose> projected_pose(const Spec& s,const Part& p,const ChildSpec& child,
+// Follower validates the immutable spec once at bind and live telemetry
+// once per update. Do not repeat the quadratic identity census per child.
+namespace detail {
+inline std::optional<sdk::RenderMeshPose> projected_pose_prevalidated(const Spec& s,const Part& p,const ChildSpec& child,
         const sdk::EntitySnapshot& carrier,const sdk::VehicleSnapshot& vehicle,const std::array<double,4>& phase) noexcept {
-    if(!valid_spec(s)||!valid_part(p,s)||!same(child.entity,p.entity)||!telemetry(vehicle,s))return std::nullopt;
+    if(!valid_part(p,s)||!same(child.entity,p.entity))return std::nullopt;
     auto cq=unit({carrier.rotation[0],carrier.rotation[1],carrier.rotation[2],carrier.rotation[3]});
     auto base=unit(child.base_local_rotation);
     if(!cq||!base||!finite({carrier.position[0],carrier.position[1],carrier.position[2]}))return std::nullopt;
@@ -223,6 +226,15 @@ inline std::optional<sdk::RenderMeshPose> projected_pose(const Spec& s,const Par
     sdk::RenderMeshPose pose{};pose.position[0]=pos.x;pose.position[1]=pos.y;pose.position[2]=pos.z;
     pose.rotation[0]=static_cast<float>(orientation->x);pose.rotation[1]=static_cast<float>(orientation->y);pose.rotation[2]=static_cast<float>(orientation->z);pose.rotation[3]=static_cast<float>(orientation->w);
     return pose;
+}
+} // namespace detail
+
+// Standalone public projection checks the supplied spec and telemetry. The
+// bound follower can safely use the single-part helper after those checks.
+inline std::optional<sdk::RenderMeshPose> projected_pose(const Spec& s,const Part& p,const ChildSpec& child,
+        const sdk::EntitySnapshot& carrier,const sdk::VehicleSnapshot& vehicle,const std::array<double,4>& phase) noexcept {
+    if(!valid_spec(s)||!telemetry(vehicle,s))return std::nullopt;
+    return detail::projected_pose_prevalidated(s,p,child,carrier,vehicle,phase);
 }
 class Follower {
     Spec spec_{};
@@ -321,7 +333,7 @@ public:
         for(std::size_t i=0;i<count_;++i){
             sdk::EntitySnapshot child{};
             if(!entity(ctx,children_[i].entity,child)||child.flags!=1U||child.region!=carrier.region||!original_scale(spec_,child)){warn(ctx);return false;}
-            auto pose=projected_pose(spec_,parts_[i],children_[i],carrier,v,next_phase);if(!pose){warn(ctx);return false;}
+            auto pose=detail::projected_pose_prevalidated(spec_,parts_[i],children_[i],carrier,v,next_phase);if(!pose){warn(ctx);return false;}
             proposed[i]=*pose;
             std::copy(std::begin(child.position),std::end(child.position),std::begin(previous[i].position));
             std::copy(std::begin(child.rotation),std::end(child.rotation),std::begin(previous[i].rotation));

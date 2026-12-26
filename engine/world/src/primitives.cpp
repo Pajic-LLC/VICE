@@ -271,6 +271,7 @@ std::optional<ResourceHandle> World::find_resource(const ResourceId resource_id)
 WorldSnapshot World::snapshot(ComponentPayloadSnapshot payloads) const {
     WorldSnapshot output;
     output.component_payloads_included=payloads==ComponentPayloadSnapshot::include;
+    output.articulated_solver_ownership_clear=articulated_solver_clear();
 
     output.component_types.reserve(component_types_.size());
     for (const auto& entry : component_types_) {
@@ -427,7 +428,7 @@ WorldSnapshot World::snapshot(ComponentPayloadSnapshot payloads) const {
 }
 
 bool World::restore(const WorldSnapshot& snapshot_data) {
-    if(!snapshot_data.component_payloads_included||!valid(snapshot_data.clock))return false;
+    if(!articulated_solver_clear()||!snapshot_data.articulated_solver_ownership_clear||!snapshot_data.component_payloads_included||!valid(snapshot_data.clock))return false;
     if (!validate_physical_rigs(snapshot_data) || !validate_presentation(snapshot_data))
         return false;
     if (!validate_character_attachments(snapshot_data)) return false;
