@@ -40,6 +40,7 @@ bool RuntimeGpuMaterialSceneResources::initialize(
     plan_ = {};
     device_ = nullptr;
     material_library_ = nullptr;
+    content_generation_.reset();
     feedback_bind_pending_ = false;
     feedback_bound_ = false;
     feedback_captured_ = false;
@@ -67,6 +68,7 @@ bool RuntimeGpuMaterialSceneResources::initialize(
     plan_ = {};
     device_ = nullptr;
     material_library_ = nullptr;
+    content_generation_.reset();
     feedback_bind_pending_ = false;
     feedback_bound_ = false;
     feedback_captured_ = false;
@@ -79,6 +81,7 @@ bool RuntimeGpuMaterialSceneResources::initialize(
     plan_ = std::move(plan);
     device_ = &device;
     material_library_ = &material_library;
+    content_generation_ = material_library.content_generation();
     initialized_ = true;
     if (diagnostics != nullptr) diagnostics->clear();
     return true;
@@ -93,9 +96,30 @@ bool RuntimeGpuMaterialSceneResources::refresh_resources(
         set_diagnostics(diagnostics, "Runtime GPU material scene resources are not initialized.");
         return false;
     }
-    device_ = &device;
-    material_library_ = &material_library;
-    return resources_.initialize(device, plan_, material_library, diagnostics);
+    const auto generation = material_library.content_generation();
+    if (!generation || generation->device != &device) {
+        set_diagnostics(diagnostics, "Runtime GPU material refresh has no initialized content for this device.");
+        return false;
+    }
+    if (device_ != &device || material_library_ != &material_library ||
+        content_generation_ != generation) {
+        // This is not a conventional-residency refresh. Rebuild the source
+        // table for the new catalog, and discard stale feedback captures and
+        // other device-owned buffers through normal full initialization.
+        auto rebuilt = build_runtime_gpu_material_table_plan(
+            RuntimeGpuMaterialTableBuildInput{
+                .materials = material_library.catalog().records(),
+                .textures = {},
+                .validate_texture_references = false,
+            }
+        );
+        if (!rebuilt) {
+            set_diagnostics(diagnostics, rebuilt.diagnostics);
+            return false;
+        }
+        return initialize(device, std::move(rebuilt.plan), material_library, diagnostics);
+    }
+    return resources_.refresh(device, plan_, material_library, diagnostics);
 }
 
 bool RuntimeGpuMaterialSceneResources::upload(
@@ -105,6 +129,12 @@ bool RuntimeGpuMaterialSceneResources::upload(
 ) {
     if (!initialized_ || device_ == nullptr) {
         set_diagnostics(diagnostics, "Runtime GPU material scene resources are not initialized.");
+        return false;
+    }
+
+    if (material_library_ != nullptr &&
+        material_library_->content_generation() != content_generation_) {
+        set_diagnostics(diagnostics, "Runtime GPU material content changed; refresh scene resources first.");
         return false;
     }
 

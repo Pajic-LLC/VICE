@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <limits>
+#include <iterator>
 #include <optional>
 #include <span>
 #include <string_view>
@@ -86,6 +87,57 @@ void set_diagnostics(std::string* const diagnostics, std::string message) {
     return std::tie(left.tile_y, left.tile_x) < std::tie(right.tile_y, right.tile_x);
 }
 
+[[nodiscard]] bool same_material_record(
+    const RuntimeGpuMaterialRecord& a, const RuntimeGpuMaterialRecord& b
+) noexcept {
+    return std::equal(std::begin(a.base_color), std::end(a.base_color), std::begin(b.base_color)) &&
+        std::equal(std::begin(a.emissive_color), std::end(a.emissive_color), std::begin(b.emissive_color)) &&
+        a.metallic == b.metallic && a.roughness == b.roughness &&
+        a.normal_scale == b.normal_scale && a.emissive_intensity == b.emissive_intensity &&
+        a.base_color_texture == b.base_color_texture && a.normal_texture == b.normal_texture &&
+        a.orm_texture == b.orm_texture && a.emissive_texture == b.emissive_texture &&
+        a.sampler == b.sampler &&
+        std::equal(std::begin(a.reserved), std::end(a.reserved), std::begin(b.reserved));
+}
+
+[[nodiscard]] bool same_conventional_plan(
+    const RuntimeGpuMaterialTablePlan& a, const RuntimeGpuMaterialTablePlan& b
+) noexcept {
+    return a.material_ids == b.material_ids && a.texture_ids == b.texture_ids &&
+        a.texture_channels == b.texture_channels && a.samplers == b.samplers &&
+        a.records.size() == b.records.size() &&
+        std::equal(a.records.begin(), a.records.end(), b.records.begin(), same_material_record);
+}
+
+template <typename TextureResolver>
+[[nodiscard]] bool resolve_conventional_textures(
+    const RuntimeGpuMaterialTablePlan& plan,
+    TextureResolver&& resolve_texture,
+    std::vector<render::Texture*>& next_textures,
+    std::string* const diagnostics
+) {
+    if (!plan.texture_channels.empty() && plan.texture_channels.size() != plan.texture_ids.size()) {
+        set_diagnostics(diagnostics, "Runtime GPU material texture semantic table is misaligned.");
+        return false;
+    }
+    next_textures.clear();
+    next_textures.reserve(plan.texture_ids.size());
+    for (std::size_t index = 0U; index < plan.texture_ids.size(); ++index) {
+        const world::ResourceId resource_id = plan.texture_ids[index];
+        const RuntimeGpuMaterialTextureChannel channel = plan.texture_channels.empty()
+            ? RuntimeGpuMaterialTextureChannel::base_color
+            : plan.texture_channels[index];
+        render::Texture* const texture = resolve_texture(resource_id, channel);
+        if (texture == nullptr) {
+            set_diagnostics(diagnostics, "Runtime GPU material resource table could not resolve texture `" +
+                resource_id.value.to_string() + "`.");
+            return false;
+        }
+        next_textures.push_back(texture);
+    }
+    return true;
+}
+
 template <typename TextureResolver>
 [[nodiscard]] bool build_resources(
     render::Device& device,
@@ -96,29 +148,9 @@ template <typename TextureResolver>
     std::vector<render::Sampler*>& samplers,
     std::string* const diagnostics
 ) {
-    if (!plan.texture_channels.empty() && plan.texture_channels.size() != plan.texture_ids.size()) {
-        set_diagnostics(diagnostics, "Runtime GPU material texture semantic table is misaligned.");
-        return false;
-    }
-
     std::vector<render::Texture*> next_textures;
-    next_textures.reserve(plan.texture_ids.size());
-    for (std::size_t index = 0U; index < plan.texture_ids.size(); ++index) {
-        const world::ResourceId resource_id = plan.texture_ids[index];
-        const RuntimeGpuMaterialTextureChannel channel = plan.texture_channels.empty()
-            ? RuntimeGpuMaterialTextureChannel::base_color
-            : plan.texture_channels[index];
-        render::Texture* const texture = resolve_texture(resource_id, channel);
-        if (texture == nullptr) {
-            set_diagnostics(
-                diagnostics,
-                "Runtime GPU material resource table could not resolve texture `" +
-                    resource_id.value.to_string() + "`."
-            );
-            return false;
-        }
-        next_textures.push_back(texture);
-    }
+    if (!resolve_conventional_textures(plan, std::forward<TextureResolver>(resolve_texture),
+            next_textures, diagnostics)) return false;
 
     std::vector<std::unique_ptr<render::Sampler>> next_owned_samplers;
     std::vector<render::Sampler*> next_samplers;
@@ -545,6 +577,10 @@ void RuntimeGpuMaterialResourceTable::clear() noexcept {
     owned_samplers_.clear();
     material_records_.clear();
     conventional_texture_count_ = 0U;
+    conventional_plan_ = {};
+    content_generation_.reset();
+    material_library_ = nullptr;
+    conventional_refresh_available_ = false;
     virtual_candidate_textures_.clear();
     virtual_bootstrap_requests_.clear();
     virtual_texture_descriptors_.reset();
@@ -585,6 +621,11 @@ bool RuntimeGpuMaterialResourceTable::initialize(
     std::string* const diagnostics
 ) {
     clear();
+    const auto generation = material_library.content_generation();
+    if (!generation || generation->device != &device) {
+        set_diagnostics(diagnostics, "GPU material resource table has no initialized content for this device.");
+        return false;
+    }
     material_records_ = plan.records;
     if (!build_resources(
             device,
@@ -600,6 +641,11 @@ bool RuntimeGpuMaterialResourceTable::initialize(
         return false;
     }
     conventional_texture_count_ = textures_.size();
+    // Keep the complete untagged immutable plan for an exact refresh guard;
+    // virtual-tagged material records are separate and never used as a source.
+    conventional_plan_ = plan;
+    material_library_ = &material_library;
+    content_generation_ = generation;
     const auto candidates = virtual_candidate_textures(plan, material_library.texture_catalog());
     auto bootstrap = plan_runtime_virtual_texture_bootstrap(
         material_library.texture_catalog(), candidates,
@@ -610,6 +656,7 @@ bool RuntimeGpuMaterialResourceTable::initialize(
     virtual_candidate_textures_ = std::move(bootstrap.textures);
     virtual_bootstrap_requests_ = std::move(bootstrap.requests);
     if (virtual_bootstrap_requests_.empty()) {
+        conventional_refresh_available_ = true;
         if (diagnostics != nullptr) diagnostics->clear();
         return true;
     }
@@ -648,6 +695,39 @@ bool RuntimeGpuMaterialResourceTable::initialize(
     virtual_texture_descriptors_ = std::move(bindings.descriptors);
     virtual_texture_pages_ = std::move(bindings.pages);
     virtual_resident_pool_ = std::move(next_pool);
+    conventional_refresh_available_ = true;
+    if (diagnostics != nullptr) diagnostics->clear();
+    return true;
+}
+
+bool RuntimeGpuMaterialResourceTable::refresh(
+    render::Device& device,
+    const RuntimeGpuMaterialTablePlan& plan,
+    const RuntimeMaterialLibrary& material_library,
+    std::string* const diagnostics
+) {
+    const auto generation = material_library.content_generation();
+    if (!conventional_refresh_available_ || !generation ||
+        generation->device != &device || generation != content_generation_ ||
+        &material_library != material_library_ ||
+        !same_conventional_plan(conventional_plan_, plan) ||
+        conventional_texture_count_ != plan.texture_ids.size() ||
+        conventional_texture_count_ > textures_.size()) {
+        return initialize(device, plan, material_library, diagnostics);
+    }
+
+    std::vector<render::Texture*> rebound;
+    if (!resolve_conventional_textures(plan,
+            [&](const world::ResourceId resource_id, const RuntimeGpuMaterialTextureChannel channel) {
+                return material_library.resolve_texture(resource_id, material_channel(channel));
+            }, rebound, diagnostics)) return false;
+
+    // Slot numbering is fixed: [conventional prefix][resident physical tiles]
+    // [descriptor table][page table]. Conventional eviction can invalidate
+    // old prefix pointers, so replace them without dereferencing them. The
+    // tagged records, samplers, pool, refined tiles and page bindings still
+    // describe exactly the same immutable catalog and slot numbering.
+    std::copy(rebound.begin(), rebound.end(), textures_.begin());
     if (diagnostics != nullptr) diagnostics->clear();
     return true;
 }
@@ -665,6 +745,13 @@ bool RuntimeGpuMaterialResourceTable::apply_virtual_texture_feedback(
         return true;
     }
 
+    const auto generation = material_library.content_generation();
+    if (!generation || generation->device != &device || generation != content_generation_ ||
+        &material_library != material_library_ || !same_conventional_plan(conventional_plan_, plan)) {
+        conventional_refresh_available_ = false;
+        set_diagnostics(diagnostics, "Runtime virtual texture feedback content changed before refresh.");
+        return false;
+    }
     const auto admitted = admit_feedback_requests(
         material_library.texture_catalog(),
         virtual_candidate_textures_,
@@ -682,6 +769,7 @@ bool RuntimeGpuMaterialResourceTable::apply_virtual_texture_feedback(
         admitted.requests
     );
     if (!update) {
+        conventional_refresh_available_ = false;
         set_diagnostics(diagnostics, update.diagnostics);
         return false;
     }
@@ -702,6 +790,7 @@ bool RuntimeGpuMaterialResourceTable::apply_virtual_texture_feedback(
         conventional
     );
     if (!bindings) {
+        conventional_refresh_available_ = false;
         textures_.resize(conventional_texture_count_);
         material_records_ = plan.records;
         virtual_sampling_plan_ = {};
