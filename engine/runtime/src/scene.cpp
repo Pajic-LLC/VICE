@@ -1,4 +1,5 @@
 #include "builtin_shader_paths.hpp"
+#include "static_mesh_upload.hpp"
 #include <vice/runtime/directional_ray_shadow.hpp>
 #include <vice/runtime/gpu_instance_table.hpp>
 #include <vice/runtime/gpu_virtual_geometry.hpp>
@@ -1219,6 +1220,7 @@ bool CookedMeshCatalog::upsert_runtime_record(
         return false;
     }
     record.runtime_generated = true;
+    record.static_backing.reset();
     const auto found = std::find_if(records_.begin(), records_.end(), [&](const auto& existing) {
         return existing.resource_id == record.resource_id;
     });

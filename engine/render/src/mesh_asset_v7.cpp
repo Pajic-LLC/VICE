@@ -482,7 +482,8 @@ MeshAssetHeaderResult load_mesh_asset_header(const std::filesystem::path& path) 
     return result;
 }
 
-MeshAssetDecodeResult load_mesh_asset(const std::filesystem::path& path) {
+MeshAssetDecodeResult load_mesh_asset(const std::filesystem::path& path, MeshAssetFileReceipt& receipt) {
+    receipt = {};
     MeshAssetDecodeResult result;
     std::ifstream input{path, std::ios::binary};
     if (!input) {
@@ -497,7 +498,17 @@ MeshAssetDecodeResult load_mesh_asset(const std::filesystem::path& path) {
         result.diagnostics = "Could not read cooked mesh asset: " + path.string();
         return result;
     }
-    return decode_mesh_asset(std::as_bytes(std::span<const char>{raw}));
+    result = decode_mesh_asset(std::as_bytes(std::span<const char>{raw}));
+    if (result.asset && raw.size() >= receipt.prefix.size()) {
+        receipt.extent = raw.size();
+        std::copy_n(std::as_bytes(std::span{raw}).begin(), receipt.prefix.size(), receipt.prefix.begin());
+    }
+    return result;
+}
+
+MeshAssetDecodeResult load_mesh_asset(const std::filesystem::path& path) {
+    MeshAssetFileReceipt ignored{};
+    return load_mesh_asset(path, ignored);
 }
 
 VirtualGeometryStreamDirectoryResult load_virtual_geometry_stream_directory(

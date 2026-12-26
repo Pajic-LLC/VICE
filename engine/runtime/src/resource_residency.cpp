@@ -231,9 +231,9 @@ RuntimeRenderResourceResidencyBuildResult build_runtime_render_resource_residenc
                 resource.value.to_string() + "`.";
             return result;
         }
-        std::uint64_t vertex_bytes = static_cast<std::uint64_t>(mesh->asset.vertices.size()) *
+        std::uint64_t vertex_bytes = static_cast<std::uint64_t>(mesh->vertex_count()) *
             static_cast<std::uint64_t>(sizeof(render::MeshVertex));
-        std::uint64_t index_bytes = static_cast<std::uint64_t>(mesh->asset.indices.size()) *
+        std::uint64_t index_bytes = static_cast<std::uint64_t>(mesh->index_count()) *
             static_cast<std::uint64_t>(sizeof(std::uint32_t));
         std::uint64_t total_bytes = 0U;
         if (!add_size(vertex_bytes, index_bytes, total_bytes) ||

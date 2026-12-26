@@ -166,5 +166,13 @@ struct MeshAssetHeaderResult {
 [[nodiscard]] MeshAssetHeaderResult load_mesh_asset_header(const std::filesystem::path& path);
 [[nodiscard]] MeshAssetDecodeResult decode_mesh_asset(std::span<const std::byte> bytes);
 [[nodiscard]] MeshAssetDecodeResult load_mesh_asset(const std::filesystem::path& path);
+// On success, capture exact extent and the common v2-v7 identity prefix from the
+// bytes actually decoded. No path re-open/stat. Never skip full payload validation.
+struct MeshAssetFileReceipt {
+    std::size_t extent = 0U;
+    std::array<std::byte, mesh_asset_magic_size + 3U * sizeof(std::uint32_t) +
+        sizeof(std::uint64_t) + mesh_stable_id_size> prefix{};
+};
+[[nodiscard]] MeshAssetDecodeResult load_mesh_asset(const std::filesystem::path& path, MeshAssetFileReceipt& receipt);
 
 } // namespace vice::render
