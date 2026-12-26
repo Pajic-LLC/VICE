@@ -35,6 +35,12 @@ struct RuntimeMaterialBinding {
     bool authored_tangent_stream = false;
 };
 
+// Immutable identity for one successfully initialized material/texture catalog.
+// Retaining the token prevents ABA even if a library is moved or reinitialized.
+struct RuntimeMaterialContentGeneration final {
+    const render::Device* device = nullptr;
+};
+
 class RuntimeMaterialLibrary final {
 public:
     RuntimeMaterialLibrary();
@@ -71,6 +77,7 @@ public:
     ) const noexcept;
     [[nodiscard]] const CookedRenderMaterialCatalog& catalog() const noexcept;
     [[nodiscard]] const CookedTextureCatalog& texture_catalog() const noexcept;
+    [[nodiscard]] std::shared_ptr<const RuntimeMaterialContentGeneration> content_generation() const noexcept;
     [[nodiscard]] std::uint64_t texture_residency_generation() const noexcept;
     [[nodiscard]] std::uint64_t resident_texture_bytes() const noexcept;
 
