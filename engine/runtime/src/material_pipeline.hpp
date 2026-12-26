@@ -58,6 +58,11 @@ public:
         std::string* diagnostics = nullptr
     );
 
+    [[nodiscard]] bool set_texture_mip_residency(
+        std::span<const RuntimeTextureResidencyRequest> resources,
+        std::string* diagnostics = nullptr
+    );
+
     [[nodiscard]] bool casts_masked_directional_shadows(world::ResourceId id) const noexcept;
     [[nodiscard]] RuntimeMaterialBinding find(world::ResourceId resource_id) const noexcept;
     [[nodiscard]] render::Texture* resolve_texture(

@@ -22,6 +22,26 @@ struct CookedTextureRecord {
         return indexed_identity ? indexed_identity->texel_bytes :
             static_cast<std::uint64_t>(asset.rgba8.size());
     }
+    // V2 mips are canonical and packed consecutively. Charge the exact
+    // authored tail, conservatively including NPOT hardware resampling.
+    [[nodiscard]] std::optional<std::uint64_t> mip_tail_bytes(std::uint32_t first_mip) const noexcept {
+        const auto full = texel_bytes();
+        if (asset.version == render::texture_asset_format_version_v1) {
+            if (first_mip == 0U && full != 0U) return full;
+            return std::nullopt;
+        }
+        if (asset.version != render::texture_asset_format_version_v2 ||
+            first_mip >= asset.mip_levels.size()) return std::nullopt;
+        const auto offset = asset.mip_levels[first_mip].payload_offset;
+        if (offset >= full) return std::nullopt;
+        return full - offset;
+    }
+};
+
+struct RuntimeTextureResidencyRequest {
+    world::ResourceId resource{};
+    std::uint32_t first_mip = 0U;
+    friend bool operator==(const RuntimeTextureResidencyRequest&, const RuntimeTextureResidencyRequest&) = default;
 };
 
 class CookedTextureCatalog final {

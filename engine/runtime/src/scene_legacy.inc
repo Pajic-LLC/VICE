@@ -3326,8 +3326,8 @@ bool RuntimeSceneRenderer::render_legacy(
     }
     const auto& resource_residency = resource_residency_build.residency;
 
-    if (!state_->materials.set_texture_residency(
-            resource_residency.textures.resources,
+    if (!state_->materials.set_texture_mip_residency(
+            resource_residency.texture_requests,
             diagnostics
         )) {
         return false;
