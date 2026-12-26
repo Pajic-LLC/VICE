@@ -127,7 +127,8 @@ int main() {
     const std::array geometries{geometry};
     const AccelerationStructureBuildDesc blas_desc{
         .type = AccelerationStructureType::bottom_level,
-        .flags = AccelerationStructureBuildFlags::prefer_fast_trace,
+        .flags = AccelerationStructureBuildFlags::allow_update |
+            AccelerationStructureBuildFlags::prefer_fast_trace,
         .geometries = geometries,
         .instances = {},
     };
@@ -149,7 +150,8 @@ int main() {
     const std::array instances{instance};
     const AccelerationStructureBuildDesc tlas_desc{
         .type = AccelerationStructureType::top_level,
-        .flags = AccelerationStructureBuildFlags::prefer_fast_trace,
+        .flags = AccelerationStructureBuildFlags::allow_update |
+            AccelerationStructureBuildFlags::prefer_fast_trace,
         .geometries = {},
         .instances = instances,
     };
@@ -233,6 +235,38 @@ int main() {
     std::uint32_t hit = 0U;
     CHECK(readback->read(0U, std::as_writable_bytes(std::span{&hit, 1U})));
     CHECK(hit == 1U);
+
+    // The runtime's synchronous path keeps both native handles on a real
+    // completed frame, refits deformed vertices, then refits the TLAS even
+    // though its instance transform is identical. Verify actual GPU hits
+    // change and return using the same BLAS/TLAS allocations.
+    for (const float offset : {8.F, 0.F}) {
+        auto posed_vertices = triangle_vertices;
+        for (std::size_t i = 0U; i < posed_vertices.size(); i += 3U) posed_vertices[i] += offset;
+        CHECK(vertex_upload->write(0U, std::as_bytes(std::span{posed_vertices})));
+        auto update_commands = device->create_command_list();
+        CHECK(update_commands != nullptr);
+        CHECK(update_commands->copy_buffer(*vertex_upload, 0U, *vertices, 0U, vertex_bytes));
+        CHECK(build_acceleration_structure(*update_commands, *blas, blas_desc, blas.get()));
+        CHECK(build_acceleration_structure(*update_commands, *tlas, tlas_desc, tlas.get()));
+        CHECK(update_commands->set_compute_pipeline(*pipeline));
+        CHECK(update_commands->set_compute_acceleration_structure(
+            ShaderBindingKey{.register_class = ShaderRegisterClass::shader_resource,
+                .binding = 0U, .space = 0U, .array_element = 0U}, *tlas));
+        CHECK(update_commands->set_compute_storage_buffer(
+            ShaderBindingKey{.register_class = ShaderRegisterClass::unordered_access,
+                .binding = 0U, .space = 0U, .array_element = 0U}, *output,
+            BufferViewDesc{.offset = 0U, .size = sizeof(std::uint32_t), .structure_stride = 0U}));
+        CHECK(update_commands->dispatch(ComputeDispatchDesc{
+            .group_count_x = 1U, .group_count_y = 1U, .group_count_z = 1U}));
+        CHECK(update_commands->copy_buffer(*output, 0U, *readback, 0U, sizeof(std::uint32_t)));
+        const SubmissionId completed = device->submit(std::move(update_commands));
+        CHECK(completed != invalid_submission);
+        CHECK(device->wait_for_submission(completed));
+        CHECK(readback->read(0U, std::as_writable_bytes(std::span{&hit, 1U})));
+        CHECK(hit == (offset == 0.F ? 1U : 0U));
+    }
+    std::cout << "PASS real GPU in-place BLAS and TLAS refit: hit, miss, hit on completed frames\n";
     CHECK(device->wait_idle());
     return 0;
 #endif
