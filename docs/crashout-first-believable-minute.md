@@ -1,5 +1,13 @@
 # CRASHOUT production driver: the first believable minute
 
+> **Historical consumer milestone, not current engine guidance.** This record is
+> retained for provenance. Its old game-specific goals, sample settings,
+> screenshots and assumptions do not define current VICE architecture,
+> executable defaults, or consumer behavior. Start from the
+> [current README](../README.md), [AGENTS](../AGENTS.md) and
+> [engine sync](engine-sync.md), with the verified canonical main SHA.
+
+
 Date: 2026-10-29
 
 This document turns the current CRASHOUT production discussion into an explicit

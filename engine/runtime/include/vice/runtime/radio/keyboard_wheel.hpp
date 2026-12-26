@@ -7,9 +7,9 @@
 
 namespace vice::runtime::radio_ui {
 // A transient input adapter for the original eight-slot wheel, never a
-// receiver or audio source. T hold/release, mouse aim, arrows cycle, 0 Off,
+// receiver or audio source. T hold/release, mouse aim, arrows cycle, X direct Off, 0 Off on release,
 // Escape cancel. D-pad/face/axis actions remain the caller's semantic pad.
-enum class KeyboardWheelAction { aim,cycle,off };
+enum class KeyboardWheelAction { aim,cycle,off,off_now };
 struct KeyboardWheelCommand {
     KeyboardWheelAction action=KeyboardWheelAction::aim;
     float x=0,y=0;
@@ -22,7 +22,7 @@ struct KeyboardWheelIntent {
 };
 
 class KeyboardWheel {
-    bool active_=false,held_=false,focused_=true;
+    bool active_=false,held_=false,focused_=true,x_held_=false;
     KeyboardWheelIntent pending_{};
     float mx_=0,my_=0;
     void abort() noexcept {
@@ -37,7 +37,7 @@ class KeyboardWheel {
     }
 public:
     [[nodiscard]] bool owns_input() const noexcept {return active_||pending_.owns_input;}
-    void reset() noexcept {abort();held_=false;}
+    void reset() noexcept {abort();held_=x_held_=false;}
     // Only an authoritative admitted cabin may open the keyboard wheel. A
     // controller-owned wheel cannot be stolen. Consume arrow downs while
     // open, let key-up clear existing driving keys, as in the original.
@@ -69,6 +69,14 @@ public:
                 else{active_=false;pending_.commit=true;pending_.owns_input=true;}
             }
             return true;
+        }
+        if(key==K::x){
+            const bool press=fresh&&!x_held_;x_held_=down;
+            // A key held before opening never becomes consent. X from the
+            // non-owning keyboard is consumed during a pad-owned wheel but
+            // cannot steal or retune that wheel.
+            if(active_){if(press)command({KeyboardWheelAction::off_now,0,0,0});return true;}
+            return pad_owns;
         }
         if(!active_)return false;
         if(key==K::escape){if(fresh)abort();return true;}

@@ -14,7 +14,7 @@ enum class Owner { none, keyboard, pad };
 class Selection {
     Owner owner_=Owner::none;
     int hover_=-1, sector_=-1;
-    bool blank_=false;
+    bool blank_=false,direct_off_=false;
 public:
     static constexpr int off=-1, blank=-2;
     [[nodiscard]] Owner owner() const noexcept{return owner_;}
@@ -26,27 +26,34 @@ public:
     [[nodiscard]] int last_valid() const noexcept{return hover_>=0&&hover_<8?hover_:off;}
     template<class Receiver> bool begin(Owner input,int tuned,const Receiver& receiver) noexcept {
         if(active()||input==Owner::none)return false;
-        owner_=input;sector_=-1;hover_=tuned;
+        owner_=input;sector_=-1;hover_=tuned;direct_off_=false;
         blank_=tuned!=off&&(tuned<0||tuned>=8||!receiver.available(tuned));
         return true;
     }
-    void cancel() noexcept {owner_=Owner::none;sector_=-1;blank_=false;hover_=off;}
+    void cancel() noexcept {owner_=Owner::none;sector_=-1;blank_=false;hover_=off;direct_off_=false;}
     template<class Receiver> std::optional<int> finish(Owner input,const Receiver& receiver) noexcept {
         if(!active()||owner_!=input)return std::nullopt;
-        const auto out=!blank_&&(hover_==off||(hover_>=0&&hover_<8&&receiver.available(hover_)))?
+        const auto out=!direct_off_&&!blank_&&(hover_==off||(hover_>=0&&hover_<8&&receiver.available(hover_)))?
             std::optional<int>{hover_}:std::nullopt;
         cancel();return out;
     }
-    void choose_off() noexcept {if(active()){hover_=off;sector_=-1;blank_=false;}}
+    void choose_off() noexcept {if(active()&&!direct_off_){hover_=off;sector_=-1;blank_=false;}}
+    // Immediate direct X: one receiver Off command; keep owning the visible
+    // gesture, freeze Off preview, then release with no second tune.
+    [[nodiscard]] bool press_off_now(Owner input) noexcept {
+        if(!active()||input!=owner_||direct_off_)return false;
+        choose_off();direct_off_=true;return true;
+    }
+    [[nodiscard]] bool direct_off() const noexcept{return direct_off_;}
     template<class Receiver> void cycle(const Receiver& receiver,int delta) noexcept {
-        if(!active()||(delta!=1&&delta!=-1))return;
+        if(!active()||direct_off_||(delta!=1&&delta!=-1))return;
         for(int i=1;i<=8;++i){
             const int slot=((hover_<0||hover_>=8?(delta>0?-1:0):hover_)+delta*i+16)%8;
             if(receiver.available(slot)){hover_=slot;sector_=slot;blank_=false;return;}
         }
     }
     template<class Receiver> void aim(float x,float y,const Receiver& receiver,float dead=.48F) noexcept {
-        if(!active()||!std::isfinite(x)||!std::isfinite(y)||!std::isfinite(dead)||dead<0||std::hypot(x,y)<dead)return;
+        if(!active()||direct_off_||!std::isfinite(x)||!std::isfinite(y)||!std::isfinite(dead)||dead<0||std::hypot(x,y)<dead)return;
         constexpr float pi=3.14159265F,step=pi/4;
         const float angle=std::atan2(x,y);
         if(sector_>=0&&std::abs(std::remainder(angle-step*sector_,2*pi))<step*.59F)return;
@@ -104,17 +111,19 @@ public:
         }
         if(intent.open&&owner()!=Owner::pad){selection_.begin(Owner::keyboard,tuned,receiver);keyboard_owned_tick_=owns_tick_=true;}
         if(owner()!=Owner::keyboard)return std::nullopt;
+        bool immediate_off=false;
         for(std::size_t i=0;i<intent.count;++i){
             const auto& c=intent.commands[i];
             switch(c.action){
                 case KeyboardWheelAction::aim: selection_.aim(c.x,c.y,receiver);break;
                 case KeyboardWheelAction::cycle: selection_.cycle(receiver,c.cycle);break;
                 case KeyboardWheelAction::off: selection_.choose_off();break;
+                case KeyboardWheelAction::off_now: immediate_off=selection_.press_off_now(Owner::keyboard)||immediate_off;break;
                 default:selection_.cancel();return std::nullopt;
             }
         }
-        if(intent.commit){owns_tick_=true;return selection_.finish(Owner::keyboard,receiver);}
-        return std::nullopt;
+        if(intent.commit){owns_tick_=true;const auto released=selection_.finish(Owner::keyboard,receiver);return immediate_off?std::optional<int>{Selection::off}:released;}
+        return immediate_off?std::optional<int>{Selection::off}:std::nullopt;
     }
     template<class Receiver> std::optional<int> gamepad(const module::GamepadSnapshot& p,bool eligible,int tuned,
                                                         const Receiver& receiver) noexcept {
@@ -160,10 +169,17 @@ public:
         if(((p.buttons|p.pressed)&cancel_bit)!=0){cancel_pad(false);return std::nullopt;}
         if(!hold){
             if(!release){cancel_pad();return std::nullopt;}
-            pad_ready_=true;return selection_.finish(Owner::pad,receiver);
+            const bool direct=selection_.direct_off();
+            // An X press first reported with menu release is ambiguous: no
+            // accepted held-menu interval authorized this new command.
+            if(!direct&&(p.pressed&off_bit)!=0){cancel_pad();return std::nullopt;}
+            pad_ready_=!direct||(p.buttons&off_bit)==0;require_neutral_=direct&&(p.buttons&off_bit)!=0;
+            return selection_.finish(Owner::pad,receiver);
         }
-        if((p.buttons|p.pressed)&off_bit)selection_.choose_off();
-        else selection_.aim(p.right_x,p.right_y,receiver);
+        // Fresh X edge only; a preheld X is never retroactive Off.
+        if((p.pressed&off_bit)!=0&&selection_.press_off_now(Owner::pad))
+            return Selection::off;
+        selection_.aim(p.right_x,p.right_y,receiver);
         return std::nullopt;
     }
 };

@@ -2,7 +2,7 @@
 
 Build with `vice project build examples/presentation-playground/presentation.viceproj`, then launch the executable reported by the command. Open the same project in Editor and use Play for the shared Runtime/SDK presentation path. Arrow keys move or drive, Space jumps on foot/brakes in the car, E enters/exits, mouse movement orbits the camera. The opening automatically walks, mounts, drives, brakes and exits; movement keys take manual control.
 
-This is a first imported articulated-character gate for CRASHOUT. `sources/humanoid.gltf` contains original embedded geometry and idle/walk/ride clips. The importer produces 13 rigid mesh nodes with stable resource/part UUIDs; ordinary World spatial transforms carry their evaluated poses. It does not implement weighted skinning, animation blending, IK, or textured character materials. The car is still a chassis block, not final vehicle art.
+This is a historical standalone imported articulated-character regression fixture, not a game template or current engine capability inventory. `sources/humanoid.gltf` contains original embedded geometry and idle/walk/ride clips. The importer produces 13 rigid mesh nodes with stable resource/part UUIDs; ordinary World spatial transforms carry their evaluated poses. It does not implement weighted skinning, animation blending, IK, or textured character materials. The car is still a chassis block, not final vehicle art.
 
 Reimport into a **new** directory:
 

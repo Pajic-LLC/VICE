@@ -43,6 +43,13 @@ int main(){
     wheel.event(focus,true,false);a=wheel.take(true);require(a.cancel&&!a.commit,"focus loss cancels");
     focus.flags=1;wheel.event(focus,true,false);wheel.event(key(module::Key::t,true,true),true,false);
     require(!wheel.take(true).open,"autorepeat after focus does not reopen");
+    wheel.reset();require(!wheel.event(key(module::Key::x,true),true,false),"ordinary X remains gameplay");
+    wheel.event(key(module::Key::t,true),true,false);require(wheel.take(true).open,"T with preheld X opens only");
+    wheel.event(key(module::Key::x,true,true),true,false);require(wheel.take(true).count==0,"preheld X repeat ignored");
+    wheel.event(key(module::Key::x,false),true,false);wheel.event(key(module::Key::x,true),true,false);
+    a=wheel.take(true);require(a.count==1&&a.commands[0].action==ui::KeyboardWheelAction::off_now&&a.owns_input,"fresh modal X direct Off command");
+    wheel.event(key(module::Key::t,false),true,false);a=wheel.take(true);require(a.commit&&a.count==0,"old release envelope retained");
+    wheel.reset();
     ui::View v{};v.slots[0]={"Synthetic 1",nullptr,0,true};v.slots[2]={"Synthetic 2",nullptr,0,true};
     v.visible=true;v.tuned=0;v.hover=2;require(ui::valid(v)&&v.has_preview(),"sparse exact view shape");
     v.hover=1;require(!ui::valid(v),"empty cannot masquerade as selected");
@@ -57,5 +64,5 @@ int main(){
     require(ui::present(v)==ui::PresentResult::unavailable,"non-native renderer cannot claim visibility");
     v.visible=false;require(ui::present(v)==ui::PresentResult::hidden,"closed wheel hidden");
 #endif
-    std::cout<<"PASS original shared T/mouse/arrow/0 wheel semantics, sparse view, explicit presentation/focus\n";
+    std::cout<<"PASS original shared T/mouse/arrow/0 and direct X wheel semantics, sparse view, explicit presentation/focus\n";
 }
