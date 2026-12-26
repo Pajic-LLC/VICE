@@ -78,7 +78,7 @@ static ProxyCommand command(PresentationProxyRegistry& registry,std::uint8_t n,b
 }
 static bool near(double a,double b){return std::abs(a-b)<1e-4;}
 struct VisualReader {
-    bool missing=false,stale_frame=false,stale_playback=false,wrong_node=false,nonfinite=false,stale_visual=false;
+    bool missing=false,stale_frame=false,stale_playback=false,wrong_node=false,nonfinite=false,stale_visual=false,stale_articulated=false;
     float x=1;
     [[nodiscard]] FinalVisualNodeReader view() noexcept {
         return {this,[](const void* data,const world::World& world,world::PersistentId root,std::uint32_t node,std::uint64_t frame) noexcept
@@ -90,6 +90,8 @@ struct VisualReader {
             FinalVisualNodeSample sample{self.stale_frame?frame-1:frame,world.presentation_revision(),root,*handle,playback->rig,
                 self.wrong_node?node+1:node,*playback,{{self.nonfinite?std::numeric_limits<float>::quiet_NaN():self.x,2,3},{},1.5F}};
             sample.visual_rotation_revision=world.visual_rotation_revision(*handle)+(self.stale_visual?1:0);
+            sample.articulated_pose_revision=world.articulated_pose_revision(*handle)+(self.stale_articulated?1:0);
+            sample.articulated_ownership_revision=world.articulated_ownership_revision();
             if(self.stale_playback)sample.playback.time+=1;
             return sample;
         }};
@@ -233,6 +235,69 @@ void test_visual_revision_drift_rejected(){
     CHECK(apply_presentation_proxy_projection(f.world,registry,frame.projection,list,receipt));
     CHECK(mesh(list,12)&&readback(receipt,12)->status==ProxyRenderStatus::listed);
 }
+void test_articulated_pose_revision_and_quarantine(){
+    Fixture f;CHECK(f.world.set_authored_transform(f.body,{}));
+    world::Character character;character.height=1.2F;character.radius=.22F;
+    CHECK(f.world.set_character(f.body,character));
+    PresentationProxyRegistry registry;
+    const std::array specs={f.ear(12,0),f.skin()};
+    CHECK(registry.admit(f.world,1,specs,f.catalogue())==ProxyStatus::ok);
+    auto ear=command(registry,12);ear.placement=ProxyPlacement::rigid_node;
+    const std::array commands={ear,command(registry,14)};
+    CHECK(registry.apply(f.world,1,commands,f.catalogue())==ProxyStatus::ok);
+    const std::array<std::uint32_t,2> indices{0,2};
+    CHECK(f.world.reserve_articulated_pose(f.body,1,indices));
+    std::array<world::ArticulatedNodePose,2> poses{{{0,{0,1,0},{}},{2,{0,1.5F,0},{}}}};
+    CHECK(f.world.publish_articulated_pose(f.body,1,1,poses));
+    VisualReader reader;
+    auto frame=registry.project(f.world,1,1,f.catalogue(),reader.view());CHECK(frame);
+    CHECK(f.world.publish_articulated_pose(f.body,1,2,poses));
+    auto list=f.meshes();ProxyMeshListReceipt receipt;
+    CHECK(!apply_presentation_proxy_projection(f.world,registry,frame.projection,list,receipt));
+    reader.stale_articulated=true;
+    frame=registry.project(f.world,1,2,f.catalogue(),reader.view());CHECK(frame);
+    list=f.meshes();CHECK(apply_presentation_proxy_projection(f.world,registry,frame.projection,list,receipt));
+    CHECK(!mesh(list,12)&&mesh(list,14)&&readback(receipt,12)->status==ProxyRenderStatus::unavailable);
+    reader.stale_articulated=false;
+    frame=registry.project(f.world,1,3,f.catalogue(),reader.view());CHECK(frame);
+    CHECK(f.world.transition_articulated_pose(f.body,1,world::ArticulatedPosePhase::quarantined));
+    list=f.meshes();
+    CHECK(!apply_presentation_proxy_projection(f.world,registry,frame.projection,list,receipt));
+    frame=registry.project(f.world,1,4,f.catalogue(),reader.view());CHECK(frame);
+    list=f.meshes();CHECK(apply_presentation_proxy_projection(f.world,registry,frame.projection,list,receipt));
+    CHECK(!mesh(list,12)&&!mesh(list,14)&&mesh(list,15));
+}
+void test_articulated_ownership_aba_does_not_reuse_normal_projection(){
+    Fixture f;CHECK(f.world.set_authored_transform(f.body,{}));
+    world::Character character;character.height=1.2F;character.radius=.22F;CHECK(f.world.set_character(f.body,character));
+    PresentationProxyRegistry registry;const std::array specs={f.ear(12,0),f.skin()};
+    CHECK(registry.admit(f.world,1,specs,f.catalogue())==ProxyStatus::ok);
+    auto ear=command(registry,12);ear.placement=ProxyPlacement::rigid_node;
+    std::array commands={ear,command(registry,14)};
+    CHECK(registry.apply(f.world,1,commands,f.catalogue())==ProxyStatus::ok);
+    VisualReader reader;auto old=registry.project(f.world,1,1,f.catalogue(),reader.view());CHECK(old);
+    const auto old_epoch=f.world.articulated_ownership_revision();
+    const auto spatial=*f.world.spatial_state(f.body);const auto playback=*f.world.animation(f.body);
+    const auto part_spatial=*f.world.spatial_state(f.shirt);
+    const auto part_transform=f.world.authored_transform(f.shirt).value_or(world::AuthoredTransform{});
+    const std::array<std::uint32_t,2> indices{0,2};
+    CHECK(f.world.reserve_articulated_pose(f.body,1,indices));
+    const auto leased_epoch=f.world.articulated_ownership_revision();CHECK(leased_epoch==old_epoch+1);
+    const std::array<world::ArticulatedNodePose,2> poses{{{0,{0,1,0},{}},{2,{0,1.5F,0},{}}}};
+    CHECK(f.world.publish_articulated_pose(f.body,1,1,poses)&&f.world.articulated_ownership_revision()==leased_epoch);
+    CHECK(f.world.transition_articulated_pose(f.body,1,world::ArticulatedPosePhase::return_verification));
+    CHECK(f.world.stage_articulated_return(f.body,1,spatial,character,playback));
+    const std::array<world::ArticulatedReturnPart,1> parts{{{f.shirt,part_spatial,part_transform}}};
+    CHECK(f.world.publish_articulated_return_parts(f.body,1,parts)&&f.world.release_articulated_pose(f.body,1));
+    CHECK(f.world.articulated_pose_revision(f.body)==0&&f.world.articulated_ownership_revision()==leased_epoch+1);
+    CHECK(f.world.spatial_state(f.body)==spatial&&f.world.animation(f.body)==playback);
+    ProxyMeshListReceipt receipt;auto list=f.meshes();
+    // Even the same returned root/playback/global pose cannot consume an
+    // unconsumed pre-admission frame when the per-root stamp returns to 0.
+    CHECK(!old.projection.current(f.world)&&!apply_presentation_proxy_projection(f.world,registry,old.projection,list,receipt));
+    auto fresh=registry.project(f.world,1,2,f.catalogue(),reader.view());CHECK(fresh&&fresh.projection.current(f.world));
+    list=f.meshes();CHECK(apply_presentation_proxy_projection(f.world,registry,fresh.projection,list,receipt)&&mesh(list,12)&&mesh(list,14));
+}
 void test_duplicate_mesh_list_refusal_no_partial_and_retry(){
     Fixture f;PresentationProxyRegistry registry;const auto s=f.prop();
     CHECK(registry.admit(f.world,1,{&s,1},f.catalogue())==ProxyStatus::ok);
@@ -292,7 +357,7 @@ int main(){
         test_distinct_rigid_proxies_same_node_real_current_visual_pose,test_missing_or_stale_visual_pose_never_falls_back_to_authored,
         test_authored_skin_visibility_no_mesh_or_root_rebind,test_atomic_catalog_rejects_invalid_entities_and_duplicate,
         test_whole_batch_stale_duplicate_and_ownership,test_projection_old_after_command_new_frame_and_repeat,
-        test_pose_and_resource_changed_after_projection_rejected,test_visual_revision_drift_rejected,test_duplicate_mesh_list_refusal_no_partial_and_retry,test_world_restore_and_reused_handle_refuse_old_scope,
+        test_pose_and_resource_changed_after_projection_rejected,test_visual_revision_drift_rejected,test_articulated_pose_revision_and_quarantine,test_articulated_ownership_aba_does_not_reuse_normal_projection,test_duplicate_mesh_list_refusal_no_partial_and_retry,test_world_restore_and_reused_handle_refuse_old_scope,
         test_entity_generation_drift_fail_closed,test_unavailable_actual_resource_and_region_hide_without_fallback
 #if defined(VICE_PROXY_TEST_ACTUAL_COLLECTOR)
         ,test_actual_resident_scene_collector_overload

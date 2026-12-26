@@ -1217,6 +1217,7 @@ module::Result host_control_character(void* value, module::EntityId id, module::
     case C::inactive_region: return module::Result::inactive_region;
     case C::not_grounded: return module::Result::not_grounded;
     case C::attached:return module::Result::attached;
+    case C::temporarily_owned:return module::Result::blocked;
     }
 #endif
     return module::Result::unavailable;

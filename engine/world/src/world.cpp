@@ -57,7 +57,7 @@ EntityId World::allocate(const PersistentId persistent_id) {
 }
 
 bool World::destroy_entity(const EntityId entity) {
-    if (has_attached_characters(entity) || has_rig_parts(entity)) return false;
+    if (articulated_owned(entity)||articulated_rig_part_owned(entity)||has_attached_characters(entity) || has_rig_parts(entity)) return false;
     if (alive(entity) && (powered_hinge_users_.contains(slots_[entity.index].persistent_id) ||
                           distance_link_users_.contains(slots_[entity.index].persistent_id) ||
                           dependency_provider_users_.contains(slots_[entity.index].persistent_id) ||
@@ -149,6 +149,7 @@ std::optional<EntityId> World::find(const PersistentId persistent_id) const noex
 }
 
 bool World::set_resource_reference(const EntityId entity, const ResourceReference reference) {
+    if(articulated_owned(entity)||articulated_rig_part_owned(entity))return false;
     if (!alive(entity) || !valid(reference.role) || !reference.resource.valid() ||
         !resource_lookup_.contains(reference.resource)) {
         return false;
@@ -176,6 +177,7 @@ bool World::set_resource_reference(const EntityId entity, const ResourceReferenc
 }
 
 bool World::clear_resource_reference(const EntityId entity, const ResourceRole role) {
+    if(articulated_owned(entity)||articulated_rig_part_owned(entity))return false;
     if (!alive(entity) || !valid(role)) {
         return false;
     }
@@ -232,6 +234,7 @@ bool World::register_region(const RegionDesc region) {
 }
 
 bool World::remove_region(const RegionId region_id) {
+    if(articulated_region_owned(region_id))return false;
     const auto found = regions_.find(region_id);
     if (found == regions_.end()) {
         return false;
@@ -253,6 +256,7 @@ bool World::set_region_fidelity(const RegionId region_id, const RegionFidelity f
     if (found == regions_.end()) {
         return false;
     }
+    if(found->second.fidelity!=fidelity&&articulated_region_owned(region_id))return false;
     if(found->second.fidelity!=fidelity)
         std::erase_if(visual_rotations_,[&](const auto& v){return v.second.region==region_id;});
     found->second.fidelity = fidelity;
@@ -285,6 +289,7 @@ std::optional<RegionId> World::region_containing(const GlobalPosition position) 
 }
 
 bool World::set_spatial_state(const EntityId entity, const SpatialState state) {
+    if(articulated_owned(entity)||articulated_rig_part_owned(entity))return spatial_state(entity)==state;
     if (!alive(entity) || !state.region.valid() || !finite(state.global_position) ||
         !regions_.contains(state.region)) {
         return false;
@@ -303,7 +308,7 @@ bool World::set_spatial_state(const EntityId entity, const SpatialState state) {
 }
 
 bool World::clear_spatial_state(const EntityId entity) {
-    if (physical_rig_binding(entity))
+    if (articulated_owned(entity)||articulated_rig_part_owned(entity)||physical_rig_binding(entity))
         return false;
     if (has_attached_characters(entity) || has_rig_parts(entity)) return false;
     if (!alive(entity) || !slots_[entity.index].spatial_state.has_value()) {
@@ -323,6 +328,7 @@ bool World::clear_spatial_state(const EntityId entity) {
 }
 
 bool World::set_local_position(const EntityId entity, const LocalPosition position) {
+    if(articulated_owned(entity)||articulated_rig_part_owned(entity))return false;
     if (!alive(entity) || !finite(position)) {
         return false;
     }
@@ -474,7 +480,7 @@ std::optional<DistanceLink> World::distance_link(const EntityId entity) const no
 }
 
 bool World::handoff_spatial(const EntityId entity, const RegionId target_region) {
-    if (!alive(entity)) {
+    if (articulated_owned(entity)||articulated_rig_part_owned(entity)||!alive(entity)) {
         return false;
     }
 
@@ -491,6 +497,7 @@ bool World::handoff_spatial(const EntityId entity, const RegionId target_region)
 }
 
 bool World::set_authored_transform(const EntityId entity, const AuthoredTransform transform) {
+    if(articulated_owned(entity)||articulated_rig_part_owned(entity))return authored_transform(entity)==transform;
     if (!alive(entity) || !slots_[entity.index].spatial_state.has_value() || !valid(transform)) {
         return false;
     }
@@ -503,7 +510,7 @@ bool World::set_authored_transform(const EntityId entity, const AuthoredTransfor
 }
 
 bool World::clear_authored_transform(const EntityId entity) {
-    if (!alive(entity) || !slots_[entity.index].authored_transform.has_value()) {
+    if (articulated_owned(entity)||articulated_rig_part_owned(entity)||!alive(entity) || !slots_[entity.index].authored_transform.has_value()) {
         return false;
     }
     slots_[entity.index].authored_transform.reset();

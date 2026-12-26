@@ -16,6 +16,7 @@ AttachmentControlResult AuthoredSimulation::attach_character(world::PersistentId
     if(c==state_->character_lookup.end() || b==state_->body_lookup.end())return R::not_found;
     if(!state_->controllers_current())return R::reset_required;
     auto& record=state_->characters[c->second];const auto& parent=state_->bodies[b->second];
+    if(state_->world->articulated_owned(record.entity)||state_->active_articulation(owner))return R::blocked;
     if(record.attachment)return R::already_attached;
     if(parent.expected_body.trigger || owner==carrier)return R::invalid_argument;
     const auto region=state_->world->region(parent.expected_spatial.region);

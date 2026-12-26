@@ -60,6 +60,9 @@ class System {
     [[nodiscard]] bool bound_to(const world::World&) const noexcept;
     bool set_visual_rotations(world::PersistentId,std::span<const world::LocalVisualRotationOffset>);
     [[nodiscard]] std::optional<AnimationObservation> animation(world::PersistentId entity) const;
+    // Validate a reviewed authored animation against this actual loaded rig,
+    // without sampling a physical overlay or changing playback/ownership.
+    [[nodiscard]] bool can_sample_animation(world::PersistentId,const world::AnimationPlayer&) const;
     [[nodiscard]] std::optional<AudioObservation> audio(world::PersistentId entity) const;
     // Deterministic stereo mixer, no device required; does not advance World time.
     [[nodiscard]] std::vector<float> render_audio(std::size_t frames) const;

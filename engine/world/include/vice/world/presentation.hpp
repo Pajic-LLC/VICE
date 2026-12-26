@@ -1,8 +1,11 @@
 #pragma once
 #include <cmath>
 #include <optional>
+#include <span>
 #include <string>
 #include <vice/world/resource.hpp>
+#include <vice/world/entity.hpp>
+#include <vice/world/spatial.hpp>
 #include <vice/math/math.hpp>
 namespace vice::world {
 // Transient presentation-only local quaternion delta; never a snapshot component.
@@ -11,6 +14,27 @@ struct LocalVisualRotationOffset {
     math::Quat delta{};
 };
 inline constexpr std::size_t max_visual_rotation_offsets=32;
+inline constexpr std::size_t max_articulated_nodes=16;
+enum class ArticulatedPosePhase : std::uint8_t {reserved, live, return_verification, quarantined};
+// Runtime-only fixed solver observation, in the actor's admitted region
+// coordinates. This is neither a saved animation nor a cosmetic delta.
+struct ArticulatedNodePose {
+    std::uint32_t node=0;
+    math::Vec3 domain_position{};
+    math::Quat domain_rotation{};
+};
+struct ArticulatedPoseView {
+    ResourceId rig{};
+    std::uint64_t activation=0,solver_tick=0,revision=0;
+    ArticulatedPosePhase phase=ArticulatedPosePhase::reserved;
+    std::span<const ArticulatedNodePose> nodes; // borrowed until World mutation
+    bool return_prepared=false,return_presentation_ready=false;
+};
+struct ArticulatedReturnPart {
+    EntityId entity{};
+    SpatialState spatial{};
+    AuthoredTransform transform{};
+};
 struct AnimationPlayer {
     ResourceId rig{};
     std::uint32_t clip = 0;

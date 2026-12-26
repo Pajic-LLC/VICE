@@ -58,7 +58,7 @@ std::uint64_t World::visual_rotation_revision(EntityId root) const noexcept {
     const auto* v=current_visual_rotations(root);return v?v->revision:0;
 }
 bool World::store_visual_rotations(EntityId root,std::span<const LocalVisualRotationOffset> offsets) {
-    if(!visual_epoch_||!alive(root)||offsets.size()>max_visual_rotation_offsets)return false;
+    if(!visual_epoch_||!alive(root)||articulated_owned(root)||offsets.size()>max_visual_rotation_offsets)return false;
     const auto id=persistent_id(root);const auto player=animation(root);const auto spatial=spatial_state(root);
     if(!id||!player||!spatial)return false;
     const auto current=region(spatial->region);
@@ -82,6 +82,125 @@ bool World::store_visual_rotations(EntityId root,std::span<const LocalVisualRota
     EphemeralVisualRotations next{root,player->rig,spatial->region,visual_epoch_,visual_serial_+1,
         std::vector<LocalVisualRotationOffset>(offsets.begin(),offsets.end())};
     visual_rotations_.insert_or_assign(*id,std::move(next));++visual_serial_;return true;
+}
+World::EphemeralArticulatedPose* World::find_articulated(EntityId root) noexcept {
+    if(articulated_poses_.empty())return nullptr;
+    const auto id=persistent_id(root);if(!id)return nullptr;
+    auto i=articulated_poses_.find(*id);
+    return i==articulated_poses_.end()||i->second.root!=root?nullptr:&i->second;
+}
+const World::EphemeralArticulatedPose* World::find_articulated(EntityId root)const noexcept {
+    if(articulated_poses_.empty())return nullptr;
+    const auto id=persistent_id(root);if(!id)return nullptr;
+    auto i=articulated_poses_.find(*id);
+    return i==articulated_poses_.end()||i->second.root!=root?nullptr:&i->second;
+}
+bool World::articulated_owned(EntityId root)const noexcept{return find_articulated(root)!=nullptr;}
+bool World::articulated_rig_part_owned(EntityId e)const noexcept{
+    if(articulated_poses_.empty())return false;
+    const auto p=rig_part(e);const auto root=p?find(p->root):std::nullopt;
+    return root&&articulated_owned(*root);
+}
+bool World::articulated_region_owned(RegionId region)const noexcept{
+    return std::any_of(articulated_poses_.begin(),articulated_poses_.end(),[&](const auto& x){return x.second.region==region;});
+}
+std::optional<ArticulatedPoseView> World::articulated_pose(EntityId root)const noexcept{
+    const auto* e=find_articulated(root);if(!e)return std::nullopt;
+    const auto p=animation(root);const auto spatial=spatial_state(root);
+    const auto r=spatial?region(spatial->region):std::nullopt;
+    const bool current=p&&p->rig==e->rig&&spatial&&spatial->region==e->region&&r&&r->fidelity==RegionFidelity::full&&character(root)&&!character_attachment(root);
+    const auto phase=current?e->phase:ArticulatedPosePhase::quarantined;
+    return ArticulatedPoseView{e->rig,e->activation,e->solver_tick,e->revision,phase,
+        phase==ArticulatedPosePhase::live?std::span<const ArticulatedNodePose>{e->nodes}:std::span<const ArticulatedNodePose>{},e->return_prepared,e->return_presentation_ready};
+}
+std::uint64_t World::articulated_pose_revision(EntityId root)const noexcept{
+    const auto* e=find_articulated(root);return e?e->revision:0;
+}
+bool World::can_reserve_articulated_pose(EntityId root,std::span<const std::uint32_t> nodes) const noexcept{
+    const auto id=persistent_id(root);const auto p=animation(root);const auto spatial=spatial_state(root);
+    const auto r=spatial?region(spatial->region):std::nullopt;
+    const auto t=authored_transform(root).value_or(AuthoredTransform{});
+    if(!id||!p||!spatial||!r||r->fidelity!=RegionFidelity::full||!character(root)||character(root)->pending_jump_speed||character_attachment(root)||
+       has_physical_rig_bindings(*id)||resource_reference(root,ResourceRole::render_mesh)||articulated_owned(root)||nodes.size()<2||nodes.size()>max_articulated_nodes||
+       t.scale.x!=1||t.scale.y!=1||t.scale.z!=1||articulated_poses_.size()>=8||
+       articulated_serial_==std::numeric_limits<std::uint64_t>::max()||
+       articulated_ownership_serial_>std::numeric_limits<std::uint64_t>::max()-articulated_poses_.size()-2U)return false;
+    std::array<bool,128> seen{};
+    for(auto n:nodes){if(n>=seen.size()||seen[n])return false;seen[n]=true;}
+    return true;
+}
+bool World::reserve_articulated_pose(EntityId root,std::uint64_t activation,std::span<const std::uint32_t> nodes){
+    if(!activation||activation<=last_articulated_activation_||!can_reserve_articulated_pose(root,nodes))return false;
+    const auto id=persistent_id(root);const auto p=animation(root);const auto spatial=spatial_state(root);
+    if(!id||!p||!spatial)return false;
+    EphemeralArticulatedPose e{};e.root=root;e.rig=p->rig;e.region=spatial->region;e.activation=activation;
+    e.revision=articulated_serial_+1;e.expected_nodes.assign(nodes.begin(),nodes.end());e.nodes.reserve(nodes.size());
+    if(!articulated_poses_.emplace(*id,std::move(e)).second)return false;
+    ++articulated_serial_;++articulated_ownership_serial_;last_articulated_activation_=activation;visual_rotations_.erase(*id);return true;
+}
+bool World::publish_articulated_pose(EntityId root,std::uint64_t activation,std::uint64_t tick,std::span<const ArticulatedNodePose> nodes){
+    auto* e=find_articulated(root);const auto view=articulated_pose(root);
+    if(!e||!view||e->activation!=activation||!tick||tick<=e->solver_tick||(e->solver_tick&&tick-e->solver_tick!=1)||
+       (view->phase!=ArticulatedPosePhase::reserved&&view->phase!=ArticulatedPosePhase::live)||
+       nodes.size()!=e->expected_nodes.size()||articulated_serial_==std::numeric_limits<std::uint64_t>::max())return false;
+    const auto r=region(e->region);const auto root_position=local_position(root);
+    if(!r||!root_position)return false;
+    for(std::size_t i=0;i<nodes.size();++i){
+        const auto& n=nodes[i];const auto q=n.domain_rotation;const auto p=n.domain_position;
+        const double length=double(q.x)*q.x+double(q.y)*q.y+double(q.z)*q.z+double(q.w)*q.w;
+        const auto global=to_global_position({p.x,p.y,p.z},r->origin);
+        if(n.node!=e->expected_nodes[i]||!finite(LocalPosition{p.x,p.y,p.z})||!std::isfinite(length)||std::abs(length-1)>.001||
+           !global||(r->bounds&&!contains(*r,*global))||
+           std::hypot(p.x-root_position->x,p.y-root_position->y,p.z-root_position->z)>10.F)return false;
+    }
+    e->nodes.assign(nodes.begin(),nodes.end());e->solver_tick=tick;e->phase=ArticulatedPosePhase::live;e->revision=++articulated_serial_;return true;
+}
+bool World::transition_articulated_pose(EntityId root,std::uint64_t activation,ArticulatedPosePhase phase){
+    auto* e=find_articulated(root);
+    if(!e||e->activation!=activation||articulated_serial_==std::numeric_limits<std::uint64_t>::max()||
+       (phase!=ArticulatedPosePhase::return_verification&&phase!=ArticulatedPosePhase::quarantined)||
+       (e->phase==ArticulatedPosePhase::quarantined&&phase!=ArticulatedPosePhase::quarantined))return false;
+    if(e->phase==phase)return true;
+    e->phase=phase;e->nodes.clear();e->return_prepared=false;e->return_presentation_ready=false;e->revision=++articulated_serial_;return true;
+}
+bool World::stage_articulated_return(EntityId root,std::uint64_t activation,SpatialState s,const Character& c,const AnimationPlayer& p){
+    auto* e=find_articulated(root);const auto view=articulated_pose(root);
+    if(!e||!view||view->phase!=ArticulatedPosePhase::return_verification||e->activation!=activation||
+       s.region!=e->region||!finite(s.global_position)||!valid(c)||!valid(p)||p.rig!=e->rig||
+       character_attachment(root)||!character(root)||c.pending_jump_speed||
+       c.horizontal_velocity.x!=0||c.horizontal_velocity.y!=0||c.horizontal_velocity.z!=0)return false;
+    auto& slot=slots_[root.index];
+    auto descriptor=*slot.character;descriptor.velocity=c.velocity;descriptor.horizontal_velocity=c.horizontal_velocity;descriptor.pending_jump_speed=c.pending_jump_speed;
+    if(descriptor!=c)return false; // preserve the exact authored capsule parameters
+    const auto r=region(e->region);
+    if(!r||!to_local_position(s.global_position,r->origin)||(r->bounds&&!contains(*r,s.global_position)))return false;
+    const bool changed=!e->return_prepared||slot.character!=c||slot.spatial_state!=s||slot.animation!=p;
+    if(*slot.character!=c){slot.character=c;++character_revision_;}
+    slot.spatial_state=s;slot.animation=p;e->return_prepared=true;
+    if(changed)e->return_presentation_ready=!has_rig_parts(root);
+    return true;
+}
+bool World::publish_articulated_return_parts(EntityId root,std::uint64_t activation,std::span<const ArticulatedReturnPart> parts){
+    auto* e=find_articulated(root);const auto id=persistent_id(root);
+    if(!id||!e||e->activation!=activation||e->phase!=ArticulatedPosePhase::return_verification||!e->return_prepared)return false;
+    const auto region_now=region(e->region);if(!region_now)return false;
+    std::size_t expected=0;
+    for(const auto& s:slots_)if(s.alive&&s.rig_part&&s.rig_part->root==*id)++expected;
+    if(parts.size()!=expected)return false;
+    for(std::size_t i=0;i<parts.size();++i){
+        const auto& part=parts[i];const auto bind=rig_part(part.entity);
+        if(!bind||bind->root!=*id||part.spatial.region!=e->region||!finite(part.spatial.global_position)||!valid(part.transform)||
+           !to_local_position(part.spatial.global_position,region_now->origin)||(region_now->bounds&&!contains(*region_now,part.spatial.global_position)))return false;
+        for(std::size_t j=0;j<i;++j)if(parts[j].entity==part.entity)return false;
+    }
+    for(const auto& part:parts){auto& s=slots_[part.entity.index];s.spatial_state=part.spatial;s.authored_transform=part.transform;}
+    e->return_presentation_ready=true;return true;
+}
+bool World::release_articulated_pose(EntityId root,std::uint64_t activation){
+    const auto* e=find_articulated(root);
+    if(!e||e->activation!=activation||e->phase!=ArticulatedPosePhase::return_verification||!e->return_prepared||!e->return_presentation_ready||
+       articulated_ownership_serial_==std::numeric_limits<std::uint64_t>::max())return false;
+    articulated_poses_.erase(*persistent_id(root));++articulated_ownership_serial_;return true;
 }
 bool validate_presentation(const WorldSnapshot &s, std::string *d) {
     if (std::none_of(s.entities.begin(), s.entities.end(),
@@ -134,13 +253,14 @@ bool World::set_animation(EntityId e, const AnimationPlayer &p) {
     auto &old = slots_[e.index].animation;
     if (old == p)
         return true;
+    if(articulated_owned(e))return false;
     if ((!old || old->rig != p.rig) && !advance_presentation_revision())
         return false;
     old = p;
     return true;
 }
 bool World::clear_animation(EntityId e) {
-    if (!alive(e) || has_rig_parts(e))
+    if (!alive(e) || has_rig_parts(e) || articulated_owned(e))
         return false;
     auto &p = slots_[e.index].animation;
     if (p) {
@@ -158,7 +278,7 @@ bool World::set_rig_part(EntityId e, const RigPart &p) {
         slots_[e.index].character || slots_[e.index].animation)
         return false;
     const auto root = find(p.root);
-    if (!root || *root == e || !animation(*root))
+    if (!root || *root == e || !animation(*root) || articulated_owned(*root) || articulated_rig_part_owned(e))
         return false;
     for (const auto &s : slots_)
         if (s.alive && s.persistent_id != slots_[e.index].persistent_id && s.rig_part == p)
@@ -172,7 +292,7 @@ bool World::set_rig_part(EntityId e, const RigPart &p) {
     return true;
 }
 bool World::clear_rig_part(EntityId e) {
-    if (!alive(e))
+    if (!alive(e) || articulated_rig_part_owned(e))
         return false;
     auto &p = slots_[e.index].rig_part;
     if (p) {

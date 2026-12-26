@@ -159,6 +159,29 @@ public:
     bool store_visual_rotations(EntityId,std::span<const LocalVisualRotationOffset>);
     [[nodiscard]] std::span<const LocalVisualRotationOffset> visual_rotations(EntityId) const noexcept;
     [[nodiscard]] std::uint64_t visual_rotation_revision(EntityId) const noexcept;
+    // Engine-internal host operations; no consumer-game SDK exposure.
+    // The caller must own the true solver/character lifecycle (a World
+    // reservation alone is not proof that a capsule or graph has changed).
+    [[nodiscard]] bool can_reserve_articulated_pose(EntityId,std::span<const std::uint32_t> nodes) const noexcept;
+    bool reserve_articulated_pose(EntityId,std::uint64_t activation,std::span<const std::uint32_t> nodes);
+    bool publish_articulated_pose(EntityId,std::uint64_t activation,std::uint64_t solver_tick,
+                                  std::span<const ArticulatedNodePose>);
+    bool transition_articulated_pose(EntityId,std::uint64_t activation,ArticulatedPosePhase);
+    bool stage_articulated_return(EntityId,std::uint64_t activation,SpatialState,const Character&,const AnimationPlayer&);
+    // Only actual PresentationSystem evaluation may publish all staged
+    // return rig-part transforms; no partial publication or unchecked
+    // normal-owner release before current presentation is restored.
+    bool publish_articulated_return_parts(EntityId,std::uint64_t activation,std::span<const ArticulatedReturnPart>);
+    bool release_articulated_pose(EntityId,std::uint64_t activation);
+    [[nodiscard]] std::optional<ArticulatedPoseView> articulated_pose(EntityId) const noexcept;
+    [[nodiscard]] std::uint64_t articulated_pose_revision(EntityId) const noexcept;
+    [[nodiscard]] bool articulated_owned(EntityId)const noexcept;
+    [[nodiscard]] bool articulated_region_owned(RegionId)const noexcept;
+    [[nodiscard]] bool articulated_solver_clear()const noexcept{return articulated_poses_.empty();}
+    [[nodiscard]] std::uint64_t last_articulated_activation()const noexcept{return last_articulated_activation_;}
+    // Runtime-only World ownership epoch: unlike the per-root solver stamp,
+    // this cannot return to zero after reserve and release in one frame.
+    [[nodiscard]] std::uint64_t articulated_ownership_revision()const noexcept{return articulated_ownership_serial_;}
     bool set_character_attachment(EntityId entity, const CharacterAttachment& attachment);
     bool clear_character_attachment(EntityId entity);
     bool sync_character_attachment(EntityId entity);
@@ -354,6 +377,21 @@ private:
     std::unordered_map<PersistentId,EphemeralVisualRotations,PersistentIdHash> visual_rotations_;
     std::uint64_t visual_epoch_=0,visual_serial_=0;
     [[nodiscard]] const EphemeralVisualRotations* current_visual_rotations(EntityId) const noexcept;
+    struct EphemeralArticulatedPose {
+        EntityId root{};
+        ResourceId rig{};
+        RegionId region{};
+        std::uint64_t activation=0,solver_tick=0,revision=0;
+        ArticulatedPosePhase phase=ArticulatedPosePhase::reserved;
+        bool return_prepared=false,return_presentation_ready=false;
+        std::vector<std::uint32_t> expected_nodes;
+        std::vector<ArticulatedNodePose> nodes;
+    };
+    std::unordered_map<PersistentId,EphemeralArticulatedPose,PersistentIdHash> articulated_poses_;
+    std::uint64_t articulated_serial_=0,last_articulated_activation_=0,articulated_ownership_serial_=0;
+    [[nodiscard]] EphemeralArticulatedPose* find_articulated(EntityId) noexcept;
+    [[nodiscard]] const EphemeralArticulatedPose* find_articulated(EntityId)const noexcept;
+    [[nodiscard]] bool articulated_rig_part_owned(EntityId)const noexcept;
     bool has_rig_parts(EntityId entity) const noexcept;
     bool physical_rig_region_allowed(EntityId, RegionId) const;
     std::unordered_map<PersistentId, PhysicalRigBinding, PersistentIdHash> physical_rigs_;

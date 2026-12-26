@@ -114,6 +114,13 @@ public:
     );
 
     bool remove_character(world::World& world,const simulation::Coordinator& coordinator,world::EntityId entity);
+    // Engine-only articulated handoff. Retain the original native ID even
+    // while its virtual capsule is absent. Ordinary query/control/handoff
+    // remains unavailable until exact capsule restoration is read back.
+    [[nodiscard]] std::optional<CharacterDesc> reserve_character(
+        const world::World&,const simulation::Coordinator&,world::EntityId);
+    bool release_reserved_character(const world::World&,const simulation::Coordinator&,world::EntityId);
+    [[nodiscard]] bool character_reserved(world::PersistentId owner)const noexcept;
 
     [[nodiscard]] std::optional<CharacterId> character_id(
         const world::World& world,
@@ -185,6 +192,7 @@ private:
         world::PersistentId owner{};
         CharacterId character{};
         CharacterDesc creation{};
+        world::RegionId reserved_region{};
     };
 
     [[nodiscard]] RegionDomain* find_region(world::RegionId region) noexcept;
@@ -195,10 +203,9 @@ private:
     [[nodiscard]] const CharacterRecord* find_character_record(
         world::PersistentId owner
     ) const noexcept;
-    [[nodiscard]] static std::optional<CharacterId> available_character_id(
-        const Domain& domain,
-        CharacterId preferred
-    ) noexcept;
+    [[nodiscard]] std::optional<CharacterId> available_character_id(
+        const Domain& domain,world::RegionId region,CharacterId preferred
+    ) const noexcept;
 
     void remove_activation_requests(world::PersistentId owner) noexcept;
     void request_region_activation(

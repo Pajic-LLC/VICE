@@ -94,6 +94,8 @@ target_link_libraries(
     VICE::RigidBody
     VICE::SimulationWorld
     VICE::World
+  PRIVATE
+    VICE::Presentation
 )
 target_compile_features(vice_rigid_body_world PUBLIC cxx_std_23)
 vice_enable_warnings(vice_rigid_body_world)
