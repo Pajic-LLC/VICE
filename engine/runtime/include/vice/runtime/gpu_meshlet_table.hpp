@@ -59,6 +59,12 @@ struct RuntimeGpuMeshletTableBuildResult {
     std::span<const CookedMeshRecord> meshes
 );
 
+// For indexed scene draws: identical validated record rows and logical offsets,
+// without the optional remap streams used only for triangle reconstruction.
+[[nodiscard]] RuntimeGpuMeshletTableBuildResult build_runtime_visibility_meshlet_table_plan(
+    std::span<const CookedMeshRecord> meshes
+);
+
 struct RuntimeGpuMeshletTableResult {
     render::Buffer* meshes = nullptr;
     render::Buffer* meshlets = nullptr;

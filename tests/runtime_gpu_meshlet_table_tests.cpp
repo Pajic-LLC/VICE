@@ -161,6 +161,16 @@ template <typename T>
         return false;
     }
 
+    const auto visibility = build_runtime_visibility_meshlet_table_plan(reverse_input);
+    if (!visibility || visibility.plan.mesh_ids != forward.plan.mesh_ids ||
+        !same_bytes<RuntimeGpuMeshRecord>(visibility.plan.meshes, forward.plan.meshes) ||
+        !same_bytes<RuntimeGpuMeshletRecord>(visibility.plan.meshlets, forward.plan.meshlets) ||
+        visibility.plan.vertex_indices.capacity() != 0U ||
+        visibility.plan.triangle_indices.capacity() != 0U) {
+        std::cerr << "Visibility should preserve exact rows without allocating reconstruction streams.\n";
+        return false;
+    }
+
     auto streamed = forward.plan;
     const world::ResourceId alias{required_id("01000000-0000-4000-8000-000000000001")};
     streamed.mesh_ids.push_back(alias);
@@ -205,7 +215,9 @@ template <typename T>
     malformed.asset.meshlet_geometry.meshlets[0].triangle_offset = 1U;
     const std::array malformed_input{malformed};
     const auto malformed_plan = build_runtime_gpu_meshlet_table_plan(malformed_input);
-    if (malformed_plan) {
+    const auto malformed_visibility = build_runtime_visibility_meshlet_table_plan(malformed_input);
+    if (malformed_plan || malformed_visibility ||
+        malformed_visibility.diagnostics != malformed_plan.diagnostics) {
         std::cerr << "GPU meshlet plan accepted non-canonical cluster offsets.\n";
         return false;
     }
@@ -320,6 +332,23 @@ template <typename T>
         return false;
     }
 
+    // Use a fresh table as the scene renderer does. Verify native readback of the
+    // records it actually binds and that no remap buffers were published.
+    const auto visibility = build_runtime_visibility_meshlet_table_plan(meshes);
+    RuntimeGpuMeshletTable scene_table;
+    auto scene_cmds = device->create_command_list();
+    if (!visibility || !scene_cmds || !scene_table.initialize(*device, &diagnostics) ||
+        !scene_table.upload(*scene_cmds, visibility.plan, &diagnostics)) return false;
+    const auto scene_gpu = scene_table.result();
+    if (!scene_gpu.meshes || !scene_gpu.meshlets || scene_gpu.vertex_indices || scene_gpu.triangle_indices ||
+        scene_gpu.vertex_index_count != 0U || scene_gpu.triangle_index_count != 0U ||
+        scene_gpu.mesh_count != gpu.mesh_count || scene_gpu.meshlet_count != gpu.meshlet_count ||
+        !scene_cmds->copy_buffer(*scene_gpu.meshlets, 0U, *meshlet_readback, 0U, meshlet_bytes)) return false;
+    const auto scene_submission = device->submit(std::move(scene_cmds));
+    std::vector<RuntimeGpuMeshletRecord> scene_actual_meshlets(gpu.meshlet_count);
+    if (scene_submission == render::invalid_submission || !device->wait_for_submission(scene_submission) ||
+        !meshlet_readback->read(0U, std::as_writable_bytes(std::span{scene_actual_meshlets})) ||
+        !same_bytes<RuntimeGpuMeshletRecord>(scene_actual_meshlets, built.plan.meshlets)) return false;
     return true;
 }
 
