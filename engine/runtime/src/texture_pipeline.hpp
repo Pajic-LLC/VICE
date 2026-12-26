@@ -41,6 +41,11 @@ public:
         std::string* diagnostics = nullptr
     );
 
+    [[nodiscard]] bool set_mip_residency(
+        std::span<const RuntimeTextureResidencyRequest> resources,
+        std::string* diagnostics = nullptr
+    );
+
     [[nodiscard]] render::Texture* find(world::ResourceId resource_id) const noexcept;
     [[nodiscard]] render::Texture* resolve(
         world::ResourceId resource_id,

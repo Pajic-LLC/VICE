@@ -37,7 +37,11 @@ powertrain state, preserving the caller's audio bank and its crank phase.
 Its estimated gear shift cut is also applied to the existing accepted Handling
 force demand; the audio load and vehicle torque no longer pretend to change
 gear independently. Ordinary consumer speed/steering/braking control and
-actual tire grip remain authoritative.
+actual tire grip remain authoritative. Engine readiness and authority to apply
+force are separate arguments. A ready but unoccupied/coasting vehicle keeps its
+speed-coupled estimate with zero driver demand and no authorized force/brake
+command; never apply an output when `force_authorized` is false. A parked
+off/starting driver's torque hold remains the ignition caller's explicit policy.
 
 A game may explicitly enable a bounded arcade stationary neutral-rev launch:
 the held handbrake stops propulsion while the existing motor estimate revs.

@@ -202,19 +202,22 @@ namespace {
 [[nodiscard]] std::unique_ptr<render::Texture> create_texture(
     render::Device& device,
     const render::TextureAsset& asset,
+    const std::uint32_t first_mip,
     render::TextureStartupMemoryLedger* const ledger
 ) {
     const std::uint32_t mip_count = render::texture_mip_count(asset);
-    if (mip_count == 0U) return nullptr;
+    if (first_mip >= mip_count) return nullptr;
 
     render::TextureDesc desc;
     desc.dimension = render::TextureDimension::d2;
-    desc.width = asset.width;
-    desc.height = asset.height;
+    desc.width = asset.version == render::texture_asset_format_version_v2
+        ? asset.mip_levels[first_mip].width : asset.width;
+    desc.height = asset.version == render::texture_asset_format_version_v2
+        ? asset.mip_levels[first_mip].height : asset.height;
     desc.depth = 1U;
     // Virtual texture tiles keep round-up extents. Hardware images use round-down extents.
     const auto native_mips = static_cast<std::uint32_t>(std::bit_width(std::max(desc.width, desc.height)));
-    desc.mip_levels = std::min(mip_count, native_mips);
+    desc.mip_levels = std::min(mip_count - first_mip, native_mips);
     desc.array_layers = 1U;
     desc.sample_count = 1U;
     desc.format = asset.color_space == render::TextureColorSpace::srgb
@@ -226,12 +229,13 @@ namespace {
     if (!texture) return nullptr;
 
     for (std::uint32_t mip_level = 0U; mip_level < desc.mip_levels; ++mip_level) {
-        auto pixels = render::texture_mip_rgba8(asset, mip_level);
+        const auto source_mip = first_mip + mip_level;
+        auto pixels = render::texture_mip_rgba8(asset, source_mip);
         const std::uint32_t cooked_width = asset.version == render::texture_asset_format_version_v2
-            ? asset.mip_levels[mip_level].width
+            ? asset.mip_levels[source_mip].width
             : asset.width;
         const std::uint32_t cooked_height = asset.version == render::texture_asset_format_version_v2
-            ? asset.mip_levels[mip_level].height
+            ? asset.mip_levels[source_mip].height
             : asset.height;
         const std::uint64_t expected_size = static_cast<std::uint64_t>(cooked_width) * cooked_height * 4U;
         if (pixels.empty() || pixels.size() != expected_size) return nullptr;
@@ -346,7 +350,12 @@ void emit_texture_startup_memory(const render::TextureStartupMemorySnapshot& m) 
 struct RuntimeTextureLibrary::State {
     render::Device* device = nullptr;
     CookedTextureCatalog catalog;
-    std::unordered_map<world::ResourceId, std::unique_ptr<render::Texture>, world::ResourceIdHash> textures;
+    struct ResidentTexture {
+        std::unique_ptr<render::Texture> texture;
+        std::uint32_t first_mip = 0U;
+        std::uint64_t bytes = 0U;
+    };
+    std::unordered_map<world::ResourceId, ResidentTexture, world::ResourceIdHash> textures;
     std::array<std::unique_ptr<render::Texture>, 4U> fallbacks;
     std::uint64_t generation = 0U;
     std::unique_ptr<render::TextureStartupMemoryLedger> startup_ledger;
@@ -413,6 +422,16 @@ bool RuntimeTextureLibrary::set_residency(
     const std::span<const world::ResourceId> resources,
     std::string* const diagnostics
 ) {
+    std::vector<RuntimeTextureResidencyRequest> requests;
+    requests.reserve(resources.size());
+    for (const auto resource : resources) requests.push_back({resource, 0U});
+    return set_mip_residency(requests, diagnostics);
+}
+
+bool RuntimeTextureLibrary::set_mip_residency(
+    const std::span<const RuntimeTextureResidencyRequest> resources,
+    std::string* const diagnostics
+) {
     const auto fail = [&](std::string message) {
         if (diagnostics != nullptr) *diagnostics = std::move(message);
         return false;
@@ -421,21 +440,27 @@ bool RuntimeTextureLibrary::set_residency(
         return fail("Runtime texture library is not initialized.");
     }
 
-    std::unordered_set<world::ResourceId, world::ResourceIdHash> requested;
+    std::unordered_map<world::ResourceId, std::uint32_t, world::ResourceIdHash> requested;
     requested.reserve(resources.size());
-    for (const auto resource : resources) {
-        if (!resource.valid() || state_->catalog.find(resource) == nullptr) {
+    for (const auto& request : resources) {
+        const auto* const record = state_->catalog.find(request.resource);
+        if (!request.resource.valid() || record == nullptr || !record->mip_tail_bytes(request.first_mip)) {
             state_->startup_ledger.reset();
-            return fail("Runtime texture residency references missing cooked texture `" +
-                resource.value.to_string() + "`.");
+            return fail("Runtime texture residency references missing or invalid cooked mip tail `" +
+                request.resource.value.to_string() + "`.");
         }
-        requested.insert(resource);
+        const auto [entry, inserted] = requested.try_emplace(request.resource, request.first_mip);
+        if (!inserted && entry->second != request.first_mip) {
+            state_->startup_ledger.reset();
+            return fail("Runtime texture residency requested conflicting mip tails for one resource.");
+        }
     }
 
     bool changed = requested.size() != state_->textures.size();
     if (!changed) {
         for (const auto& entry : state_->textures) {
-            if (!requested.contains(entry.first)) {
+            const auto desired = requested.find(entry.first);
+            if (desired == requested.end() || desired->second != entry.second.first_mip) {
                 changed = true;
                 break;
             }
@@ -447,25 +472,32 @@ bool RuntimeTextureLibrary::set_residency(
     }
 
     std::erase_if(state_->textures, [&](const auto& entry) {
-        return !requested.contains(entry.first);
+        const auto desired = requested.find(entry.first);
+        return desired == requested.end() || desired->second != entry.second.first_mip;
     });
 
-    for (const auto resource : resources) {
+    for (const auto& request : resources) {
+        const auto resource = request.resource;
         if (state_->textures.contains(resource)) continue;
-        // Decode only the newly admitted resource. The verified full CPU pixel
-        // vector has this single upload lifetime and then immediately dies.
+        // Verify the exact original file before uploading only its selected
+        // authored mip tail. At most one decoded CPU image is retained here.
         auto loaded = state_->catalog.load_indexed_payload(resource, state_->startup_ledger.get());
         if (!loaded) {
             state_->startup_ledger.reset();
             return fail("Could not decode resident GPU texture `" + resource.value.to_string() +
                 "`: " + loaded.diagnostics);
         }
-        auto texture = create_texture(*state_->device, *loaded.asset, state_->startup_ledger.get());
+        auto texture = create_texture(*state_->device, *loaded.asset, request.first_mip,
+            state_->startup_ledger.get());
         if (!texture) {
             state_->startup_ledger.reset();
             return fail("Could not upload resident GPU texture `" + resource.value.to_string() + "`." );
         }
-        state_->textures.emplace(resource, std::move(texture));
+        const auto* const record = state_->catalog.find(resource);
+        state_->textures.emplace(resource, State::ResidentTexture{
+            .texture = std::move(texture), .first_mip = request.first_mip,
+            .bytes = *record->mip_tail_bytes(request.first_mip),
+        });
     }
     ++state_->generation;
     if (!requested.empty() && state_->startup_ledger) {
@@ -482,7 +514,7 @@ bool RuntimeTextureLibrary::set_residency(
 render::Texture* RuntimeTextureLibrary::find(const world::ResourceId resource_id) const noexcept {
     if (state_ == nullptr) return nullptr;
     const auto found = state_->textures.find(resource_id);
-    return found == state_->textures.end() ? nullptr : found->second.get();
+    return found == state_->textures.end() ? nullptr : found->second.texture.get();
 }
 
 render::Texture* RuntimeTextureLibrary::resolve(
@@ -501,10 +533,7 @@ bool RuntimeTextureLibrary::resident(const world::ResourceId resource_id) const 
 std::uint64_t RuntimeTextureLibrary::resident_bytes() const noexcept {
     if (state_ == nullptr) return 0U;
     std::uint64_t bytes = 0U;
-    for (const auto& entry : state_->textures) {
-        const auto* const record = state_->catalog.find(entry.first);
-        if (record != nullptr) bytes += record->texel_bytes();
-    }
+    for (const auto& entry : state_->textures) bytes += entry.second.bytes;
     return bytes;
 }
 
