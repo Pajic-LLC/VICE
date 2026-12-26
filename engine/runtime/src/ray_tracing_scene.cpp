@@ -24,19 +24,22 @@ namespace {
 }
 
 [[nodiscard]] bool valid_mesh_for_ray_tracing(const CookedMeshRecord& mesh) noexcept {
-    if (!mesh.resource_id.valid() || mesh.asset.vertices.size() < 3U || mesh.asset.indices.size() < 3U ||
-        mesh.asset.indices.size() % 3U != 0U || mesh.asset.vertices.size() > std::numeric_limits<std::uint32_t>::max() ||
-        mesh.asset.indices.size() > std::numeric_limits<std::uint32_t>::max()) return false;
+    if (!mesh.resource_id.valid() || mesh.vertex_count() < 3U || mesh.index_count() < 3U ||
+        mesh.index_count() % 3U != 0U || mesh.vertex_count() > std::numeric_limits<std::uint32_t>::max() ||
+        mesh.index_count() > std::numeric_limits<std::uint32_t>::max()) return false;
+    if (mesh.static_backing) return mesh.static_backing->identity.stable_id == mesh.resource_id.value.bytes() &&
+        mesh.static_backing->identity.stable_id == mesh.asset.stable_id &&
+        mesh.static_backing->identity.source_fingerprint == mesh.asset.source_fingerprint;
     return std::all_of(mesh.asset.indices.begin(), mesh.asset.indices.end(), [&](const auto index) {
-        return static_cast<std::size_t>(index) < mesh.asset.vertices.size();
+        return static_cast<std::size_t>(index) < mesh.vertex_count();
     });
 }
 
 [[nodiscard]] RuntimeRayTracingBlasKey blas_key(const CookedMeshRecord& mesh) noexcept {
     return RuntimeRayTracingBlasKey{.mesh = mesh.resource_id, .stable_id = mesh.asset.stable_id,
         .source_fingerprint = mesh.asset.source_fingerprint,
-        .vertex_count = static_cast<std::uint32_t>(mesh.asset.vertices.size()),
-        .index_count = static_cast<std::uint32_t>(mesh.asset.indices.size())};
+        .vertex_count = static_cast<std::uint32_t>(mesh.vertex_count()),
+        .index_count = static_cast<std::uint32_t>(mesh.index_count())};
 }
 
 [[nodiscard]] std::uint32_t instance_hash24(const RenderMeshInstance& instance) noexcept {

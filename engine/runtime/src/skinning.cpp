@@ -94,6 +94,14 @@ bool RuntimeSkinningCache::reset(const std::filesystem::path &root, std::string 
         d->clear();
     return true;
 }
+std::vector<world::ResourceId> RuntimeSkinningCache::rig_meshes() const {
+    std::vector<world::ResourceId> result;
+    for (const auto& [id, rig] : impl_->rigs) {
+        (void)id;
+        for (const auto& node : rig.nodes) if (node.mesh.valid()) result.push_back(node.mesh);
+    }
+    return result;
+}
 void RuntimeSkinningCache::begin_frame() {
     impl_->evaluated_vertices = 0;
     for (auto &[id, e] : impl_->entries) {

@@ -68,8 +68,8 @@ RuntimeGpuPbrBatchBuildResult build_runtime_gpu_pbr_batch_plan(
                 instance.mesh.value.to_string() + "`.";
             return result;
         }
-        if (mesh->asset.indices.empty() ||
-            mesh->asset.indices.size() > std::numeric_limits<std::uint32_t>::max()) {
+        if (mesh->index_count() == 0U ||
+            mesh->index_count() > std::numeric_limits<std::uint32_t>::max()) {
             result.plan = {};
             result.diagnostics = "Runtime GPU PBR mesh has an invalid index count.";
             return result;
@@ -79,7 +79,7 @@ RuntimeGpuPbrBatchBuildResult build_runtime_gpu_pbr_batch_plan(
         if (found == batch_lookup.end()) {
             const std::uint32_t batch_index = static_cast<std::uint32_t>(result.plan.batches.size());
             result.plan.batches.push_back(RuntimeGpuDrawBatch{
-                .index_count = static_cast<std::uint32_t>(mesh->asset.indices.size()),
+                .index_count = static_cast<std::uint32_t>(mesh->index_count()),
                 .first_index = 0U,
                 .vertex_offset = 0,
             });

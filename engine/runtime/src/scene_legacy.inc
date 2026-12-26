@@ -1157,7 +1157,9 @@ private:
                 std::abs(instance.authored.scale.y),
                 std::abs(instance.authored.scale.z),
             });
-            radius = std::max(radius, mesh_radius(record->asset) * scale);
+            const float origin_radius = record->static_backing
+                ? record->static_backing->origin_radius : mesh_radius(record->asset);
+            radius = std::max(radius, origin_radius * scale);
         }
         minimum.x = std::min(minimum.x, position.x - radius);
         minimum.y = std::min(minimum.y, position.y - radius);
@@ -1247,7 +1249,8 @@ bool CookedMeshCatalog::load(const std::filesystem::path& content_root) {
         }
         if (!iterator->is_regular_file() || iterator->path().extension() != ".vmeshc") continue;
 
-        auto loaded = render::load_mesh_asset(iterator->path());
+        render::MeshAssetFileReceipt receipt{};
+        auto loaded = render::load_mesh_asset(iterator->path(), receipt);
         if (!loaded.asset.has_value()) {
             diagnostics_ = "Could not load cooked runtime mesh `" +
                 iterator->path().generic_string() + "`: " + loaded.diagnostics;
@@ -1269,10 +1272,21 @@ bool CookedMeshCatalog::load(const std::filesystem::path& content_root) {
             .resource_id = resource,
             .path = iterator->path(),
             .asset = std::move(*loaded.asset),
+            .file_receipt = receipt,
         });
     }
 
     return true;
+}
+
+void CookedMeshCatalog::release_static_upload_payloads(
+    const std::span<const world::ResourceId> rig_meshes
+) {
+    const std::unordered_set<world::ResourceId, world::ResourceIdHash> pinned(
+        rig_meshes.begin(), rig_meshes.end());
+    for (auto& record : records_) {
+        if (!pinned.contains(record.resource_id)) detail::release_verified_static_upload_payload(record);
+    }
 }
 
 const CookedMeshRecord* CookedMeshCatalog::find(const world::ResourceId resource_id) const noexcept {
@@ -2324,6 +2338,7 @@ bool RuntimeSceneRenderer::initialize(
         return false;
     }
     state_->gpu_meshlet_plan = std::move(gpu_meshlet_build.plan);
+    state_->catalog.release_static_upload_payloads(state_->skinning.rig_meshes());
     if (!state_->materials.initialize(
             device,
             render::TextureFormat::rgba16_float,
@@ -3352,16 +3367,21 @@ bool RuntimeSceneRenderer::render_legacy(
             );
             return false;
         }
+        // One lease per first upload or reupload. It owns the exact decoded
+        // streams until both synchronous buffer writes have completed.
+        render::MeshAssetDecodeResult lease;
+        const auto* upload = detail::acquire_static_mesh_upload(*record, lease, diagnostics);
+        if (!upload) return false;
         auto vertices = create_buffer_with_data(
             *state_->device,
             render::BufferUsage::vertex,
-            std::as_bytes(std::span{record->asset.vertices}),
+            std::as_bytes(std::span{upload->vertices}),
             "VICE Runtime resident mesh vertices"
         );
         auto indices = create_buffer_with_data(
             *state_->device,
             render::BufferUsage::index,
-            std::as_bytes(std::span{record->asset.indices}),
+            std::as_bytes(std::span{upload->indices}),
             "VICE Runtime resident mesh indices"
         );
         if (!vertices || !indices) {
@@ -3377,8 +3397,8 @@ bool RuntimeSceneRenderer::render_legacy(
             State::MeshGpu{
                 .vertices = std::move(vertices),
                 .indices = std::move(indices),
-                .index_count = static_cast<std::uint32_t>(record->asset.indices.size()),
-                .bounds = runtime_mesh_bounding_sphere(record->asset.vertices),
+                .index_count = static_cast<std::uint32_t>(upload->indices.size()),
+                .bounds = record->static_backing ? record->static_backing->bounds : runtime_mesh_bounding_sphere(upload->vertices),
                 .source_fingerprint = record->asset.source_fingerprint,
             }
         );

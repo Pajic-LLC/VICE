@@ -19,6 +19,8 @@ class RuntimeSkinningCache {
     RuntimeSkinningCache(const RuntimeSkinningCache &) = delete;
     RuntimeSkinningCache &operator=(const RuntimeSkinningCache &) = delete;
     bool reset(const std::filesystem::path &, std::string *diagnostics = nullptr);
+    // Includes rigid, inactive and unspawned parts in every loaded rig.
+    [[nodiscard]] std::vector<world::ResourceId> rig_meshes() const;
     void begin_frame();
     bool evaluate(const world::World &, world::PersistentId, const render::MeshAsset &,
                   SkinningMeshView &, std::string *diagnostics = nullptr);

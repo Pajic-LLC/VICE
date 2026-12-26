@@ -24,17 +24,35 @@
 namespace vice::runtime {
 struct ProxyMeshCatalogueView;
 
+// Only the renderer's private catalogue opts into dropping static CPU upload
+// streams after full decode and meshlet-plan validation. Editor/full-decoder
+// users continue to get complete MeshAsset values.
+struct ValidatedStaticMeshPayload {
+    render::MeshAssetHeader identity;
+    RuntimeBoundingSphere bounds;
+    float origin_radius = 0.0F;
+};
+
 struct CookedMeshRecord {
     world::ResourceId resource_id{};
     std::filesystem::path path;
     render::MeshAsset asset;
     bool runtime_generated = false;
     std::uint64_t additional_resident_geometry_bytes = 0;
+    std::optional<ValidatedStaticMeshPayload> static_backing{};
+    render::MeshAssetFileReceipt file_receipt{};
+    [[nodiscard]] std::size_t vertex_count() const noexcept {
+        return static_backing ? static_backing->identity.vertex_count : asset.vertices.size();
+    }
+    [[nodiscard]] std::size_t index_count() const noexcept {
+        return static_backing ? static_backing->identity.index_count : asset.indices.size();
+    }
 };
 
 class CookedMeshCatalog final {
 public:
     [[nodiscard]] bool load(const std::filesystem::path& content_root);
+    void release_static_upload_payloads(std::span<const world::ResourceId> rig_meshes);
     [[nodiscard]] const CookedMeshRecord* find(world::ResourceId resource_id) const noexcept;
     [[nodiscard]] std::span<const CookedMeshRecord> records() const noexcept;
     [[nodiscard]] const std::string& diagnostics() const noexcept;
