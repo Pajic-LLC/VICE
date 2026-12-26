@@ -1,5 +1,6 @@
 #include "content_budget.hpp"
 #include "audio_output.hpp"
+#include "powertrain.hpp"
 #include <algorithm>
 #include <cmath>
 #include <limits>
@@ -60,6 +61,7 @@ struct System::Impl {
         }
     };
     std::unordered_map<world::PersistentId, Program, world::PersistentIdHash> programs;
+    std::unordered_map<world::PersistentId, detail::Powertrain, world::PersistentIdHash> motors;
     AudioOutput output;
     double remainder = 0;
     std::uint64_t audio_frame_clock = 0;
@@ -210,6 +212,14 @@ std::vector<float> System::render_audio(std::size_t frames) const {
         const auto sound = impl_->sounds.find(p->sound);
         if (sound == impl_->sounds.end())
             continue;
+        if (const auto motor = impl_->motors.find(e.id); motor != impl_->motors.end()) {
+            auto spatial = *p;
+            spatial.gain = 1; // The voice ramps master gain along with RPM.
+            const auto pan = impl_->observed_audio(spatial, e.entity, e.id);
+            if (pan.left_gain != 0 || pan.right_gain != 0)
+                motor->second.mix(stereo, p->time, pan.left_gain, pan.right_gain);
+            continue;
+        }
         const auto o = impl_->observed_audio(*p, e.entity, e.id);
         if (o.left_gain == 0 && o.right_gain == 0)
             continue;
@@ -352,6 +362,11 @@ bool System::advance_timed(double seconds, double audio_seconds, std::string *d)
             // reset() runs a zero-time presentation evaluation before the game
             // can rebind programs. Preserve the saved timeline phase until then.
             const double duration = static_cast<double>(sound->second.samples.size()) / 48000;
+            if (const auto motor = impl_->motors.find(e.id); motor != impl_->motors.end()) {
+                p->time += motor->second.advance(frames);
+                emitters.emplace_back(e.entity, *p);
+                continue;
+            }
             p->time += audio_seconds * p->pitch;
             if (p->looping)
                 p->time = std::fmod(p->time, duration);
@@ -375,6 +390,8 @@ bool System::advance_timed(double seconds, double audio_seconds, std::string *d)
             return fail(d, "Could not publish sound clock.");
     impl_->remainder = wanted - static_cast<double>(frames);
     impl_->audio_frame_clock += frames;
+    if (frames)
+        for (auto& entry : impl_->motors) entry.second.from = entry.second.to;
     impl_->output.push(mixed);
     return true;
 }
@@ -480,6 +497,7 @@ bool System::control_audio(world::PersistentId id, float gain, float pitch, bool
     auto p = entity ? impl_->world->audio_emitter(*entity) : std::nullopt;
     if (!p)
         return false;
+    if (impl_->motors.contains(id)) return false;
     if (impl_->programs.contains(id) && (!playing || restart || pitch != 1.0F))
         return false; // Bound programs accept gain changes, not transport changes.
     p->gain = gain;
@@ -511,10 +529,46 @@ std::optional<AnimationObservation> System::animation(world::PersistentId id) co
     }
     return observation;
 }
+bool System::bind_motor(world::PersistentId output, std::span<const MotorLayer> layers, float rpm) {
+    if (!impl_->current() || layers.empty() || layers.size() > max_motor_layers ||
+        !std::isfinite(rpm) || rpm < 100 || rpm > 30000 || impl_->programs.contains(output)) return false;
+    const auto entity = impl_->world->find(output);
+    auto p = entity ? impl_->world->audio_emitter(*entity) : std::nullopt;
+    if (!p) return false;
+    detail::Powertrain voice;
+    for (const auto& layer : layers) {
+        const auto sound = impl_->sounds.find(layer.sound);
+        if (sound == impl_->sounds.end() || !voice.add(sound->second, layer)) return false;
+    }
+    if (voice.banks[0].empty() || voice.banks[1].empty()) return false;
+    p->playing = p->looping = true;
+    p->pitch = 1;
+    voice.from = voice.to = {rpm, 0, 0, p->gain};
+    auto [it, added] = impl_->motors.try_emplace(output);
+    if (!impl_->world->set_audio_emitter(*entity, *p)) {
+        if (added) impl_->motors.erase(it);
+        return false;
+    }
+    it->second = std::move(voice);
+    return true;
+}
+bool System::control_motor(world::PersistentId output, float rpm, float load, float boost, float gain) {
+    const auto unit = [](float v) { return v >= 0 && v <= 1; };
+    if (!impl_->current() || !std::isfinite(rpm) || rpm < 100 || rpm > 30000 ||
+        !unit(load) || !unit(boost) || !unit(gain)) return false;
+    const auto voice = impl_->motors.find(output);
+    const auto entity = impl_->world->find(output);
+    auto p = entity ? impl_->world->audio_emitter(*entity) : std::nullopt;
+    if (!p || voice == impl_->motors.end()) return false;
+    p->gain = gain;
+    if (!impl_->world->set_audio_emitter(*entity, *p)) return false;
+    voice->second.to = {rpm, load, boost, gain};
+    return true;
+}
 bool System::bind_audio_program(world::PersistentId output,
                                 std::span<const world::PersistentId> cues,
                                 std::uint64_t initial_phase_frames) {
-    if (!impl_->current() || cues.empty() || cues.size() > max_audio_program_cues)
+    if (!impl_->current() || impl_->motors.contains(output) || cues.empty() || cues.size() > max_audio_program_cues)
         return false;
     const auto entity = impl_->world->find(output);
     auto emitter = entity ? impl_->world->audio_emitter(*entity) : std::nullopt;

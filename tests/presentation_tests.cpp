@@ -1,4 +1,5 @@
 #include "presentation_fixture.hpp"
+#include <vice/runtime/motor_audio.hpp>
 #include <algorithm>
 #include <array>
 #include <limits>
@@ -6,6 +7,71 @@
 #include <vice/tools/mesh_cooker.hpp>
 #include <vice/tools/world_edit.hpp>
 namespace {
+void motor_test() {
+    using namespace fixture;
+    namespace sdk = vice::runtime::module;
+    sdk::HostApi host;
+    host.size = sdk::host_api_v1_presentation_proxy_extent;
+    require(sdk::Context(&host).control_motor({}, 800, 0, 0, 0) == sdk::Result::unavailable,
+            "prior ABI cannot access motor callbacks");
+    sdk::MotorDrive drive;
+    sdk::MotorTune tune;
+    sdk::VehicleSnapshot v;
+    v.wheels[0].grounded = 1;
+    require(drive.update(tune,v,.1F) && drive.rpm == tune.idle, "idle");
+    v.throttle = 1;
+    drive.update(tune,v,.5F,true);
+    require(drive.gear == 0 && drive.rpm > 5000 && drive.boost > .35F, "free rev");
+    v.forward_speed = 19;
+    drive.update(tune,v,.1F);
+    require(drive.gear == 2 && drive.shift_left > 0 && drive.boost < .1F, "shift unloads");
+    drive.update(tune,v,.65F);
+    const float rpm = drive.rpm;
+    v.throttle = 0;
+    drive.update(tune,v,.15F);
+    require(drive.rpm > 2000 && drive.rpm < rpm && drive.boost < .04F, "lift under way");
+    v.forward_speed = -2;
+    v.throttle = -1;
+    drive.update(tune,v,.4F);
+    require(drive.gear == -1 && drive.load > .9F, "reverse");
+    tune.gears = 11;
+    require(!drive.update(tune,v,.1F), "invalid tune");
+
+    Data f;
+    auto& w = f.world;
+    for (const auto& e : w.snapshot().entities) if (e.audio_emitter) {
+        auto p = *e.audio_emitter;
+        p.playing = false;
+        require(w.set_audio_emitter(*w.find(e.persistent_id),p), "mute fixture");
+    }
+    const auto id = world::PersistentId::random();
+    const auto entity = *w.create_entity(id);
+    std::array<presentation::MotorLayer,3> layers{};
+    for (unsigned i=0; i<3; ++i) {
+        const auto asset = world::ResourceId{world::PersistentId::random()};
+        require(w.create_resource(asset).has_value(), "motor resource");
+        layers[i] = {asset, 1, i, 1};
+        require(presentation::write_pcm(f.workspace.cooked_root / ("motor"+std::to_string(i)+".vpcmc"),
+            {asset,std::vector<float>(1600,.1F * static_cast<float>(i+1)),48000}), "motor fixture");
+    }
+    require(w.set_spatial_state(entity,*w.spatial_state(*w.find(camera))) &&
+            w.set_audio_emitter(entity,{.sound=layers[0].sound,.gain=1}), "motor emitter");
+    presentation::System mixer;
+    require(mixer.reset(w,f.workspace.cooked_root) && mixer.bind_motor(id,layers,1800), "admit motor");
+    require(!mixer.control_audio(id,1,1,true,false) && !mixer.bind_audio_program(id,std::array{id},0),
+            "exclusive transport");
+    layers[0].turns = 0;
+    require(!mixer.bind_motor(id,layers,1800) && !mixer.control_motor(id,NAN,0,0,1) &&
+            mixer.control_motor(id,3600,1,1,1), "reject bad state atomically");
+    const auto pcm = mixer.render_audio(480);
+    require(pcm == mixer.render_audio(480) && std::abs(pcm.front()-.07071F)<.001F &&
+            std::abs(pcm.back()-.35355F)<.002F, "deterministic coast to loaded induction ramp");
+    require(mixer.advance_timed(0,.01) && std::abs(w.audio_emitter(entity)->time-.0075)<1e-8,
+            "integrate crank ramp using device time");
+    require(mixer.control_motor(id,3600,0,0,0) && mixer.advance(.01) &&
+            mixer.render_audio(16).front()==0 && std::abs(w.audio_emitter(entity)->time-.0175)<1e-8,
+            "silent motor keeps phase");
+}
 void audio_program_test() {
     using namespace fixture;
     Data f;
@@ -128,6 +194,7 @@ void audio_program_test() {
 }
 }
 int main() {
+    motor_test();
     audio_program_test();
     using namespace fixture;
     Data f;
