@@ -92,18 +92,19 @@ const WorldBridge::CharacterRecord* WorldBridge::find_character_record(
 }
 
 std::optional<CharacterId> WorldBridge::available_character_id(
-    const Domain& domain,
+    const Domain& domain,world::RegionId region,
     CharacterId preferred
-) noexcept {
+) const noexcept {
     constexpr std::uint32_t native_invalid = std::numeric_limits<std::uint32_t>::max();
     if (!preferred || preferred.value == native_invalid) {
         preferred = CharacterId{1};
     }
 
     CharacterId candidate = preferred;
-    const std::size_t attempts = domain.character_count() + 1U;
+    const std::size_t attempts = domain.character_count() + characters_.size() + 1U;
     for (std::size_t attempt = 0; attempt < attempts; ++attempt) {
-        if (!domain.character_state(candidate).has_value()) {
+        const bool reserved=std::any_of(characters_.begin(),characters_.end(),[&](const auto& c){return c.reserved_region==region&&c.character==candidate;});
+        if (!reserved&&!domain.character_state(candidate).has_value()) {
             return candidate;
         }
         candidate.value = candidate.value >= native_invalid - 1U
@@ -147,6 +148,7 @@ bool WorldBridge::register_region(
 }
 
 bool WorldBridge::unregister_region(const world::RegionId region) noexcept {
+    if(std::any_of(characters_.begin(),characters_.end(),[&](const auto& c){return c.reserved_region==region;}))return false;
     const auto found = std::find_if(
         regions_.begin(),
         regions_.end(),
@@ -405,7 +407,7 @@ bool WorldBridge::create_character(
         return false;
     }
 
-    const auto local_id = available_character_id(*registration->domain, desc.id);
+    const auto local_id = available_character_id(*registration->domain,spatial->region,desc.id);
     if (!local_id.has_value()) {
         return false;
     }
@@ -436,6 +438,29 @@ bool WorldBridge::remove_character(world::World& world,const simulation::Coordin
     std::erase_if(characters_,[&](const auto& record){return record.owner==*owner;});remove_activation_requests(*owner);return true;
 }
 
+bool WorldBridge::character_reserved(world::PersistentId owner)const noexcept{
+    const auto* record=find_character_record(owner);return record&&record->reserved_region.valid();
+}
+std::optional<CharacterDesc> WorldBridge::reserve_character(const world::World& w,
+    const simulation::Coordinator& coordinator,world::EntityId e){
+    const auto id=character_id(w,coordinator,e);const auto spatial=w.spatial_state(e);const auto owner=w.persistent_id(e);
+    if(!id||!spatial||!owner||!w.articulated_owned(e)||w.character_attachment(e))return std::nullopt;
+    auto* record=find_character_record(*owner);auto* reg=find_region(spatial->region);
+    const auto state=reg?reg->domain->character_state(*id):std::nullopt;
+    if(!record||!reg||!state)return std::nullopt;
+    auto desc=record->creation;desc.id=*id;desc.position=state->position;
+    record->reserved_region=spatial->region;remove_activation_requests(*owner);return desc;
+}
+bool WorldBridge::release_reserved_character(const world::World& w,const simulation::Coordinator& coordinator,world::EntityId e){
+    const auto spatial=w.spatial_state(e);const auto owner=w.persistent_id(e);
+    if(!spatial||!owner||w.character_attachment(e))return false;
+    auto* record=find_character_record(*owner);auto* reg=find_region(spatial->region);
+    if(!record||!reg||record->reserved_region!=spatial->region||!coordinator.registered(reg->domain->id()))return false;
+    const auto state=reg->domain->character_state(record->character);
+    if(!state||state->ground_state!=CharacterGroundState::grounded||state->pending_jump_speed)return false;
+    record->creation.position=state->position;record->reserved_region={};return true;
+}
+
 std::optional<CharacterId> WorldBridge::character_id(
     const world::World& world,
     const simulation::Coordinator& coordinator,
@@ -453,7 +478,7 @@ std::optional<CharacterId> WorldBridge::character_id(
 
     const auto* record = find_character_record(*owner);
     const auto* registration = find_region(spatial->region);
-    if (record == nullptr || registration == nullptr ||
+    if (record == nullptr || record->reserved_region.valid() || registration == nullptr ||
         !coordinator.registered(registration->domain->id()) ||
         !registration->domain->character_state(record->character).has_value()) {
         return std::nullopt;
@@ -505,7 +530,7 @@ bool WorldBridge::handoff_character(
     auto* record = find_character_record(*owner);
     auto* source = find_region(previous_spatial->region);
     auto* target = find_region(target_region);
-    if (record == nullptr || source == nullptr || target == nullptr ||
+    if (record == nullptr || record->reserved_region.valid() || source == nullptr || target == nullptr ||
         source->domain == target->domain || source->island == target->island ||
         !coordinator.registered(source->domain->id()) ||
         !coordinator.registered(target->domain->id())) {
@@ -531,7 +556,7 @@ bool WorldBridge::handoff_character(
         return false;
     }
 
-    const auto target_id = available_character_id(*target->domain, record->character);
+    const auto target_id = available_character_id(*target->domain,target_region,record->character);
     if (!target_id.has_value()) {
         return false;
     }

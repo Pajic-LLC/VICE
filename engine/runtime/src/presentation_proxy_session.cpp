@@ -16,10 +16,12 @@ std::optional<FinalVisualNodeSample> actual_final(const void* raw,const world::W
         auto handle=world.find(root);if(!handle)return {};
         auto player=world.animation(*handle);if(!player)return {};
         const auto visual=world.visual_rotation_revision(*handle),revision=world.presentation_revision();
+        const auto articulated=world.articulated_pose_revision(*handle),ownership=world.articulated_ownership_revision();
         auto pose=system.visual_node_pose(root,node);
         if(!pose||world.find(root)!=handle||world.animation(*handle)!=player||
-            world.presentation_revision()!=revision||world.visual_rotation_revision(*handle)!=visual)return {};
-        return FinalVisualNodeSample{frame,revision,root,*handle,player->rig,node,*player,*pose,visual};
+            world.presentation_revision()!=revision||world.visual_rotation_revision(*handle)!=visual||
+            world.articulated_pose_revision(*handle)!=articulated||world.articulated_ownership_revision()!=ownership)return {};
+        return FinalVisualNodeSample{frame,revision,root,*handle,player->rig,node,*player,*pose,visual,articulated,ownership};
     }catch(...){return {};}
 }
 }

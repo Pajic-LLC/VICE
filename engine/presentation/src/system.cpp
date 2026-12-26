@@ -120,6 +120,7 @@ System::System() : impl_(std::make_unique<Impl>()) {}
 System::~System() = default;
 bool System::enabled() const noexcept { return impl_->has_components; }
 bool System::reset(world::World &w, const std::filesystem::path &root, std::string *d) {
+    if(!w.articulated_solver_clear())return fail(d,"Cannot reset presentation during articulated ownership.");
     auto next = std::make_unique<Impl>();
     next->world = &w;
     next->revision = w.presentation_revision();
@@ -284,6 +285,42 @@ bool System::advance_timed(double seconds, double audio_seconds, std::string *d)
     std::vector<std::pair<world::EntityId, world::AnimationPlayer>> players;
     std::vector<std::pair<world::EntityId, world::AudioEmitter>> emitters;
     for (const auto &root : impl_->roots) {
+        // Freeze base motion and persistent rig-part transforms while the
+        // actual solver owns this root. Renderer/readback use current overlay;
+        // unrelated roots and audio continue normally.
+        if(const auto physical=impl_->world->articulated_pose(root.entity)){
+            // Recovering ownership stays reserved while the actual
+            // presentation service validates and publishes every rig part
+            // from the reviewed staged return animation. No base frame
+            // sneaks into rendering or checkpoints mid-transition.
+            if(physical->phase==world::ArticulatedPosePhase::return_verification&&physical->return_prepared&&!physical->return_presentation_ready){
+                const auto player=impl_->world->animation(root.entity);const auto spatial=impl_->world->spatial_state(root.entity);
+                if(!player||!spatial||player->rig!=physical->rig)return fail(d,"Articulated return root unavailable.");
+                const auto r=impl_->rigs.find(player->rig);
+                if(r==impl_->rigs.end())return fail(d,"Articulated return rig unavailable.");
+                const auto& rig=r->second;
+                std::vector<Pose> pose;
+                const bool sampled=player->blend_weight>0?sample_blended_pose(rig,player->clip,player->time,player->blend_clip,player->blend_time,player->blend_weight,pose):
+                    sample_pose(rig,player->clip,player->time,pose);
+                if(!sampled)return fail(d,"Articulated return animation unavailable.");
+                const auto transform=root_pose(*impl_->world,root.entity);
+                std::vector<world::ArticulatedReturnPart> parts;
+                for(const auto& part:impl_->parts)if(part.binding.root==root.id){
+                    if(impl_->world->find(part.id)!=part.entity||impl_->world->rig_part(part.entity)!=part.binding||
+                       part.binding.node>=rig.nodes.size())return fail(d,"Articulated return part identity changed.");
+                    const auto mesh=rig.nodes[part.binding.node].mesh;
+                    const auto bound=impl_->world->resource_reference(part.entity,world::ResourceRole::render_mesh);
+                    if(mesh.valid()?bound!=mesh:bound.has_value())return fail(d,"Articulated return part mesh changed.");
+                    const auto result=find_skin(rig,part.binding.node)?transform:compose(transform,pose[part.binding.node]);
+                    const auto point=spatial->global_position;
+                    parts.push_back({part.entity,{{point.x+result.translation.x,point.y+result.translation.y,point.z+result.translation.z},spatial->region},
+                        {{result.rotation.x,result.rotation.y,result.rotation.z,result.rotation.w},{result.scale,result.scale,result.scale}}});
+                }
+                if(!impl_->world->publish_articulated_return_parts(root.entity,physical->activation,parts))
+                    return fail(d,"Could not publish complete articulated return parts.");
+            }
+            continue;
+        }
         auto p = impl_->world->animation(root.entity);
         if (!p)
             return fail(d, "Animation root is missing.");
@@ -400,6 +437,7 @@ bool System::control_animation(world::PersistentId id, std::uint32_t clip, float
     if (!impl_->current())
         return false;
     const auto entity = impl_->world->find(id);
+    if(entity&&impl_->world->articulated_owned(*entity))return false;
     auto p = entity ? impl_->world->animation(*entity) : std::nullopt;
     if (!p)
         return false;
@@ -442,11 +480,24 @@ std::optional<Pose> System::visual_node_pose(world::PersistentId id,std::uint32_
     if(!sample_world_visual_pose(*impl_->world,*entity,rig->second,*p,pose))return std::nullopt;
     return pose[node];
 }
+bool System::can_sample_animation(world::PersistentId id,const world::AnimationPlayer& intent) const {
+    if(!impl_->current()||!world::valid(intent))return false;
+    const auto entity=impl_->world->find(id);
+    const auto live=entity?impl_->world->animation(*entity):std::nullopt;
+    if(!live||live->rig!=intent.rig)return false;
+    const auto rig=impl_->rigs.find(intent.rig);
+    if(rig==impl_->rigs.end()||intent.clip>=rig->second.clips.size()||
+       (intent.blend_weight>0&&intent.blend_clip>=rig->second.clips.size()))return false;
+    std::vector<Pose> poses;
+    return intent.blend_weight>0
+        ? sample_blended_pose(rig->second,intent.clip,intent.time,intent.blend_clip,intent.blend_time,intent.blend_weight,poses)
+        : sample_pose(rig->second,intent.clip,intent.time,poses);
+}
 bool System::set_visual_rotations(world::PersistentId id,std::span<const world::LocalVisualRotationOffset> offsets) {
     if(!impl_->current()||offsets.size()>world::max_visual_rotation_offsets)return false;
     const auto entity=impl_->world->find(id);
     const auto p=entity?impl_->world->animation(*entity):std::nullopt;
-    if(!p||!active(*impl_->world,*entity))return false;
+    if(!p||impl_->world->articulated_owned(*entity)||!active(*impl_->world,*entity))return false;
     const auto rig=impl_->rigs.find(p->rig);
     if(rig==impl_->rigs.end())return false;
     if(offsets.empty())return impl_->world->store_visual_rotations(*entity,offsets);
@@ -463,6 +514,7 @@ bool System::control_animation_mix(world::PersistentId id, std::uint32_t clip,
     if (!impl_->current() || !std::isfinite(weight) || weight < 0 || weight > 1 ||
         !std::isfinite(rate) || rate < 0 || rate > 8) return false;
     const auto entity = impl_->world->find(id);
+    if(entity&&impl_->world->articulated_owned(*entity))return false;
     auto p = entity ? impl_->world->animation(*entity) : std::nullopt;
     if (!p) return false;
     const auto rig = impl_->rigs.find(p->rig);

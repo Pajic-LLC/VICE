@@ -17,10 +17,11 @@ bool validate_characters(const WorldSnapshot& snapshot, std::string* diagnostics
 bool World::set_character(EntityId entity, const Character& c) {
     if (!alive(entity) || !slots_[entity.index].spatial_state || slots_[entity.index].rigid_box || slots_[entity.index].rig_part || !valid(c)) return false;
     if (slots_[entity.index].character == c) return true;
+    if(articulated_owned(entity))return false;
     slots_[entity.index].character = c; ++character_revision_; return true;
 }
 bool World::clear_character(EntityId entity) {
-    if (!clear_character_attachment(entity)) return false;
+    if (articulated_owned(entity)||!clear_character_attachment(entity)) return false;
     if (!alive(entity)) return false;
     auto& c = slots_[entity.index].character;
     if (c) { c.reset(); ++character_revision_; }

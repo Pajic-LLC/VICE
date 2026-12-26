@@ -55,7 +55,7 @@ bool World::sync_character_attachment(EntityId e) {
     return set_spatial_state(e,pose) && set_character(e,c);
 }
 bool World::set_character_attachment(EntityId e,const CharacterAttachment& a) {
-    if(!alive(e) || !slots_[e.index].character || !slots_[e.index].spatial_state || !valid(a))return false;
+    if(!alive(e) || articulated_owned(e) || !slots_[e.index].character || !slots_[e.index].spatial_state || !valid(a))return false;
     const auto parent=find(a.carrier);
     if(!parent || *parent==e || !rigid_box(*parent) || rigid_box(*parent)->trigger || !spatial_state(*parent))return false;
     const auto before=slots_[e.index].character_attachment;
@@ -65,7 +65,7 @@ bool World::set_character_attachment(EntityId e,const CharacterAttachment& a) {
     slots_[e.index].character_attachment=before;return false;
 }
 bool World::clear_character_attachment(EntityId e) {
-    if(!alive(e))return false;
+    if(!alive(e)||articulated_owned(e))return false;
     if(slots_[e.index].character_attachment){if(!advance_attachment_revision())return false;slots_[e.index].character_attachment.reset();}
     return true;
 }
