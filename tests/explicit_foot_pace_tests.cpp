@@ -6,6 +6,7 @@
 #include <iostream>
 #include <limits>
 #include <stdexcept>
+#include <string>
 using namespace vice::runtime::module::gameplay;
 #define CK(x) do{if(!(x))throw std::runtime_error(std::string(#x)+" at line "+std::to_string(__LINE__));}while(false)
 static bool same(Stick a,Stick b){return std::bit_cast<std::uint32_t>(a.x)==std::bit_cast<std::uint32_t>(b.x)&&std::bit_cast<std::uint32_t>(a.y)==std::bit_cast<std::uint32_t>(b.y);}
