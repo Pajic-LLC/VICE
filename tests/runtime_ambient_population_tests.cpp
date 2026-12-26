@@ -141,4 +141,41 @@ void outbound_branch_actor_does_not_join_queue(){Host h;h.add(3);auto local=sock
  CHECK(h.actors[0].positive>0&&h.actors[0].at.x>-2);
 }
 void stop_requires_current_ownership(){Host h;h.add(0);Population p;start(p,h);for(int i=0;i<50;++i)step(p,h,h.actors[static_cast<std::size_t>(0)].at);h.clear_writes();sdk::Context c(&h.api);Receipt r{};p.stop_writable(c,{},r,false);CHECK(h.writes==0&&p.status(0).activity==Activity::external);}
-int main(){try{inactive_fixture();invalid_visual_and_actor_roles();route_walk_real_callbacks();queue_capacity_progress_and_return();station_and_local_roam_stay_bounded();real_ownership_preemption();solid_ray_block_and_failure();motion_budget_and_park_no_teleport();deterministic_actor_order();junction_yield_and_writable_stop();retire_invalid_and_stop_with_missing_animation();reserved_actor_no_stale_phantom();explicit_scope_and_policy();invalid_graph_is_rejected();facility_branch_topology();single_region_and_route_guards();middle_decisions_preserve_idle_time();outbound_branch_actor_does_not_join_queue();stop_requires_current_ownership();}catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}std::cout<<"19 typed VICE SDK synthetic ambient population scenarios PASS; no native actors, art, physics or gameplay claim\n";}
+void local_only_authored_plan(){
+ Host h;h.add(7);const std::array<Socket,1> local{sockets[7]};
+ Plan actual_local{{},{},{},local};CHECK(valid_plan(actual_local));
+ auto invalid=local;invalid[0].kind=Kind::route_walker;
+ CHECK(!valid_plan({{},{},{},invalid}));
+ CHECK(!valid_plan({{},{},facilities,local}));
+ CHECK(!valid_plan({nodes,{},{},local}));
+ CHECK(!valid_plan({{},{},{},{}}));
+ sdk::Context c(&h.api);Population ambient;Receipt initial{};
+ CHECK(ambient.start(c,actual_local,h.admit(),{},initial,scope));
+ CHECK(ambient.count()==1&&h.writes==0);
+ for(int n=0;n<150;++n)step(ambient,h,local[0].home);
+ CHECK(h.positive>0&&h.invalid==0&&segment_distance(h.actors[0].at,local[0].home,local[0].roam)<.26F);
+}
+void explicit_native_qualification_mode(){
+ Host h;h.add(7);const std::array<Socket,1> local{sockets[7]};
+ const Plan exact{{},{},{},local};
+ auto admission=h.admit();auto test_scope=scope;test_scope.native_qualification_only=true;
+ sdk::Context c(&h.api);Receipt r{};
+ // Release scope cannot qualify an unreviewed actor, nor vice versa.
+ {Population p;CHECK(!p.start(c,exact,admission,{},r,test_scope));}
+ admission.kind=AdmissionKind::native_qualification;
+ admission.native_visual_receipt_sha256={};
+ admission.independently_checked_static_source_sha256=hash1;
+ h.bindings[0].independent_actor_visual_sha256={};
+ {Population p;CHECK(!p.start(c,exact,admission,{},r,scope));}
+ {Population p;auto wrong=admission;wrong.independently_checked_static_source_sha256={};CHECK(!p.start(c,exact,wrong,{},r,test_scope));}
+ {Population p;auto wrong=admission;wrong.native_visual_receipt_sha256=hash3;CHECK(!p.start(c,exact,wrong,{},r,test_scope));}
+ h.bindings[0].independent_actor_visual_sha256=hash2;
+ {Population p;CHECK(!p.start(c,exact,admission,{},r,test_scope));}
+ h.bindings[0].independent_actor_visual_sha256={};
+ {Population p;auto wrong=admission;wrong.kind=AdmissionKind::reviewed_visual;wrong.native_visual_receipt_sha256=hash1;CHECK(!p.start(c,exact,wrong,{},r,scope));}
+ Population p;CHECK(p.start(c,exact,admission,{},r,test_scope));
+ CHECK(p.count()==1&&h.writes==0);
+ for(int n=0;n<150;++n)step(p,h,local[0].home);
+ CHECK(h.positive>0&&h.invalid==0);
+}
+int main(){try{explicit_native_qualification_mode();local_only_authored_plan();inactive_fixture();invalid_visual_and_actor_roles();route_walk_real_callbacks();queue_capacity_progress_and_return();station_and_local_roam_stay_bounded();real_ownership_preemption();solid_ray_block_and_failure();motion_budget_and_park_no_teleport();deterministic_actor_order();junction_yield_and_writable_stop();retire_invalid_and_stop_with_missing_animation();reserved_actor_no_stale_phantom();explicit_scope_and_policy();invalid_graph_is_rejected();facility_branch_topology();single_region_and_route_guards();middle_decisions_preserve_idle_time();outbound_branch_actor_does_not_join_queue();stop_requires_current_ownership();}catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}std::cout<<"21 typed VICE SDK synthetic ambient population scenarios PASS; no native actors, art, physics or gameplay claim\n";}
