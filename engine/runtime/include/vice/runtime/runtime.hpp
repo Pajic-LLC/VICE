@@ -8,6 +8,7 @@
 #include <vice/runtime/module_api.hpp>
 #include <vice/runtime/local_first_person.hpp>
 #include <vice/runtime/offline_focus.hpp>
+#include <vice/runtime/render_resolution.hpp>
 #include <vice/world/world.hpp>
 
 #include <cstdint>
@@ -73,6 +74,11 @@ struct GameContext {
     bool visual_joint_update = false; // explicit opted-in focused update only
     PresentationProxySession* presentation_proxy_session = nullptr; // owner-local native only
     bool presentation_proxy_admit=false,presentation_proxy_update=false;
+    // Dev-only native local mailbox. Cleared each real game update and on focus
+    // loss/stop; capture/editor and retail leave null. The host validates actor,
+    // attachment, tick and current physics before displaying anything.
+    std::optional<module::DeveloperVehicleTelemetry>* developer_vehicle_hud=nullptr;
+    bool developer_vehicle_hud_update=false;
 };
 
 class GameModule {
@@ -154,7 +160,9 @@ struct ApplicationConfig {
     enum class ReviewProfile { standard, balanced, probes, interleaved, quarter };
     ReviewProfile review_profile = ReviewProfile::standard;
     bool size_in_pixels = false;
+    bool development_debug_hud = false; // Explicit dev player sessions only; retail remains off.
     SessionAuthority session_authority = SessionAuthority::unknown;
+    RenderResolution render_resolution = RenderResolution::native;
 };
 
 class RuntimeSceneRenderer;

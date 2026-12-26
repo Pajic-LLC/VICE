@@ -1,4 +1,5 @@
 #include <vice/runtime/module_loader.hpp>
+#include <vice/runtime/developer_hud.hpp>
 #include <vice/runtime/presentation_proxy_session.hpp>
 #include <vice/presentation/system.hpp>
 #include <algorithm>
@@ -1149,6 +1150,29 @@ module::Result host_read_vehicle(void* value,module::EntityId id,module::Vehicle
     return module::Result::unavailable;
 #endif
 }
+module::Result host_publish_developer_vehicle_hud(void* value,const module::DeveloperVehicleTelemetry* request) noexcept {
+    const auto* bridge=current_bridge(value);
+    if(!bridge||!bridge->context||!bridge->writable)return module::Result::wrong_phase;
+    auto& context=*bridge->context;
+    if(!context.developer_vehicle_hud)return module::Result::unavailable;
+    if(!context.developer_vehicle_hud_update||!context.offline_focus||!context.offline_focus->available())return module::Result::wrong_phase;
+    auto& pending=*context.developer_vehicle_hud;
+    pending.reset();
+    if(!request||!valid_developer_vehicle_packet(*request)||request->world_ticks!=context.world.world_clock().ticks)return module::Result::invalid_argument;
+    const auto actor=context.world.find(persistent_id(request->actor));
+    const auto carrier=persistent_id(request->carrier);
+    const auto root=context.world.find(carrier);
+    if(!actor||!root)return module::Result::not_found;
+    const auto attachment=context.world.character_attachment(*actor);
+    if(!attachment||attachment->carrier!=carrier||!context.world.vehicle(*root))return module::Result::invalid_argument;
+#if defined(VICE_RUNTIME_AUTHORED_PHYSICS)
+    if(!context.physics||!context.physics->vehicle(carrier))return module::Result::unavailable;
+    pending=*request;
+    return module::Result::success;
+#else
+    return module::Result::unavailable;
+#endif
+}
 module::Result host_control_vehicle(void* value,module::EntityId id,float throttle,float steering,float brake) noexcept {
     const auto* bridge=current_bridge(value);
     if(!bridge || !bridge->context || !bridge->writable)return module::Result::wrong_phase;
@@ -1980,7 +2004,7 @@ module::Key module_key(platform::Key key) noexcept {
 class DynamicGameModule final : public GameModule {
 public:
     explicit DynamicGameModule(std::unique_ptr<platform::DynamicLibrary> library,
-                               bool offer_local_first_person,bool offer_gamepad,bool offer_visual_joint_offsets,bool offer_presentation_proxies, bool offer_motor) noexcept
+                               bool offer_local_first_person,bool offer_gamepad,bool offer_visual_joint_offsets,bool offer_presentation_proxies, bool offer_motor, bool offer_developer_vehicle_hud) noexcept
         : library_{std::move(library)},offer_gamepad_{offer_gamepad},offer_visual_joint_offsets_{offer_visual_joint_offsets},offer_presentation_proxies_{offer_presentation_proxies} {
         host_.size = offer_presentation_proxies?module::host_api_v1_presentation_proxy_extent:offer_visual_joint_offsets?module::host_api_v1_visual_joint_extent:offer_gamepad ? module::host_api_v1_gamepad_extent : offer_local_first_person
             ? module::host_api_v1_local_first_person_extent : module::host_api_v1_legacy_extent;
@@ -1988,6 +2012,10 @@ public:
             host_.size = module::host_api_v1_motor_extent;
             host_.bind_motor = &host_bind_motor;
             host_.control_motor = &host_control_motor;
+        }
+        if(offer_developer_vehicle_hud){
+            host_.size=module::host_api_v1_developer_vehicle_hud_extent;
+            host_.publish_developer_vehicle_hud=&host_publish_developer_vehicle_hud;
         }
         if (offer_gamepad) host_.read_gamepad=&host_read_gamepad;
         if(offer_visual_joint_offsets){host_.set_visual_joint_offsets=&host_set_visual_joint_offsets;host_.read_visual_rig_node=&host_read_visual_rig_node;}
@@ -2204,7 +2232,8 @@ GameModuleLoadResult load_game_module(const std::filesystem::path& path) {
     const bool offer_visual_joint_offsets=library->symbol(module::visual_joint_offsets_v1_opt_in,nullptr)!=0U;
     const bool offer_presentation_proxies=library->symbol(module::presentation_proxies_v1_opt_in,nullptr)!=0U;
     const bool offer_motor = library->symbol(module::motor_v1_opt_in, nullptr) != 0U;
-    auto module_instance = std::make_unique<DynamicGameModule>(std::move(library),offer_local_first_person,offer_gamepad,offer_visual_joint_offsets,offer_presentation_proxies,offer_motor);
+    const bool offer_developer_vehicle_hud=library->symbol(module::developer_vehicle_hud_v1_opt_in,nullptr)!=0U;
+    auto module_instance = std::make_unique<DynamicGameModule>(std::move(library),offer_local_first_person,offer_gamepad,offer_visual_joint_offsets,offer_presentation_proxies,offer_motor,offer_developer_vehicle_hud);
     if (!module_instance->initialize(load, diagnostics)) {
         result.diagnostics = "Could not initialize game module `" + path.generic_string() + "`: " + diagnostics;
         return result;

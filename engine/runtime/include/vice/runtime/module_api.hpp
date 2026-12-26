@@ -337,6 +337,20 @@ struct VehicleSnapshot {
     double distance=0;
     VehicleWheelSnapshot wheels[4]{};
 };
+// Opt-in developer-only diagnostics. Actual speed/controls/force are read
+// by the host from the current authorized actor/carrier solver observation,
+// never supplied by this module. Flags independently admit modeled fields.
+inline constexpr std::uint32_t developer_vehicle_rpm=1U;
+inline constexpr std::uint32_t developer_vehicle_gear=2U;
+inline constexpr std::uint32_t developer_vehicle_force=4U;
+inline constexpr std::uint32_t developer_vehicle_flags=7U;
+struct DeveloperVehicleTelemetry {
+    std::uint32_t size=sizeof(DeveloperVehicleTelemetry),flags=0;
+    EntityId actor{},carrier{};
+    std::uint64_t world_ticks=0;
+    float modeled_rpm=0,requested_force_n=0;
+    std::int32_t modeled_gear=0;
+};
 struct CharacterAttachmentSnapshot {
     std::uint32_t size=sizeof(CharacterAttachmentSnapshot),attached=0;
     EntityId carrier{};
@@ -825,6 +839,7 @@ struct HostApi {
     Result (*read_presentation_proxy)(void*,EntityId,PresentationProxySnapshot*) noexcept=nullptr;
     Result (*bind_motor)(void*, EntityId, const MotorLayer*, std::uint32_t, float) noexcept = nullptr;
     Result (*control_motor)(void*, EntityId, float, float, float, float) noexcept = nullptr;
+    Result (*publish_developer_vehicle_hud)(void*,const DeveloperVehicleTelemetry*) noexcept = nullptr;
 };
 
 inline constexpr std::size_t host_api_v1_size = offsetof(HostApi, read_entity);
@@ -841,6 +856,9 @@ inline constexpr const char* presentation_proxies_v1_opt_in="vice_enable_present
 
 inline constexpr std::size_t host_api_v1_motor_extent = offsetof(HostApi, control_motor) + sizeof(decltype(HostApi::control_motor));
 inline constexpr const char* motor_v1_opt_in = "vice_enable_motor_audio_v1";
+inline constexpr const char* developer_vehicle_hud_v1_opt_in="vice_enable_developer_vehicle_hud_v1";
+inline constexpr std::size_t host_api_v1_developer_vehicle_hud_extent=
+    offsetof(HostApi,publish_developer_vehicle_hud)+sizeof(decltype(HostApi::publish_developer_vehicle_hud));
 
 struct ModuleApi {
     std::uint32_t abi_version = module::abi_version;
@@ -1133,6 +1151,10 @@ public:
     [[nodiscard]] Result control_motor(EntityId output, float rpm, float load, float boost, float gain) const noexcept {
         if (!host_ || host_->size < host_api_v1_motor_extent || !host_->control_motor) return Result::unavailable;
         return host_->control_motor(host_->context, output, rpm, load, boost, gain);
+    }
+    [[nodiscard]] Result publish_developer_vehicle_hud(const DeveloperVehicleTelemetry& value)const noexcept {
+        if(!host_||host_->size<host_api_v1_developer_vehicle_hud_extent||!host_->publish_developer_vehicle_hud)return Result::unavailable;
+        return host_->publish_developer_vehicle_hud(host_->context,&value);
     }
     [[nodiscard]] Result bind_audio_program(EntityId output, const EntityId *cues, std::uint32_t count,
                                             std::uint64_t initial_phase_frames = 0) const noexcept {
