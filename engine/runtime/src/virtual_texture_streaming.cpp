@@ -305,6 +305,8 @@ RuntimeVirtualTextureResidentPoolUpdateResult RuntimeVirtualTextureResidentPool:
     std::sort(state_->resident_tiles.begin(), state_->resident_tiles.end(), [](const auto& left, const auto& right) {
         return key_less(left.key, right.key);
     });
+    result.committed_resident_logical_bytes = projected_bytes;
+    result.successful_staging_peak_logical_bytes = current_bytes + missing_bytes;
     return result;
 }
 

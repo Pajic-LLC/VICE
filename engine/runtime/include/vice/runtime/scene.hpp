@@ -6,6 +6,7 @@
 #include <vice/render/mesh_asset.hpp>
 #include <vice/render/rhi.hpp>
 #include <vice/runtime/directional_shadow.hpp>
+#include <vice/runtime/material_cache_telemetry.hpp>
 #include <vice/runtime/render_resolution.hpp>
 #include <vice/runtime/ray_diffuse_gi_settings.hpp>
 #include <vice/runtime/ray_tracing_telemetry.hpp>
@@ -365,6 +366,11 @@ struct RuntimeRenderFrameProfile {
     std::optional<std::size_t> resident_objects;
     std::optional<std::size_t> frustum_objects;
     std::optional<std::size_t> hiz_objects;
+    // False after a failed/skipped render; no stale prior-frame observation.
+    bool completed = false;
+    bool virtual_instances_sampled = false;
+    std::uint64_t conventional_texture_residency_generation = 0U;
+    RuntimeMaterialCacheTelemetry material_cache{};
 };
 
 struct RuntimeLegacyForwardSubmission {

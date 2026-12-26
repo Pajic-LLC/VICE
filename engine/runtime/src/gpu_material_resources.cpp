@@ -23,6 +23,11 @@ constexpr std::size_t virtual_texture_feedback_request_limit = 256U;
 constexpr std::uint32_t virtual_table_width = 1024U;
 constexpr std::uint32_t virtual_table_max_height = 16'384U;
 
+void add_counter(std::uint64_t& counter, const std::uint64_t amount = 1U) noexcept {
+    const auto limit = std::numeric_limits<std::uint64_t>::max();
+    counter += std::min(amount, limit - counter);
+}
+
 void set_diagnostics(std::string* const diagnostics, std::string message) {
     if (diagnostics != nullptr) *diagnostics = std::move(message);
 }
@@ -587,6 +592,26 @@ void RuntimeGpuMaterialResourceTable::clear() noexcept {
     virtual_texture_pages_.reset();
     virtual_sampling_plan_ = {};
     virtual_resident_pool_.reset();
+    cache_telemetry_.virtual_resident_tiles = 0U;
+    cache_telemetry_.virtual_resident_logical_bytes = 0U;
+    cache_telemetry_.virtual_pool_budget_bytes = 0U;
+    cache_telemetry_.virtual_last_staging_peak_logical_bytes = 0U;
+}
+
+void RuntimeGpuMaterialResourceTable::record_pool_update(
+    const RuntimeVirtualTextureResidentPoolUpdateResult& update
+) noexcept {
+    add_counter(cache_telemetry_.virtual_committed_tile_uploads, update.loaded);
+    add_counter(cache_telemetry_.virtual_lru_evictions, update.evicted);
+}
+
+void RuntimeGpuMaterialResourceTable::record_retained_pool(
+    const RuntimeVirtualTextureResidentPoolUpdateResult& update
+) noexcept {
+    cache_telemetry_.virtual_resident_tiles = virtual_resident_pool_->tiles().size();
+    cache_telemetry_.virtual_resident_logical_bytes = update.committed_resident_logical_bytes;
+    cache_telemetry_.virtual_pool_budget_bytes = virtual_resident_pool_->budget_bytes();
+    cache_telemetry_.virtual_last_staging_peak_logical_bytes = update.successful_staging_peak_logical_bytes;
 }
 
 bool RuntimeGpuMaterialResourceTable::initialize(
@@ -611,6 +636,7 @@ bool RuntimeGpuMaterialResourceTable::initialize(
         return false;
     }
     conventional_texture_count_ = textures_.size();
+    add_counter(cache_telemetry_.full_table_initializations);
     return true;
 }
 
@@ -641,6 +667,7 @@ bool RuntimeGpuMaterialResourceTable::initialize(
         return false;
     }
     conventional_texture_count_ = textures_.size();
+    add_counter(cache_telemetry_.full_table_initializations);
     // Keep the complete untagged immutable plan for an exact refresh guard;
     // virtual-tagged material records are separate and never used as a source.
     conventional_plan_ = plan;
@@ -671,6 +698,7 @@ bool RuntimeGpuMaterialResourceTable::initialize(
         if (diagnostics != nullptr) diagnostics->clear();
         return true;
     }
+    record_pool_update(update);
     const auto conventional = std::span<render::Texture* const>{
         textures_.data(), conventional_texture_count_
     };
@@ -695,6 +723,8 @@ bool RuntimeGpuMaterialResourceTable::initialize(
     virtual_texture_descriptors_ = std::move(bindings.descriptors);
     virtual_texture_pages_ = std::move(bindings.pages);
     virtual_resident_pool_ = std::move(next_pool);
+    record_retained_pool(update);
+    add_counter(cache_telemetry_.virtual_binding_rebuilds);
     conventional_refresh_available_ = true;
     if (diagnostics != nullptr) diagnostics->clear();
     return true;
@@ -728,6 +758,7 @@ bool RuntimeGpuMaterialResourceTable::refresh(
     // tagged records, samplers, pool, refined tiles and page bindings still
     // describe exactly the same immutable catalog and slot numbering.
     std::copy(rebound.begin(), rebound.end(), textures_.begin());
+    add_counter(cache_telemetry_.conventional_prefix_refreshes);
     if (diagnostics != nullptr) diagnostics->clear();
     return true;
 }
@@ -773,6 +804,8 @@ bool RuntimeGpuMaterialResourceTable::apply_virtual_texture_feedback(
         set_diagnostics(diagnostics, update.diagnostics);
         return false;
     }
+    record_pool_update(update);
+    record_retained_pool(update);
     if (update.loaded == 0U && update.evicted == 0U) {
         if (diagnostics != nullptr) diagnostics->clear();
         return true;
@@ -809,6 +842,7 @@ bool RuntimeGpuMaterialResourceTable::apply_virtual_texture_feedback(
     virtual_sampling_plan_ = std::move(bindings.sampling);
     virtual_texture_descriptors_ = std::move(bindings.descriptors);
     virtual_texture_pages_ = std::move(bindings.pages);
+    add_counter(cache_telemetry_.virtual_binding_rebuilds);
     if (diagnostics != nullptr) diagnostics->clear();
     return true;
 }

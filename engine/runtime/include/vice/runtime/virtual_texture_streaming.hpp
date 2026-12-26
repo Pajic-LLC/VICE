@@ -35,6 +35,10 @@ struct RuntimeVirtualTextureResidentPoolUpdateResult {
     std::uint32_t loaded = 0U;
     std::uint32_t evicted = 0U;
     std::string diagnostics;
+    // Set only on a successful transaction. Logical authored tile bytes,
+    // excluding driver overhead; staging precedes eviction for atomic failure.
+    std::uint64_t committed_resident_logical_bytes = 0U;
+    std::uint64_t successful_staging_peak_logical_bytes = 0U;
 
     [[nodiscard]] explicit operator bool() const noexcept {
         return diagnostics.empty();

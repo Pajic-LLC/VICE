@@ -3,6 +3,7 @@
 #include <vice/jobs/jobs.hpp>
 #include <vice/render/telemetry.hpp>
 #include <vice/runtime/directional_shadow.hpp>
+#include <vice/runtime/material_cache_telemetry.hpp>
 #include <vice/runtime/ray_tracing_telemetry.hpp>
 #include <vice/simulation/simulation.hpp>
 #include <vice/world/world.hpp>
@@ -26,12 +27,33 @@ struct RuntimeWorldDiagnostics {
     friend bool operator==(const RuntimeWorldDiagnostics&, const RuntimeWorldDiagnostics&) = default;
 };
 
+// A completed render-frame observation. Stage times are seconds; byte counts
+// are logical resource residency, not physical device memory.
+struct RuntimeRendererFrameDiagnostics {
+    double residency_seconds = 0.0;
+    double prepare_seconds = 0.0;
+    double encode_seconds = 0.0;
+    double submit_seconds = 0.0;
+    std::optional<double> gpu_seconds;
+    std::uint64_t geometry_resident_logical_bytes = 0U;
+    std::uint64_t conventional_texture_resident_logical_bytes = 0U;
+    std::size_t planned_geometry_resources = 0U;
+    std::size_t planned_texture_resources = 0U;
+    std::size_t resident_instances = 0U;
+    std::optional<std::size_t> virtual_instances;
+    std::size_t cluster_candidates = 0U;
+    std::size_t legacy_color_draws = 0U;
+    std::uint64_t conventional_texture_residency_generation = 0U;
+    RuntimeMaterialCacheTelemetry material_cache{};
+};
+
 struct RuntimeRendererDiagnostics {
     std::optional<RuntimeDirectionalShadowTelemetry> directional_shadow;
     std::optional<RuntimeRayTracingTelemetry> ray_tracing;
+    std::optional<RuntimeRendererFrameDiagnostics> frame_profile;
 
     [[nodiscard]] bool available() const noexcept {
-        return directional_shadow.has_value() || ray_tracing.has_value();
+        return directional_shadow.has_value() || ray_tracing.has_value() || frame_profile.has_value();
     }
 };
 

@@ -1625,6 +1625,7 @@ bool RuntimeSceneRenderer::render_frame(
     const render::Color clear_color,
     std::string* const diagnostics
 ) {
+    frame_profile_ = {};
     if(state_) detail::packaged_shader_root=state_->builtin_shader_root;
     directional_shadow_telemetry_.requested_mode = directional_shadow_mode_;
     directional_shadow_telemetry_.active_path = RuntimeDirectionalShadowPath::cascaded;
