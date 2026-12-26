@@ -1,12 +1,35 @@
 # Shared VICE ownership and project synchronization
 
-VICE owns reusable runtime code, rendering, shaders, common authoring and cook tooling, and shared content formats. Consumer repositories own their shipped scene, project assets, scripts, game modules, camera routes, tuning and project acceptance. A game can prototype engine changes on a named VICE development branch through an exact temporary pin. Move reusable changes upstream with a VICE regression test before accepting the game change on its stable branch. Do not vendor or silently patch an engine fork in a game.
+VICE owns reusable runtime code, rendering, shaders, common authoring and cook tooling, and shared content formats. Consumer repositories own their shipped scene, project assets, scripts, game modules, camera routes, tuning and project acceptance. A game can prototype engine changes on a named VICE development branch through an exact temporary pin. Open reusable source PRs early, move reviewed changes upstream promptly with neutral VICE regression tests, and verify actual canonical main before starting new work. CRASHOUT, Project Hialeah, and Project Palmetto are peer development consumers; no prototype is an engine default. Do not treat historical prototype documents, screenshots, configuration, or game-specific modules as current engine source. Do not vendor or silently patch an engine fork in a game.
+
+## Development main versus a validated release
+
+Canonical development main should contain the latest reviewed reusable work,
+not a stale base waiting for every consumer's stable release qualification.
+Record the exact review, source SHA, actual CI outcomes and any remaining native
+checks in the PR. Never bypass platform-required checks or claim a canceled,
+failed, skipped or unavailable check passed. Development integration does not
+publish or move a stable target or consumer lock.
+
+After fetching canonical origin, run:
+
+```sh
+python3 scripts/describe_engine_version.py --require-main
+python3 scripts/describe_engine_version.py --json
+```
+
+The reported development identifier uses the committed CMake base version plus
+the exact commit prefix (for example `0.1.0-dev+g0123456789ab`). Its full SHA and
+checkout state accompany it; a dirty tree is explicitly identified. It describes
+source, not an existing binary. The fetched origin reference is local evidence,
+not an online freshness check; fetch canonical origin before starting work.
+Validated release metadata remains separate.
 
 ## Publish a validated target
 
 1. Open a VICE pull request on `main`. Keep engine defaults stable unless the change is independently validated; experimental branches and runtime modes are not release channels.
 2. Record one candidate commit, green [VICE CI](../.github/workflows/ci.yml) and explicit consumer compatibility on that exact commit. Each project verifies its existing build, cook/package and smoke/replay gates and records a read-only Actions run. Record real-device visual approval separately when required; a green package does not establish image quality or GPU cadence. A failed or unavailable check does not count as validation.
-3. Merge without dropping the tested candidate's ancestry. Only a full SHA reachable from `main` can be published as a target. A later `main` commit is discovery, not evidence. Stage games against this exact SHA, not a moving branch or tag, and land their separate pin PRs only when the applicable checks pass.
+3. Verify the tested candidate is reachable from `main`, without dropping its ancestry. A reviewed development PR may already have landed while stable qualification was pending. Only a full SHA reachable from `main` can be published as a target; a later `main` commit is discovery, not evidence. Stage games against this exact SHA, not a moving branch or tag, and land their separate pin PRs only when the applicable checks pass.
 4. In a separate VICE PR, edit [validated-engine.json](../release/validated-engine.json) to publish stable `engine_version` and the exact engine `revision`, the upstream `engine_run_id`, and each registered public consumer's tested commit `revision` and Actions `run_id`. A consumer receipt refers to the change that baked or tested the pin, not necessarily to the eventual default-branch commit. Check the upstream and downstream evidence before approving the publication; the new channel workflow checks its schema, VICE ancestry, full upstream CI and public candidate receipts on the exact SHA.
 5. Verify the live consumer's `vice.lock.json` matches the published target. If a game cannot advance, leave its last known-good SHA pinned and report the blocker. A green candidate receipt is not proof the live pin changed. Roll back independently with an explicit SHA and rerun checks; never silently move old refs.
 
@@ -26,7 +49,7 @@ Publication CI compares the proposed channel with the exact prior Git commit sup
 
 ## Registrations and drift audit
 
-[consumers.json](../release/consumers.json) lists public stable acceptance branches. Schema 2 declares the required actual job names per consumer. Each recorded exact run must have one latest completed successful job for every required name; overall workflow success alone is not sufficient. Missing, skipped, canceled, ambiguous or truncated job records fail. Registration transitions may add consumers or gates but cannot silently remove previous consumers/gates or re-route an existing consumer's stable branch, lock path or workflow. Historical schema-1 public locks use the explicitly known job contracts; an unknown private registry needs its own explicit schema-2 job contract and authorized independent review. Active production branches used to stage engine changes are not a second stable channel; verify their exact pin when testing, then promote through the project PR. If a project supports two distinct stable channels, register them separately in the release process before treating both as shipping targets. Add future VICE games to the registry at onboarding. Keep private repository, branch, lock and CI details out of public VICE, including PR comments and logs. Record those approvals in the private project surfaces. Missing private evidence is a rollout blocker, not permission to publish its details.
+[consumers.json](../release/consumers.json) lists public stable acceptance branches. Schema 2 declares the required actual job names per consumer. Each recorded exact run must have one latest completed successful job for every required name; overall workflow success alone is not sufficient. Missing, skipped, canceled, ambiguous or truncated job records fail. Registration transitions may add consumers or gates but cannot silently remove previous consumers/gates or re-route an existing consumer's stable branch, lock path or workflow. Historical schema-1 public locks use the explicitly known job contracts; an unknown private registry needs its own explicit schema-2 job contract and authorized independent review. Active production branches used to stage engine changes are not a second stable channel; verify their exact pin when testing, then promote through the project PR. If a project supports two distinct stable channels, register them separately in the release process before treating both as shipping targets. Project Palmetto is an active development consumer. Add it and future VICE games to the stable acceptance registry when their actual workflow, required jobs and lock contract are verified; do not fabricate registration metadata. Keep private repository, branch, lock and CI details out of public VICE, including PR comments and logs. Record those approvals in the private project surfaces. Missing private evidence is a rollout blocker, not permission to publish its details.
 
 From an authorized clone with an up-to-date `origin/main` and existing read-only GitHub access:
 

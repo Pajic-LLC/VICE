@@ -2,6 +2,8 @@
 #include <vice/runtime/directional_shadow.hpp>
 
 #include <vice/render/shader_asset.hpp>
+#include <vice/render/authored_tangent_file.hpp>
+#include <vice/render/authored_tangent_material.hpp>
 #include <vice/runtime/gpu_cluster_instance_remap.hpp>
 #include <vice/runtime/gpu_cluster_visibility.hpp>
 #include <vice/runtime/gpu_draw_batches.hpp>
@@ -1157,7 +1159,9 @@ private:
                 std::abs(instance.authored.scale.y),
                 std::abs(instance.authored.scale.z),
             });
-            radius = std::max(radius, mesh_radius(record->asset) * scale);
+            const float origin_radius = record->static_backing
+                ? record->static_backing->origin_radius : mesh_radius(record->asset);
+            radius = std::max(radius, origin_radius * scale);
         }
         minimum.x = std::min(minimum.x, position.x - radius);
         minimum.y = std::min(minimum.y, position.y - radius);
@@ -1245,9 +1249,19 @@ bool CookedMeshCatalog::load(const std::filesystem::path& content_root) {
             diagnostics_ = "Could not enumerate runtime content: " + error.message();
             return false;
         }
+        if (iterator->path().extension() == ".vtangc") {
+            auto base = iterator->path();
+            base.replace_extension(".vmeshc");
+            std::error_code pair_error;
+            if (!std::filesystem::is_regular_file(base, pair_error) || pair_error) {
+                diagnostics_ = "Orphan authored tangent companion: " + iterator->path().generic_string();
+                return false;
+            }
+        }
         if (!iterator->is_regular_file() || iterator->path().extension() != ".vmeshc") continue;
 
-        auto loaded = render::load_mesh_asset(iterator->path());
+        render::MeshAssetFileReceipt receipt{};
+        auto loaded = render::load_mesh_asset(iterator->path(), receipt);
         if (!loaded.asset.has_value()) {
             diagnostics_ = "Could not load cooked runtime mesh `" +
                 iterator->path().generic_string() + "`: " + loaded.diagnostics;
@@ -1265,14 +1279,37 @@ bool CookedMeshCatalog::load(const std::filesystem::path& content_root) {
                 resource.value.to_string() + "`.";
             return false;
         }
+        auto companion_path = iterator->path();
+        companion_path.replace_extension(".vtangc");
+        auto tangents = render::authored_tangent::load(*loaded.asset, companion_path);
+        if (!tangents.diagnostics.empty()) {
+            diagnostics_ = "Could not load authored tangent companion: " +
+                companion_path.generic_string() + ": " + tangents.diagnostics;
+            return false;
+        }
+        const auto companion_bytes = tangents.stream ?
+            static_cast<std::uint64_t>(tangents.stream->tangents.size()) * sizeof(render::authored_tangent::VertexTangent) : 0U;
         records_.push_back(CookedMeshRecord{
             .resource_id = resource,
             .path = iterator->path(),
             .asset = std::move(*loaded.asset),
+            .additional_resident_geometry_bytes = companion_bytes,
+            .file_receipt = receipt,
+            .authored_tangents = std::move(tangents.stream),
         });
     }
 
     return true;
+}
+
+void CookedMeshCatalog::release_static_upload_payloads(
+    const std::span<const world::ResourceId> rig_meshes
+) {
+    const std::unordered_set<world::ResourceId, world::ResourceIdHash> pinned(
+        rig_meshes.begin(), rig_meshes.end());
+    for (auto& record : records_) {
+        if (!pinned.contains(record.resource_id)) detail::release_verified_static_upload_payload(record);
+    }
 }
 
 const CookedMeshRecord* CookedMeshCatalog::find(const world::ResourceId resource_id) const noexcept {
@@ -2152,6 +2189,7 @@ struct RuntimeSceneRenderer::State {
         std::uint64_t source_fingerprint = 0;
         std::uint64_t bind_mesh_fingerprint = 0;
         std::uint64_t previous_fingerprint = 0;
+        std::unique_ptr<render::Buffer> authored_tangent_vertices{};
     };
 
     render::Device* device = nullptr;
@@ -2324,6 +2362,7 @@ bool RuntimeSceneRenderer::initialize(
         return false;
     }
     state_->gpu_meshlet_plan = std::move(gpu_meshlet_build.plan);
+    state_->catalog.release_static_upload_payloads(state_->skinning.rig_meshes());
     if (!state_->materials.initialize(
             device,
             render::TextureFormat::rgba16_float,
@@ -3352,19 +3391,31 @@ bool RuntimeSceneRenderer::render_legacy(
             );
             return false;
         }
+        // One lease per first upload or reupload. It owns the exact decoded
+        // streams until both synchronous buffer writes have completed.
+        render::MeshAssetDecodeResult lease;
+        const auto* upload = detail::acquire_static_mesh_upload(*record, lease, diagnostics);
+        if (!upload || !detail::validate_authored_tangent_upload(*record, *upload, diagnostics)) return false;
         auto vertices = create_buffer_with_data(
             *state_->device,
             render::BufferUsage::vertex,
-            std::as_bytes(std::span{record->asset.vertices}),
+            std::as_bytes(std::span{upload->vertices}),
             "VICE Runtime resident mesh vertices"
         );
         auto indices = create_buffer_with_data(
             *state_->device,
             render::BufferUsage::index,
-            std::as_bytes(std::span{record->asset.indices}),
+            std::as_bytes(std::span{upload->indices}),
             "VICE Runtime resident mesh indices"
         );
-        if (!vertices || !indices) {
+        std::unique_ptr<render::Buffer> authored_tangent_vertices{};
+        if (record->authored_tangents) {
+            authored_tangent_vertices = create_buffer_with_data(*state_->device,
+                render::BufferUsage::vertex,
+                std::as_bytes(std::span{record->authored_tangents->tangents}),
+                "VICE Runtime resident authored static tangents");
+        }
+        if (!vertices || !indices || (record->authored_tangents && !authored_tangent_vertices)) {
             set_diagnostics(
                 diagnostics,
                 "VICE Runtime could not upload resident cooked mesh `" +
@@ -3377,9 +3428,10 @@ bool RuntimeSceneRenderer::render_legacy(
             State::MeshGpu{
                 .vertices = std::move(vertices),
                 .indices = std::move(indices),
-                .index_count = static_cast<std::uint32_t>(record->asset.indices.size()),
-                .bounds = runtime_mesh_bounding_sphere(record->asset.vertices),
+                .index_count = static_cast<std::uint32_t>(upload->indices.size()),
+                .bounds = record->static_backing ? record->static_backing->bounds : runtime_mesh_bounding_sphere(upload->vertices),
                 .source_fingerprint = record->asset.source_fingerprint,
+                .authored_tangent_vertices = std::move(authored_tangent_vertices),
             }
         );
         if (const auto view = state_->skinning.find(resource)) {
@@ -3396,6 +3448,18 @@ bool RuntimeSceneRenderer::render_legacy(
         resource_residency.geometry
     );
     for (const auto& instance : instances) {
+        const auto* mesh_record = state_->catalog.find(instance.mesh);
+        const bool companion = mesh_record && mesh_record->authored_tangents.has_value();
+        const bool requested = instance.material &&
+            state_->materials.find(*instance.material).authored_tangent_stream;
+        if (!render::authored_tangent::mesh_material_pair(
+                companion, requested, !mesh_record || mesh_record->runtime_generated) ||
+            (requested && (state_->skinning.find(instance.mesh) ||
+                !state_->meshes.at(instance.mesh).authored_tangent_vertices))) {
+            set_diagnostics(diagnostics, "Authored tangent mesh/material/stream pairing is incomplete or unsupported: " +
+                instance.mesh.value.to_string());
+            return false;
+        }
         if (instance.material.has_value()) {
             const auto* const material_record = state_->materials.catalog().find(*instance.material);
             if (material_record == nullptr) {
@@ -4635,6 +4699,8 @@ bool RuntimeSceneRenderer::render_legacy(
                !commands->set_graphics_pipeline(*binding.depth_pipeline) ||
                !commands->set_graphics_constant_buffer(frame_binding,*slice.buffer,slice.offset,sizeof(SceneConstants)) ||
                !commands->set_vertex_buffer(0,*mesh.vertices) ||
+               (binding.authored_tangent_stream && (!mesh.authored_tangent_vertices ||
+                 !commands->set_vertex_buffer(1U,*mesh.authored_tangent_vertices))) ||
                !commands->set_index_buffer(*mesh.indices,render::IndexFormat::uint32) ||
                !commands->draw_indexed(mesh.index_count)) {
                 set_diagnostics(diagnostics,"Could not encode project material camera depth.");return false;
@@ -5583,6 +5649,8 @@ bool RuntimeSceneRenderer::render_legacy(
 
         auto& mesh = state_->meshes.at(instance.mesh);
         if (!commands->set_vertex_buffer(0U, *mesh.vertices) ||
+            (material_state.authored_tangent_stream && (!mesh.authored_tangent_vertices ||
+                !commands->set_vertex_buffer(1U, *mesh.authored_tangent_vertices))) ||
             !commands->set_index_buffer(*mesh.indices, render::IndexFormat::uint32) ||
             !commands->set_graphics_constant_buffer(
                 frame_binding,

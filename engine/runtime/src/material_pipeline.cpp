@@ -1,5 +1,6 @@
 #include <vice/render/material_environment_bindings.hpp>
 #include "material_pipeline.hpp"
+#include <vice/render/authored_tangent_material.hpp>
 #include "builtin_shader_paths.hpp"
 #include "texture_pipeline.hpp"
 
@@ -378,6 +379,7 @@ struct RuntimeMaterialLibrary::State {
         std::uint32_t environment_source_count = 0U;
         std::uint32_t environment_brdf_mask = 0U;
         bool masked_directional_shadows = false;
+        bool authored_tangent_stream = false;
     };
 
     CookedRenderMaterialCatalog catalog;
@@ -454,6 +456,12 @@ bool RuntimeMaterialLibrary::initialize(
             return false;
         }
 
+        const auto authored = render::authored_tangent::material_contract(
+            record.asset.version, vertex.entry_point, fragment.entry_point);
+        if (!authored.valid || (authored.enabled && vertex_layouts.size() != 1)) {
+            set_diagnostics(diagnostics, "Authored tangent shader entries require a paired static direct PBR material.");
+            return false;
+        }
         std::uint32_t directional_shadow_cascade_count = 0;
         std::uint32_t shadow_texture_binding_base = 1U;
         std::uint32_t point_shadow_light_capacity = 0U;
@@ -542,7 +550,7 @@ bool RuntimeMaterialLibrary::initialize(
         pipeline_desc.depth.test_enabled = true;
         const bool blended = render::render_material_uses_alpha_blending(record.asset.version);
         const bool colored_transmission = (fragment.entry_point == "vice_colored_architectural_glass_fs" ||
-            fragment.entry_point == "vice_imported_thin_glass_fs");
+            fragment.entry_point == "vice_imported_thin_glass_fs" || authored.colored_transmission);
         if (colored_transmission && !blended) {
             set_diagnostics(diagnostics, "Colored transmission requires the V5 blended material path.");
             return false;
@@ -553,7 +561,15 @@ bool RuntimeMaterialLibrary::initialize(
         pipeline_desc.write_alpha = blended;
         pipeline_desc.depth.write_enabled = !blended;
         pipeline_desc.depth.compare = render::CompareOp::less_equal;
-        pipeline_desc.vertex_buffers = vertex_layouts;
+        std::array<render::VertexBufferLayoutDesc, 2> authored_layouts{};
+        if (authored.enabled) {
+            authored_layouts = {vertex_layouts.front(), render::authored_tangent::tangent_layout};
+            if (!render::is_valid(std::span<const render::VertexBufferLayoutDesc>{authored_layouts})) {
+                set_diagnostics(diagnostics, "Authored tangent vertex stream layout is invalid.");
+                return false;
+            }
+            pipeline_desc.vertex_buffers = authored_layouts;
+        } else pipeline_desc.vertex_buffers = vertex_layouts;
         pipeline_desc.debug_name = "VICE Runtime project material pipeline";
         auto pipeline = device.create_graphics_pipeline(pipeline_desc);
         if (!pipeline) {
@@ -629,6 +645,7 @@ bool RuntimeMaterialLibrary::initialize(
             .masked_directional_shadows = blended &&
                 (fragment.entry_point == "vice_masked_foliage_fs" ||
                  fragment.entry_point == "vice_masked_hair_card_fs"),
+            .authored_tangent_stream = authored.enabled,
         });
     }
 
@@ -663,6 +680,7 @@ RuntimeMaterialBinding RuntimeMaterialLibrary::find(
         .point_shadow_texture_binding_base = found->second.point_shadow_texture_binding_base,
         .environment_source_count = found->second.environment_source_count,
         .environment_brdf_mask = found->second.environment_brdf_mask,
+        .authored_tangent_stream = found->second.authored_tangent_stream,
     };
 }
 

@@ -1,5 +1,13 @@
 # Character and structural capability candidate
 
+> **Historical consumer milestone, not current engine guidance.** This record is
+> retained for provenance. Its old game-specific goals, sample settings,
+> screenshots and assumptions do not define current VICE architecture,
+> executable defaults, or consumer behavior. Start from the
+> [current README](../README.md), [AGENTS](../AGENTS.md) and
+> [engine sync](engine-sync.md), with the verified canonical main SHA.
+
+
 This integration builds on the headless playback, lit fallback, multi-axis joint and physical-rig candidates. It does not replace their existing World ownership or physics interfaces.
 
 ## Animation intent

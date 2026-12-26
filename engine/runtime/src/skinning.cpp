@@ -94,6 +94,14 @@ bool RuntimeSkinningCache::reset(const std::filesystem::path &root, std::string 
         d->clear();
     return true;
 }
+std::vector<world::ResourceId> RuntimeSkinningCache::rig_meshes() const {
+    std::vector<world::ResourceId> result;
+    for (const auto& [id, rig] : impl_->rigs) {
+        (void)id;
+        for (const auto& node : rig.nodes) if (node.mesh.valid()) result.push_back(node.mesh);
+    }
+    return result;
+}
 void RuntimeSkinningCache::begin_frame() {
     impl_->evaluated_vertices = 0;
     for (auto &[id, e] : impl_->entries) {
@@ -335,6 +343,8 @@ bool RuntimeSkinningCache::apply(const world::World &w, CookedMeshCatalog &catal
         const auto *source = catalog.find(i.mesh);
         if (!source)
             return fail(d, "Missing skin bind mesh.");
+        if (source->authored_tangents)
+            return fail(d, "Static authored tangent stream is unsupported by animated rig parts.");
         SkinningMeshView view;
         if (!evaluate(w, i.entity, source->asset, view, d))
             return false;

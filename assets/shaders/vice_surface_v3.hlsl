@@ -112,6 +112,9 @@ struct VertexIn {
     float3 color : COLOR0;
     float3 normal : NORMAL0;
     float2 uv : TEXCOORD0;
+#if defined(VICE_AUTHORED_TANGENT_STREAM)
+    float4 authored_tangent : TANGENT0;
+#endif
 };
 
 struct VertexOut {
@@ -121,6 +124,9 @@ struct VertexOut {
     float3 world_normal : TEXCOORD2;
     float3 color : COLOR0;
     float2 uv : TEXCOORD3;
+#if defined(VICE_AUTHORED_TANGENT_STREAM)
+    float4 world_authored_tangent : TEXCOORD5;
+#endif
 };
 
 VertexOut vice_surface_vs(VertexIn input) {
@@ -134,6 +140,13 @@ VertexOut vice_surface_vs(VertexIn input) {
     float3 c=float3(model[0][2],model[1][2],model[2][2]);
     float3 n=input.normal.x*cross(b,c)+input.normal.y*cross(c,a)+input.normal.z*cross(a,b);
     output.world_normal=normalize(n*(dot(a,cross(b,c))<0?-1:1));
+#if defined(VICE_AUTHORED_TANGENT_STREAM)
+    const float3 transformed_tangent = a * input.authored_tangent.x + b * input.authored_tangent.y + c * input.authored_tangent.z;
+    const float3 tangent_plane = transformed_tangent - output.world_normal * dot(output.world_normal, transformed_tangent);
+    const float tangent_length_sq = dot(tangent_plane, tangent_plane);
+    output.world_authored_tangent = float4(tangent_plane * rsqrt(max(tangent_length_sq, 1e-20)),
+        input.authored_tangent.w * (dot(a,cross(b,c)) < 0.0 ? -1.0 : 1.0));
+#endif
     output.color = input.color;
     output.uv = input.uv;
     return output;
@@ -214,6 +227,23 @@ float3 vice_box_project_direction(
 
 float3 vice_tangent_space_normal(VertexOut input, float3 sampled_normal, bool front_face) {
     const float3 geometric_normal = normalize(input.world_normal) * (front_face ? 1.0 : -1.0);
+#if defined(VICE_AUTHORED_TANGENT_STREAM)
+    // Only conventional PBR forward surface variant is opted in here;
+    // transparent special materials require a separate reviewed path.
+    [branch] if (normal_scale == 0.0 && sampled_normal.z > 0.0) return geometric_normal;
+    const float3 front_normal = normalize(input.world_normal);
+    const float3 tangent_plane = input.world_authored_tangent.xyz -
+        front_normal * dot(front_normal, input.world_authored_tangent.xyz);
+    const float tangent_length_sq = dot(tangent_plane, tangent_plane);
+    if (tangent_length_sq <= 1e-20 || abs(input.world_authored_tangent.w) < 0.5) return geometric_normal;
+    const float3 tangent = tangent_plane * rsqrt(tangent_length_sq);
+    const float sign = input.world_authored_tangent.w < 0.0 ? -1.0 : 1.0;
+    const float3 bitangent = cross(front_normal, tangent) * sign;
+    const float face = front_face ? 1.0 : -1.0;
+    return normalize((tangent * sampled_normal.x * normal_scale +
+                      bitangent * sampled_normal.y * normal_scale +
+                      front_normal * sampled_normal.z) * face);
+#else
     const float3 position_dx = ddx(input.world_position);
     const float3 position_dy = ddy(input.world_position);
     const float2 uv_dx = ddx(input.uv);
@@ -239,6 +269,7 @@ float3 vice_tangent_space_normal(VertexOut input, float3 sampled_normal, bool fr
     return normalize(tangent * sampled_normal.x * normal_scale +
                      bitangent * sampled_normal.y * normal_scale +
                      geometric_normal * sampled_normal.z);
+#endif
 }
 
 // Opaque ribbon prototype. The local +U axis supplies the strand direction;
@@ -897,10 +928,17 @@ float4 vice_shade_surface(VertexOut input, float4 base_sample, float4 orm, float
     return vice_shade_coated_surface(input, base_sample, orm, normal, 0.0, .12, false, false, float3(0.0, 0.0, 0.0));
 }
 
+#if defined(VICE_AUTHORED_TANGENT_STREAM)
+float4 vice_surface_fs(VertexOut input, bool front_face : SV_IsFrontFace) : SV_Target0 {
+    return vice_shade_surface(input, vice_sample_base_color(input),
+        orm_texture.Sample(material_sampler, input.uv), vice_surface_normal(input, front_face));
+}
+#else
 float4 vice_surface_fs(VertexOut input) : SV_Target0 {
     return vice_shade_surface(input, vice_sample_base_color(input),
         orm_texture.Sample(material_sampler, input.uv), vice_surface_normal(input, true));
 }
+#endif
 
 // The opt-in automotive material binds linear coat weight and perceptual
 // roughness in RG of the emission slot. It has no separate emission lobe.

@@ -1,9 +1,10 @@
 # Foundation plan
 
-Historical foundation plan. As of 2026-10-29, the current priority is
-[game-driven development](project-playback.md): CRASHOUT is a separate production
-consumer, and its first playable loop drives reusable engine work. The original
+Historical foundation plan. As of 2026-10-29, the first consumer's playable loop
+helped establish [game-driven development](project-playback.md). The original
 phases below record the foundation sequence rather than the current work queue.
+For active peer consumers and canonical source guidance, see the
+[current README](../../README.md) and [engine sync](../engine-sync.md).
 
 The first goal is not to build a game. It is to prove that the engine boundaries work on macOS and Windows before feature count grows.
 

@@ -258,6 +258,19 @@ if(TARGET vice_rigid_body_world AND TARGET vice_world_cooker_lib)
   endif()
 endif()
 
+if(TARGET vice_mesh_cooker_lib)
+  add_executable(vice_runtime_static_mesh_reclaim_tests runtime_static_mesh_reclaim_tests.cpp)
+  target_link_libraries(vice_runtime_static_mesh_reclaim_tests PRIVATE VICE::Runtime VICE::Render VICE::World VICE::MeshCooker)
+  target_compile_features(vice_runtime_static_mesh_reclaim_tests PRIVATE cxx_std_23)
+  vice_enable_warnings(vice_runtime_static_mesh_reclaim_tests)
+  add_test(NAME vice_runtime_static_mesh_reclaim_tests COMMAND vice_runtime_static_mesh_reclaim_tests)
+  add_executable(vice_runtime_authored_tangent_reclaim_tests runtime_authored_tangent_reclaim_tests.cpp)
+  target_link_libraries(vice_runtime_authored_tangent_reclaim_tests PRIVATE VICE::Runtime VICE::Render VICE::World VICE::MeshCooker)
+  target_compile_features(vice_runtime_authored_tangent_reclaim_tests PRIVATE cxx_std_23)
+  vice_enable_warnings(vice_runtime_authored_tangent_reclaim_tests)
+  add_test(NAME vice_runtime_authored_tangent_reclaim_tests COMMAND vice_runtime_authored_tangent_reclaim_tests)
+endif()
+
 add_executable(vice_entity_binding_tests entity_binding_tests.cpp)
 target_link_libraries(vice_entity_binding_tests PRIVATE VICE::SimulationWorld)
 target_compile_features(vice_entity_binding_tests PRIVATE cxx_std_23)
@@ -265,6 +278,18 @@ vice_enable_warnings(vice_entity_binding_tests)
 add_test(NAME vice_entity_binding_tests COMMAND vice_entity_binding_tests)
 
 if(VICE_ENABLE_JOLT_RIGID_BODY)
+  add_executable(vice_ragdoll_session_portable_tests ragdoll_session_portable_tests.cpp)
+  target_link_libraries(vice_ragdoll_session_portable_tests PRIVATE VICE::RigidBody)
+  target_compile_features(vice_ragdoll_session_portable_tests PRIVATE cxx_std_23)
+  vice_enable_warnings(vice_ragdoll_session_portable_tests)
+  add_test(NAME vice_ragdoll_session_portable_tests COMMAND vice_ragdoll_session_portable_tests)
+
+  add_executable(vice_ragdoll_session_jolt_tests ragdoll_session_jolt_tests.cpp)
+  target_link_libraries(vice_ragdoll_session_jolt_tests PRIVATE VICE::RigidBody)
+  target_compile_features(vice_ragdoll_session_jolt_tests PRIVATE cxx_std_23)
+  vice_enable_warnings(vice_ragdoll_session_jolt_tests)
+  add_test(NAME vice_ragdoll_session_jolt_tests COMMAND vice_ragdoll_session_jolt_tests)
+
   add_executable(vice_rigid_body_tests rigid_body_tests.cpp)
   target_link_libraries(
     vice_rigid_body_tests

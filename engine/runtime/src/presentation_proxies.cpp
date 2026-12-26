@@ -36,7 +36,7 @@ bool valid_location(ProxyPlacement mode) noexcept {
 bool mesh_available(const void* data,world::ResourceId id) noexcept {
     if(!data)return false;
     const auto* r=static_cast<const CookedMeshCatalog*>(data)->find(id);
-    return r&&r->resource_id==id&&!r->runtime_generated&&!r->asset.vertices.empty()&&!r->asset.indices.empty();
+    return r&&r->resource_id==id&&!r->runtime_generated&&r->vertex_count() != 0U&&r->index_count() != 0U;
 }
 bool matching_root(const world::World& world,world::EntityId root,world::PersistentId id,
     world::ResourceId rig,world::ResourceHandle rig_handle,world::RegionId region) noexcept {

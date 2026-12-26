@@ -10,7 +10,7 @@ VICE starts with macOS ARM64 and Windows x64 as first-class platforms.
 
 ## Current status
 
-VICE is an early-alpha engine with a standalone project/module workflow. CRASHOUT now drives production requirements from a separate game repository: game requirement, reusable VICE capability, game integration, then regression coverage. Prioritize demonstrated playable blockers over speculative engine expansion. See [project playback and game-driven development](docs/architecture/project-playback.md).
+VICE is an early-alpha, game-agnostic engine with a standalone project/module workflow. Active games supply requirements; VICE owns reusable capabilities, neutral regression coverage and portable tooling. Prioritize demonstrated playable blockers across consumers over speculative expansion. See [project playback and game-driven development](docs/architecture/project-playback.md).
 
 The first executable is `vice_lab`. It is an integration target for engine systems, not a game template.
 
@@ -20,20 +20,27 @@ See [authored vehicles](docs/architecture/authored-vehicles.md) for the engine c
 The [interaction playground](examples/interaction-playground/README.md) adds walking,
 carrier attachment, safe exit, gameplay camera controls and mounted restart.
 
-## Current production driver
+## Active game consumers and current source
 
-CRASHOUT is now exercising VICE as an external production consumer. The immediate
-presentation target is documented in
-[`docs/crashout-first-believable-minute.md`](docs/crashout-first-believable-minute.md).
+CRASHOUT, Project Hialeah and Project Palmetto are peer development consumers.
+No one game defines VICE's default world, controls, rendering, configuration,
+simulation, or art direction. A demonstrated game requirement becomes a generic
+engine capability where reusable; keep the game's project assets, tuning,
+specific behavior and acceptance in its own repository.
 
-That milestone is deliberately small: a character seated naturally in a car,
-convincing interior rendering and cabin audio, a polished camera, then one short
-drive around a dense authored block. Until that sequence is visually and
-interactionally convincing, prefer generic engine work that removes blockers for
-that experience over speculative expansion that has no current consumer.
+Always start from the canonical GitHub `main`, after fetching and verifying its
+full commit SHA. Reviewed reusable engine changes belong on development main
+promptly, through normal review and repository checks. Do not reconstruct the
+current engine from old prototypes, milestone documents, screenshots, archived
+builds, or a consumer's local engine copy. Historical milestone records remain
+for provenance only; they are not current requirements or sample defaults.
 
-The engine remains game-agnostic. CRASHOUT defines requirements; VICE supplies
-reusable capabilities and keeps regression coverage.
+Run `python3 scripts/describe_engine_version.py` in a fetched source checkout to
+see its development version, exact SHA and status. This source identity is not
+an official validated release. Read [engine sync](docs/engine-sync.md) for the
+separate stable publication and consumer pin procedures. Project Palmetto is an
+active development peer; stable registration must use its verified workflow and
+lock, not guessed jobs.
 
 ## Build
 

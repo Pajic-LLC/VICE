@@ -954,3 +954,10 @@ target_include_directories(vice_ambient_population_tests PRIVATE "${CMAKE_SOURCE
 target_compile_features(vice_ambient_population_tests PRIVATE cxx_std_20)
 vice_enable_warnings(vice_ambient_population_tests)
 add_test(NAME vice_ambient_population_tests COMMAND vice_ambient_population_tests)
+
+# Explicit instance registry is a header-only shared gameplay SDK feature.
+add_executable(vice_vehicle_registry_tests ../runtime_vehicle_registry_tests.cpp)
+target_include_directories(vice_vehicle_registry_tests PRIVATE "${CMAKE_SOURCE_DIR}/engine/runtime/include")
+target_compile_features(vice_vehicle_registry_tests PRIVATE cxx_std_23)
+vice_enable_warnings(vice_vehicle_registry_tests)
+add_test(NAME vice_vehicle_registry_tests COMMAND vice_vehicle_registry_tests)
