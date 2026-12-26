@@ -1,5 +1,5 @@
 #include "presentation_fixture.hpp"
-#include <vice/runtime/motor_audio.hpp>
+#include <vice/runtime/combustion_voice.hpp>
 #include <algorithm>
 #include <array>
 #include <limits>
@@ -71,6 +71,48 @@ void motor_test() {
     require(mixer.control_motor(id,3600,0,0,0) && mixer.advance(.01) &&
             mixer.render_audio(16).front()==0 && std::abs(w.audio_emitter(entity)->time-.0175)<1e-8,
             "silent motor keeps phase");
+    host.size = sdk::host_api_v1_developer_vehicle_hud_extent;
+    require(sdk::Context(&host).motor_path({},0,1,500) == sdk::Result::unavailable &&
+            sdk::Context(&host).motor_cue({}, {}, 1) == sdk::Result::unavailable, "old host extent");
+    require(!mixer.motor_path(id,NAN,1,500) && !mixer.motor_path(id,0,-1,500) &&
+            !mixer.motor_path(id,0,1,0) && !mixer.motor_cue(id,layers[0].sound,2), "path bounds");
+    require(mixer.motor_path(id,0,1,24000) && mixer.motor_cue(id,layers[0].sound,.5F), "cue");
+    const auto cue = mixer.render_audio(1800);
+    require(cue == mixer.render_audio(1800) && std::abs(cue[3198]-.035355F)<.0001F &&
+            cue[3200]==0 && mixer.advance(.04) && mixer.render_audio(5).front()==0, "one-shot duration");
+    const double before = w.audio_emitter(entity)->time;
+    require(mixer.motor_path(id,68.6F,0,500) && mixer.advance(.01) && mixer.advance(.01) &&
+            std::abs(w.audio_emitter(entity)->time-before-.0175)<1e-7, "received pitch ramp");
+    require(mixer.motor_cue(id,layers[1].sound,1) && mixer.render_audio(20).front()<.02F &&
+            mixer.advance(.01) && mixer.render_audio(20).front()>.12F, "path history across blocks");
+
+    namespace cars = sdk::gameplay::vehicles;
+    cars::CombustionVoice voice;
+    require(voice.configure({}, {1500,120,2,3,.6F}), "voice profile");
+    cars::LinkedDrive linked{};
+    linked.valid = true;
+    linked.rpm = 800;
+    linked.estimated_gear = 3;
+    cars::ignition::Output ign{};
+    ign.mode = cars::ignition::Mode::starting;
+    ign.began_start = true;
+    ign.combustion_voice_gain = 1;
+    require(voice.step(ign,linked).start_cue, "recorded start");
+    ign.mode = cars::ignition::Mode::ready;
+    ign.began_start = false;
+    const auto caught = voice.step(ign,linked);
+    require(caught.rpm == 1500 && caught.gain > 0 && caught.gain < 1, "fast idle blend");
+    for (int i=0;i<120;++i) (void)voice.step(ign,linked);
+    linked.estimated_gear = 2;
+    linked.shift_cut = true;
+    const auto down = voice.step(ign,linked);
+    require(down.load == .6F && down.rpm == 800 && down.gain == 1, "downshift transient");
+    ign = {};
+    ign.stopped = true;
+    require(voice.step(ign,linked).stop_cue, "stop edge");
+    ign.stopped = false;
+    require(voice.step(ign,linked).gain > 0 && voice.step(ign,linked).gain == 0, "run down");
+
 }
 void audio_program_test() {
     using namespace fixture;

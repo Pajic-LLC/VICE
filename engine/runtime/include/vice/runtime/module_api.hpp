@@ -840,6 +840,8 @@ struct HostApi {
     Result (*bind_motor)(void*, EntityId, const MotorLayer*, std::uint32_t, float) noexcept = nullptr;
     Result (*control_motor)(void*, EntityId, float, float, float, float) noexcept = nullptr;
     Result (*publish_developer_vehicle_hud)(void*,const DeveloperVehicleTelemetry*) noexcept = nullptr;
+    Result (*motor_path)(void*, EntityId, float, float, float) noexcept = nullptr;
+    Result (*motor_cue)(void*, EntityId, EntityId, float) noexcept = nullptr;
 };
 
 inline constexpr std::size_t host_api_v1_size = offsetof(HostApi, read_entity);
@@ -859,6 +861,10 @@ inline constexpr const char* motor_v1_opt_in = "vice_enable_motor_audio_v1";
 inline constexpr const char* developer_vehicle_hud_v1_opt_in="vice_enable_developer_vehicle_hud_v1";
 inline constexpr std::size_t host_api_v1_developer_vehicle_hud_extent=
     offsetof(HostApi,publish_developer_vehicle_hud)+sizeof(decltype(HostApi::publish_developer_vehicle_hud));
+
+inline constexpr const char* motor_acoustics_v1_opt_in = "vice_enable_motor_acoustics_v1";
+inline constexpr std::size_t host_api_v1_motor_acoustics_extent =
+    offsetof(HostApi, motor_cue) + sizeof(decltype(HostApi::motor_cue));
 
 struct ModuleApi {
     std::uint32_t abi_version = module::abi_version;
@@ -1151,6 +1157,17 @@ public:
     [[nodiscard]] Result control_motor(EntityId output, float rpm, float load, float boost, float gain) const noexcept {
         if (!host_ || host_->size < host_api_v1_motor_extent || !host_->control_motor) return Result::unavailable;
         return host_->control_motor(host_->context, output, rpm, load, boost, gain);
+    }
+    // Positive radial speed recedes. Cabin blend 1 routes to the center.
+    [[nodiscard]] Result motor_path(EntityId output, float radial_mps, float cabin, float cutoff_hz) const noexcept {
+        if (!host_ || host_->size < host_api_v1_motor_acoustics_extent || !host_->motor_path)
+            return Result::unavailable;
+        return host_->motor_path(host_->context, output, radial_mps, cabin, cutoff_hz);
+    }
+    [[nodiscard]] Result motor_cue(EntityId output, EntityId sound, float gain) const noexcept {
+        if (!host_ || host_->size < host_api_v1_motor_acoustics_extent || !host_->motor_cue)
+            return Result::unavailable;
+        return host_->motor_cue(host_->context, output, sound, gain);
     }
     [[nodiscard]] Result publish_developer_vehicle_hud(const DeveloperVehicleTelemetry& value)const noexcept {
         if(!host_||host_->size<host_api_v1_developer_vehicle_hud_extent||!host_->publish_developer_vehicle_hud)return Result::unavailable;
