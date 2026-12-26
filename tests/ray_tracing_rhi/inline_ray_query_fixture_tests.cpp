@@ -20,7 +20,8 @@
 
 int main() {
 #ifndef VICE_INLINE_RAY_QUERY_MANIFEST
-    return 0;
+    std::cout << "SKIP actual GPU ray query: cooked shader manifest not configured\n";
+    return 77;
 #else
     using namespace vice::render;
 
@@ -69,7 +70,8 @@ int main() {
     auto device = Device::create();
     CHECK(device != nullptr);
     if (!device->capabilities().ray_tracing) {
-        return 0;
+        std::cout << "SKIP actual GPU ray query: native device lacks ray tracing\n";
+        return 77;
     }
 
     constexpr std::array<float, 9> triangle_vertices{

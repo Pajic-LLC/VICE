@@ -59,5 +59,6 @@ if(VICE_BUILD_TOOLS)
       NAME vice_inline_ray_query_fixture_tests
       COMMAND vice_inline_ray_query_fixture_tests
     )
+    set_tests_properties(vice_inline_ray_query_fixture_tests PROPERTIES SKIP_RETURN_CODE 77)
   endif()
 endif()
