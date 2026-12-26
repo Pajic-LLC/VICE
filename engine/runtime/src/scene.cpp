@@ -1215,7 +1215,8 @@ bool CookedMeshCatalog::upsert_runtime_record(
     CookedMeshRecord record,
     std::string* const diagnostics
 ) {
-    if (!record.resource_id.valid() || record.asset.vertices.empty() || record.asset.indices.empty()) {
+    if (!record.resource_id.valid() || record.asset.vertices.empty() || record.asset.indices.empty() ||
+        record.authored_tangents.has_value()) {
         set_diagnostics(diagnostics, "Runtime-generated mesh record is incomplete.");
         return false;
     }

@@ -343,6 +343,8 @@ bool RuntimeSkinningCache::apply(const world::World &w, CookedMeshCatalog &catal
         const auto *source = catalog.find(i.mesh);
         if (!source)
             return fail(d, "Missing skin bind mesh.");
+        if (source->authored_tangents)
+            return fail(d, "Static authored tangent stream is unsupported by animated rig parts.");
         SkinningMeshView view;
         if (!evaluate(w, i.entity, source->asset, view, d))
             return false;

@@ -14,6 +14,8 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <vice/render/authored_tangent_stream.hpp>
+
 #include <filesystem>
 #include <memory>
 #include <optional>
@@ -41,6 +43,9 @@ struct CookedMeshRecord {
     std::uint64_t additional_resident_geometry_bytes = 0;
     std::optional<ValidatedStaticMeshPayload> static_backing{};
     render::MeshAssetFileReceipt file_receipt{};
+    // Admitted once against the complete, validated dense mesh. Immutable
+    // companion bytes remain available across base CPU reclaim/GPU eviction.
+    std::optional<render::authored_tangent::Stream> authored_tangents{};
     [[nodiscard]] std::size_t vertex_count() const noexcept {
         return static_backing ? static_backing->identity.vertex_count : asset.vertices.size();
     }

@@ -1,4 +1,5 @@
 #include <vice/tools/render_material_cooker.hpp>
+#include <vice/render/authored_tangent_material.hpp>
 
 #include <vice/world/persistent_id.hpp>
 
@@ -434,6 +435,14 @@ ParseResult parse_source_manifest(const std::string_view source_text) {
         return result;
     }
 
+    const auto authored = render::authored_tangent::material_contract(
+        parsed.version, parsed.vertex_entry, parsed.fragment_entry);
+    if (!authored.valid || (authored.enabled !=
+        (parsed.shader_source.generic_string() == render::authored_tangent::source)) ||
+        (authored.colored_transmission && parsed.metallic != 0.0F)) {
+        result.diagnostics = "Authored tangent material requires the explicit paired static direct shader and dielectric glass contract.";
+        return result;
+    }
     if ((parsed.fragment_entry == "vice_colored_architectural_glass_fs" ||
          parsed.fragment_entry == "vice_imported_thin_glass_fs") &&
         (parsed.version != render_material_source_format_version_v5 ||
@@ -443,7 +452,7 @@ ParseResult parse_source_manifest(const std::string_view source_text) {
         return result;
     }
     if (imported_thin_glass_two_sided) {
-        if (parsed.fragment_entry != "vice_imported_thin_glass_fs") {
+        if (parsed.fragment_entry != "vice_imported_thin_glass_fs" && !authored.colored_transmission) {
             result.diagnostics = "thin_glass_two_sided is only valid for the imported thin dielectric.";
             return result;
         }
@@ -479,6 +488,14 @@ CookResult cook(
     std::string fragment_shader_manifest
 ) {
     CookResult result;
+    const auto authored = render::authored_tangent::material_contract(
+        source.version, source.vertex_entry, source.fragment_entry);
+    if (!authored.valid || authored.enabled !=
+        (source.shader_source.generic_string() == render::authored_tangent::source) ||
+        (authored.colored_transmission && source.metallic != 0.0F && source.metallic != 1.0F)) {
+        result.diagnostics = "Authored tangent material is not a paired static direct shader contract.";
+        return result;
+    }
     if ((source.version < render_material_source_format_version_v1 ||
          source.version > render_material_source_format_version) ||
         !render::valid_render_material_id(source.stable_id) || source.source_fingerprint == 0U ||

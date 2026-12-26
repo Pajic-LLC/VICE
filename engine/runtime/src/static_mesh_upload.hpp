@@ -24,7 +24,9 @@ inline bool release_verified_static_upload_payload(CookedMeshRecord& record) {
         {a.version, a.stable_id, a.source_fingerprint, static_cast<std::uint32_t>(a.vertices.size()),
             static_cast<std::uint32_t>(a.indices.size())},
         runtime_mesh_bounding_sphere(a.vertices), std::sqrt(radius_squared)};
-    // clear() retains capacity. Swap away the backing allocations.
+    // clear() retains capacity. Swap away only the base backing allocations.
+    // The separately validated authored tangent stream, if admitted, is
+    // immutable and retained for each subsequent exact base reupload.
     std::vector<render::MeshVertex>().swap(a.vertices);
     std::vector<std::uint32_t>().swap(a.indices);
     return true;
@@ -80,5 +82,34 @@ inline const render::MeshAsset* acquire_static_mesh_upload(
         return nullptr;
     }
     return &*lease.asset;
+}
+// The companion was validated against the complete decoded base during
+// catalogue admission and remains immutable. Reclamation can release base
+// vertices/indices, but every GPU reupload must still pair its exact reloaded
+// dense base and the retained companion, including its full byte charge.
+// Never call the full tangent validator on empty catalogue base vectors.
+inline bool validate_authored_tangent_upload(
+    const CookedMeshRecord& record, const render::MeshAsset& upload,
+    std::string* diagnostics
+) {
+    if (!record.authored_tangents) return true;
+    const auto& tangent = *record.authored_tangents;
+    const bool valid = !record.runtime_generated &&
+        render::authored_tangent::detail::dense_base(upload) &&
+        upload.stable_id == record.resource_id.value.bytes() &&
+        upload.stable_id == record.asset.stable_id &&
+        upload.source_fingerprint == record.asset.source_fingerprint &&
+        tangent.mesh_id == upload.stable_id &&
+        tangent.mesh_fingerprint == upload.source_fingerprint &&
+        tangent.vertex_count == upload.vertices.size() &&
+        tangent.index_count == upload.indices.size() &&
+        tangent.tangents.size() == upload.vertices.size() &&
+        record.additional_resident_geometry_bytes ==
+            tangent.tangents.size() * sizeof(render::authored_tangent::VertexTangent);
+    if (!valid && diagnostics) {
+        *diagnostics = "Authored tangent stream no longer matches exact static upload: " +
+            record.path.generic_string();
+    }
+    return valid;
 }
 } // namespace vice::runtime::detail
