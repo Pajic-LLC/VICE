@@ -229,11 +229,40 @@ int main() {
     RecordingDevice device;
     RecordingDevice retry_device;
     RuntimeVirtualTextureResidentPool pool(budget);
-    CHECK(!pool.update(device, catalog, generous.requests));
+    const auto rejected_update = pool.update(device, catalog, generous.requests);
+    CHECK(!rejected_update && rejected_update.committed_resident_logical_bytes == 0U &&
+        rejected_update.successful_staging_peak_logical_bytes == 0U);
+    // Actual one-root transactions exercise atomic staged bytes over the
+    // retained cap, and a failed replacement keeps the existing root.
+    RuntimeVirtualTextureResidentPool one_root_pool(4U);
+    const std::array root_a{roots.requests[0]};
+    const std::array root_b{roots.requests[1]};
+    const auto first_root = one_root_pool.update(device, catalog, root_a);
+    CHECK(first_root && first_root.loaded == 1U && first_root.evicted == 0U &&
+        first_root.committed_resident_logical_bytes == 4U &&
+        first_root.successful_staging_peak_logical_bytes == 4U);
+    device.fail_next_virtual_tile = true;
+    const auto failed_replacement = one_root_pool.update(device, catalog, root_b);
+    CHECK(!failed_replacement && failed_replacement.committed_resident_logical_bytes == 0U &&
+        failed_replacement.successful_staging_peak_logical_bytes == 0U &&
+        one_root_pool.resident(root_a[0]) && !one_root_pool.resident(root_b[0]) &&
+        one_root_pool.resident_bytes() == 4U);
+    const auto second_root = one_root_pool.update(device, catalog, root_b);
+    CHECK(second_root && second_root.loaded == 1U && second_root.evicted == 1U &&
+        second_root.committed_resident_logical_bytes == 4U &&
+        second_root.successful_staging_peak_logical_bytes == 8U &&
+        !one_root_pool.resident(root_a[0]) && one_root_pool.resident(root_b[0]) &&
+        one_root_pool.resident_bytes() == 4U);
     CHECK(pool.resident_bytes() == 0U);
     const auto update = pool.update(device, catalog, plan.requests);
     CHECK(update && update.loaded == plan.requests.size());
     CHECK(pool.resident_bytes() == plan.requested_bytes);
+    CHECK(update.committed_resident_logical_bytes == plan.requested_bytes &&
+        update.successful_staging_peak_logical_bytes == plan.requested_bytes);
+    const auto repeat_update = pool.update(device, catalog, plan.requests);
+    CHECK(repeat_update && repeat_update.loaded == 0U && repeat_update.evicted == 0U &&
+        repeat_update.committed_resident_logical_bytes == plan.requested_bytes &&
+        repeat_update.successful_staging_peak_logical_bytes == plan.requested_bytes);
     for (const auto& tile : pool.tiles()) {
         const auto* record = catalog.find(tile.key.texture);
         CHECK(record != nullptr);
@@ -315,6 +344,14 @@ int main() {
     RuntimeGpuMaterialResourceTable table;
     CHECK(table.initialize(device, built.plan, library, &diagnostic));
     CHECK(!table.virtual_sampling_plan().physical_keys.empty());
+    const auto initial_cache = table.cache_telemetry();
+    CHECK(initial_cache.full_table_initializations == 1U &&
+        initial_cache.conventional_prefix_refreshes == 0U &&
+        initial_cache.virtual_binding_rebuilds == 1U &&
+        initial_cache.virtual_committed_tile_uploads == initial_cache.virtual_resident_tiles &&
+        initial_cache.virtual_resident_tiles == table.virtual_sampling_plan().physical_keys.size() &&
+        initial_cache.virtual_resident_logical_bytes <= initial_cache.virtual_pool_budget_bytes &&
+        initial_cache.virtual_last_staging_peak_logical_bytes == initial_cache.virtual_resident_logical_bytes);
     std::optional<RuntimeVirtualTextureTileKey> finer;
     const auto& initial_sampling = table.virtual_sampling_plan();
     for (std::size_t i = 0U; i < initial_sampling.pages.size(); ++i) {
@@ -327,6 +364,13 @@ int main() {
     const std::array refinement{*finer};
     CHECK(table.apply_virtual_texture_feedback(device, built.plan, library, refinement, &diagnostic));
     const auto refined_keys = table.virtual_sampling_plan().physical_keys;
+    const auto refined_cache = table.cache_telemetry();
+    CHECK(refined_cache.full_table_initializations == 1U &&
+        refined_cache.virtual_binding_rebuilds == 2U &&
+        refined_cache.virtual_committed_tile_uploads > initial_cache.virtual_committed_tile_uploads &&
+        refined_cache.virtual_resident_tiles == refined_keys.size() &&
+        refined_cache.virtual_resident_logical_bytes <= refined_cache.virtual_pool_budget_bytes &&
+        refined_cache.virtual_last_staging_peak_logical_bytes >= refined_cache.virtual_resident_logical_bytes);
     CHECK(std::find(refined_keys.begin(), refined_keys.end(), *finer) != refined_keys.end());
 
     const auto prefix = built.plan.texture_ids.size();
@@ -373,6 +417,9 @@ int main() {
         CHECK(std::equal(std::as_bytes(table.material_records()).begin(), std::as_bytes(table.material_records()).end(),
             std::as_bytes(std::span{tagged_records}).begin(), std::as_bytes(std::span{tagged_records}).end()));
         CHECK(device.resources.virtual_and_sampler_counts() == unchanged);
+        auto expected_cache = refined_cache;
+        expected_cache.conventional_prefix_refreshes = change + 1U;
+        CHECK(table.cache_telemetry() == expected_cache);
     }
 
     // Exercise the actual renderer-facing scene refresh too, not just the
@@ -381,11 +428,14 @@ int main() {
     RuntimeGpuMaterialSceneResources scene;
     CHECK(scene.initialize(device, built.plan, library, &diagnostic));
     const auto scene_before = device.resources.virtual_and_sampler_counts();
+    auto scene_expected_cache = scene.cache_telemetry();
     const std::array scene_resident{RuntimeTextureResidencyRequest{legacy, 0U}};
     CHECK(library.set_texture_mip_residency(scene_resident, &diagnostic));
     CHECK(scene.refresh_resources(device, library, &diagnostic));
     CHECK(check_prefix(scene.view().resources.textures));
     CHECK(device.resources.virtual_and_sampler_counts() == scene_before);
+    ++scene_expected_cache.conventional_prefix_refreshes;
+    CHECK(scene.cache_telemetry() == scene_expected_cache);
 
     // A genuinely changed conventional material plan must rebuild resources.
     auto changed_plan = built.plan;
@@ -394,6 +444,9 @@ int main() {
     CHECK(table.refresh(device, changed_plan, library, &diagnostic));
     CHECK(device.resources.tiles_created > plan_before);
     CHECK(table.material_records().front().roughness == 0.125F);
+    CHECK(table.cache_telemetry().full_table_initializations == 2U &&
+        table.cache_telemetry().conventional_prefix_refreshes == 6U &&
+        table.cache_telemetry().virtual_binding_rebuilds == 3U);
 
     // New content lifetime on the same library/device (even if the catalog
     // has the same IDs) must rebuild, not preserve stale archive tiles.
@@ -413,8 +466,15 @@ int main() {
     retry_device.fail_next_virtual_tile = true;
     CHECK(retry_table.initialize(retry_device, built.plan, retry_library, &diagnostic));
     CHECK(retry_table.virtual_sampling_plan().physical_keys.empty());
+    const auto fallback_cache = retry_table.cache_telemetry();
+    CHECK(fallback_cache.full_table_initializations == 1U &&
+        fallback_cache.virtual_binding_rebuilds == 0U && fallback_cache.virtual_resident_tiles == 0U &&
+        fallback_cache.virtual_resident_logical_bytes == 0U && fallback_cache.virtual_pool_budget_bytes == 0U);
     CHECK(retry_table.refresh(retry_device, built.plan, retry_library, &diagnostic));
     CHECK(!retry_table.virtual_sampling_plan().physical_keys.empty());
+    const auto retried_cache = retry_table.cache_telemetry();
+    CHECK(retried_cache.full_table_initializations == 2U && retried_cache.virtual_binding_rebuilds == 1U &&
+        retried_cache.conventional_prefix_refreshes == 0U && retried_cache.virtual_resident_tiles > 0U);
     const auto device_transition_before = retry_device.resources.tiles_created;
     CHECK(scene.refresh_resources(retry_device, retry_library, &diagnostic));
     CHECK(retry_device.resources.tiles_created > device_transition_before);

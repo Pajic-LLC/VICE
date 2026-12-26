@@ -2334,6 +2334,7 @@ bool RuntimeSceneRenderer::initialize(
     const std::filesystem::path& content_root,
     std::string* const diagnostics
 ) {
+    frame_profile_ = {};
     if (state_ == nullptr) {
         set_diagnostics(diagnostics, "Runtime scene renderer state is unavailable.");
         return false;
@@ -3302,7 +3303,6 @@ bool RuntimeSceneRenderer::render_legacy(
     };
     const auto residency_start = Clock::now();
     const double gpu_start = state_->device->submitted_gpu_seconds();
-    frame_profile_ = {};
     legacy_forward_profile_.clear();
     state_->direct_scene_constants.begin_frame();
 
@@ -3937,6 +3937,7 @@ bool RuntimeSceneRenderer::render_legacy(
     frame_profile_.resident_instances = instances.size();
     frame_profile_.cluster_candidates = gpu_cluster_candidates.candidates.size();
     if (profile_visibility_) {
+        frame_profile_.virtual_instances_sampled = true;
         frame_profile_.virtual_instances = static_cast<std::size_t>(std::ranges::count_if(
             instances, [&](const RenderMeshInstance& instance) {
                 const auto* record = state_->catalog.find(instance.mesh);
@@ -6229,6 +6230,9 @@ bool RuntimeSceneRenderer::render_legacy(
         state_->temporal_history.reset();
     }
     state_->history_write_index = 1U - state_->history_write_index;
+    frame_profile_.conventional_texture_residency_generation = state_->materials.texture_residency_generation();
+    frame_profile_.material_cache = state_->gpu_material_scene.cache_telemetry();
+    frame_profile_.completed = true;
 
     if (diagnostics != nullptr) diagnostics->clear();
     return true;

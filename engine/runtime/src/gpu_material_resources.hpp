@@ -3,6 +3,7 @@
 #include "texture_pipeline.hpp"
 
 #include <vice/runtime/gpu_material_table.hpp>
+#include <vice/runtime/material_cache_telemetry.hpp>
 #include <vice/runtime/virtual_texture_sampling.hpp>
 
 #include <cstddef>
@@ -84,9 +85,12 @@ public:
     [[nodiscard]] RuntimeGpuMaterialResourceTableView view() const noexcept;
     [[nodiscard]] std::span<const RuntimeGpuMaterialRecord> material_records() const noexcept;
     [[nodiscard]] const RuntimeVirtualTextureSamplingPlan& virtual_sampling_plan() const noexcept;
+    [[nodiscard]] RuntimeMaterialCacheTelemetry cache_telemetry() const noexcept { return cache_telemetry_; }
 
 private:
     void clear() noexcept;
+    void record_pool_update(const RuntimeVirtualTextureResidentPoolUpdateResult& update) noexcept;
+    void record_retained_pool(const RuntimeVirtualTextureResidentPoolUpdateResult& update) noexcept;
 
     std::vector<render::Texture*> textures_;
     std::vector<std::unique_ptr<render::Sampler>> owned_samplers_;
@@ -103,6 +107,7 @@ private:
     RuntimeVirtualTextureSamplingPlan virtual_sampling_plan_;
     std::unique_ptr<render::Texture> virtual_texture_descriptors_;
     std::unique_ptr<render::Texture> virtual_texture_pages_;
+    RuntimeMaterialCacheTelemetry cache_telemetry_{};
 };
 
 } // namespace vice::runtime::detail

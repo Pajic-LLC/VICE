@@ -30,6 +30,30 @@ RuntimeRendererDiagnostics runtime_renderer_diagnostics(
     if (scene_renderer == nullptr) return result;
     result.directional_shadow = scene_renderer->directional_shadow_telemetry();
     result.ray_tracing = scene_renderer->ray_tracing_telemetry();
+    const auto profile = scene_renderer->frame_profile();
+    if (profile.completed) {
+        result.frame_profile = RuntimeRendererFrameDiagnostics{
+            .residency_seconds = profile.residency_seconds,
+            .prepare_seconds = profile.prepare_seconds,
+            .encode_seconds = profile.encode_seconds,
+            .submit_seconds = profile.submit_seconds,
+            // Unsupported/default backend timing and absent GPU timestamps
+            // must not be presented as a measured zero-duration frame.
+            .gpu_seconds = std::isfinite(profile.gpu_seconds) && profile.gpu_seconds > 0.0
+                ? std::optional<double>{profile.gpu_seconds} : std::nullopt,
+            .geometry_resident_logical_bytes = profile.geometry_bytes,
+            .conventional_texture_resident_logical_bytes = profile.texture_bytes,
+            .planned_geometry_resources = profile.geometry_resources,
+            .planned_texture_resources = profile.texture_resources,
+            .resident_instances = profile.resident_instances,
+            .virtual_instances = profile.virtual_instances_sampled
+                ? std::optional<std::size_t>{profile.virtual_instances} : std::nullopt,
+            .cluster_candidates = profile.cluster_candidates,
+            .legacy_color_draws = profile.legacy_color_draws,
+            .conventional_texture_residency_generation = profile.conventional_texture_residency_generation,
+            .material_cache = profile.material_cache,
+        };
+    }
     return result;
 }
 

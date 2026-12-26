@@ -2,6 +2,7 @@
 
 #include <cstdlib>
 #include <iostream>
+#include <limits>
 #include <string>
 #include <string_view>
 
@@ -114,6 +115,36 @@ int main() {
         },
     };
 
+    const auto unavailable_json = runtime::serialize_runtime_status_snapshot(status, "session-17");
+    require(unavailable_json.find("\"frame_profile\":null") != std::string::npos,
+        "unobserved render profile remains null");
+    status.renderer.frame_profile = runtime::RuntimeRendererFrameDiagnostics{
+        .residency_seconds = 0.125,
+        .prepare_seconds = 0.0625,
+        .encode_seconds = 0.03125,
+        .submit_seconds = 0.25,
+        .gpu_seconds = std::numeric_limits<double>::quiet_NaN(),
+        .geometry_resident_logical_bytes = 1234567U,
+        .conventional_texture_resident_logical_bytes = 7654321U,
+        .planned_geometry_resources = 41U,
+        .planned_texture_resources = 53U,
+        .resident_instances = 128U,
+        .virtual_instances = 27U,
+        .cluster_candidates = 98U,
+        .legacy_color_draws = 101U,
+        .conventional_texture_residency_generation = 22U,
+        .material_cache = runtime::RuntimeMaterialCacheTelemetry{
+            .full_table_initializations = 1U,
+            .conventional_prefix_refreshes = 6U,
+            .virtual_binding_rebuilds = 2U,
+            .virtual_committed_tile_uploads = 101U,
+            .virtual_lru_evictions = 9U,
+            .virtual_resident_tiles = 92U,
+            .virtual_resident_logical_bytes = 4096U,
+            .virtual_pool_budget_bytes = 8192U,
+            .virtual_last_staging_peak_logical_bytes = 12288U,
+        },
+    };
     const auto json = runtime::serialize_runtime_status_snapshot(status, "session-17");
     require(json.starts_with("{\"schema\":\"vice.dev.runtime.v1\""), "versioned schema");
     require(json.find("\"session_id\":\"session-17\"") != std::string::npos, "session identity");
@@ -150,6 +181,24 @@ int main() {
     );
     require(json.find("\"blas_count\":4") != std::string::npos, "portable BLAS count");
     require(json.find("\"total_bytes\":5120") != std::string::npos, "portable RT memory total");
+    require(json.find("\"residency_seconds\":0.125") != std::string::npos, "observed residency time");
+    require(json.find("\"gpu_seconds\":null") != std::string::npos, "invalid GPU timing stays null");
+    require(json.find("\"virtual_instances\":27") != std::string::npos, "sampled virtual instance count");
+    auto unprofiled = status;
+    unprofiled.renderer.frame_profile->gpu_seconds.reset();
+    unprofiled.renderer.frame_profile->virtual_instances.reset();
+    const auto unprofiled_json = runtime::serialize_runtime_status_snapshot(unprofiled, "session-17");
+    require(unprofiled_json.find("\"gpu_seconds\":null") != std::string::npos, "unmeasured GPU timing stays null");
+    require(unprofiled_json.find("\"virtual_instances\":null") != std::string::npos, "unsampled count stays null");
+    unprofiled.renderer.frame_profile->virtual_instances = 0U;
+    require(runtime::serialize_runtime_status_snapshot(unprofiled, "session-17").find("\"virtual_instances\":0") != std::string::npos,
+        "sampled zero is distinct from absent count");
+    require(json.find("\"conventional_texture_resident_logical_bytes\":7654321") != std::string::npos,
+        "logical conventional bytes");
+    require(json.find("\"conventional_prefix_refreshes\":6") != std::string::npos,
+        "material refresh counter");
+    require(json.find("\"virtual_last_staging_peak_logical_bytes\":12288") != std::string::npos,
+        "logical transient staging not a physical GPU memory claim");
     require(json.ends_with("}\n"), "single JSON record newline");
     require(
         runtime::serialize_runtime_status_snapshot(status, "session-17") == json,

@@ -69,6 +69,9 @@ public:
     ) noexcept;
 
     [[nodiscard]] RuntimeGpuMaterialSceneView view() const noexcept;
+    [[nodiscard]] RuntimeMaterialCacheTelemetry cache_telemetry() const noexcept {
+        return resources_.cache_telemetry();
+    }
 
 private:
     RuntimeGpuMaterialTablePlan plan_;

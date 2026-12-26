@@ -184,6 +184,44 @@ void append_ray_tracing_telemetry(
     output.push_back('}');
 }
 
+void append_renderer_frame_profile(
+    std::string& output,
+    const RuntimeRendererFrameDiagnostics& profile
+) {
+    output += "{\"units\":\"seconds\",\"residency_seconds\":";
+    append_double(output, profile.residency_seconds);
+    output += ",\"prepare_seconds\":";
+    append_double(output, profile.prepare_seconds);
+    output += ",\"encode_seconds\":";
+    append_double(output, profile.encode_seconds);
+    output += ",\"submit_seconds\":";
+    append_double(output, profile.submit_seconds);
+    output += ",\"gpu_seconds\":";
+    if (profile.gpu_seconds) append_double(output, *profile.gpu_seconds); else output += "null";
+    output += ",\"geometry_resident_logical_bytes\":" + std::to_string(profile.geometry_resident_logical_bytes);
+    output += ",\"conventional_texture_resident_logical_bytes\":" + std::to_string(profile.conventional_texture_resident_logical_bytes);
+    output += ",\"planned_geometry_resources\":" + std::to_string(profile.planned_geometry_resources);
+    output += ",\"planned_texture_resources\":" + std::to_string(profile.planned_texture_resources);
+    output += ",\"resident_instances\":" + std::to_string(profile.resident_instances);
+    output += ",\"virtual_instances\":";
+    if (profile.virtual_instances.has_value()) output += std::to_string(*profile.virtual_instances);
+    else output += "null";
+    output += ",\"cluster_candidates\":" + std::to_string(profile.cluster_candidates);
+    output += ",\"legacy_color_draws\":" + std::to_string(profile.legacy_color_draws);
+    output += ",\"conventional_texture_residency_generation\":" + std::to_string(profile.conventional_texture_residency_generation);
+    const auto& cache = profile.material_cache;
+    output += ",\"material_cache\":{\"full_table_initializations\":" + std::to_string(cache.full_table_initializations);
+    output += ",\"conventional_prefix_refreshes\":" + std::to_string(cache.conventional_prefix_refreshes);
+    output += ",\"virtual_binding_rebuilds\":" + std::to_string(cache.virtual_binding_rebuilds);
+    output += ",\"virtual_committed_tile_uploads\":" + std::to_string(cache.virtual_committed_tile_uploads);
+    output += ",\"virtual_lru_evictions\":" + std::to_string(cache.virtual_lru_evictions);
+    output += ",\"virtual_resident_tiles\":" + std::to_string(cache.virtual_resident_tiles);
+    output += ",\"virtual_resident_logical_bytes\":" + std::to_string(cache.virtual_resident_logical_bytes);
+    output += ",\"virtual_pool_budget_bytes\":" + std::to_string(cache.virtual_pool_budget_bytes);
+    output += ",\"virtual_last_staging_peak_logical_bytes\":" + std::to_string(cache.virtual_last_staging_peak_logical_bytes);
+    output += "}}";
+}
+
 void append_device_capabilities(
     std::string& output,
     const render::DeviceCapabilities& capabilities
@@ -284,6 +322,9 @@ RuntimeStatusSnapshot make_runtime_status_snapshot(
         .counters = device_stats,
     };
     result.renderer = runtime_renderer_diagnostics(scene_renderer);
+    // The application can skip the renderer entirely when minimized, so
+    // never report its previous drawable-frame profile for that observation.
+    if (!result.presentation.drawable) result.renderer.frame_profile.reset();
     return result;
 }
 
@@ -369,6 +410,12 @@ std::string serialize_runtime_status_snapshot(
     output += ",\"ray_tracing\":";
     if (snapshot.renderer.ray_tracing.has_value()) {
         append_ray_tracing_telemetry(output, *snapshot.renderer.ray_tracing);
+    } else {
+        output += "null";
+    }
+    output += ",\"frame_profile\":";
+    if (snapshot.renderer.frame_profile.has_value()) {
+        append_renderer_frame_profile(output, *snapshot.renderer.frame_profile);
     } else {
         output += "null";
     }
