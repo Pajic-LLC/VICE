@@ -429,6 +429,11 @@ struct AudioSnapshot {
     float gain=0,pitch=1,reference_distance=1,max_distance=50,left_gain=0,right_gain=0,distance=0;
     double time=0,duration=0;std::uint64_t delivered_frames=0,underrun_frames=0;
 };
+struct MotorLayer {
+    EntityId sound{}; // Sound resource ID, not an emitter entity.
+    std::uint32_t turns = 0, bank = 0; // revolutions per loop, 0 coast / 1 drive / 2 induction
+    float gain = 1;
+};
 struct AudioProgramSnapshot {
     std::uint32_t size = sizeof(AudioProgramSnapshot), cue_index = 0, cue_count = 0, reserved = 0;
     std::uint64_t program_frame = 0, cue_frame = 0, cycle_frames = 0;
@@ -818,6 +823,8 @@ struct HostApi {
     Result (*admit_presentation_proxies)(void*,std::uint64_t,const PresentationProxySpec*,std::uint32_t) noexcept=nullptr;
     Result (*apply_presentation_proxies)(void*,std::uint64_t,const PresentationProxyCommand*,std::uint32_t) noexcept=nullptr;
     Result (*read_presentation_proxy)(void*,EntityId,PresentationProxySnapshot*) noexcept=nullptr;
+    Result (*bind_motor)(void*, EntityId, const MotorLayer*, std::uint32_t, float) noexcept = nullptr;
+    Result (*control_motor)(void*, EntityId, float, float, float, float) noexcept = nullptr;
 };
 
 inline constexpr std::size_t host_api_v1_size = offsetof(HostApi, read_entity);
@@ -831,6 +838,9 @@ inline constexpr std::size_t host_api_v1_visual_joint_extent=offsetof(HostApi,re
 inline constexpr const char* visual_joint_offsets_v1_opt_in="vice_enable_visual_joint_offsets_v1";
 inline constexpr std::size_t host_api_v1_presentation_proxy_extent=offsetof(HostApi,read_presentation_proxy)+sizeof(decltype(HostApi::read_presentation_proxy));
 inline constexpr const char* presentation_proxies_v1_opt_in="vice_enable_presentation_proxies_v1";
+
+inline constexpr std::size_t host_api_v1_motor_extent = offsetof(HostApi, control_motor) + sizeof(decltype(HostApi::control_motor));
+inline constexpr const char* motor_v1_opt_in = "vice_enable_motor_audio_v1";
 
 struct ModuleApi {
     std::uint32_t abi_version = module::abi_version;
@@ -1115,6 +1125,14 @@ public:
     [[nodiscard]] Result control_audio(EntityId id,float gain,float pitch,bool playing,bool restart=false)const noexcept {
         if(!host_||host_->size<offsetof(HostApi,control_audio)+sizeof(host_->control_audio)||!host_->control_audio)return Result::unavailable;
         return host_->control_audio(host_->context,id,gain,pitch,playing?1U:0U,restart?1U:0U);
+    }
+    [[nodiscard]] Result bind_motor(EntityId output, const MotorLayer* layers, std::uint32_t count, float rpm) const noexcept {
+        if (!host_ || host_->size < host_api_v1_motor_extent || !host_->bind_motor) return Result::unavailable;
+        return host_->bind_motor(host_->context, output, layers, count, rpm);
+    }
+    [[nodiscard]] Result control_motor(EntityId output, float rpm, float load, float boost, float gain) const noexcept {
+        if (!host_ || host_->size < host_api_v1_motor_extent || !host_->control_motor) return Result::unavailable;
+        return host_->control_motor(host_->context, output, rpm, load, boost, gain);
     }
     [[nodiscard]] Result bind_audio_program(EntityId output, const EntityId *cues, std::uint32_t count,
                                             std::uint64_t initial_phase_frames = 0) const noexcept {

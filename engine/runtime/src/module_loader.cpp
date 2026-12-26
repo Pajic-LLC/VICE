@@ -874,6 +874,27 @@ module::Result host_control_audio(void* value,module::EntityId id,float gain,flo
     if(!b->context->presentation->audio(persistent_id(id)))return module::Result::reset_required;
     return b->context->presentation->control_audio(persistent_id(id),gain,pitch,playing!=0,restart!=0)?module::Result::success:module::Result::invalid_argument;
 }
+module::Result host_bind_motor(void* value, module::EntityId id, const module::MotorLayer* layers,
+                               std::uint32_t count, float rpm) noexcept {
+    const auto* b = current_bridge(value);
+    if (!b || !b->context || !b->writable) return module::Result::wrong_phase;
+    if (!b->context->presentation) return module::Result::unavailable;
+    std::array<presentation::MotorLayer, presentation::System::max_motor_layers> copy{};
+    if (!layers || count == 0 || count > copy.size()) return module::Result::invalid_argument;
+    for (std::uint32_t i = 0; i < count; ++i)
+        copy[i] = {world::ResourceId{persistent_id(layers[i].sound)}, layers[i].turns, layers[i].bank, layers[i].gain};
+    try {
+        return b->context->presentation->bind_motor(persistent_id(id), {copy.data(), count}, rpm)
+            ? module::Result::success : module::Result::invalid_argument;
+    } catch (...) { return module::Result::unavailable; }
+}
+module::Result host_control_motor(void* value, module::EntityId id, float rpm, float load, float boost, float gain) noexcept {
+    const auto* b = current_bridge(value);
+    if (!b || !b->context || !b->writable) return module::Result::wrong_phase;
+    if (!b->context->presentation) return module::Result::unavailable;
+    return b->context->presentation->control_motor(persistent_id(id), rpm, load, boost, gain)
+        ? module::Result::success : module::Result::invalid_argument;
+}
 module::Result host_bind_audio_program(void *value, module::EntityId output,
     const module::EntityId *cues, std::uint32_t count, std::uint64_t initial_phase_frames) noexcept {
     const auto *bridge = current_bridge(value);
@@ -1958,10 +1979,15 @@ module::Key module_key(platform::Key key) noexcept {
 class DynamicGameModule final : public GameModule {
 public:
     explicit DynamicGameModule(std::unique_ptr<platform::DynamicLibrary> library,
-                               bool offer_local_first_person,bool offer_gamepad,bool offer_visual_joint_offsets,bool offer_presentation_proxies) noexcept
+                               bool offer_local_first_person,bool offer_gamepad,bool offer_visual_joint_offsets,bool offer_presentation_proxies, bool offer_motor) noexcept
         : library_{std::move(library)},offer_gamepad_{offer_gamepad},offer_visual_joint_offsets_{offer_visual_joint_offsets},offer_presentation_proxies_{offer_presentation_proxies} {
         host_.size = offer_presentation_proxies?module::host_api_v1_presentation_proxy_extent:offer_visual_joint_offsets?module::host_api_v1_visual_joint_extent:offer_gamepad ? module::host_api_v1_gamepad_extent : offer_local_first_person
             ? module::host_api_v1_local_first_person_extent : module::host_api_v1_legacy_extent;
+        if (offer_motor) {
+            host_.size = module::host_api_v1_motor_extent;
+            host_.bind_motor = &host_bind_motor;
+            host_.control_motor = &host_control_motor;
+        }
         if (offer_gamepad) host_.read_gamepad=&host_read_gamepad;
         if(offer_visual_joint_offsets){host_.set_visual_joint_offsets=&host_set_visual_joint_offsets;host_.read_visual_rig_node=&host_read_visual_rig_node;}
         if(offer_presentation_proxies){host_.admit_presentation_proxies=&host_admit_presentation_proxies;host_.apply_presentation_proxies=&host_apply_presentation_proxies;host_.read_presentation_proxy=&host_read_presentation_proxy;}
@@ -2176,7 +2202,8 @@ GameModuleLoadResult load_game_module(const std::filesystem::path& path) {
     const bool offer_gamepad=library->symbol(module::gamepad_v1_opt_in,nullptr)!=0U;
     const bool offer_visual_joint_offsets=library->symbol(module::visual_joint_offsets_v1_opt_in,nullptr)!=0U;
     const bool offer_presentation_proxies=library->symbol(module::presentation_proxies_v1_opt_in,nullptr)!=0U;
-    auto module_instance = std::make_unique<DynamicGameModule>(std::move(library),offer_local_first_person,offer_gamepad,offer_visual_joint_offsets,offer_presentation_proxies);
+    const bool offer_motor = library->symbol(module::motor_v1_opt_in, nullptr) != 0U;
+    auto module_instance = std::make_unique<DynamicGameModule>(std::move(library),offer_local_first_person,offer_gamepad,offer_visual_joint_offsets,offer_presentation_proxies,offer_motor);
     if (!module_instance->initialize(load, diagnostics)) {
         result.diagnostics = "Could not initialize game module `" + path.generic_string() + "`: " + diagnostics;
         return result;

@@ -3,6 +3,11 @@
 #include <span>
 #include <vice/presentation/assets.hpp>
 namespace vice::presentation {
+struct MotorLayer {
+    world::ResourceId sound;
+    std::uint32_t turns, bank; // complete revolutions, 0 coast / 1 drive / 2 induction
+    float gain;
+};
 struct AudioObservation {
     double duration = 0;
     float left_gain = 0, right_gain = 0, distance = 0;
@@ -36,6 +41,9 @@ class System {
     bool control_animation_mix(world::PersistentId, std::uint32_t, std::uint32_t, float, float);
     bool control_audio(world::PersistentId entity, float gain, float pitch, bool playing,
                        bool restart);
+    static constexpr std::size_t max_motor_layers = 24;
+    bool bind_motor(world::PersistentId output, std::span<const MotorLayer> layers, float rpm);
+    bool control_motor(world::PersistentId output, float rpm, float load, float boost, float gain);
     static constexpr std::size_t max_audio_program_cues = 128;
     // Cues use existing cooked emitter sound assets. The output's persisted time
     // is the looping program phase; only the mixer clock, not gameplay time, advances it.
