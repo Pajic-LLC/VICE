@@ -59,3 +59,34 @@ the desired response of its own licensed or user-provided bank. Do not create
 replacement recordings to mask control mismatch. Use actual input/torque/gear
 logs and separate native listening to evaluate behavior. Existing bank data,
 audio program clock and user-provided media are unchanged.
+
+## Optional authored crank torque on force-driven vehicles
+
+The fixed-force compatibility controller has no gear-dependent traction:
+a normalized throttle is multiplied by the scene's authored `Vehicle.drive_force`.
+Games that author an actual torque curve can explicitly opt in to
+`CouplingProfile::torque` (`WheelTorqueTune`). The force-actuator envelope
+must equal that exact authored vehicle's drive_force in Newtons; it is not a
+universal vehicle default. The authored torque knots, driveline efficiency,
+converter approximation, pedal response and speed envelope are per-car data.
+
+When opted in, pass the existing authoritative `Handling::transmission_pedal()`
+as the fourth `ResolvedDrive` value. That signed pedal preserves reverse/service
+braking and skid authority, but does not reuse the legacy fixed-force speed
+attenuation or power ramp. Invalid or opposite commands still cannot authorize
+force; the currently admitted neutral rev uses raw demand, brake-release
+launch remains explicit and continuous, and unoccupied coast does not acquire
+driver force or brakes. Legacy callers and default opt-out retain prior
+behavior.
+
+One simulated crank and gear estimate drives both the existing motor-bank
+parameters and the force command: map the authored torque at modeled RPM through
+the actual chosen gear ratio, final drive, wheel radius, efficiency and a
+bounded converter approximation, with the same shift cut as audible load.
+Normalize the result by the proven authored actuator cap. `requested_force_n`
+is that signed requested force before the existing native per-wheel grip limit,
+not a measured wheel force. Realized normal/lateral/longitudinal force and
+actual speed are authoritative solver readbacks. This remains a four-contact
+ray-suspended force model, not a detailed gearbox, physical crank sensor,
+individual driven axle simulation, or licensed real-vehicle calibration.
+No sound data or radio behavior changes.

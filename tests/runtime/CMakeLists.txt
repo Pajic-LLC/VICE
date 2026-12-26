@@ -1035,3 +1035,10 @@ target_include_directories(vice_motor_drivetrain_tests PRIVATE "${CMAKE_SOURCE_D
 target_compile_features(vice_motor_drivetrain_tests PRIVATE cxx_std_23)
 vice_enable_warnings(vice_motor_drivetrain_tests)
 add_test(NAME vice_motor_drivetrain_tests COMMAND vice_motor_drivetrain_tests)
+
+# Authored gear/torque linkage; existing force-driven controls retain opt-out.
+add_executable(vice_wheel_torque_tests ../runtime_wheel_torque_tests.cpp)
+target_include_directories(vice_wheel_torque_tests PRIVATE "${CMAKE_SOURCE_DIR}/engine/runtime/include")
+target_compile_features(vice_wheel_torque_tests PRIVATE cxx_std_23)
+vice_enable_warnings(vice_wheel_torque_tests)
+add_test(NAME vice_wheel_torque_tests COMMAND vice_wheel_torque_tests)
