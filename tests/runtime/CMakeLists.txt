@@ -1023,3 +1023,15 @@ target_include_directories(vice_vehicle_visuals_tests PRIVATE "${CMAKE_SOURCE_DI
 target_compile_features(vice_vehicle_visuals_tests PRIVATE cxx_std_23)
 vice_enable_warnings(vice_vehicle_visuals_tests)
 add_test(NAME vice_vehicle_visuals_tests COMMAND vice_vehicle_visuals_tests)
+
+# Explicit optional vehicle ignition and force-driven motor/traction linkage.
+add_executable(vice_vehicle_ignition_tests ../runtime_vehicle_ignition_tests.cpp)
+target_include_directories(vice_vehicle_ignition_tests PRIVATE "${CMAKE_SOURCE_DIR}/engine/runtime/include")
+target_compile_features(vice_vehicle_ignition_tests PRIVATE cxx_std_23)
+vice_enable_warnings(vice_vehicle_ignition_tests)
+add_test(NAME vice_vehicle_ignition_tests COMMAND vice_vehicle_ignition_tests)
+add_executable(vice_motor_drivetrain_tests ../runtime_motor_drivetrain_tests.cpp)
+target_include_directories(vice_motor_drivetrain_tests PRIVATE "${CMAKE_SOURCE_DIR}/engine/runtime/include")
+target_compile_features(vice_motor_drivetrain_tests PRIVATE cxx_std_23)
+vice_enable_warnings(vice_motor_drivetrain_tests)
+add_test(NAME vice_motor_drivetrain_tests COMMAND vice_motor_drivetrain_tests)
