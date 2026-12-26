@@ -6,6 +6,7 @@
 #include <vice/runtime/virtual_texture_sampling.hpp>
 
 #include <cstddef>
+#include <cstdint>
 #include <memory>
 #include <span>
 #include <string>
@@ -14,6 +15,23 @@
 namespace vice::runtime::detail {
 
 class RuntimeMaterialLibrary;
+
+// Complete authored mip tails for a bounded initial working set. A candidate
+// excluded here remains on the conventional material texture path.
+struct RuntimeVirtualTextureBootstrapPlan {
+    std::vector<world::ResourceId> textures;
+    std::vector<world::ResourceId> conventional_fallbacks;
+    std::vector<RuntimeVirtualTextureTileKey> requests;
+    std::uint64_t requested_bytes = 0U;
+    std::uint32_t maximum_extent = 0U;
+};
+
+[[nodiscard]] RuntimeVirtualTextureBootstrapPlan plan_runtime_virtual_texture_bootstrap(
+    const CookedTextureCatalog& catalog,
+    std::span<const world::ResourceId> candidates,
+    std::uint64_t budget_bytes,
+    std::uint32_t preferred_extent
+);
 
 struct RuntimeGpuMaterialResourceTableView {
     std::span<render::Texture* const> textures;
