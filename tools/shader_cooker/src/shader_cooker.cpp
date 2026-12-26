@@ -25,6 +25,17 @@
 namespace vice::tools::shader_cooker {
 namespace {
 
+[[nodiscard]] constexpr bool authored_tangent_entry(std::string_view entry) noexcept {
+    return entry == "vice_surface_authored_tangent_vs" ||
+        entry == "vice_surface_authored_tangent_fs" ||
+        entry == "vice_imported_thin_glass_authored_tangent_fs";
+}
+[[nodiscard]] constexpr bool dual_source_transmission_entry(std::string_view entry) noexcept {
+    return entry == "vice_colored_architectural_glass_fs" ||
+        entry == "vice_imported_thin_glass_fs" ||
+        entry == "vice_imported_thin_glass_authored_tangent_fs";
+}
+
 [[nodiscard]] std::string read_file(const std::filesystem::path& path) {
     std::ifstream stream(path, std::ios::binary);
     if (!stream) {
@@ -812,16 +823,30 @@ std::string make_cache_key(
     const std::string_view dxc_version,
     const std::string_view metal_converter_version
 ) {
+    return make_cache_key(source, request, dxc_version, metal_converter_version, {});
+}
+std::string make_cache_key(
+    const std::string_view source,
+    const CookRequest& request,
+    const std::string_view dxc_version,
+    const std::string_view metal_converter_version,
+    const std::string_view authored_tangent_dependency_source
+) {
     std::string material;
     material.reserve(source.size() + 512);
     hash_append(material, "VICE_SHADER_ASSET_V5_METAL_EXPLICIT_TABLES2_RESOURCE_KINDS3_POSITION_INVARIANCE1");
     hash_append(material, source);
+    if (authored_tangent_entry(request.entry_point)) {
+        // Dedicated authored tangent wrapper includes one exact shared source.
+        // Include its contents; unrelated entry caches remain byte-identical.
+        hash_append(material, "vice_surface_v3.hlsl_authored_tangent_dependency_v1");
+        hash_append(material, authored_tangent_dependency_source);
+    }
     hash_append(material, request.entry_point);
     hash_append(material, shader_stage_name(request.stage));
     hash_append(material, cook_target_name(request.target));
     if (request.stage == ShaderStage::fragment &&
-        (request.entry_point == "vice_colored_architectural_glass_fs" ||
-         request.entry_point == "vice_imported_thin_glass_fs")) {
+        dual_source_transmission_entry(request.entry_point)) {
         hash_append(material, "dual_source_transmission_v1");
     }
     hash_append(material, request.shader_model);
@@ -897,6 +922,19 @@ CookResult cook(const CookRequest& request) {
         return result;
     }
 
+    std::string authored_dependency;
+    if (authored_tangent_entry(request.entry_point)) {
+        if (request.input.filename() != "vice_surface_authored_tangent.hlsl" ||
+            source.find("#include \"vice_surface_v3.hlsl\"") == std::string::npos) {
+            result.diagnostics = "Authored tangent entry requires the dedicated shared-source wrapper.";
+            return result;
+        }
+        authored_dependency = read_file(request.input.parent_path() / "vice_surface_v3.hlsl");
+        if (authored_dependency.empty()) {
+            result.diagnostics = "Authored tangent wrapper is missing its required shared shader source.";
+            return result;
+        }
+    }
     std::error_code error;
     std::filesystem::create_directories(request.output_directory, error);
     if (error) {
@@ -931,7 +969,7 @@ CookResult cook(const CookRequest& request) {
         ? tool_version(toolchain.metal_shader_converter, request.output_directory)
         : std::string{};
 
-    result.cache_key = make_cache_key(source, request, dxc_version, converter_version);
+    result.cache_key = make_cache_key(source, request, dxc_version, converter_version, authored_dependency);
     result.dxil_path = request.output_directory / "shader.dxil";
     result.assembly_path = request.output_directory / "shader.dxc.txt";
     if (needs_metal(request.target)) {
@@ -1044,8 +1082,7 @@ CookResult cook(const CookRequest& request) {
             converter_command += " --root-signature " + shell_quote_path(*root_signature_path);
         }
         if (request.stage == ShaderStage::fragment &&
-            (request.entry_point == "vice_colored_architectural_glass_fs" ||
-         request.entry_point == "vice_imported_thin_glass_fs")) {
+            dual_source_transmission_entry(request.entry_point)) {
             converter_command += " --dual-source-blending-support=forceEnabled";
         }
         const ProcessResult converter_result = run_capture(converter_command, converter_log);

@@ -104,6 +104,13 @@ struct CookResult {
     std::string_view dxc_version,
     std::string_view metal_converter_version
 );
+[[nodiscard]] std::string make_cache_key(
+    std::string_view source,
+    const CookRequest& request,
+    std::string_view dxc_version,
+    std::string_view metal_converter_version,
+    std::string_view authored_tangent_dependency_source
+);
 [[nodiscard]] std::filesystem::path discover_executable(
     const std::filesystem::path& explicit_path,
     std::string_view environment_variable,
