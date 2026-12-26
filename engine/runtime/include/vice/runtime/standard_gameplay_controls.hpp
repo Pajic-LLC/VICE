@@ -121,6 +121,10 @@ struct Command { float throttle=0, steer=0, brake=0; bool reverse_gear=false, se
 // world transforms: the VICE four-contact tyre/suspension solver still owns motion.
 struct Handling {
     void reset() noexcept { *this=Handling{}; }
+    // Optional gear/torque controller. The signed pedal retains direction,
+    // service-brake/reverse interlock, reverse speed and skid authority but
+    // does not inherit the legacy fixed-force speed attenuation/ramp.
+    float transmission_pedal() const noexcept {return transmission_pedal_;}
     // Body-local +X and positive Y yaw both point to camera-left behind a car
     // traveling along local +Z. Optional telemetry from the authoritative body.
     void observe(float lateral_speed_mps, float yaw_rate_rps) noexcept {
@@ -140,6 +144,7 @@ private:
     float rack_=0,power_=0,brake_=0,side_=0,yaw_=0,slip_=0,shift_wait_=0;
     int direction_=1;
     bool service_brake_=false;
+    float transmission_pedal_=0;
     static float finite(float v) noexcept {return std::isfinite(v)?v:0.f;}
     static float unit(float v) noexcept {return std::clamp(finite(v),0.f,1.f);}
     static float approach(float x,float goal,float rate,float dt) noexcept {
@@ -172,6 +177,7 @@ private:
         const float rate=(unwind?4.8f:2.7f)*(.40f+.60f*lock);
         rack_=approach(rack_,target,rate,dt);
         float requested=0.f, service=0.f;
+        transmission_pedal_=0;
         const int demand=accel>.025f && brake_reverse<=.025f?1:
             brake_reverse>.025f && accel<=.025f?-1:0;
         if(accel>.025f && brake_reverse>.025f){
@@ -188,6 +194,7 @@ private:
                     (.25f+.75f/(1.f+.00085f*v*v))*(1.f-smooth(48.f,59.f,v)):
                     .54f*(1.f-smooth(5.5f,9.f,v));
                 requested=demand*pedal*limit*(1.f-.38f*slip_);
+                transmission_pedal_=demand*pedal*(demand>0?1.F:limit)*(1.F-.38F*slip_);
             }
         } else {
             shift_wait_=0;
@@ -197,7 +204,8 @@ private:
         // Service brake is the resolved driver request, not coast drag,
         // handbrake, post-release smoothing, or negative throttle.
         service_brake_=(demand!=0 || (accel>.025f && brake_reverse>.025f)) && service>0;
-        if(hand){ requested=0; service=std::max(service,.88f); shift_wait_=0; }
+        if(hand){ requested=0; service=std::max(service,.88f); shift_wait_=0;transmission_pedal_=0; }
+        if(service_brake_)transmission_pedal_=0;
         // Opposing trigger always commands braking before reversing the driven wheels.
         if(service>.09f || requested*power_<0) power_=0;
         power_=approach(power_,requested,std::abs(requested)>std::abs(power_)?2.45f:7.f,dt);
