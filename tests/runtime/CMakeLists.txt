@@ -968,3 +968,10 @@ target_include_directories(vice_vehicle_registry_tests PRIVATE "${CMAKE_SOURCE_D
 target_compile_features(vice_vehicle_registry_tests PRIVATE cxx_std_23)
 vice_enable_warnings(vice_vehicle_registry_tests)
 add_test(NAME vice_vehicle_registry_tests COMMAND vice_vehicle_registry_tests)
+
+# Canonical typed authored vehicle visual roles; neutral paginated SDK fixture.
+add_executable(vice_vehicle_visuals_tests ../runtime_vehicle_visuals_tests.cpp)
+target_include_directories(vice_vehicle_visuals_tests PRIVATE "${CMAKE_SOURCE_DIR}/engine/runtime/include")
+target_compile_features(vice_vehicle_visuals_tests PRIVATE cxx_std_23)
+vice_enable_warnings(vice_vehicle_visuals_tests)
+add_test(NAME vice_vehicle_visuals_tests COMMAND vice_vehicle_visuals_tests)
