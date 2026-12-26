@@ -14,7 +14,6 @@
 namespace vice::runtime {
 namespace {
 
-constexpr float background_depth = 0.999999F;
 constexpr std::size_t invalid_history_index = 2U;
 
 constexpr render::ShaderBindingKey temporal_constants_binding{
@@ -71,10 +70,6 @@ void set_diagnostics(std::string* const diagnostics, std::string message) {
     return group_size == 0U ? 0U : (extent + group_size - 1U) / group_size;
 }
 
-[[nodiscard]] bool usable_depth(const float depth) noexcept {
-    return std::isfinite(depth) && depth >= 0.0F && depth < background_depth;
-}
-
 } // namespace
 
 float runtime_ray_ambient_occlusion_temporal_history_weight(
@@ -96,19 +91,18 @@ float runtime_ray_ambient_occlusion_temporal_history_weight(
 }
 
 bool runtime_ray_ambient_occlusion_temporal_depth_accept(
-    const float current_depth,
-    const float previous_depth,
-    const float depth_threshold
+    const float expected_view_distance,
+    const float history_view_distance,
+    const float relative_depth_threshold
 ) noexcept {
-    if (!usable_depth(current_depth) || !usable_depth(previous_depth) ||
-        !std::isfinite(depth_threshold) || depth_threshold <= 0.0F) {
+    if (!std::isfinite(expected_view_distance) || expected_view_distance <= 0.0F ||
+        !std::isfinite(history_view_distance) || history_view_distance <= 0.0F ||
+        !std::isfinite(relative_depth_threshold) || relative_depth_threshold <= 0.0F) {
         return false;
     }
-    const float relative_threshold = std::max(
-        depth_threshold,
-        depth_threshold * 8.0F * std::max(std::abs(current_depth), std::abs(previous_depth))
-    );
-    return std::abs(current_depth - previous_depth) <= relative_threshold;
+    const float tolerance = std::clamp(relative_depth_threshold * expected_view_distance,
+                                       0.015F, 0.20F);
+    return std::abs(expected_view_distance - history_view_distance) <= tolerance;
 }
 
 float runtime_ray_ambient_occlusion_temporal_clamp_history(
@@ -129,13 +123,17 @@ make_runtime_ray_ambient_occlusion_temporal_constants(
     const std::uint32_t height,
     const bool history_valid,
     const float base_history_weight,
-    const float depth_threshold,
-    const float motion_rejection
+    const float relative_depth_threshold,
+    const float motion_rejection,
+    const float near_plane,
+    const float far_plane
 ) noexcept {
     if (width == 0U || height == 0U ||
-        !std::isfinite(base_history_weight) || !std::isfinite(depth_threshold) ||
+        !std::isfinite(base_history_weight) || !std::isfinite(relative_depth_threshold) ||
         !std::isfinite(motion_rejection) || base_history_weight < 0.0F ||
-        base_history_weight > 1.0F || depth_threshold <= 0.0F || motion_rejection < 0.0F) {
+        base_history_weight > 1.0F || relative_depth_threshold <= 0.0F || motion_rejection < 0.0F ||
+        !std::isfinite(near_plane) || !std::isfinite(far_plane) ||
+        near_plane <= 0.0F || far_plane <= near_plane) {
         return std::nullopt;
     }
 
@@ -144,8 +142,10 @@ make_runtime_ray_ambient_occlusion_temporal_constants(
     constants.target_size_history[1] = static_cast<float>(height);
     constants.target_size_history[2] = history_valid ? 1.0F : 0.0F;
     constants.target_size_history[3] = base_history_weight;
-    constants.rejection_parameters[0] = depth_threshold;
+    constants.rejection_parameters[0] = relative_depth_threshold;
     constants.rejection_parameters[1] = motion_rejection;
+    constants.rejection_parameters[2] = near_plane;
+    constants.rejection_parameters[3] = far_plane;
     return constants;
 }
 
@@ -160,6 +160,9 @@ struct RuntimeRayAmbientOcclusionTemporalPass::State {
     std::uint32_t width = 0U;
     std::uint32_t height = 0U;
     std::size_t last_output_index = invalid_history_index;
+    std::optional<std::uint64_t> last_frame_index;
+    float last_near_plane = 0.0F;
+    float last_far_plane = 0.0F;
     bool available = false;
 };
 
@@ -192,6 +195,7 @@ bool RuntimeRayAmbientOcclusionTemporalPass::initialize(
     state_->width = 0U;
     state_->height = 0U;
     state_->last_output_index = invalid_history_index;
+    state_->last_frame_index.reset();
     state_->available = false;
 
     if (shader_manifest.empty()) {
@@ -255,6 +259,7 @@ bool RuntimeRayAmbientOcclusionTemporalPass::resize(
         state_->width = 0U;
         state_->height = 0U;
         state_->last_output_index = invalid_history_index;
+        state_->last_frame_index.reset();
         if (diagnostics != nullptr) diagnostics->clear();
         return true;
     }
@@ -285,6 +290,7 @@ bool RuntimeRayAmbientOcclusionTemporalPass::resize(
     state_->width = width;
     state_->height = height;
     state_->last_output_index = invalid_history_index;
+    state_->last_frame_index.reset();
     if (diagnostics != nullptr) diagnostics->clear();
     return true;
 }
@@ -321,14 +327,32 @@ bool RuntimeRayAmbientOcclusionTemporalPass::dispatch(
         constants.target_size_history[1] != static_cast<float>(state_->height) ||
         constants.target_size_history[2] < 0.0F || constants.target_size_history[2] > 1.0F ||
         constants.target_size_history[3] < 0.0F || constants.target_size_history[3] > 1.0F ||
-        constants.rejection_parameters[0] <= 0.0F || constants.rejection_parameters[1] < 0.0F) {
+        !std::isfinite(constants.target_size_history[2]) ||
+        !std::isfinite(constants.target_size_history[3]) ||
+        !std::isfinite(constants.rejection_parameters[0]) ||
+        !std::isfinite(constants.rejection_parameters[1]) ||
+        !std::isfinite(constants.rejection_parameters[2]) ||
+        !std::isfinite(constants.rejection_parameters[3]) ||
+        constants.rejection_parameters[0] <= 0.0F || constants.rejection_parameters[1] < 0.0F ||
+        constants.rejection_parameters[2] <= 0.0F ||
+        constants.rejection_parameters[3] <= constants.rejection_parameters[2]) {
         set_diagnostics(diagnostics, "Runtime RTAO temporal inputs or constants are incompatible.");
         return false;
     }
 
     const std::size_t output_index = static_cast<std::size_t>(frame_index & 1ULL);
     const std::size_t history_index = 1U - output_index;
-    if (!state_->constants->write(0U, std::as_bytes(std::span{&constants, 1})) ||
+    // The color/depth history can remain valid after a skipped optional AO
+    // dispatch. Do not sample an old AO slot or decode an old lens as new.
+    auto submitted = constants;
+    if (frame_index == 0U || !state_->last_frame_index ||
+        *state_->last_frame_index != frame_index - 1U ||
+        state_->last_output_index != history_index ||
+        state_->last_near_plane != constants.rejection_parameters[2] ||
+        state_->last_far_plane != constants.rejection_parameters[3]) {
+        submitted.target_size_history[2] = 0.0F;
+    }
+    if (!state_->constants->write(0U, std::as_bytes(std::span{&submitted, 1})) ||
         !commands.set_compute_pipeline(*state_->pipeline) ||
         !commands.set_compute_constant_buffer(
             temporal_constants_binding,
@@ -348,11 +372,16 @@ bool RuntimeRayAmbientOcclusionTemporalPass::dispatch(
             .group_count_y = dispatch_groups(state_->height, state_->group_size_y),
             .group_count_z = 1U,
         })) {
+        state_->last_output_index = invalid_history_index;
+        state_->last_frame_index.reset();
         set_diagnostics(diagnostics, "Runtime could not encode RTAO temporal resolve.");
         return false;
     }
 
     state_->last_output_index = output_index;
+    state_->last_frame_index = frame_index;
+    state_->last_near_plane = constants.rejection_parameters[2];
+    state_->last_far_plane = constants.rejection_parameters[3];
     if (diagnostics != nullptr) diagnostics->clear();
     return true;
 }

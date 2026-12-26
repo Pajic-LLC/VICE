@@ -25,10 +25,12 @@ static_assert(sizeof(RuntimeRayAmbientOcclusionTemporalConstants) == 32U);
     bool history_valid
 ) noexcept;
 
+// Metric previous-view depth in metres (motion.z and reconstructed history),
+// not nonlinear device depth. Keep a bounded tolerance at distant silhouettes.
 [[nodiscard]] bool runtime_ray_ambient_occlusion_temporal_depth_accept(
-    float current_depth,
-    float previous_depth,
-    float depth_threshold = 0.0025F
+    float expected_view_distance,
+    float history_view_distance,
+    float relative_depth_threshold = 0.015F
 ) noexcept;
 
 [[nodiscard]] float runtime_ray_ambient_occlusion_temporal_clamp_history(
@@ -43,8 +45,10 @@ make_runtime_ray_ambient_occlusion_temporal_constants(
     std::uint32_t height,
     bool history_valid,
     float base_history_weight = 0.88F,
-    float depth_threshold = 0.0025F,
-    float motion_rejection = 32.0F
+    float relative_depth_threshold = 0.015F,
+    float motion_rejection = 32.0F,
+    float near_plane = 0.05F,
+    float far_plane = 1000.0F
 ) noexcept;
 
 class RuntimeRayAmbientOcclusionTemporalPass final {
