@@ -63,15 +63,22 @@ struct VisualBinding {
  std::uint32_t rig_nodes{},rig_parts{},witness_node{};float capsule_height{},capsule_radius{},forward_yaw_offset{};
  Clip idle{},walk{};
 };
-enum class AdmissionKind:std::uint8_t{none,reviewed_visual};
+enum class AdmissionKind:std::uint8_t{none,reviewed_visual,native_qualification};
 // Game code must check actual asset/scene provenance and issue this evidence.
 // The host SDK cannot hash its content; these are structural provenance guards,
 // not a cryptographic authorization boundary. Default scope is deliberately off.
-struct AdmissionScope {bool enabled=false;std::string_view project_uuid{},layout_sha256{};};
+struct AdmissionScope {
+ bool enabled=false;std::string_view project_uuid{},layout_sha256{};
+ // Mutually exclusive: authorize an isolated candidate run, not a release.
+ // Engine cannot authenticate game-owned receipts; the caller must keep this
+ // test-only scope out of any distributable reviewed release.
+ bool native_qualification_only=false;
+};
 struct Admission {
  AdmissionKind kind=AdmissionKind::none;
  std::string_view project_uuid{},layout_sha256{},assembled_scene_sha256{},native_visual_receipt_sha256{},native_typed_asset_inventory_sha256{};
  std::span<const VisualBinding> bindings{};
+ std::string_view independently_checked_static_source_sha256{};
 };
 inline constexpr Admission inactive_admission{};
 struct Frame {
@@ -87,7 +94,12 @@ struct ActorStatus {sdk::EntityId id{};Tier tier=Tier::parked;Activity activity=
 struct Receipt {std::uint32_t admitted{},near_count{},middle_count{},parked{},external{},actor_reads{},motion_writes{},animation_writes{},facing_writes{},stops{},ray_queries{},queue_waiters{},failures{};bool inactive=true;};
 inline bool valid_plan(const Plan&p,const Policy& policy={}) noexcept {
  if(!valid_policy(policy))return false;
- if(p.nodes.empty()||p.nodes.size()>max_nodes||p.edges.empty()||p.edges.size()>max_edges||p.facilities.size()>max_facilities||p.sockets.size()>max_roles)return false;
+ const bool local_only=p.nodes.empty()&&p.edges.empty();
+ if(p.nodes.empty()!=p.edges.empty()||p.nodes.size()>max_nodes||p.edges.size()>max_edges||p.facilities.size()>max_facilities||p.sockets.size()>max_roles)return false;
+ // A verified local roam segment does not need an invented public route graph.
+ // Directed walkers and facility queues still require actual authored geometry.
+ if(local_only&&(p.sockets.empty()||!p.facilities.empty()||
+    std::ranges::any_of(p.sockets,[](const Socket& s){return s.kind==Kind::route_walker;})))return false;
  auto node=[&](int n){return n>=0&&static_cast<std::size_t>(n)<p.nodes.size();};auto edge=[&](int n){return n>=0&&static_cast<std::size_t>(n)<p.edges.size();};
  for(std::size_t i=0;i<p.nodes.size();++i){const auto&n=p.nodes[static_cast<std::size_t>(i)];if(n.name.empty()||!finite(n.point))return false;for(std::size_t j=0;j<i;++j)if(n.name==p.nodes[static_cast<std::size_t>(j)].name)return false;}
  for(std::size_t i=0;i<p.edges.size();++i){
@@ -137,12 +149,17 @@ inline bool valid_clip(const Clip& c) noexcept{return !c.name.empty()&&c.name.si
 inline bool matches_clip(const sdk::AnimationSnapshot&a,const Clip& c)noexcept{
  const char* end=std::find(a.clip_name,a.clip_name+sizeof(a.clip_name),'\0');return a.clip==c.index&&end!=a.clip_name+sizeof(a.clip_name)&&std::string_view(a.clip_name,static_cast<std::size_t>(end-a.clip_name))==c.name;
 }
-inline bool valid_review(const VisualBinding& b) noexcept{
- return id(b.socket_uuid).has_value()&&id(b.actor_uuid).has_value()&&digest(b.rig_asset_sha256)&&digest(b.mesh_material_inventory_sha256)&&digest(b.independent_actor_visual_sha256)&&b.rig_nodes>0&&b.rig_parts>0&&b.rig_nodes<=4096&&b.rig_parts<=512&&b.witness_node<b.rig_nodes&&std::isfinite(b.capsule_radius)&&b.capsule_radius>=.12F&&b.capsule_radius<=.65F&&std::isfinite(b.capsule_height)&&b.capsule_height>b.capsule_radius*2&&b.capsule_height<=3.2F&&std::isfinite(b.forward_yaw_offset)&&std::abs(b.forward_yaw_offset)<=std::numbers::pi_v<float> && valid_clip(b.idle)&&valid_clip(b.walk)&&b.idle.index!=b.walk.index&&b.idle.name!=b.walk.name;
+inline bool valid_review(const VisualBinding& b,AdmissionKind kind=AdmissionKind::reviewed_visual) noexcept{
+ const bool visual=kind==AdmissionKind::reviewed_visual?digest(b.independent_actor_visual_sha256):kind==AdmissionKind::native_qualification&&b.independent_actor_visual_sha256.empty();
+ return id(b.socket_uuid).has_value()&&id(b.actor_uuid).has_value()&&digest(b.rig_asset_sha256)&&digest(b.mesh_material_inventory_sha256)&&visual&&b.rig_nodes>0&&b.rig_parts>0&&b.rig_nodes<=4096&&b.rig_parts<=512&&b.witness_node<b.rig_nodes&&std::isfinite(b.capsule_radius)&&b.capsule_radius>=.12F&&b.capsule_radius<=.65F&&std::isfinite(b.capsule_height)&&b.capsule_height>b.capsule_radius*2&&b.capsule_height<=3.2F&&std::isfinite(b.forward_yaw_offset)&&std::abs(b.forward_yaw_offset)<=std::numbers::pi_v<float> && valid_clip(b.idle)&&valid_clip(b.walk)&&b.idle.index!=b.walk.index&&b.idle.name!=b.walk.name;
 }
 inline bool authorized(const Admission&a,const AdmissionScope& scope={})noexcept{
  if(a.kind==AdmissionKind::none)return a.bindings.empty();
- return a.kind==AdmissionKind::reviewed_visual&&scope.enabled&&id(scope.project_uuid).has_value()&&digest(scope.layout_sha256)&&a.project_uuid==scope.project_uuid&&a.layout_sha256==scope.layout_sha256&&digest(a.assembled_scene_sha256)&&digest(a.native_visual_receipt_sha256)&&digest(a.native_typed_asset_inventory_sha256)&&!a.bindings.empty();
+ const bool exact_source=scope.enabled&&id(scope.project_uuid).has_value()&&digest(scope.layout_sha256)&&a.project_uuid==scope.project_uuid&&a.layout_sha256==scope.layout_sha256&&digest(a.assembled_scene_sha256)&&digest(a.native_typed_asset_inventory_sha256)&&!a.bindings.empty();
+ if(!exact_source)return false;
+ if(a.kind==AdmissionKind::reviewed_visual)return !scope.native_qualification_only&&digest(a.native_visual_receipt_sha256);
+ if(a.kind==AdmissionKind::native_qualification)return scope.native_qualification_only&&a.native_visual_receipt_sha256.empty()&&digest(a.independently_checked_static_source_sha256);
+ return false;
 }
 class Population {
  struct Observation {sdk::EntitySnapshot entity{};sdk::CharacterSnapshot character{};sdk::AnimationSnapshot animation{};bool valid=false,neutralizable=false;};
@@ -295,7 +312,7 @@ public:
   if(ready_||!valid_plan(plan,policy)||!authorized(admission,scope)||admission.bindings.size()>plan.sockets.size())return false;
   plan_=plan;policy_=policy;if(admission.bindings.empty()){ready_=true;return true;} // no reads, writes or generated actors
   int count=0;std::uint64_t region=0;
-  for(const auto&b:admission.bindings){if(!valid_review(b))return false;int k=-1;for(int j=0;j<static_cast<int>(plan.sockets.size());++j)if(plan.sockets[static_cast<std::size_t>(j)].uuid==b.socket_uuid){k=j;break;}if(k<0)return false;
+  for(const auto&b:admission.bindings){if(!valid_review(b,admission.kind))return false;int k=-1;for(int j=0;j<static_cast<int>(plan.sockets.size());++j)if(plan.sockets[static_cast<std::size_t>(j)].uuid==b.socket_uuid){k=j;break;}if(k<0)return false;
    sdk::EntityId actor=*id(b.actor_uuid);if(excluded(actor,forbidden))return false;for(const auto&s:plan.sockets)if(same(actor,*id(s.uuid)))return false;
    for(int j=0;j<count;++j)if(agents_[static_cast<std::size_t>(j)].socket==k||same(agents_[static_cast<std::size_t>(j)].actor,actor))return false;
    auto&a=agents_[static_cast<std::size_t>(count)];a={};a.binding=b;a.actor=actor;a.anchor=*id(b.socket_uuid);a.socket=k;a.edge=plan.sockets[static_cast<std::size_t>(k)].edge;a.target=plan.sockets[static_cast<std::size_t>(k)].target;a.idle=4+k%13;
