@@ -34,6 +34,9 @@ struct Profile {
     RadioMode radio=RadioMode::none;EntityId shared_receiver{};std::string_view radio_receipt_sha256{};
     LampMode lamps=LampMode::none;std::array<EntityId,max_lamp_entities> lamp_entities{};
     std::size_t lamp_count=0;std::string_view lamp_receipt_sha256{};
+    // Optional measured visual AABB, in the same authoritative chassis basis.
+    // No seat/actor anchor or vehicle-size estimate is substituted.
+    std::optional<VehicleOrbitBounds> third_person_orbit{};
 };
 inline bool same(EntityId a,EntityId b) noexcept {return std::equal(std::begin(a.bytes),std::end(a.bytes),std::begin(b.bytes));}
 inline bool present(EntityId a) noexcept {return std::any_of(std::begin(a.bytes),std::end(a.bytes),[](auto b){return b!=0;});}
@@ -46,6 +49,7 @@ inline bool length_at_most(Vector3 v,float n) noexcept {
 }
 inline bool bound(float v,float low,float high) noexcept {return std::isfinite(v)&&v>=low&&v<=high;}
 inline bool checked_profile(const Profile& p) noexcept {
+    if(p.third_person_orbit&&!valid_vehicle_orbit_bounds(*p.third_person_orbit))return false;
     if(!present(p.carrier)||std::none_of(p.asset.bytes.begin(),p.asset.bytes.end(),[](auto b){return b!=0;})||
        !sha256(p.source_sha256)||!sha256(p.cooked_sha256)||!sha256(p.typed_receipt_sha256)||
        !p.reviewed_carrier_forward_positive_z||

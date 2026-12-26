@@ -1,5 +1,6 @@
 #pragma once
 #include <vice/runtime/standard_gameplay_controls.hpp>
+#include <iterator>
 #include <optional>
 
 // Shared standard chase and first-person control policy: original private
@@ -14,6 +15,46 @@ inline bool valid_pose_entity(const EntitySnapshot& e) noexcept {
     return std::abs(n-1)<.0001;
 }
 inline bool valid_lens(const CameraLens& l) noexcept {return l.size>=sizeof(l)&&std::isfinite(l.vertical_fov_radians)&&l.vertical_fov_radians>0&&l.vertical_fov_radians<pi&&std::isfinite(l.near_plane)&&std::isfinite(l.far_plane)&&l.near_plane>0&&l.far_plane>l.near_plane;}
+// Optional, measured visual envelope in the authoritative chassis-local
+// basis before the entity's scale. Never infer this from a driver's seat,
+// actor capsule, vehicle filename or a collision box that omits the body.
+struct VehicleOrbitBounds { Vector3 minimum{}, maximum{}; };
+inline constexpr float vehicle_orbit_home_pitch=-.235F;
+inline bool orbit_id_equal(EntityId a,EntityId b) noexcept {
+    return std::equal(std::begin(a.bytes),std::end(a.bytes),std::begin(b.bytes));
+}
+inline bool valid_vehicle_orbit_bounds(const VehicleOrbitBounds& b) noexcept {
+    const auto axis=[](float lo,float hi){return std::isfinite(lo)&&std::isfinite(hi)&&
+        lo<hi&&lo>=-50.F&&hi<=50.F;};
+    if(!axis(b.minimum.x,b.maximum.x)||!axis(b.minimum.y,b.maximum.y)||!axis(b.minimum.z,b.maximum.z))return false;
+    const float radius=std::hypot(.5F*(b.maximum.x-b.minimum.x),.5F*(b.maximum.y-b.minimum.y),
+        .5F*(b.maximum.z-b.minimum.z));
+    return std::isfinite(radius)&&radius>=.1F&&radius<=50.F;
+}
+struct VehicleOrbitFrame {
+    EntityId carrier{};
+    double center[3]{};
+    float sphere_radius=0;
+};
+inline Vector3 rotate_vector(const float* q,Vector3 v) noexcept;
+inline std::optional<VehicleOrbitFrame> vehicle_orbit_frame(
+    const EntitySnapshot& chassis,const VehicleOrbitBounds& bounds) noexcept {
+    if(!valid_pose_entity(chassis)||!valid_vehicle_orbit_bounds(bounds)||
+       std::none_of(std::begin(chassis.id.bytes),std::end(chassis.id.bytes),[](auto b){return b!=0;}))return std::nullopt;
+    for(float scale:chassis.scale)if(!std::isfinite(scale)||scale<=0||scale>50)return std::nullopt;
+    const Vector3 local{
+        .5F*(bounds.minimum.x+bounds.maximum.x)*chassis.scale[0],
+        .5F*(bounds.minimum.y+bounds.maximum.y)*chassis.scale[1],
+        .5F*(bounds.minimum.z+bounds.maximum.z)*chassis.scale[2]};
+    const float radius=std::hypot(.5F*(bounds.maximum.x-bounds.minimum.x)*chassis.scale[0],
+        .5F*(bounds.maximum.y-bounds.minimum.y)*chassis.scale[1],
+        .5F*(bounds.maximum.z-bounds.minimum.z)*chassis.scale[2]);
+    const auto center=rotate_vector(chassis.rotation,local);
+    VehicleOrbitFrame frame{chassis.id,{chassis.position[0]+center.x,chassis.position[1]+center.y,chassis.position[2]+center.z},radius};
+    if(!std::isfinite(radius)||radius<.1F||radius>50.F||
+       !std::all_of(std::begin(frame.center),std::end(frame.center),[](double x){return std::isfinite(x);}))return std::nullopt;
+    return frame;
+}
 class FollowCamera {
 public:
   float heading() const { return desired_yaw_; }
@@ -68,9 +109,35 @@ public:
   }
 
   Result update(Context &context, EntityId camera, EntityId target,
-                const EntitySnapshot &focus, bool driving, float seconds,bool require_collision=true) {
+                const EntitySnapshot &focus, bool driving, float seconds,bool require_collision=true,
+                const VehicleOrbitFrame* framed=nullptr,float zoom_factor=1.13F) {
     if(!valid_pose_entity(focus)||!std::isfinite(seconds)||seconds<=0||seconds>.25F)return Result::invalid_argument;
-    if (driving && !was_driving_) {
+    if(framed&&(!driving||!orbit_id_equal(target,focus.id)||!orbit_id_equal(target,framed->carrier)||
+       !std::isfinite(framed->sphere_radius)||framed->sphere_radius<.1F||framed->sphere_radius>50.F||
+       !std::isfinite(zoom_factor)||zoom_factor<1.F||zoom_factor>1.5F||
+       !std::all_of(std::begin(framed->center),std::end(framed->center),[](double x){return std::isfinite(x); })))return Result::invalid_argument;
+    float framed_radius=0.F;
+    if(framed){
+      // Bound a sphere enclosing the entire scaled chassis AABB, independent
+      // of orbit yaw. Use the narrower of applied/target vertical FOVs during
+      // a lens transition; collisions may necessarily shorten the arm.
+      const float half_angle=.5F*std::min(lens_.vertical_fov_radians,fov_+.09F);
+      const float cone=std::sin(half_angle);
+      if(!std::isfinite(cone)||cone<.05F)return Result::invalid_argument;
+      framed_radius=std::max(.75F,(framed->sphere_radius/cone)*zoom_factor);
+      if(!std::isfinite(framed_radius)||framed_radius>1000.F)return Result::invalid_argument;
+    }
+    const bool entering_frame=framed&&(!framed_driving_||!orbit_id_equal(framed_carrier_,target));
+    const bool leaving_frame=!framed&&framed_driving_;
+    const bool leaving_for_other_car=leaving_frame&&driving&&!orbit_id_equal(framed_carrier_,target);
+    if(entering_frame){
+      if(!framed_driving_)saved_foot_pitch_=desired_pitch_;
+      desired_pitch_=vehicle_orbit_home_pitch;
+      shoulder_offset_=0.F;
+    }else if(leaving_frame){
+      desired_pitch_=saved_foot_pitch_;
+    }
+    if ((driving && !was_driving_) || entering_frame || leaving_for_other_car) {
       inspection_ = Inspect::off;
       const auto &q = focus.rotation;
       desired_yaw_ = std::atan2(2*(q[3]*q[1]+q[0]*q[2]),
@@ -81,15 +148,19 @@ public:
     yaw_ += std::remainder(desired_yaw_-yaw_, 2*pi)*damp(seconds, .135F);
     pitch_ += ((inspect ? -.06F : desired_pitch_)-pitch_)*damp(seconds, .15F);
     const float rise = feet ? .22F : inspect ? 1.64F : driving ? .90F : 1.13F;
-    const float radius = feet ? .95F : inspect ? 1.05F : distance_+(driving ? 1.45F : 0.F);
+    const float radius = framed?framed_radius:feet ? .95F : inspect ? 1.05F : distance_+(driving ? 1.45F : 0.F);
     const float side = inspect || driving ? 0.F : .64F*shoulder_;
-    const Point pivot{focus.position[0], focus.position[1]+rise, focus.position[2]};
-    if (!initialized_ || driving != was_driving_) {
+    const Point pivot=framed?Point{framed->center[0],framed->center[1],framed->center[2]}:
+      Point{focus.position[0], focus.position[1]+rise, focus.position[2]};
+    const bool region_changed=framed&&framed_driving_&&framed_region_!=focus.region;
+    if (!initialized_ || driving != was_driving_ || entering_frame || (leaving_frame&&driving) || region_changed) {
       tracked_ = pivot;
       arm_ = radius;
       initialized_ = true;
     }
     was_driving_ = driving;
+    framed_driving_=framed!=nullptr;
+    if(framed){framed_carrier_=target;framed_region_=focus.region;}
     const auto offset = pivot-tracked_;
     tracked_ += offset*damp(seconds, inspect ? .08F : .115F);
     shoulder_offset_ += (side-shoulder_offset_)*damp(seconds, .19F);
@@ -102,21 +173,29 @@ public:
     float available = length;
     for (float lane : {-.13F, 0.F, .13F}) {
       // Cast just outside the capsule and its small physical accessories.
-      const auto origin = pivot + unit*.34 + lateral*lane;
+      // The opted-in chassis excludes its carrier and casts from the actual
+      // smoothed camera boom center. Legacy foot/vehicle paths stay exact.
+      const auto origin = framed ? tracked_ + lateral*lane : pivot + unit*.34 + lateral*lane;
       SolidRayQuery query;
       query.region = focus.region;
       query.origin[0] = origin.x;
       query.origin[1] = origin.y;
       query.origin[2] = origin.z;
       query.direction = {float(unit.x), float(unit.y), float(unit.z)};
-      query.max_distance = length-.34F;
+      query.max_distance = framed?length:length-.34F;
       query.excluded = target;
       SolidRaySnapshot hit;
       const auto ray=context.raycast_solid(query,hit);
       if(ray!=Result::success||hit.size<sizeof(hit)||hit.hit>1){if(require_collision)return Result::unavailable;continue;}
       if(hit.hit){
         if(!std::isfinite(hit.distance)||hit.distance<0||hit.distance>query.max_distance)return Result::invalid_argument;
-        available = std::min(available, std::max(.35F, hit.distance+.18F));
+        if(framed){
+          // Do not clamp past an obstacle closer than the old minimum arm.
+          // When there is no usable eye clearance, publish no unsafe pose.
+          const float safe_arm=hit.distance-.16F;
+          if(safe_arm<.10F)return Result::unavailable;
+          available=std::min(available,safe_arm);
+        }else available = std::min(available, std::max(.35F, hit.distance+.18F));
       }
     }
     arm_ = available < arm_ ? available : arm_+(available-arm_)*damp(seconds,.21F);
@@ -162,7 +241,9 @@ private:
   float distance_ = 3.15F, arm_ = 3.15F, shoulder_offset_ = .64F;
   float shoulder_ = 1.F, fov_ = .98F;
   Inspect inspection_ = Inspect::off;
-  bool initialized_ = false, was_driving_ = false;
+  bool initialized_ = false, was_driving_ = false, framed_driving_=false;
+  EntityId framed_carrier_{};std::uint64_t framed_region_=0;
+  float saved_foot_pitch_=-.094F;
 };
 
 inline Vector3 rotate_vector(const float* q,Vector3 v) noexcept {
@@ -240,8 +321,21 @@ class CameraController {
     FollowCamera follow_;FirstPersonCamera ego_;FootFollow foot_;
     ViewMode mode_=ViewMode::standard;bool seated_=false,ready_=false,entered_=false,ignore_look_=false,mouse_=false;
     float quiet_=0;
+    struct VehicleOrbitBinding {EntityId carrier{};VehicleOrbitBounds bounds{};};
+    std::optional<VehicleOrbitBinding> vehicle_orbit_;
+    bool framed_vehicle(const EntitySnapshot* car)const noexcept{
+        return car&&vehicle_orbit_&&orbit_id_equal(vehicle_orbit_->carrier,car->id);
+    }
     void orbit(float y,float p){follow_.orbit(y,p);}
 public:
+    // Game-owned, exact carrier admission. Setting the same measured binding
+    // each observation is safe; legacy consumers need not opt in.
+    bool configure_vehicle_orbit(EntityId carrier,const VehicleOrbitBounds& bounds) noexcept {
+        if(std::none_of(std::begin(carrier.bytes),std::end(carrier.bytes),[](auto b){return b!=0;})||
+           !valid_vehicle_orbit_bounds(bounds)){vehicle_orbit_.reset();return false;}
+        vehicle_orbit_=VehicleOrbitBinding{carrier,bounds};return true;
+    }
+    void clear_vehicle_orbit() noexcept {vehicle_orbit_.reset();}
     ViewMode mode()const noexcept{return mode_;}
     bool first_person()const noexcept{return mode_==ViewMode::first_person;}
     float heading()const noexcept{return first_person()&&!seated_?ego_.yaw:follow_.heading();}
@@ -288,7 +382,7 @@ public:
             if(first_person()){if(looking)ego_.aim(yaw_step(look.x,dt,true),pitch_step(look.y,dt,true),seated_);ego_.idle(dt,seated_,rear_held,looking);}
             else if(seated_&&car&&rear_held){orbit(wrap(gameplay::heading(*car)+pi-follow_.heading())*-std::expm1(-dt*14.F),0);quiet_=1.4F;}
             else if(looking){quiet_=0;foot_.manual();orbit(yaw_step(look.x,dt),pitch_step(look.y,dt));}
-            else if(seated_&&car){quiet_+=dt;if(quiet_>.9F){const float speed=std::hypot(car->linear_velocity.x,car->linear_velocity.z);const float gain=-std::expm1(-dt*std::clamp(2.5F+speed*.08F,2.5F,4.3F));orbit(wrap(gameplay::heading(*car)-follow_.heading())*gain,(-.094F-follow_.pitch())*gain);}}
+            else if(seated_&&car){quiet_+=dt;if(quiet_>.9F){const float speed=std::hypot(car->linear_velocity.x,car->linear_velocity.z);const float gain=-std::expm1(-dt*std::clamp(2.5F+speed*.08F,2.5F,4.3F));orbit(wrap(gameplay::heading(*car)-follow_.heading())*gain,((framed_vehicle(car)?vehicle_orbit_home_pitch:-.094F)-follow_.pitch())*gain);}}
         }
         if(!owner&&!seated_&&!first_person()){const auto turn=foot_.follow(follow_.heading(),follow_.pitch(),measured_ground_velocity.x,measured_ground_velocity.y,movement.y,dt,mouse_||looking);if(turn.yaw||turn.pitch)orbit(turn.yaw,turn.pitch);}
         entered_=false;
@@ -298,7 +392,14 @@ public:
         sync_seat(view,player,car);
         if(first_person())return ego_.apply(c,camera,actor,player,car,anchors,require_collision);
         if(const auto r=ego_.restore(c,camera);r!=Result::success)return r;
-        return follow_.update(c,camera,car?car->id:actor,car?*car:player,car!=nullptr,dt,require_collision);
+        std::optional<VehicleOrbitFrame> frame;
+        if(framed_vehicle(car)){
+            frame=vehicle_orbit_frame(*car,vehicle_orbit_->bounds);
+            if(!frame)return Result::invalid_argument;
+        }
+        const float zoom=mode_==ViewMode::wide?1.40F:mode_==ViewMode::close?1.02F:1.13F;
+        return follow_.update(c,camera,car?car->id:actor,car?*car:player,car!=nullptr,dt,require_collision,
+            frame?&*frame:nullptr,zoom);
     }
 };
 } // namespace vice::runtime::module::gameplay

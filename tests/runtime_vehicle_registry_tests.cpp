@@ -51,6 +51,13 @@ struct Host {
 void test_strict_roles(){
     vr::Registry r;auto a=model(2,1),b=model(3,2);
     CK(r.configure(std::array{a,b},{},std::array{id(1)}));
+    a.third_person_orbit=gameplay::VehicleOrbitBounds{{-1,-.5F,-2},{1,.8F,2}};
+    CK(r.configure(std::array{a,b},{},std::array{id(1)}));
+    CK(r.profile(0)&&r.profile(0)->third_person_orbit.has_value());
+    b.third_person_orbit=gameplay::VehicleOrbitBounds{{1,0,0},{0,1,1}};
+    CK(!r.configure(std::array{a,b},{},std::array{id(1)})&&!r.configured());
+    a=model(2,1);b=model(3,2);
+
     b.carrier=a.carrier;CK(!r.configure(std::array{a,b},{},std::array{id(1)})&&!r.configured());
     b=model(3,2);b.seat_reach=0;CK(!r.configure(std::array{a,b},{},{}));
     b=model(3,2);b.reviewed_carrier_forward_positive_z=false;CK(!r.configure(std::array{a,b},{},{}));
