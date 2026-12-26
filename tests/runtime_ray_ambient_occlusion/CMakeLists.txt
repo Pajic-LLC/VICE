@@ -146,4 +146,28 @@ if(DEFINED VICE_RUNTIME_RAY_AMBIENT_OCCLUSION_TEMPORAL_MANIFEST_PATH AND
     NAME vice_runtime_ray_ambient_occlusion_temporal_shader_tests
     COMMAND vice_runtime_ray_ambient_occlusion_temporal_shader_tests
   )
+  set(_vice_ao_temporal_readback_output "${CMAKE_BINARY_DIR}/cooked/vice_ao_temporal_validation_readback")
+  vice_add_cooked_shader(
+    NAME vice_ao_temporal_validation_readback_shader
+    INPUT "${CMAKE_CURRENT_SOURCE_DIR}/ambient_occlusion_readback.hlsl"
+    OUTPUT "${_vice_ao_temporal_readback_output}"
+    ENTRY vice_ao_temporal_readback_cs
+    STAGE compute
+    TARGET "${_vice_runtime_ray_shadow_target}"
+    SHADER_MODEL 6.6
+    DXC "${_vice_runtime_ray_shadow_dxc}"
+    METAL_SHADER_CONVERTER "${_vice_runtime_ray_shadow_metal_converter}"
+  )
+  add_executable(vice_runtime_ray_ambient_occlusion_temporal_backend_execution_tests
+    runtime_ray_ambient_occlusion_temporal_backend_execution_tests.cpp)
+  add_dependencies(vice_runtime_ray_ambient_occlusion_temporal_backend_execution_tests
+    vice_runtime_ray_ambient_occlusion_temporal_shader vice_ao_temporal_validation_readback_shader)
+  target_link_libraries(vice_runtime_ray_ambient_occlusion_temporal_backend_execution_tests PRIVATE VICE::Runtime)
+  target_compile_features(vice_runtime_ray_ambient_occlusion_temporal_backend_execution_tests PRIVATE cxx_std_23)
+  target_compile_definitions(vice_runtime_ray_ambient_occlusion_temporal_backend_execution_tests PRIVATE
+    VICE_AO_TEMPORAL_MANIFEST="${VICE_RUNTIME_RAY_AMBIENT_OCCLUSION_TEMPORAL_MANIFEST_PATH}"
+    VICE_AO_TEMPORAL_READBACK_MANIFEST="${_vice_ao_temporal_readback_output}/shader.vice.json")
+  vice_enable_warnings(vice_runtime_ray_ambient_occlusion_temporal_backend_execution_tests)
+  add_test(NAME vice_runtime_ray_ambient_occlusion_temporal_backend_execution_tests
+    COMMAND vice_runtime_ray_ambient_occlusion_temporal_backend_execution_tests)
 endif()

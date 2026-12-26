@@ -66,7 +66,16 @@ int main() {
     const std::string source = read_text_file(VICE_RAY_AMBIENT_OCCLUSION_TEMPORAL_SOURCE);
     CHECK(!source.empty());
     CHECK(source.find("history_uv = uv - velocity") != std::string::npos);
-    CHECK(source.find("previous_z >= VICE_AO_BACKGROUND_DEPTH") != std::string::npos);
+    CHECK(source.find("motion.a < 0.5") != std::string::npos);
+    CHECK(source.find("!isfinite(raw_current)") != std::string::npos);
+    CHECK(source.find("!isfinite(raw_sample)") != std::string::npos);
+    CHECK(source.find("!vice_ao_valid_depth(previous_z)") != std::string::npos);
+    CHECK(source.find("vice_ao_depth_accept(motion.z, vice_ao_view_distance(previous_z))") != std::string::npos);
+    CHECK(source.find("history_support < 0.5") != std::string::npos);
+    CHECK(source.find("history_sum / history_support") != std::string::npos);
+    CHECK(source.find("vice_ao_depth_accept(center_distance, vice_ao_view_distance(sample_depth))") != std::string::npos);
+    CHECK(source.find("clamp(rejection_parameters.x * expected_distance, 0.015, 0.20)") != std::string::npos);
+    CHECK(source.find("motion_factor * history_support") != std::string::npos);
     CHECK(source.find("neighborhood_min") != std::string::npos);
     CHECK(source.find("history = clamp(history, neighborhood_min, neighborhood_max)") !=
         std::string::npos);

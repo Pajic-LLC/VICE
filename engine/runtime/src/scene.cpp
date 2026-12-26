@@ -610,7 +610,10 @@ bool runtime_ray_ambient_occlusion_after_motion_vectors(
     const auto constants = make_runtime_ray_ambient_occlusion_temporal_constants(
         current_visibility->width(),
         current_visibility->height(),
-        temporal_frame.history_valid
+        temporal_frame.history_valid,
+        0.88F, 0.015F, 32.0F,
+        context->constants.camera_position_near[3],
+        context->constants.camera_forward_far[3]
     );
     if (!constants.has_value()) return true;
 
