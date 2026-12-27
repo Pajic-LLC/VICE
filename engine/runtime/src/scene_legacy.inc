@@ -22,6 +22,7 @@
 #include "fallback_shaders.hpp"
 #include "depth_shaders.hpp"
 #include "directional_shadow_cache.hpp"
+#include "directional_shadow_tile_clear.hpp"
 #include "environment_pipeline.hpp"
 #include "gpu_material_scene.hpp"
 #include "gpu_motion_history.hpp"
@@ -2274,6 +2275,8 @@ struct RuntimeSceneRenderer::State {
     bool adapt_exposure = false;
     std::unique_ptr<render::ShaderModule> gpu_shadow_vertex_shader;
     std::unique_ptr<render::GraphicsPipeline> gpu_shadow_pipeline;
+    std::unique_ptr<render::ShaderModule> shadow_tile_clear_shader;
+    std::unique_ptr<render::GraphicsPipeline> shadow_tile_clear_pipeline;
     std::unique_ptr<render::ShaderModule> masked_shadow_vertex_shader;
     std::unique_ptr<render::ShaderModule> masked_shadow_fragment_shader;
     std::unique_ptr<render::GraphicsPipeline> masked_shadow_pipeline;
@@ -2907,6 +2910,21 @@ bool RuntimeSceneRenderer::initialize(
         return false;
     }
 
+    // Optional optimization: if the depth-only clear program is unsupported,
+    // retain the existing unconditional full-map clear/draw behavior.
+    auto clear_vertex_desc=gpu_shadow_vertex_desc;
+    clear_vertex_desc.entry_point="vice_shadow_clear_vs";
+    clear_vertex_desc.debug_name="VICE directional shadow tile clear vertex";
+    clear_vertex_desc.resources={};
+    state_->shadow_tile_clear_shader=device.create_shader_module(clear_vertex_desc);
+    if (state_->shadow_tile_clear_shader) {
+        auto desc=gpu_shadow_pipeline_desc;
+        desc.vertex_shader=state_->shadow_tile_clear_shader.get();
+        desc.vertex_buffers={};
+        desc.depth.compare=render::CompareOp::always;
+        desc.debug_name="VICE directional shadow tile clear";
+        state_->shadow_tile_clear_pipeline=device.create_graphics_pipeline(desc);
+    }
     auto masked_vertex_desc = gpu_shadow_vertex_desc;
     masked_vertex_desc.entry_point = "vice_runtime_masked_shadow_vs";
     masked_vertex_desc.debug_name = "VICE Runtime masked directional shadow vertex";
@@ -4736,7 +4754,14 @@ bool RuntimeSceneRenderer::render_legacy(
     auto& next_shadows = state_->next_directional_shadow_snapshot;
     auto& shadow_caster_indices = state_->directional_shadow_caster_indices;
     std::array<bool, runtime_shadow_cascade_count> redraw_cascades{};
+    std::array<detail::ShadowTiles,runtime_shadow_cascade_count> repair_masks{};
     if (uses_shadow_cascades) {
+        auto& previous = state_->directional_shadow_snapshot;
+        for (std::size_t i = 0U; i < redraw_cascades.size(); ++i) {
+            next_shadows.projections[i] = shadow_view->cascades[i].view_projection.values;
+            next_shadows.valid[i] = true;
+        }
+        const bool same_projections = previous.projections == next_shadows.projections;
         next_shadows.casters.clear();
         shadow_caster_indices.clear();
         next_shadows.texture_generation = has_masked_shadow_casters ? texture_generation : 0U;
@@ -4750,6 +4775,28 @@ bool RuntimeSceneRenderer::render_legacy(
                 continue;
             }
             const auto& mesh = state_->meshes.at(instance.mesh);
+            const auto& transform = gpu_instance_models[index];
+            const std::array local_sphere{mesh.bounds.center.x, mesh.bounds.center.y, mesh.bounds.center.z,
+                                          mesh.bounds.radius};
+            const auto row = next_shadows.casters.size();
+            std::uint8_t membership = 0U;
+            std::array<detail::ShadowTiles,runtime_shadow_cascade_count> coverage{};
+            // Stable matrices and sphere have exactly the same admission result.
+            if (same_projections && row < previous.casters.size() &&
+                previous.casters[row].model == transform.values && previous.casters[row].local_sphere == local_sphere) {
+                membership = previous.casters[row].cascades;
+                coverage = previous.casters[row].coverage;
+            } else {
+                const auto sphere = runtime_transform_bounding_sphere(mesh.bounds, transform);
+                for (std::size_t cascade = 0U; cascade < runtime_shadow_cascade_count; ++cascade) {
+                    if (directional_shadow_intersects(shadow_view->cascades[cascade].view_projection,
+                                                      sphere.center, sphere.radius)) {
+                        coverage[cascade]=detail::directional_shadow_tiles(
+                            shadow_view->cascades[cascade].view_projection,transform,local_sphere,runtime_shadow_map_size);
+                        membership = static_cast<std::uint8_t>(membership | (1U << cascade));
+                    }
+                }
+            }
             shadow_caster_indices.push_back(index);
             next_shadows.casters.push_back({
                 .mesh = instance.mesh,
@@ -4757,14 +4804,16 @@ bool RuntimeSceneRenderer::render_legacy(
                 .model = gpu_instance_models[index].values,
                 .geometry_fingerprint = mesh.source_fingerprint,
                 .index_count = mesh.index_count,
+                .cascades = membership,
+                .local_sphere = local_sphere,
+                .coverage = coverage,
             });
         }
-        auto& previous = state_->directional_shadow_snapshot;
-        for (std::size_t i = 0U; i < redraw_cascades.size(); ++i) {
-            next_shadows.projections[i] = shadow_view->cascades[i].view_projection.values;
-            next_shadows.valid[i] = true;
+        repair_masks=previous.dirty_shadow_tiles(next_shadows);
+        for(std::size_t i=0;i<repair_masks.size();++i) {
+            redraw_cascades[i]=repair_masks[i]!=0U;
+            if (!state_->shadow_tile_clear_pipeline && redraw_cascades[i]) repair_masks[i]=detail::all_shadow_tiles;
         }
-        redraw_cascades = previous.dirty_cascades(next_shadows);
         for (std::size_t i = 0U; i < redraw_cascades.size(); ++i) {
             // A failed submission may have partially cleared dirty maps.
             if (redraw_cascades[i]) previous.valid[i] = false;
@@ -4788,15 +4837,12 @@ bool RuntimeSceneRenderer::render_legacy(
         };
         std::array<std::vector<CascadeRange>, runtime_shadow_cascade_count> opaque_batches;
         for (auto& batches : opaque_batches) batches.resize(gpu_shadow_plan.batches.size());
-        for (const auto index : shadow_caster_indices) {
+        for (std::size_t row = 0U; row < shadow_caster_indices.size(); ++row) {
+            const auto index = shadow_caster_indices[row];
             const auto& instance = instances[index];
             const bool opaque = index < opaque_instances.size();
-            const auto sphere = runtime_transform_bounding_sphere(
-                state_->meshes.at(instance.mesh).bounds, gpu_instance_models[index]);
             for (std::size_t cascade = 0U; cascade < opaque_batches.size(); ++cascade) {
-                if (!redraw_cascades[cascade]) continue;
-                const auto& projection = shadow_view->cascades[cascade].view_projection;
-                if (!directional_shadow_intersects(projection, sphere.center, sphere.radius)) continue;
+                if (!redraw_cascades[cascade] || !(next_shadows.casters[row].tiles(cascade) & repair_masks[cascade])) continue;
                 if (opaque) {
                     opaque_batches[cascade][gpu_shadow_plan.instance_batches[index]].instances.push_back(index);
                 } else {
@@ -4868,7 +4914,8 @@ bool RuntimeSceneRenderer::render_legacy(
         };
         for (std::size_t cascade_index = 0; cascade_index < runtime_shadow_cascade_count; ++cascade_index) {
             if (!redraw_cascades[cascade_index]) continue;
-            if (!commands->begin_depth_render_pass(*state_->shadow_maps[cascade_index], 1.0F, true) ||
+            const bool clear_full=repair_masks[cascade_index]==detail::all_shadow_tiles;
+            if (!commands->begin_depth_render_pass(*state_->shadow_maps[cascade_index], 1.0F, clear_full) ||
                 !commands->set_viewport(render::Viewport{
                     .width = static_cast<float>(runtime_shadow_map_size),
                     .height = static_cast<float>(runtime_shadow_map_size),
@@ -4878,6 +4925,12 @@ bool RuntimeSceneRenderer::render_legacy(
                     .height = runtime_shadow_map_size,
                 })) {
                 set_diagnostics(diagnostics, "VICE Runtime could not begin a directional shadow cascade.");
+                return false;
+            }
+
+            if (!clear_full && !detail::clear_directional_shadow_tiles(*commands, *state_->shadow_tile_clear_pipeline,
+                    repair_masks[cascade_index], runtime_shadow_map_size)) {
+                set_diagnostics(diagnostics, "Could not clear directional shadow repair tiles.");
                 return false;
             }
 

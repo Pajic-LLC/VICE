@@ -3,6 +3,9 @@
 namespace vice::runtime::detail {
 inline constexpr std::string_view gpu_shadow_hlsl_source = R"(
 #pragma pack_matrix(column_major)
+float4 vice_shadow_clear_vs(uint id: SV_VertexID) : SV_Position {
+    return float4(id==1 ? 3.0 : -1.0, id==2 ? 3.0 : -1.0, 1.0, 1.0);
+}
 cbuffer ShadowFrame : register(b0) {
     float4x4 view_projection;
 };
@@ -48,6 +51,9 @@ void vice_runtime_masked_shadow_fs(MaskedDepthVertex input) {
 inline constexpr std::string_view gpu_shadow_metal_source = R"(
 #include <metal_stdlib>
 using namespace metal;
+vertex float4 vice_shadow_clear_vs(uint id [[vertex_id]]) {
+    return float4(id==1 ? 3.0 : -1.0, id==2 ? 3.0 : -1.0, 1.0, 1.0);
+}
 struct ShadowFrame {
     float4x4 view_projection;
 };
