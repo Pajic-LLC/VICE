@@ -38,6 +38,29 @@ int main(){
     ck(blower.step(driven,1,true).gain==0, "authority reset");
     driven.force_authorized = true;
     ck(!blower.step(driven,1,true).tip_in && !blower.step(driven,0,false).tip_in, "rearm");
+    profile.shift_recovery_seconds = .12F;
+    ck(blower.configure(profile), "opt in to shift recovery");
+    driven.neutral_rev = false;
+    blower.step(driven,0,true);
+    driven.shift_cut = true;
+    for (int i=0; i<20; ++i) {
+        auto cut = blower.step(driven,1,true);
+        ck(!cut.tip_in && cut.gain==0, "store fresh opening through cut");
+    }
+    driven.shift_cut = false;
+    auto resume = blower.step(driven,1,true);
+    ck(resume.tip_in && resume.gain>0 && resume.gain<.1F, "delayed attack on re-engagement");
+    for (int i=0; i<90; ++i) ck(!blower.step(driven,1,true).tip_in, "one deferred edge");
+    ck(blower.step(driven,1,true).gain>.99F, "pressure recovers");
+    driven.shift_cut = true;
+    blower.step(driven,0,true);
+    blower.step(driven,1,true);
+    blower.step(driven,0,true);
+    driven.shift_cut = false;
+    ck(!blower.step(driven,0,true).tip_in, "release cancels queued attack");
+    profile.shift_recovery_seconds = std::numeric_limits<float>::infinity();
+    ck(!blower.configure(profile), "invalid recovery time");
+    profile.shift_recovery_seconds = 0;
     profile.trigger_pedal = profile.rearm_pedal;
     ck(!blower.configure(profile) && blower.step(driven,1,true).gain==0, "invalid profile clears state");
  }

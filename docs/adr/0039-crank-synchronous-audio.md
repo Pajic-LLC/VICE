@@ -118,3 +118,17 @@ alternating seek jitter, and resets on lift. It does not control pitch.
 `InductionVoice` also exposes the pre-decay gain once when the pedal drops
 below the rearm threshold after an opening. Use this value to scale a
 recorded release. A transmission cut alone does not trigger that event.
+
+## Automatic shift recovery
+
+An optional positive `InductionProfile::shift_recovery_seconds` sets the
+attack time constant after a torque cut. The normal closing envelope still
+applies during the cut. A pedal edge during the cut can trigger once after
+re-engagement if the pedal remains open. Release cancels the pending attack.
+The default zero preserves the original response.
+
+For a recording with a clearly audible rotating tone, keep one source for
+that tone. A crank-synchronous bank 3 layer can run with a body-only sweep
+and no bank 2. Check the recorded body for residual whine before adding an
+independent layer. Unsynchronized recordings of the same assembly can
+produce two distinct pitches even when both follow the same RPM command.
