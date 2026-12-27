@@ -6,7 +6,10 @@ import sys
 import tempfile
 import unittest
 
+import numpy as np
 from PIL import Image
+
+from foliage_irradiance_gate import sample_receivers, witness_profile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "blender_export"))
 from stage_material import stage
@@ -58,6 +61,32 @@ class IndexedOpaqueFoliageTests(unittest.TestCase):
         mat = self.emit(surface="thin_foliage")
         self.assertEqual(mat["vice-render-material"], "5")
         self.assertEqual(mat["fragment"], "vice_thin_foliage_fs")
+
+
+class LeafCaptureEvidenceTests(unittest.TestCase):
+    def test_reject_one_bad_pixel_before_roi_reduction(self):
+        frame = np.ones((144, 240, 4), dtype=np.float16)
+        self.assertEqual(sample_receivers(frame)["thin"], [1., 1., 1.])
+        for px in (71, 120, 169):
+            for bad in (np.nan, np.inf, -np.inf):
+                frame[69, px, 1] = bad
+                with self.assertRaisesRegex(ValueError, "Non-finite"):
+                    sample_receivers(frame)
+                frame[69, px, 1] = 1
+        with self.assertRaisesRegex(ValueError, "dimensions"):
+            sample_receivers(frame[:, 1:])
+
+    def test_require_native_shadow_evidence_and_authored_pose(self):
+        row = dict(frame="0", presentation_profile="standard", shadow_ray="1", ray_instances="4",
+                   camera_x="0", camera_y="0", camera_z="5",
+                   camera_qx="0", camera_qy="0", camera_qz="0", camera_qw="-1")
+        self.assertEqual(witness_profile(row, "standard", "blocked-sun")["ray_instances"], 4)
+        for change in (dict(shadow_ray="0"), dict(ray_instances="3"), dict(frame="1"),
+                       dict(camera_z="nan"), dict(camera_qx="1"), dict(presentation_profile="balanced")):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                witness_profile({**row, **change}, "standard", "blocked-sun")
+        with self.assertRaises(ValueError):
+            witness_profile({**row, "presentation_profile":"balanced"}, "balanced", "back-sun")
 
 
 if __name__ == "__main__":

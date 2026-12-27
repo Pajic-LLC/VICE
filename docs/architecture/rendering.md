@@ -288,7 +288,11 @@ available; existing Blender `thin_foliage` and `masked_foliage` mappings
 retain their prior V5 blended contracts. For an actual native V6 material
 witness use `tools/render_reference/foliage_irradiance_gate.py --indexed`
 with qualified built tools. It tests uniform/back/black illumination and
-front/back directional diffuse energy plus a real opaque shadow blocker.
+front/back directional diffuse energy plus a real opaque shadow blocker. The
+six fixtures use balanced/cascaded sunlight; the same three cooked sun fixtures
+also run under standard/ray shadows. Each direct path must actively render;
+a silent cascaded fallback does not qualify rays. Every measured HDR receiver
+pixel must be finite.
 Portable codec/material tests and shader compilation do not substitute for
 this native render measurement.
 

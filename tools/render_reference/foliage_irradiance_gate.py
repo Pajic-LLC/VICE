@@ -6,6 +6,7 @@ Set VICE_DXC and VICE_METAL_SHADER_CONVERTER as for the main reference suite.
 The output path must not exist. Never modifies engine or project sources.
 """
 import argparse
+import csv
 import json
 import os
 import subprocess
@@ -13,7 +14,7 @@ from pathlib import Path
 
 import numpy as np
 from PIL import Image
-from scenes import Fixture, ROOT, rgbe, sun
+from scenes import Fixture, rgbe, sun
 
 
 def analytic_sky(path, kind):
@@ -89,39 +90,97 @@ def evaluate_direct(results):
             raise AssertionError("transmitted sunlight ignored opaque blocker")
 
 
+SKIES = ("uniform", "back", "black")
+SUNS = ("front-sun", "back-sun", "blocked-sun")
+WIDTH, HEIGHT = 240, 144
+
+
+def sample_receivers(image):
+    if image.shape != (HEIGHT, WIDTH, 4):
+        raise ValueError("Unexpected native readback dimensions")
+    samples = {}
+    for name, px in (("thin", 71), ("thick", 120), ("control", 169)):
+        roi = image[65:80, px-7:px+8, :3].astype(np.float32)
+        # Check every sample before reduction: a single invalid pixel cannot be
+        # dropped by median or become a silent NaN success in a darkness test.
+        if not np.isfinite(roi).all():
+            raise ValueError(f"Non-finite HDR receiver pixel: {name}")
+        samples[name] = np.median(roi, axis=(0, 1)).tolist()
+    return samples
+
+
+def witness_profile(row, profile, sky):
+    if row.get("frame") != "0" or row.get("presentation_profile") != profile:
+        raise ValueError("Unexpected native frame/profile")
+    pos = np.array([float(row[f"camera_{a}"]) for a in "xyz"])
+    rot = np.array([float(row[f"camera_q{a}"]) for a in "xyzw"])
+    identity = np.array([0., 0., 0., 1.])
+    if not (np.linalg.norm(pos - [0, 0, 5]) < 1e-4
+            and min(np.linalg.norm(rot - identity), np.linalg.norm(rot + identity)) < 1e-4):
+        raise ValueError("Native capture did not use the authored fixture camera")
+    shadow_ray = row.get("shadow_ray")
+    if shadow_ray not in ("0", "1") or (profile == "balanced" and shadow_ray != "0"):
+        raise ValueError("Missing or unexpected native directional shadow mode")
+    instances = int(row["ray_instances"])
+    if profile == "standard" and sky in SUNS:
+        if shadow_ray != "1" or instances < (4 if sky == "blocked-sun" else 3):
+            raise ValueError("Ray sunlight path/receiver geometry not active; no ray qualification")
+    return dict(presentation_profile=profile, shadow_ray=int(shadow_ray), ray_instances=instances)
+
+
 def run(args):
     root = args.output.resolve()
     root.mkdir(parents=True, exist_ok=False)
-    records = {}
-    def command(cmd, log):
+    records, ray_records, witnesses = {}, {}, {}
+    # Prevent inherited camera/time/probe overrides from invalidating neutral
+    # fixture evidence. DXC and converter paths still pass through.
+    env = {k: v for k, v in os.environ.items()
+           if not k.startswith("VICE_REFERENCE_") and k != "VICE_GAMEPLAY_RESIDENCY"}
+
+    def command(cmd, log, settings):
         with log.open("w") as out:
             subprocess.run([str(x) for x in cmd], check=True, stdout=out, stderr=subprocess.STDOUT,
-                           env={**os.environ, "VICE_GAMEPLAY_RENDER_PROFILE": "standard",
-                                "VICE_REFERENCE_DISABLE": "ao,gi,reflections,ray-shadows,taa" if args.indexed else "ao,gi,reflections"})
-    cases = ("uniform", "back", "black", "front-sun", "back-sun", "blocked-sun") if args.indexed else ("uniform", "back", "black")
-    for sky in cases:
+                           env={**env, **settings})
+
+    def capture(location, data, sky, profile):
+        cap = location / ("capture-" + profile if args.indexed else "capture")
+        cap.mkdir()
+        view = 4 if sky in SUNS else 8
+        command([args.capture, data["runtime_manifest"], data["runtime_content_root"], cap,
+                 WIDTH, HEIGHT, 8, 1, 0., 1., view], cap.with_suffix(".log"),
+                {"VICE_GAMEPLAY_RENDER_PROFILE": profile,
+                 "VICE_REFERENCE_DISABLE": "ao,gi,reflections,taa" if args.indexed else "ao,gi,reflections"})
+        with (cap / "0-raw.rgba16f").open("rb") as fh:
+            if tuple(map(int, fh.readline().split())) != (WIDTH, HEIGHT, 0):
+                raise ValueError("Unexpected native readback header")
+            image = np.fromfile(fh, dtype="<f2").reshape(HEIGHT, WIDTH, 4)
+        if args.indexed:
+            with (cap / "frames.csv").open(newline="") as fh:
+                rows = list(csv.DictReader(fh))
+            if len(rows) != 1:
+                raise ValueError("Expected exactly one newly captured fixture frame")
+            witnesses[f"{profile}/{sky}"] = witness_profile(rows[0], profile, sky)
+        return sample_receivers(image)
+
+    for sky in SKIES + (SUNS if args.indexed else ()):
         location = root / sky
         fixture(location, sky, args.shader, indexed=args.indexed)
-        command([args.vice, "project", "build", location / "reference.viceproj"], location / "cook.log")
+        command([args.vice, "project", "build", location / "reference.viceproj"], location / "cook.log", {})
         data = json.loads((location / "cook.log").read_text())["data"]
-        cap = location / "capture"
-        cap.mkdir()
-        # Isolate diffuse IBL or actual shadowed direct diffuse. Screen-space
-        # and ray effects are disabled above to measure the material itself.
-        view = 4 if sky.endswith("-sun") else 8
-        command([args.capture, data["runtime_manifest"], data["runtime_content_root"], cap,
-                 240, 144, 2, 1, 0., 1., view], location / "native.log")
-        with (cap / "0-raw.rgba16f").open("rb") as fh:
-            if tuple(map(int, fh.readline().split())) != (240, 144, 0):
-                raise ValueError("unexpected native readback header")
-            image = np.fromfile(fh, dtype="<f2").reshape(144, 240, 4)
-        records[sky] = {name: np.median(image[65:80, px-7:px+8, :3].astype(float), axis=(0, 1)).tolist()
-                        for name, px in (("thin", 71), ("thick", 120), ("control", 169))}
-    (root / "measurements.json").write_text(json.dumps(records, indent=2) + "\n")
+        records[sky] = capture(location, data, sky, "balanced" if args.indexed else "standard")
+        if args.indexed and sky in SUNS:
+            # Reuse the *same* cooked three receivers and optional blocker.
+            # Standard requests automatic ray shadows; prove native activation,
+            # not just selected settings or a cascaded fallback.
+            ray_records[sky] = capture(location, data, sky, "standard")
+    (root / "measurements.json").write_text(json.dumps(records, indent=2, allow_nan=False) + "\n")
     evaluate(records)
     if args.indexed:
+        (root / "ray-measurements.json").write_text(json.dumps(ray_records, indent=2, allow_nan=False) + "\n")
+        (root / "shadow-paths.json").write_text(json.dumps(witnesses, indent=2) + "\n")
         evaluate_direct(records)
-        print("PASS actual indexed opaque foliage: direct front/back energy and shadow blocker")
+        evaluate_direct(ray_records)
+        print("PASS indexed opaque foliage: direct energy and blocker under cascaded and ray sunlight")
     print("PASS: uniform diffuse energy, backlighting thickness and dark room")
 
 
