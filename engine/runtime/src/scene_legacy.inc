@@ -3617,6 +3617,9 @@ bool RuntimeSceneRenderer::render_legacy(
         });
     }
     auto atmosphere = runtime_atmosphere_frame(runtime_lights);
+    // The camera's resolved global sky, never a local reflection volume, owns transport.
+    if (global_environment.available && global_environment.aerial_density_per_meter)
+        atmosphere.settings.aerial_density = *global_environment.aerial_density_per_meter;
     if (global_environment.available && std::none_of(runtime_lights.begin(), runtime_lights.end(),
             [](const RuntimeLight& light) {
                 return light.light.enabled && light.light.type == world::LightType::directional &&

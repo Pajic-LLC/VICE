@@ -26,7 +26,7 @@ def command(args, log):
     return call.stdout
 
 
-def scenario(path, *, version, distance, sky=False, zero_density=False):
+def scenario(path, *, version, distance, sky=False, density=None):
     f = Fixture(path, "Neutral aerial perspective", (0, 0, 0), 0, "black", 36, 350)
     f.lights = [sun(0, 1.5, (1, 1, 1))]
     black = f.material("black", (0, 0, 0, 1), rough=1)
@@ -52,19 +52,10 @@ def scenario(path, *, version, distance, sky=False, zero_density=False):
                             .replace(SHADERS[4], SHADERS[3])
                             .replace("vice_gpu_pbr_vs", "vice_surface_vs")
                             .replace("vice_gpu_pbr_fs", "vice_surface_fs"))
-    if zero_density:
-        # Use the native material shader with an isolated measurement override,
-        # not a production environment setting or a separately modelled result.
-        shader = f.assets / "shaders" / SHADERS[version]
-        source = shader.read_text()
-        control = "const float density = max(atmosphere_parameters.w, 0.0);"
-        # V3's traced skin-receiver term uses the same density for its
-        # extra contribution. Disable each read in the fixture so transport
-        # is consistently off when both material features are present.
-        count = source.count(control)
-        if count not in ((1, 2) if version == 3 else (1,)):
-            raise ValueError(f"Unexpected number of v{version} aerial density reads: {count}")
-        shader.write_text(source.replace(control, "const float density = 0.0;"))
+    if density is not None:
+        environment = f.assets / "environment" / "sky.venv"
+        with environment.open("a") as stream:
+            stream.write(f"aerial_density_per_meter {density}\n")
     return path / "reference.viceproj"
 
 
@@ -101,9 +92,9 @@ def validate(output, tools):
 
         near = grab("near", 5)[0]
         far, half, double = grab("far", 150, (1, .5, 2))
-        disabled = grab("switch-off", 150, zero_density=True)[0]
+        disabled = grab("switch-off", 150, density=0.)[0]
         sky = grab("sky", 150, sky=True)[0]
-        sky_disabled = grab("sky-switch-off", 150, sky=True, zero_density=True)[0]
+        sky_disabled = grab("sky-switch-off", 150, sky=True, density=0.)[0]
 
         np.testing.assert_array_equal(far, half)
         np.testing.assert_array_equal(far, double)
@@ -114,9 +105,15 @@ def validate(output, tools):
         assert np.all(center > 0) and np.allclose(center / near_center, 29.05, rtol=.009)
         assert np.all(np.abs(center - halo) <= .04 * halo), f"v{version}: a visible disk leaks into material haze"
         np.testing.assert_array_equal(sky[:, CENTER-3:], sky_disabled[:, CENTER-3:])
+        denser = grab("double-density", 150, density=.0009)[0][CENTER, CENTER]
+        # Twice the extinction changes the existing scene-linear air-light by
+        # 1 + exp(-density * distance) at the same depth, without changing its hue.
+        expected = 1. + np.exp(-.00045 * 150.)
+        np.testing.assert_allclose(denser / center, expected, rtol=.007)
         sky_disk = sky[CENTER, CENTER]
         assert sky_disk.mean() > sky[CENTER, CENTER + 8].mean() * 2.0
         all_values[f"v{version}"] = {"near": near_center.tolist(), "far": center.tolist(),
+                                    "double_density": denser.tolist(),
                                     "halo": halo.tolist(), "sky_disk": sky_disk.tolist()}
         print(f"PASS v{version}: distance, smooth halo, unchanged sky disk, zero-density switch-off, exposure")
 

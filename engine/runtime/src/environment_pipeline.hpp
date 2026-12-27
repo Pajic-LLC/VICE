@@ -6,6 +6,7 @@
 
 #include <filesystem>
 #include <memory>
+#include <optional>
 #include <string>
 
 namespace vice::runtime::detail {
@@ -19,6 +20,7 @@ struct RuntimeEnvironmentBinding {
     render::Sampler* sampler = nullptr;
     float intensity = 0.0F;
     float background_intensity = 0.0F;
+    std::optional<float> aerial_density_per_meter{};
     float rotation_radians = 0.0F;
     float max_specular_lod = 0.0F;
     bool available = false;
