@@ -11,6 +11,7 @@
 #include <Jolt/Physics/Collision/BroadPhase/BroadPhaseLayer.h>
 #include <Jolt/Physics/Collision/CastResult.h>
 #include <Jolt/Physics/Collision/CollideShape.h>
+#include <Jolt/Physics/Collision/ManifoldBetweenTwoFaces.h>
 #include <Jolt/Physics/Collision/CollisionCollectorImpl.h>
 #include <Jolt/Physics/Collision/ContactListener.h>
 #include <Jolt/Physics/Collision/EstimateCollisionResponse.h>
@@ -1510,6 +1511,12 @@ std::optional<QueryHit> Domain::sweep_shape(
 }
 
 std::vector<QueryHit> Domain::body_contacts(const simulation::ParticipantId participant, const float max_separation, const QueryFilter& filter) const {
+    return body_contacts_impl(participant,max_separation,filter,false);
+}
+std::vector<QueryHit> Domain::body_contact_patch(simulation::ParticipantId participant,float max_separation,const QueryFilter& filter) const {
+    return body_contacts_impl(participant,max_separation,filter,true);
+}
+std::vector<QueryHit> Domain::body_contacts_impl(simulation::ParticipantId participant,float max_separation,const QueryFilter& filter,bool manifold) const {
     std::vector<QueryHit> results;
     const auto* source = impl_->find(participant);
     if (!source || !std::isfinite(max_separation) || max_separation < 0 || source->trigger) return results;
@@ -1518,6 +1525,7 @@ std::vector<QueryHit> Domain::body_contacts(const simulation::ParticipantId part
     JPH::AllHitCollisionCollector<JPH::CollideShapeCollector> collector;
     JPH::CollideShapeSettings settings;
     settings.mMaxSeparationDistance = max_separation;
+    if(manifold)settings.mCollectFacesMode=JPH::ECollectFacesMode::CollectFaces;
     impl_->physics_system_.GetNarrowPhaseQuery().CollideShape(shape.GetPtr(), JPH::Vec3::sOne(),
         interface.GetCenterOfMassTransform(source->body_id), settings, JPH::RVec3::sZero(), collector);
     for (const auto& hit : collector.mHits) {
@@ -1526,9 +1534,16 @@ std::vector<QueryHit> Domain::body_contacts(const simulation::ParticipantId part
         auto normal = -hit.mPenetrationAxis;
         if (normal.LengthSq() < 0.000001F) continue;
         normal = normal.Normalized();
-        results.push_back(QueryHit{.participant = target->participant, .material = target->material, .trigger = target->trigger,
-            .point = vec3(hit.mContactPointOn2), .normal = vec3(normal), .distance = std::max(0.0F, -hit.mPenetrationDepth),
-            .penetration_depth = hit.mPenetrationDepth});
+        const auto append=[&](auto point){results.push_back(QueryHit{.participant = target->participant, .material = target->material, .trigger = target->trigger,
+            .point = vec3(point), .normal = vec3(normal), .distance = std::max(0.0F, -hit.mPenetrationDepth),
+            .penetration_depth = hit.mPenetrationDepth});};
+        if(manifold){
+            JPH::ContactPoints on1,on2;
+            JPH::ManifoldBetweenTwoFaces(hit.mContactPointOn1,hit.mContactPointOn2,hit.mPenetrationAxis,
+                max_separation,hit.mShape1Face,hit.mShape2Face,on1,on2 JPH_IF_DEBUG_RENDERER(, JPH::RVec3::sZero()));
+            if(!on2.empty()){for(const auto& point:on2)append(point);continue;}
+        }
+        append(hit.mContactPointOn2);
     }
     return results;
 }
