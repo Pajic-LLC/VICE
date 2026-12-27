@@ -69,3 +69,18 @@ The previous motor and developer HUD extents stay unchanged.
   transients never authorize traction or override the simulated gear.
   No environmental reflections, propagation delay or physical cabin model
   are inferred from the scene.
+
+## Optional belt-driven induction control
+
+Include `vice/runtime/induction_voice.hpp` for a belt-driven induction layer
+whose audible pressure follows admitted pedal and RPM separately from the
+torque cut. Configure an InductionVoice per car. Step once per 120 Hz tick
+with the linked drive, absolute authorized pedal before the cut (zero on
+service brake) and engine readiness. Use the output gain for the induction
+input to control_motor. The envelope has separate opening and closing times,
+a free-rev scale and a retention fraction during a loaded shift. Releasing
+the pedal vents even during a shift. Loss of authority silences it immediately.
+The optional tip_in edge can trigger a short intake cue. The caller selects
+the sound and decides priority over other cues. The existing crank clock
+still determines the pitch of the bank. No measured boost, extra torque or
+turbocharger inertia is implied by this envelope.
