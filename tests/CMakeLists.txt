@@ -290,6 +290,12 @@ if(VICE_ENABLE_JOLT_RIGID_BODY)
   vice_enable_warnings(vice_ragdoll_session_jolt_tests)
   add_test(NAME vice_ragdoll_session_jolt_tests COMMAND vice_ragdoll_session_jolt_tests)
 
+  add_executable(vice_absolute_angular_drive_tests absolute_angular_drive_tests.cpp)
+  target_link_libraries(vice_absolute_angular_drive_tests PRIVATE VICE::RigidBody)
+  target_compile_features(vice_absolute_angular_drive_tests PRIVATE cxx_std_23)
+  vice_enable_warnings(vice_absolute_angular_drive_tests)
+  add_test(NAME vice_absolute_angular_drive_tests COMMAND vice_absolute_angular_drive_tests)
+
   add_executable(vice_rigid_body_tests rigid_body_tests.cpp)
   target_link_libraries(
     vice_rigid_body_tests

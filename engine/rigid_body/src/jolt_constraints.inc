@@ -315,6 +315,12 @@ void configure_slider_motor(JPH::SliderConstraint& constraint, const SliderMotor
 
 bool valid_swing_motor(const SwingTwistMotorDesc &d) {
     const auto mode = [](ConstraintMotorMode m) { return static_cast<unsigned>(m) <= 3; };
+    if (d.physical_spring) {
+        const auto &p = *d.physical_spring;
+        if (!valid_positive(p.stiffness_nm_per_rad) || p.stiffness_nm_per_rad > 1.0e6F ||
+            !valid_nonnegative(p.damping_nm_s_per_rad) || p.damping_nm_s_per_rad > 1.0e5F)
+            return false;
+    }
     return mode(d.swing_mode) && mode(d.twist_mode) && finite(d.target_orientation) &&
            std::abs(length_squared(d.target_orientation) - 1) < 1e-4F &&
            finite(d.target_velocity) && valid_constraint_spring(d.drive_spring) &&
@@ -323,7 +329,7 @@ bool valid_swing_motor(const SwingTwistMotorDesc &d) {
            (d.swing_mode == ConstraintMotorMode::off || d.max_swing_axis_torque > 0) &&
            (d.twist_mode == ConstraintMotorMode::off || d.max_twist_torque > 0) &&
            (!(motor_uses_position(d.swing_mode) || motor_uses_position(d.twist_mode)) ||
-            d.drive_spring.frequency_hz > 0);
+            d.physical_spring.has_value() || d.drive_spring.frequency_hz > 0);
 }
 bool target_in_swing_limits(math::Quat q, float swing, float low, float high) {
     if (!finite(q) || std::abs(length_squared(q) - 1) > 1e-4F)
@@ -337,9 +343,13 @@ bool target_in_swing_limits(math::Quat q, float swing, float low, float high) {
     return a <= swing + 1e-6 && twist >= low - 1e-6 && twist <= high + 1e-6;
 }
 void configure_swing_motor(JPH::SwingTwistConstraint &c, const SwingTwistMotorDesc &d) {
-    c.GetSwingMotorSettings().mSpringSettings = jolt_spring(d.drive_spring);
+    const auto spring = d.physical_spring
+        ? JPH::SpringSettings{JPH::ESpringMode::StiffnessAndDamping, d.physical_spring->stiffness_nm_per_rad,
+                              d.physical_spring->damping_nm_s_per_rad}
+        : jolt_spring(d.drive_spring);
+    c.GetSwingMotorSettings().mSpringSettings = spring;
     c.GetSwingMotorSettings().SetTorqueLimit(d.max_swing_axis_torque);
-    c.GetTwistMotorSettings().mSpringSettings = jolt_spring(d.drive_spring);
+    c.GetTwistMotorSettings().mSpringSettings = spring;
     c.GetTwistMotorSettings().SetTorqueLimit(d.max_twist_torque);
     c.SetTargetOrientationCS(jolt_quaternion(d.target_orientation));
     c.SetTargetAngularVelocityCS(jolt_vector(d.target_velocity));
