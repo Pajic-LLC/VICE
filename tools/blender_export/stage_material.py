@@ -47,7 +47,7 @@ def stage(bundle, assets, name, mapping, *, optics=None):
     masked = mode in {"masked_foliage", "masked_hair_cards"}
     if mode not in {"opaque", "skin", "blend", "architectural_glass", "colored_architectural_glass",
                     "window_room",
-                    "thin_foliage", "masked_foliage", "masked_hair_cards", "water"}:
+                    "thin_foliage", "opaque_thin_foliage", "masked_foliage", "masked_hair_cards", "water"}:
         raise ValueError(f"{name}: unsupported runtime surface {mode}")
     if (mode == "skin" or hair) and ("metallic" in channels or bounded(mapping.get("metallic", 0), "metallic") != 0):
         raise ValueError(f"{name}: {mode} is dielectric and cannot have a metallic contribution")
@@ -68,7 +68,11 @@ def stage(bundle, assets, name, mapping, *, optics=None):
             raise ValueError(f"{name}: window room requires depth ratio .25–4 and an integer seed 0–65535")
         if "metallic" in mapping or "metallic" in channels:
             raise ValueError(f"{name}: dielectric window rooms cannot author metallic")
-    foliage = mode in {"thin_foliage", "masked_foliage"}
+    indexed_leaf = mode == "opaque_thin_foliage"
+    foliage = mode in {"thin_foliage", "opaque_thin_foliage", "masked_foliage"}
+    if indexed_leaf and ("alpha" in channels or "optical_thickness" not in channels or
+                         bounded(mapping.get("metallic", 0), "metallic") != 0):
+        raise ValueError(f"{name}: opaque_thin_foliage requires explicit linear optical thickness, no alpha or metallic")
     if ("optical_thickness" in channels and not foliage
             or "metallic" in channels and foliage):
         raise ValueError(f"{name}: VICE packs either foliage optical thickness or metallic in ORM blue")
@@ -117,7 +121,7 @@ def stage(bundle, assets, name, mapping, *, optics=None):
     elif colored_pane:
         # RGB is transmittance; only an explicitly bound alpha channel can supply an extinction map.
         base.putalpha(255)
-    if mode in {"opaque", "skin"} and base.getchannel("A").getextrema()[0] != 255:
+    if (mode in {"opaque", "skin"} or indexed_leaf) and base.getchannel("A").getextrema()[0] != 255:
         raise ValueError(f"{name}: base color contains alpha. Choose a blended surface or supply opaque RGB.")
     packing = ("occlusion", "roughness", "optical_thickness" if foliage else "metallic")
     packed = [read(channel, None, "linear", scalar=True) for channel in packing]
@@ -141,8 +145,8 @@ def stage(bundle, assets, name, mapping, *, optics=None):
     if colored_pane:
         defaults = [1, 1, 1, int("alpha" in channels)]
     base_factor = color(mapping.get("base_factor", defaults), "base_factor", 4)
-    if mode == "skin" and base_factor[3] != 1:
-        raise ValueError(f"{name}: skin is an opaque surface; base factor alpha must be 1")
+    if (mode == "skin" or indexed_leaf) and base_factor[3] != 1:
+        raise ValueError(f"{name}: {mode} is an opaque surface; base factor alpha must be 1")
     emission = color(mapping.get("emissive_factor", [0.85, 0.75, 0.64] if room else [0, 0, 0]), "emissive_factor", 3)
     smooth_pane = (mode == "architectural_glass" or colored_pane) and "roughness" not in channels
     roughness = bounded(mapping.get("roughness", 0.1 if room or smooth_pane else 1), "roughness")
@@ -170,7 +174,7 @@ def stage(bundle, assets, name, mapping, *, optics=None):
               "Verify authored transmission and shadowing with the offline reference.")
     shader_root = Path(__file__).resolve().parents[2] / "assets/shaders"
     # v3: opaque per-draw PBR; v4: batched opaque; v5: forward blended.
-    version = {"opaque": 4, "skin": 3}.get(mode, 5)
+    version = {"opaque": 4, "skin": 3, "opaque_thin_foliage": 6}.get(mode, 5)
     shader, vertex, fragment = {
         "opaque": ("vice_gpu_pbr_surface.hlsl", "vice_gpu_pbr_vs", "vice_gpu_pbr_fs"),
         "skin": ("vice_surface_v3.hlsl", "vice_surface_vs", "vice_skin_fs"),
@@ -179,6 +183,7 @@ def stage(bundle, assets, name, mapping, *, optics=None):
         "colored_architectural_glass": ("vice_surface_v3.hlsl", "vice_surface_vs", "vice_colored_architectural_glass_fs"),
         "window_room": ("vice_surface_v3.hlsl", "vice_surface_vs", "vice_window_room_fs"),
         "thin_foliage": ("vice_surface_v3.hlsl", "vice_surface_vs", "vice_thin_foliage_fs"),
+        "opaque_thin_foliage": ("vice_gpu_pbr_surface.hlsl", "vice_gpu_pbr_vs", "vice_gpu_pbr_fs"),
         "masked_foliage": ("vice_surface_v3.hlsl", "vice_surface_vs", "vice_masked_foliage_fs"),
         "masked_hair_cards": ("vice_surface_v3.hlsl", "vice_surface_vs", "vice_masked_hair_card_fs"),
         "water": ("vice_surface_v3.hlsl", "vice_surface_vs", "vice_water_surface_fs"),

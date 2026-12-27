@@ -7,6 +7,7 @@ static const uint VICE_VIRTUAL_TEXTURE_INDEX_MASK = 0x7fffffffu;
 static const uint VICE_VIRTUAL_TEXTURE_TILE_EXTENT = 128u;
 static const uint VICE_VIRTUAL_TABLE_WIDTH = 1024u;
 static const uint VICE_RESOURCE_UNASSIGNED = 0xffffffffu;
+static const uint VICE_MATERIAL_OPAQUE_FOLIAGE_FLAG = 0x100u;
 
 struct ViceLight {
     float4 position_or_direction;
@@ -632,6 +633,8 @@ float3 evaluate_light(
     float3 albedo,
     float metallic_value,
     float roughness_value,
+    bool thin_foliage,
+    float3 leaf_transmission,
     out float3 reflected_specular
 ) {
     reflected_specular = 0.0;
@@ -654,8 +657,15 @@ float3 evaluate_light(
             attenuation *= smoothstep(outer, inner, dot(-to_light, light.parameters.yzw));
         }
     }
-    const float normal_light = saturate(dot(normal, to_light));
-    if (normal_light <= 0.0 || attenuation <= 0.0) return float3(0.0, 0.0, 0.0);
+    const float incidence = dot(normal, to_light);
+    const float normal_light = saturate(incidence);
+    if (attenuation <= 0.0 || (!thin_foliage && normal_light <= 0.0)) return float3(0.0, 0.0, 0.0);
+    const float3 radiance = light.color_intensity.rgb * light.color_intensity.w * attenuation;
+    if (normal_light <= 0.0) {
+        // Same diffuse thin-sheet BTDF as the existing V3 modeled foliage.
+        // The caller applies the original directional/point shadow visibility.
+        return leaf_transmission * radiance * (saturate(-incidence) / VICE_PI);
+    }
     const float3 half_vector = normalize(view_direction + to_light);
     const float normal_view = saturate(dot(normal, view_direction));
     const float half_view = saturate(dot(half_vector, view_direction));
@@ -666,8 +676,7 @@ float3 evaluate_light(
     const float distribution = distribution_ggx(normal, half_vector, alpha);
     const float3 specular = distribution * visibility_smith_ggx(normal_view, normal_light, alpha) * fresnel;
     const float3 kd = (1.0 - fresnel) * (1.0 - saturate(metallic_value));
-    const float3 diffuse = kd * albedo / VICE_PI;
-    const float3 radiance = light.color_intensity.rgb * light.color_intensity.w * attenuation;
+    const float3 diffuse = (thin_foliage ? max(kd * albedo - leaf_transmission, 0.0) : kd * albedo) / VICE_PI;
     reflected_specular = specular * radiance * normal_light;
     return diffuse * radiance * normal_light;
 }
@@ -869,7 +878,18 @@ float4 vice_gpu_pbr_fs(VertexOut input, bool front_face : SV_IsFrontFace) : SV_T
     const float roughness = saturate(material.roughness * orm.g);
     const float alpha = roughness * roughness;
     const float roughness_value = sqrt(sqrt(saturate(alpha * alpha + normal_variance)));
-    const float metallic_value = saturate(material.metallic * orm.b);
+    const bool thin_foliage = material.reserved.z != VICE_RESOURCE_UNASSIGNED &&
+        (material.reserved.z & VICE_MATERIAL_OPAQUE_FOLIAGE_FLAG) != 0u;
+    const float metallic_value = thin_foliage ? 0.0 : saturate(material.metallic * orm.b);
+    // Explicit V6 optical thickness, the same pigment and attenuation model
+    // as vice_thin_foliage_fs. Ordinary V4 material blue remains metallic.
+    float3 leaf_transmission = 0.0;
+    [branch] if (thin_foliage) {
+        const float optical_depth = lerp(.40, 2.15, saturate(orm.b));
+        leaf_transmission = min(.96 * saturate(base_sample.rgb),
+            .55 * sqrt(saturate(base_sample.rgb)) * exp(-optical_depth * float3(1.35, .67, 2.10)));
+    }
+    const float3 diffuse_albedo = thin_foliage ? max(base_sample.rgb - leaf_transmission, 0.0) : base_sample.rgb;
     const float occlusion = saturate(orm.r);
     const float ray_ambient_occlusion = vice_ray_ambient_occlusion_visibility(input.position.xy);
     const float3 f0 = lerp(float3(0.04, 0.04, 0.04), base_sample.rgb, metallic_value);
@@ -894,7 +914,7 @@ float4 vice_gpu_pbr_fs(VertexOut input, bool front_face : SV_IsFrontFace) : SV_T
         float3 specular_sample;
         const float3 direct_sample = evaluate_light(
             lights[index], input.world_position, normal, view_direction, base_sample.rgb,
-            metallic_value, roughness_value, specular_sample
+            metallic_value, roughness_value, thin_foliage, leaf_transmission, specular_sample
         );
         // A shadow lookup cannot change a light with no direct contribution.
         [branch] if (lighting_view != 6 && all(direct_sample + specular_sample == 0.0)) continue;
@@ -928,7 +948,7 @@ float4 vice_gpu_pbr_fs(VertexOut input, bool front_face : SV_IsFrontFace) : SV_T
     float2 fallback_weights;
     float3 fallback_specular;
     vice_environment_source_0(
-        input.model_position, normal, reflection_direction, f0, base_sample.rgb, metallic_value,
+        input.model_position, normal, reflection_direction, f0, diffuse_albedo, metallic_value,
         normal_view, roughness_value, occlusion, ray_ambient_occlusion, input.position.xy,
         diffuse_gi, diffuse_environment, specular_environment, fallback_weights, fallback_specular
     );
@@ -938,7 +958,7 @@ float4 vice_gpu_pbr_fs(VertexOut input, bool front_face : SV_IsFrontFace) : SV_T
         environment_probe_half_extents_2, environment_tertiary_metadata.w);
     const float local_weight = max(weight_1, weight_2);
     [branch] if (local_weight > 0.0) {
-        const float3 diffuse_response = (1.0 - f0) * (1.0 - metallic_value) * base_sample.rgb * occlusion;
+        const float3 diffuse_response = (1.0 - f0) * (1.0 - metallic_value) * diffuse_albedo * occlusion;
         float3 diffuse = 0.0;
         float3 specular = 0.0;
         [branch] if (weight_1 > 0.0) {
@@ -967,6 +987,30 @@ float4 vice_gpu_pbr_fs(VertexOut input, bool front_face : SV_IsFrontFace) : SV_T
             diffuse * (visibility * fallback_weights.x), local_weight);
         specular_environment += local_weight * (
             specular * (visibility * fallback_weights.y) - fallback_specular);
+    }
+    [branch] if (thin_foliage) {
+        // The opaque receiver's traced GI samples the visible hemisphere;
+        // use the opposite irradiance lobe only for its separately allocated
+        // transmitted diffuse share. Preserve contact AO and the same local
+        // probe weighting; never reuse front specular/GI as back lighting.
+        float3 back_irradiance = environment_irradiance_0.SampleLevel(
+            environment_sampler, vice_environment_uv(-normal, environment_metadata.y), 0.0
+        ).rgb * (environment_metadata.x * environment_metadata.w / VICE_PI);
+        [branch] if (local_weight > 0.0) {
+            float3 local_back = 0.0;
+            [branch] if (weight_1 > 0.0) {
+                local_back += weight_1 * environment_irradiance_1.SampleLevel(environment_sampler,
+                    vice_environment_uv(-normal, environment_secondary_metadata.y), 0.0).rgb *
+                    (environment_secondary_metadata.x / VICE_PI);
+            }
+            [branch] if (weight_2 > 0.0) {
+                local_back += weight_2 * environment_irradiance_2.SampleLevel(environment_sampler,
+                    vice_environment_uv(-normal, environment_tertiary_metadata.y), 0.0).rgb *
+                    (environment_tertiary_metadata.x / VICE_PI);
+            }
+            back_irradiance = lerp(back_irradiance, local_back / (weight_1 + weight_2), local_weight);
+        }
+        diffuse_environment += back_irradiance * ((1.0 - f0) * leaf_transmission * occlusion * ray_ambient_occlusion);
     }
     const float3 environment = diffuse_gi + diffuse_environment + specular_environment;
     if (lighting_view == 7) return float4(diffuse_gi, 1.0);

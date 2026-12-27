@@ -362,8 +362,7 @@ ProjectRenderMaterialCookResult cook_project_render_materials(
             render_material_cooker::render_material_source_format_version_v2;
         const bool extended_pbr = parsed.source->version >=
             render_material_cooker::render_material_source_format_version_v3;
-        const bool gpu_scene_pbr = parsed.source->version ==
-            render_material_cooker::render_material_source_format_version_v4;
+        const bool gpu_scene_pbr = render::render_material_uses_gpu_scene_pbr(parsed.source->version);
         if (textured && !texture_available(parsed.source->base_color_texture, available_textures)) {
             result.diagnostics = "Render material `" + path_text(iterator->path()) +
                 "` references a base-color texture that this project did not cook.";

@@ -371,6 +371,7 @@ struct RuntimeMaterialLibrary::State {
         world::ResourceId normal_texture{};
         world::ResourceId orm_texture{};
         world::ResourceId emissive_texture{};
+        bool opaque_thin_foliage = false;
         std::unique_ptr<render::Sampler> sampler;
         std::uint32_t directional_shadow_cascade_count = 0;
         std::uint32_t shadow_texture_binding_base = 1U;
@@ -410,7 +411,10 @@ bool RuntimeMaterialLibrary::initialize(
         set_diagnostics(diagnostics, state_->catalog.diagnostics());
         return false;
     }
-    if (!state_->textures.initialize(device, content_root, diagnostics, false)) return false;
+    const bool has_leaf_material = std::ranges::any_of(state_->catalog.records(), [](const auto& record) {
+        return render::render_material_uses_opaque_thin_foliage(record.asset.version);
+    });
+    if (!state_->textures.initialize(device, content_root, diagnostics, false, has_leaf_material)) return false;
 
     for (const auto& record : state_->catalog.records()) {
         const bool textured = record.asset.version >= render::render_material_asset_format_version_v2;
@@ -430,11 +434,18 @@ bool RuntimeMaterialLibrary::initialize(
                     "` references one or more missing V4 GPU-scene PBR textures.");
                 return false;
             }
+            const bool leaf = render::render_material_uses_opaque_thin_foliage(record.asset.version);
+            if (leaf && (state_->textures.catalog().find(orm_id)->asset.color_space != render::TextureColorSpace::linear ||
+                         state_->textures.catalog().find(normal_id)->asset.color_space != render::TextureColorSpace::linear)) {
+                set_diagnostics(diagnostics, "V6 opaque foliage requires linear optical ORM and normal textures.");
+                return false;
+            }
             state_->materials.emplace(record.resource_id, State::MaterialGpu{
                 .base_color_texture = base_color_id,
                 .normal_texture = normal_id,
                 .orm_texture = orm_id,
                 .emissive_texture = emissive_id,
+                .opaque_thin_foliage = leaf,
             });
             continue;
         }
@@ -675,7 +686,8 @@ RuntimeMaterialBinding RuntimeMaterialLibrary::find(
         .constants = found->second.constants.get(),
         .base_color_texture = resolve(found->second.base_color_texture, RuntimeMaterialTextureChannel::base_color),
         .normal_texture = resolve(found->second.normal_texture, RuntimeMaterialTextureChannel::normal),
-        .orm_texture = resolve(found->second.orm_texture, RuntimeMaterialTextureChannel::orm),
+        .orm_texture = resolve(found->second.orm_texture, found->second.opaque_thin_foliage
+            ? RuntimeMaterialTextureChannel::optical_orm : RuntimeMaterialTextureChannel::orm),
         .emissive_texture = resolve(found->second.emissive_texture, RuntimeMaterialTextureChannel::emissive),
         .sampler = found->second.sampler.get(),
         .constants_size = found->second.constants != nullptr ? sizeof(MaterialConstants) : 0U,

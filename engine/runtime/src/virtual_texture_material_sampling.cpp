@@ -44,9 +44,11 @@ bool apply_runtime_virtual_texture_sampling(
     }
 
     for (auto& record : materials.records) {
+        const std::uint32_t surface_flags = runtime_gpu_material_has_opaque_foliage(record.reserved[2])
+            ? runtime_gpu_material_opaque_foliage_flag : 0U;
         record.reserved[0] = runtime_gpu_resource_unassigned;
         record.reserved[1] = runtime_gpu_resource_unassigned;
-        record.reserved[2] = runtime_gpu_resource_unassigned;
+        record.reserved[2] = surface_flags == 0U ? runtime_gpu_resource_unassigned : surface_flags;
 
         if (record.sampler == runtime_gpu_resource_unassigned || record.sampler >= materials.samplers.size()) {
             set_diagnostics(diagnostics, "Runtime GPU material record references an invalid sampler index.");
@@ -59,7 +61,7 @@ bool apply_runtime_virtual_texture_sampling(
         }
 
         // Virtual pages are loaded in the shader, without the hardware sampler.
-        record.reserved[2] = (sampler.min_filter == render::Filter::linear ? 1U : 0U) |
+        record.reserved[2] = surface_flags | (sampler.min_filter == render::Filter::linear ? 1U : 0U) |
             (sampler.mag_filter == render::Filter::linear ? 2U : 0U) |
             (sampler.mip_filter == render::Filter::linear ? 4U : 0U);
 
