@@ -910,6 +910,13 @@ module::Result host_motor_cue(void* value, module::EntityId id, module::EntityId
     return b->context->presentation->motor_cue(persistent_id(id), world::ResourceId{persistent_id(sound)}, gain)
         ? module::Result::success : module::Result::invalid_argument;
 }
+module::Result host_motor_take(void* value, module::EntityId id, module::EntityId sound, float seconds, float blend) noexcept {
+    const auto* b = current_bridge(value);
+    if (!b || !b->context || !b->writable) return module::Result::wrong_phase;
+    if (!b->context->presentation) return module::Result::unavailable;
+    return b->context->presentation->motor_take(persistent_id(id), world::ResourceId{persistent_id(sound)}, seconds, blend)
+        ? module::Result::success : module::Result::invalid_argument;
+}
 module::Result host_bind_audio_program(void *value, module::EntityId output,
     const module::EntityId *cues, std::uint32_t count, std::uint64_t initial_phase_frames) noexcept {
     const auto *bridge = current_bridge(value);
@@ -2018,7 +2025,7 @@ module::Key module_key(platform::Key key) noexcept {
 class DynamicGameModule final : public GameModule {
 public:
     explicit DynamicGameModule(std::unique_ptr<platform::DynamicLibrary> library,
-                               bool offer_local_first_person,bool offer_gamepad,bool offer_visual_joint_offsets,bool offer_presentation_proxies, bool offer_motor, bool offer_developer_vehicle_hud, bool acoustics) noexcept
+                               bool offer_local_first_person,bool offer_gamepad,bool offer_visual_joint_offsets,bool offer_presentation_proxies, bool offer_motor, bool offer_developer_vehicle_hud, bool acoustics, bool take) noexcept
         : library_{std::move(library)},offer_gamepad_{offer_gamepad},offer_visual_joint_offsets_{offer_visual_joint_offsets},offer_presentation_proxies_{offer_presentation_proxies} {
         host_.size = offer_presentation_proxies?module::host_api_v1_presentation_proxy_extent:offer_visual_joint_offsets?module::host_api_v1_visual_joint_extent:offer_gamepad ? module::host_api_v1_gamepad_extent : offer_local_first_person
             ? module::host_api_v1_local_first_person_extent : module::host_api_v1_legacy_extent;
@@ -2035,6 +2042,10 @@ public:
             host_.size = module::host_api_v1_motor_acoustics_extent;
             host_.motor_path = &host_motor_path;
             host_.motor_cue = &host_motor_cue;
+        }
+        if (take) {
+            host_.size = module::host_api_v1_motor_take_extent;
+            host_.motor_take = &host_motor_take;
         }
         if (offer_gamepad) host_.read_gamepad=&host_read_gamepad;
         if(offer_visual_joint_offsets){host_.set_visual_joint_offsets=&host_set_visual_joint_offsets;host_.read_visual_rig_node=&host_read_visual_rig_node;}
@@ -2251,9 +2262,10 @@ GameModuleLoadResult load_game_module(const std::filesystem::path& path) {
     const bool offer_visual_joint_offsets=library->symbol(module::visual_joint_offsets_v1_opt_in,nullptr)!=0U;
     const bool offer_presentation_proxies=library->symbol(module::presentation_proxies_v1_opt_in,nullptr)!=0U;
     const bool acoustics = library->symbol(module::motor_acoustics_v1_opt_in, nullptr) != 0U;
+    const bool take = library->symbol(module::motor_take_v1_opt_in, nullptr) != 0U;
     const bool offer_motor = library->symbol(module::motor_v1_opt_in, nullptr) != 0U;
     const bool offer_developer_vehicle_hud=library->symbol(module::developer_vehicle_hud_v1_opt_in,nullptr)!=0U;
-    auto module_instance = std::make_unique<DynamicGameModule>(std::move(library),offer_local_first_person,offer_gamepad,offer_visual_joint_offsets,offer_presentation_proxies,offer_motor,offer_developer_vehicle_hud, acoustics);
+    auto module_instance = std::make_unique<DynamicGameModule>(std::move(library),offer_local_first_person,offer_gamepad,offer_visual_joint_offsets,offer_presentation_proxies,offer_motor,offer_developer_vehicle_hud, acoustics || take, take);
     if (!module_instance->initialize(load, diagnostics)) {
         result.diagnostics = "Could not initialize game module `" + path.generic_string() + "`: " + diagnostics;
         return result;

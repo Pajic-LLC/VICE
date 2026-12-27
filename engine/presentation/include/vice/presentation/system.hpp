@@ -46,6 +46,7 @@ class System {
     bool control_motor(world::PersistentId output, float rpm, float load, float boost, float gain);
     bool motor_path(world::PersistentId output, float radial_mps, float cabin, float cutoff_hz);
     bool motor_cue(world::PersistentId output, world::ResourceId sound, float gain);
+    bool motor_take(world::PersistentId output, world::ResourceId sound, float seconds, float blend);
     static constexpr std::size_t max_audio_program_cues = 128;
     // Cues use existing cooked emitter sound assets. The output's persisted time
     // is the looping program phase; only the mixer clock, not gameplay time, advances it.

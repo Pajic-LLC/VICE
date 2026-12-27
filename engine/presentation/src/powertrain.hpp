@@ -1,5 +1,6 @@
 #pragma once
 #include <vice/presentation/system.hpp>
+#include "motor_take.hpp"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -49,7 +50,9 @@ struct Powertrain {
     struct Path {
         float doppler = 1, cabin = 0, alpha = 1;
     };
+    MotorTake take{};
     struct History {
+        MotorTake::Cursor cursor{};
         const Sound* cue = nullptr;
         double position = 0;
         float level = 0, low = 0, left = 0, right = 0;
@@ -86,7 +89,10 @@ struct Powertrain {
             const float boost = std::lerp(from.boost, to.boost, t);
             const float body = std::lerp(blend(banks[0], phase, r), blend(banks[1], phase, r), load);
             const float whine = boost > 0 ? boost * blend(banks[2], phase, r) : 0;
-            float v = (body + whine) * std::lerp(from.gain, to.gain, t);
+            float v = body + whine;
+            if (take.blend > 0 || h.cursor.blend > 0)
+                v = take.mix(h.cursor, v, t, std::lerp(path.doppler, target.doppler, t));
+            v *= std::lerp(from.gain, to.gain, t);
             if (h.cue) {
                 const auto& pcm = h.cue->samples;
                 const auto at = static_cast<std::size_t>(h.position);
@@ -105,6 +111,8 @@ struct Powertrain {
         }
         h.left = left;
         h.right = right;
+        h.cursor.blend = take.blend;
+        if (!take.blend) h.cursor = {};
         h.initialized = true;
         return h;
     }
