@@ -766,6 +766,23 @@ struct PuppetApi {
     Result (*observe)(void*,EntityId,PuppetObservation*) noexcept=nullptr;
     Result (*recover)(void*,EntityId,const PuppetReturn*) noexcept=nullptr;
 };
+// Optional startup-only, bounded list of authored return clip indices on the actor's bound rig.
+// No joint poses, raw world or solver resources are supplied through these records.
+struct PuppetReturnCatalog {
+    std::uint32_t size=sizeof(PuppetReturnCatalog),count=0,clips[4]{},max_steps=240,confirmation_steps=10;
+    float max_target_radians_per_step=.015F,torque_fraction=.5F;
+};
+enum class PuppetAlignmentState:std::uint32_t {idle,approaching,matched,refused,expired};
+struct PuppetAlignmentObservation {
+    std::uint32_t size=sizeof(PuppetAlignmentObservation);PuppetAlignmentState state=PuppetAlignmentState::idle;
+    std::uint64_t activation=0;float max_position_error=0,max_rotation_error=0,max_linear_speed=0,max_angular_speed=0;
+};
+struct PuppetAlignmentApi {
+    std::uint32_t size=sizeof(PuppetAlignmentApi);
+    Result (*bind_catalog)(void*,EntityId,const PuppetReturnCatalog*) noexcept=nullptr;
+    Result (*align)(void*,EntityId,const PuppetReturn*,std::uint32_t slot) noexcept=nullptr;
+    Result (*observe)(void*,EntityId,std::uint64_t,PuppetAlignmentObservation*) noexcept=nullptr;
+};
 struct HostApi {
     std::uint32_t abi_version = module::abi_version;
     std::uint32_t size = sizeof(HostApi);
@@ -897,6 +914,7 @@ struct HostApi {
     Result (*scaled_pose)(void*,EntityId,const RenderMeshPose*,Vector3) noexcept=nullptr;
     const PuppetApi* puppet=nullptr;
     Result (*bind_physical_puppet)(void*,EntityId,const PuppetProfile*,const PuppetPhysicalSprings*) noexcept=nullptr;
+    const PuppetAlignmentApi* puppet_alignment=nullptr;
 };
 
 inline constexpr std::size_t host_api_v1_size = offsetof(HostApi, read_entity);
@@ -941,6 +959,10 @@ static_assert(offsetof(HostApi,puppet)==host_api_v1_cabin_extent);
 inline constexpr const char* puppet_physical_springs_v1_opt_in="vice_enable_articulation_physical_springs_v1";
 inline constexpr std::size_t host_api_v1_puppet_springs_extent=offsetof(HostApi,bind_physical_puppet)+sizeof(decltype(HostApi::bind_physical_puppet));
 static_assert(offsetof(HostApi,bind_physical_puppet)==host_api_v1_puppet_extent);
+inline constexpr const char* puppet_alignment_v1_opt_in="vice_enable_grounded_articulation_alignment_v1";
+inline constexpr std::size_t host_api_v1_puppet_alignment_extent=offsetof(HostApi,puppet_alignment)+sizeof(decltype(HostApi::puppet_alignment));
+static_assert(offsetof(HostApi,puppet_alignment)==host_api_v1_puppet_springs_extent);
+
 struct ModuleApi {
     std::uint32_t abi_version = module::abi_version;
     std::uint32_t size = sizeof(ModuleApi);
@@ -973,6 +995,19 @@ public:
     [[nodiscard]] Result bind_puppet(EntityId actor,const PuppetProfile& profile,const PuppetPhysicalSprings& springs) const noexcept {
         if(!puppet()||host_->size<host_api_v1_puppet_springs_extent||!host_->bind_physical_puppet)return Result::unavailable;
         return host_->bind_physical_puppet(host_->context,actor,&profile,&springs);
+    }
+    [[nodiscard]] const PuppetAlignmentApi* puppet_alignment() const noexcept {
+        return puppet()&&host_->size>=host_api_v1_puppet_alignment_extent&&host_->puppet_alignment&&
+            host_->puppet_alignment->size==sizeof(PuppetAlignmentApi)?host_->puppet_alignment:nullptr;
+    }
+    [[nodiscard]] Result bind_puppet_return_catalog(EntityId actor,const PuppetReturnCatalog& c)const noexcept {
+        const auto* t=puppet_alignment();return t&&t->bind_catalog?t->bind_catalog(host_->context,actor,&c):Result::unavailable;
+    }
+    [[nodiscard]] Result align_puppet(EntityId actor,const PuppetReturn& candidate,std::uint32_t slot)const noexcept {
+        const auto* t=puppet_alignment();return t&&t->align?t->align(host_->context,actor,&candidate,slot):Result::unavailable;
+    }
+    [[nodiscard]] Result observe_puppet_alignment(EntityId actor,std::uint64_t activation,PuppetAlignmentObservation& out)const noexcept {
+        const auto* t=puppet_alignment();return t&&t->observe?t->observe(host_->context,actor,activation,&out):Result::unavailable;
     }
     [[nodiscard]] Result begin_puppet(EntityId actor) const noexcept {
         auto* p=puppet(); return p&&p->begin?p->begin(host_->context,actor):Result::unavailable;

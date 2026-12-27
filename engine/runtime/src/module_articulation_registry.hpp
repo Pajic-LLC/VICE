@@ -71,6 +71,9 @@ struct Registered {
     std::uint64_t epoch=0,activation=0;world::PersistentId actor{};world::EntityId entity{};
     world::AnimationPlayer target{};rd::Profile profile{};
     std::optional<world::GlobalPosition> verifying_candidate;
+    std::optional<module::PuppetReturnCatalog> alignment_catalog;
+    std::optional<std::uint32_t> alignment_slot;
+    std::optional<world::GlobalPosition> alignment_candidate;
 };
 class Registry final {
 public:
@@ -84,10 +87,44 @@ public:
            !c.presentation->can_sample_animation(actor,target))return R::invalid_argument;
         for(auto& slot:entries_)if(slot&&slot->actor==actor)return R::duplicate_id;
         for(auto& slot:entries_)if(!slot){
-            slot=Registered{&c.world,c.physics,c.physics->articulation_epoch(),0,actor,*root,target,*catalog,{}};
+            slot=Registered{&c.world,c.physics,c.physics->articulation_epoch(),0,actor,*root,target,*catalog,{},{},{},{}};
             return R::success;
         }
         return R::capacity_exceeded;
+    }
+    R bind_returns(GameContext& c,world::PersistentId actor,const module::PuppetReturnCatalog& a){
+        if(a.size!=sizeof(a)||!a.count||a.count>4||a.max_steps<2||a.max_steps>1200||!a.confirmation_steps||a.confirmation_steps>=a.max_steps||
+           !rd::detail::bounded(a.max_target_radians_per_step,.001F,.05F)||!rd::detail::bounded(a.torque_fraction,.01F,1.F))return R::invalid_argument;
+        auto* s=entry(c,actor);if(!s)return R::not_found;
+        if(s->activation||s->alignment_catalog)return R::blocked;
+        for(unsigned i=0;i<4;++i){
+            if(i>=a.count){if(a.clips[i])return R::invalid_argument;continue;}
+            for(unsigned j=0;j<i;++j)if(a.clips[i]==a.clips[j])return R::duplicate_id;
+            auto probe=s->target;probe.clip=a.clips[i];if(!c.presentation->can_sample_animation(actor,probe))return R::invalid_argument;
+        }
+        s->alignment_catalog=a;return R::success;
+    }
+    R align(GameContext& c,world::PersistentId actor,const module::PuppetReturn& req,std::uint32_t slot){
+        if(req.size!=sizeof(req)||req.reserved||!req.activation||!std::isfinite(req.x)||!std::isfinite(req.y)||!std::isfinite(req.z))return R::invalid_argument;
+        auto* s=entry(c,actor);if(!s||s->activation!=req.activation)return R::history_mismatch;
+        if(!s->alignment_catalog||slot>=s->alignment_catalog->count)return R::invalid_argument;
+        if(s->alignment_slot)return R::blocked;
+        const auto& a=*s->alignment_catalog;const world::GlobalPosition candidate{req.x,req.y,req.z};
+        auto clip=s->target;clip.clip=a.clips[slot];
+        const auto outcome=c.physics->start_matching_articulation_alignment(actor,req.activation,candidate,clip,*c.presentation,
+            rd::AlignPolicy{a.max_steps,a.confirmation_steps,a.max_target_radians_per_step,a.torque_fraction});
+        if(outcome==rd::Result::applied){s->alignment_slot=slot;s->alignment_candidate=candidate;}
+        return result(outcome);
+    }
+    R observe_alignment(GameContext& c,world::PersistentId actor,std::uint64_t activation,module::PuppetAlignmentObservation& out){
+        if(out.size!=sizeof(out)||!activation)return R::invalid_argument;
+        auto* s=entry(c,actor);if(!s||s->activation!=activation)return R::history_mismatch;
+        if(!s->alignment_catalog)return R::unavailable;
+        const auto read=c.physics->articulation_alignment(actor,activation);if(!read)return R::unavailable;
+        using E=module::PuppetAlignmentState;E state=E::idle;
+        switch(read->state){case rd::AlignState::idle:break;case rd::AlignState::approaching:state=E::approaching;break;
+            case rd::AlignState::matched:state=E::matched;break;case rd::AlignState::refused:state=E::refused;break;case rd::AlignState::expired:state=E::expired;break;}
+        out={sizeof(out),state,activation,read->error.position,read->error.orientation,read->error.linear_speed,read->error.angular_speed};return R::success;
     }
     R begin(GameContext& c,world::PersistentId actor){
         auto* s=entry(c,actor);if(!s)return R::not_found;
@@ -96,7 +133,7 @@ public:
         const auto live=c.world.articulated_pose(s->entity);
         if(live){
             // Even an indeterminate activation remains counted and cannot be started again.
-            s->activation=live->activation;s->verifying_candidate.reset();
+            s->activation=live->activation;s->verifying_candidate.reset();s->alignment_slot.reset();s->alignment_candidate.reset();
         }
         if(outcome==rd::Result::applied&&(!live||!s->activation))return R::reset_required;
         return result(outcome);
@@ -136,7 +173,12 @@ public:
             if(o.phase!=P::return_ready||!o.solver_tick)return R::not_grounded;
             // Ground-resolved projection is verified inside AuthoredSimulation BEFORE graph teardown.
         }
-        const auto outcome=c.physics->recover_matching_articulation(actor,candidate,s->target,*c.presentation);
+        auto clip=s->target;
+        if(s->alignment_slot){
+            if(!s->alignment_catalog||!s->alignment_candidate||*s->alignment_candidate!=candidate)return R::history_mismatch;
+            clip.clip=s->alignment_catalog->clips[*s->alignment_slot];
+        }
+        const auto outcome=c.physics->recover_matching_articulation(actor,candidate,clip,*c.presentation);
         if(c.physics->articulation_phase(actor)==rigid_body::articulated_host::Phase::return_verification)s->verifying_candidate=candidate;
         else if(outcome==rd::Result::applied){s->activation=0;s->verifying_candidate.reset();}
         return result(outcome);
