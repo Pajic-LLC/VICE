@@ -279,6 +279,13 @@ articulated_host::Phase AuthoredSimulation::articulation_phase(world::Persistent
     const auto* a=state_->active_articulation(owner);
     return a&&state_->articulation_leases?state_->articulation_leases->phase(a->token):articulated_host::Phase::unowned;
 }
+std::optional<ragdoll::BalancePhase> AuthoredSimulation::articulation_balance_phase(world::PersistentId owner)const noexcept{
+    const auto* a=state_->active_articulation(owner);
+    if(!a||!a->profile.active_balance||!state_->articulation_leases||
+       state_->articulation_leases->phase(a->token)!=articulated_host::Phase::physical||
+       a->session->mode()!=ragdoll::Mode::physical)return std::nullopt;
+    return a->session->balance_phase();
+}
 bool AuthoredSimulation::articulation_checkpoint_allowed()const noexcept{
     return !state_->articulation_leases||state_->articulation_leases->may_checkpoint_or_live_reset();
 }
