@@ -118,7 +118,7 @@ int main(){try{
     for(std::size_t k=0;k<held.size();++k) {
         CK(near(before[k].translation.x,held[k].translation.x+4.)&&near(before[k].translation.y,held[k].translation.y));
     }
-    auto wrong=p; wrong.rig={id(11)};CK(!presentation::sample_world_render_pose(w,root,rig,wrong,held));
+    auto wrong_rig=p; wrong_rig.rig={id(11)};CK(!presentation::sample_world_render_pose(w,root,rig,wrong_rig,held));
 #if defined(VICE_ARTICULATED_FULL_RUNTIME_TEST)
     rendered=instances();CK(full.apply(w,catalog,rendered)&&rendered.size()==4);
     CK(near(full.find(rendered[0].mesh)->asset->vertices[0].position[0]+4.,2.35));
@@ -141,10 +141,34 @@ int main(){try{
     CK(w.reserve_articulated_pose(root,2,node_ids)&&w.transition_articulated_pose(root,2,world::ArticulatedPosePhase::quarantined));
     CK(!w.articulated_render_hold(root)&&!presentation::sample_world_render_pose(w,root,rig,p,output));
     CK(!w.transition_articulated_pose(root,2,world::ArticulatedPosePhase::return_verification)&&!w.release_articulated_pose(root,2));
-    // No prior solver publication for this other owner: verification alone is not permission to show a snapshot.
-    const auto second=e(2); CK(w.reserve_articulated_pose(second,3,node_ids));
+    // Nonidentity root: render held world positions remain identical in all axes
+    // before and after relocation. Neither caller nor lease may change its rotation.
+    const auto second=e(2);
+    world::AuthoredTransform turned{};turned.rotation={0,.70710678F,0,.70710678F};
+    CK(w.set_authored_transform(second,turned)&&w.reserve_articulated_pose(second,3,node_ids));
+    CK(!w.set_authored_transform(second,{}));
+    CK(w.publish_articulated_pose(second,3,1,nodes));
+    const auto q=*w.animation(second);CK(presentation::sample_world_render_pose(w,second,rig,q,before));
+    const auto sf=*w.spatial_state(second);auto st=sf;
+    st.global_position.x+=2.;st.global_position.y+=.3;st.global_position.z-=4.;
     CK(w.transition_articulated_pose(second,3,world::ArticulatedPosePhase::return_verification));
-    CK(!w.articulated_render_hold(second)&&!presentation::sample_world_render_pose(w,second,rig,p,output));
+    CK(!w.set_authored_transform(second,{}));
+    CK(w.stage_articulated_return(second,3,st,*w.character(second),q));
+    CK(presentation::sample_world_render_pose(w,second,rig,q,held)&&held.size()==before.size());
+    presentation::Pose turn{{},{0,.70710678F,0,.70710678F},1};
+    for(std::size_t k=0;k<held.size();++k){
+        const auto a0=presentation::compose(turn,before[k]).translation;
+        const auto a1=presentation::compose(turn,held[k]).translation;
+        CK(near(a0.x,a1.x+2.) && near(a0.y,a1.y+.3) && near(a0.z,a1.z-4.));
+    }
+    CK(w.transition_articulated_pose(second,3,world::ArticulatedPosePhase::quarantined));
+    CK(!w.articulated_render_hold(second)&&!presentation::sample_world_render_pose(w,second,rig,q,held));
+    // No prior solver publication: verification alone must never produce a frame.
+    const auto third=w.create_entity(id(7));CK(third);
+    CK(w.set_spatial_state(*third,sf)&&w.set_character(*third,{})&&w.set_animation(*third,q));
+    CK(w.reserve_articulated_pose(*third,4,node_ids));
+    CK(w.transition_articulated_pose(*third,4,world::ArticulatedPosePhase::return_verification));
+    CK(!w.articulated_render_hold(*third)&&!presentation::sample_world_render_pose(w,*third,rig,q,held));
     CK(!w.set_region_fidelity({1},world::RegionFidelity::reduced)&&!world::encode_world_snapshot(w.snapshot()));
     std::cout<<"Actual World lease/serialization & CPU runtime skinning revision/history (typed synthetic solver samples, no native GPU) PASS\n";
 }catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}}
