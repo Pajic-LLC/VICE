@@ -129,12 +129,11 @@ float3 fresnel_schlick(float cosine, float3 f0) {
     return f0 + (1.0 - f0) * pow(1.0 - saturate(cosine), 5.0);
 }
 
-float4 directional_shadow_position(uint cascade_index, float3 world_position) {
-    const float4 position = float4(world_position, 1.0);
-    if (cascade_index == 0) return mul(shadow_view_projection, position);
-    if (cascade_index == 1) return mul(shadow_view_projection_1, position);
-    if (cascade_index == 2) return mul(shadow_view_projection_2, position);
-    return mul(shadow_view_projection_3, position);
+float4x4 directional_shadow_matrix(uint cascade_index) {
+    if (cascade_index == 0) return shadow_view_projection;
+    if (cascade_index == 1) return shadow_view_projection_1;
+    if (cascade_index == 2) return shadow_view_projection_2;
+    return shadow_view_projection_3;
 }
 
 float directional_shadow_depth(uint cascade_index, float2 uv) {
@@ -169,7 +168,8 @@ float directional_shadow_cascade_visibility(
     float3 world_position,
     float3 world_normal
 ) {
-    const float4 shadow_position = directional_shadow_position(cascade_index, world_position);
+    const float4x4 shadow_matrix = directional_shadow_matrix(cascade_index);
+    const float4 shadow_position = mul(shadow_matrix, float4(world_position, 1.0));
     if (abs(shadow_position.w) < 0.000001) return 1.0;
 
     const float3 projected = shadow_position.xyz / shadow_position.w;
@@ -181,24 +181,32 @@ float directional_shadow_cascade_visibility(
     );
     if (uv.x <= 0.0 || uv.x >= 1.0 || uv.y <= 0.0 || uv.y >= 1.0) return 1.0;
 
-    const uint shadow_light_index = (uint)shadow_metadata.y;
-    const float3 light_direction = normalize(-lights[shadow_light_index].position_or_direction.xyz);
-    const float normal_light = saturate(dot(normalize(world_normal), light_direction));
-    const float slope_bias = (1.0 - normal_light) * 1.25;
-    const float compare_depth = projected.z - shadow_metadata.w *
-        (1.0 + 0.35 * cascade_index + slope_bias);
-    const float filter_radius = 1.0 + 0.25 * cascade_index;
-    const float texel = shadow_metadata.z * filter_radius;
-
+    // Compare each tap on the receiver plane. A fixed normalized bias across
+    // wide cascades can shift contact shadows by several tenths of a metre.
+    const float3 depth_axis = shadow_matrix[2].xyz;
+    const float depth_per_metre = length(depth_axis);
+    const float3 normal = normalize(world_normal);
+    const float n_depth = dot(normal, depth_axis / depth_per_metre);
+    const float safe_depth = n_depth < 0.0 ? min(n_depth, -.25) : max(n_depth, .25);
+    const float3 x_axis = shadow_matrix[0].xyz;
+    const float3 y_axis = shadow_matrix[1].xyz;
+    const float2 depth_per_uv = (-2.0 * depth_per_metre / safe_depth) *
+        float2(dot(normal, x_axis) / dot(x_axis, x_axis),
+              -dot(normal, y_axis) / dot(y_axis, y_axis));
+    const float texel = shadow_metadata.z * (1.0 + .25 * cascade_index);
+    const float texel_metres = 2.0 * shadow_metadata.z / length(x_axis);
+    const float bias = depth_per_metre * max(.006, .42 * texel_metres);
     float visibility = 0.0;
     [unroll]
     for (int y = -1; y <= 1; ++y) {
         [unroll]
         for (int x = -1; x <= 1; ++x) {
-            const float stored_depth = directional_shadow_depth(
-                cascade_index,
-                uv + float2((float)x, (float)y) * texel
-            );
+            const float2 offset = float2((float)x, (float)y) * texel;
+            const float pixel_size = shadow_metadata.z;
+            const float2 tap = clamp((floor((uv + offset) / pixel_size) + .5) * pixel_size,
+                                     .5 * pixel_size, 1.0 - .5 * pixel_size);
+            const float stored_depth = directional_shadow_depth(cascade_index, tap);
+            const float compare_depth = projected.z + dot(depth_per_uv, tap - uv) - bias;
             visibility += compare_depth <= stored_depth ? 1.0 : 0.0;
         }
     }

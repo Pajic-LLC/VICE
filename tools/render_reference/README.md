@@ -310,3 +310,11 @@ diffuse (12) and AO-disabled controls using the existing native inspection
 path. The per-case capture CSV retains the native timing measurements; one
 diagnostic frame is not a performance benchmark. Report matched timing
 alongside visual evidence before enabling any additional contact technique.
+
+The [December 27 Metal measurements](evidence/ground-contact/metal-balanced-20261227.json) record both balanced test runs on one fixed engine revision. They show which kinds of visibility were present without adding extra occlusion.
+
+### Stock Lab material: directional contact across cascades
+
+The stock VICE Lab world binds the older V2 `vice_lab_surface.vmat`. Its former depth bias was a fixed normalized offset, so the equivalent receiver displacement increased with the cascade span. The V2 directional receiver now uses the same metric, receiver-plane-corrected 3×3 PCF as the V3/V4 materials. It does not change those newer materials, their AO, the ray-shadow path, or any world's authored lighting.
+
+For a local A/B, supply the original V2 shader from base revision `ec2019d32979d8db9b15df10ec2b0e449675c19e` to `legacy_contact_bias_gate.py --baseline-shader <original.hlsl> --cli <vice> --capture <vice_render_reference> --work <fresh-output>`. The test cooks the shipped Lab material and checker texture in a neutral receiver scene. Open-floor and zero-sun captures isolate direct visibility at the same pixels; the measured grounded, raised and open controls must all pass. This is not a zoo beauty capture.
