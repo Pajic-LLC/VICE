@@ -312,6 +312,7 @@ int main(const int argc, char** argv) {
     // Only this standalone player owns a single, local, cooked World. Other
     // launchers remain unknown unless they explicitly establish local authority.
     configuration.session_authority = vice::runtime::SessionAuthority::offline_local;
+    configuration.development_debug_hud = development_session.has_value();
     if (const char* profile = std::getenv("VICE_GAMEPLAY_RENDER_PROFILE")) {
         const auto requested = vice::runtime::parse_review_profile(profile);
         if (!requested) {
@@ -326,6 +327,21 @@ int main(const int argc, char** argv) {
             configuration.width = 1920;
             configuration.height = 1080;
         }
+    }
+    // Developer previews default to Full HD scene pixels, not a smaller
+    // native window. Shipped/ordinary launches retain native resolution.
+    const char* resolution_preview_flag = std::getenv("VICE_RUNTIME_HUD");
+    if (development_session.has_value() ||
+        (resolution_preview_flag && std::string_view{resolution_preview_flag} == "1")) {
+        configuration.render_resolution = vice::runtime::RenderResolution::p1080;
+    }
+    if (const char* resolution = std::getenv("VICE_GAMEPLAY_RENDER_RESOLUTION")) {
+        const auto requested = vice::runtime::parse_render_resolution(resolution);
+        if (!requested) {
+            std::cerr << "Invalid VICE gameplay render resolution: " << resolution << '\n';
+            return 1;
+        }
+        configuration.render_resolution = *requested;
     }
     return vice::runtime::run_native_game(
         *loaded.project,

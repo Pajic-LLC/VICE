@@ -154,7 +154,7 @@ bool System::reset(world::World &w, const std::filesystem::path &root, std::stri
                 const auto bytes = it->file_size(error);
                 if (error || !budget.admit(ext == ".vrigc", bytes))
                     return fail(d,
-                                "Cooked presentation asset budget exceeded (64 MiB rigs, 64 MiB PCM, 512 files total).");
+                                "Cooked presentation asset budget exceeded (64 MiB rigs, 96 MiB PCM, 512 files total).");
             }
             if (ext == ".vrigc") {
                 auto rig = read_rig(it->path(), d);
@@ -203,6 +203,9 @@ bool System::reset(world::World &w, const std::filesystem::path &root, std::stri
     return advance(0, d);
 }
 std::vector<float> System::render_audio(std::size_t frames) const {
+    return mix_audio(frames, false);
+}
+std::vector<float> System::mix_audio(std::size_t frames, bool stage) const {
     if (frames > 12000 || !impl_->current())
         return {};
     std::vector<float> stereo(frames * 2, 0);
@@ -217,8 +220,12 @@ std::vector<float> System::render_audio(std::size_t frames) const {
             auto spatial = *p;
             spatial.gain = 1; // The voice ramps master gain along with RPM.
             const auto pan = impl_->observed_audio(spatial, e.entity, e.id);
-            if (pan.left_gain != 0 || pan.right_gain != 0)
-                motor->second.mix(stereo, p->time, pan.left_gain, pan.right_gain);
+            auto& voice = motor->second;
+            if (voice.spatial || pan.left_gain != 0 || pan.right_gain != 0) {
+                const auto next = voice.mix(stereo, p->time, pan.left_gain, pan.right_gain,
+                                            p->playing && active(*impl_->world, e.entity));
+                if (stage) voice.pending = next;
+            }
             continue;
         }
         const auto o = impl_->observed_audio(*p, e.entity, e.id);
@@ -414,7 +421,7 @@ bool System::advance_timed(double seconds, double audio_seconds, std::string *d)
         }
         emitters.emplace_back(e.entity, *p);
     }
-    const auto mixed = render_audio(frames);
+    const auto mixed = mix_audio(frames, true);
     for (const auto &c : changes)
         if (!impl_->world->set_spatial_state(c.entity, c.spatial) ||
             !impl_->world->set_authored_transform(c.entity, c.transform))
@@ -428,7 +435,12 @@ bool System::advance_timed(double seconds, double audio_seconds, std::string *d)
     impl_->remainder = wanted - static_cast<double>(frames);
     impl_->audio_frame_clock += frames;
     if (frames)
-        for (auto& entry : impl_->motors) entry.second.from = entry.second.to;
+        for (auto& [id, voice] : impl_->motors) {
+            voice.from = voice.to;
+            voice.path = voice.target;
+            if (voice.spatial) voice.history = voice.pending;
+            if (voice.room) voice.room->commit();
+        }
     impl_->output.push(mixed);
     return true;
 }
@@ -615,6 +627,49 @@ bool System::control_motor(world::PersistentId output, float rpm, float load, fl
     p->gain = gain;
     if (!impl_->world->set_audio_emitter(*entity, *p)) return false;
     voice->second.to = {rpm, load, boost, gain};
+    return true;
+}
+bool System::motor_room(world::PersistentId output,float send,float decay) {
+    if(!impl_->current() || !(send>=0 && send<=1 && decay>=0 && decay<=.88F))return false;
+    const auto it=impl_->motors.find(output);
+    if(it==impl_->motors.end() || !it->second.spatial)return false;
+    auto& voice=it->second;
+    if(!voice.room && send>0)voice.room=std::make_unique<detail::MotorRoom>();
+    if(voice.room){voice.room->send=send;voice.room->decay=decay;}
+    return true;
+}
+bool System::motor_path(world::PersistentId output, float radial, float cabin, float cutoff) {
+    if (!impl_->current() || !(radial >= -150 && radial <= 150 && cabin >= 0 && cabin <= 1 &&
+                               cutoff >= 50 && cutoff <= 24000)) return false;
+    const auto it = impl_->motors.find(output);
+    if (it == impl_->motors.end()) return false;
+    auto& voice = it->second;
+    voice.target = {343.F / (343.F + radial), cabin,
+                    cutoff == 24000 ? 1.F : -std::expm1(-6.2831853F * cutoff / 48000.F)};
+    voice.spatial = true;
+    return true;
+}
+bool System::motor_take(world::PersistentId output, world::ResourceId sound, float seconds, float blend) {
+    if (!impl_->current() || !(blend >= 0 && blend <= 1)) return false;
+    const auto it = impl_->motors.find(output);
+    const auto pcm = impl_->sounds.find(sound);
+    const double frame = static_cast<double>(seconds) * 48000;
+    if (it == impl_->motors.end() || pcm == impl_->sounds.end() ||
+        !(frame >= 4800 && frame + 4800 <= static_cast<double>(pcm->second.samples.size()))) return false;
+    it->second.take = {&pcm->second, frame, blend};
+    it->second.spatial = true;
+    return true;
+}
+bool System::motor_cue(world::PersistentId output, world::ResourceId sound, float gain) {
+    if (!impl_->current() || !(gain >= 0 && gain <= 1)) return false;
+    const auto it = impl_->motors.find(output);
+    const auto pcm = impl_->sounds.find(sound);
+    if (it == impl_->motors.end() || pcm == impl_->sounds.end() || pcm->second.samples.empty()) return false;
+    auto& voice = it->second;
+    voice.spatial = true;
+    voice.history.cue = gain > 0 ? &pcm->second : nullptr;
+    voice.history.position = 0;
+    voice.history.level = gain;
     return true;
 }
 bool System::bind_audio_program(world::PersistentId output,

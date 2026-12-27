@@ -69,6 +69,9 @@ public:
     ) noexcept;
 
     [[nodiscard]] RuntimeGpuMaterialSceneView view() const noexcept;
+    [[nodiscard]] RuntimeMaterialCacheTelemetry cache_telemetry() const noexcept {
+        return resources_.cache_telemetry();
+    }
 
 private:
     RuntimeGpuMaterialTablePlan plan_;
@@ -78,6 +81,7 @@ private:
     RuntimeGpuVirtualTextureFeedback virtual_texture_feedback_;
     render::Device* device_ = nullptr;
     const RuntimeMaterialLibrary* material_library_ = nullptr;
+    std::shared_ptr<const RuntimeMaterialContentGeneration> content_generation_;
     bool feedback_bind_pending_ = false;
     bool feedback_bound_ = false;
     bool feedback_captured_ = false;

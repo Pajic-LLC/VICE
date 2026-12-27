@@ -1558,7 +1558,19 @@ bool RuntimeSceneRenderer::render(
     const render::Color clear_color,
     std::string* const diagnostics
 ) {
-    return render_frame(world, &swapchain, nullptr, metrics, clear_color, diagnostics);
+    return render(world, swapchain, metrics, RenderResolution::native, clear_color, diagnostics);
+}
+
+bool RuntimeSceneRenderer::render(
+    const world::World& world,
+    render::Swapchain& swapchain,
+    const platform::WindowMetrics output_metrics,
+    const RenderResolution resolution,
+    const render::Color clear_color,
+    std::string* const diagnostics
+) {
+    return render_frame(world, &swapchain, nullptr,
+        runtime_render_extent(output_metrics, resolution), output_metrics, clear_color, diagnostics);
 }
 
 bool RuntimeSceneRenderer::render_offscreen(
@@ -1567,13 +1579,24 @@ bool RuntimeSceneRenderer::render_offscreen(
     const render::Color clear_color,
     std::string* const diagnostics
 ) {
-    const platform::WindowMetrics metrics{
+    return render_offscreen(world, target, RenderResolution::native, clear_color, diagnostics);
+}
+
+bool RuntimeSceneRenderer::render_offscreen(
+    const world::World& world,
+    render::Texture& target,
+    const RenderResolution resolution,
+    const render::Color clear_color,
+    std::string* const diagnostics
+) {
+    const platform::WindowMetrics output_metrics{
         .width = target.width(),
         .height = target.height(),
         .drawable_width = target.width(),
         .drawable_height = target.height(),
     };
-    return render_frame(world, nullptr, &target, metrics, clear_color, diagnostics);
+    return render_frame(world, nullptr, &target,
+        runtime_render_extent(output_metrics, resolution), output_metrics, clear_color, diagnostics);
 }
 
 render::Texture* RuntimeSceneRenderer::raw_scene_color() const noexcept {
@@ -1598,9 +1621,11 @@ bool RuntimeSceneRenderer::render_frame(
     render::Swapchain* const swapchain,
     render::Texture* const target,
     const platform::WindowMetrics metrics,
+    const platform::WindowMetrics output_metrics,
     const render::Color clear_color,
     std::string* const diagnostics
 ) {
+    frame_profile_ = {};
     if(state_) detail::packaged_shader_root=state_->builtin_shader_root;
     directional_shadow_telemetry_.requested_mode = directional_shadow_mode_;
     directional_shadow_telemetry_.active_path = RuntimeDirectionalShadowPath::cascaded;
@@ -1608,7 +1633,7 @@ bool RuntimeSceneRenderer::render_frame(
     directional_shadow_telemetry_.ray_query_visibility_available = false;
 
     if (state_ == nullptr) {
-        return render_legacy(world, swapchain, target, metrics, clear_color, diagnostics);
+        return render_legacy(world, swapchain, target, metrics, output_metrics, clear_color, diagnostics);
     }
     const auto install_packed = [](
         void* const opaque_state,
@@ -1768,7 +1793,7 @@ bool RuntimeSceneRenderer::render_frame(
     }
     const detail::RuntimeDirectionalRayShadowRenderScope ray_shadow_scope{ray_shadow_context};
 
-    if (!render_legacy(world, swapchain, target, metrics, clear_color, diagnostics)) {
+    if (!render_legacy(world, swapchain, target, metrics, output_metrics, clear_color, diagnostics)) {
         return false;
     }
 

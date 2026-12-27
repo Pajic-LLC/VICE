@@ -271,3 +271,42 @@ material, along with a far and near patch of one nighttime fixture pool.
 Directional visibility is not a measurement of spot shadow visibility.
 Interpret results before changing any authored lights, material maps or
 exposure. This capture mode leaves runtime rendering and defaults unchanged.
+
+### Ground contact: isolate indirect occlusion from directional sunlight
+
+Use new or empty output directories. The contact gate retains the existing
+neutral top-down grounded and raised posts and fixed exposure. For gameplay's
+balanced profile, compare its full indirect response to AO/GI-off and AO-only
+controls without altering the actual game:
+
+```sh
+python tools/render_reference/indirect_contact_gate.py \
+  --cli build/release/tools/vice_cli/vice \
+  --capture build/release/tools/render_reference/vice_render_reference \
+  --work /path/to/new-balanced-contact --profile balanced --check
+```
+
+Check the direct-light contact separately with an explicit directional sun:
+
+```sh
+python tools/render_reference/indirect_contact_gate.py \
+  --cli build/release/tools/vice_cli/vice \
+  --capture build/release/tools/render_reference/vice_render_reference \
+  --work /path/to/new-sun-contact --profile balanced \
+  --illumination explicit-sun --sun-contact --check
+```
+
+The latter checks **signed, metric bands** below the grounded post, the
+separate cast shadow of the floating post, the light-facing sides, and open
+floor. Directional visibility and raw direct-diffuse readback must agree,
+and AO/GI-on versus off must not change either direct-light measurement.
+All comparisons verify the actual reported review profile, directional
+shadow path, static camera, World ticks and identical TLAS instance count.
+An unavailable/mismatched capture is not a pass. These are neutral fixture
+checks, not proof of a particular game scene's appearance or performance.
+For actual gameplay A/B, hold the camera, exposure, actor pose and world
+revision fixed; capture beauty, directional visibility (6), AO (9), indirect
+diffuse (12) and AO-disabled controls using the existing native inspection
+path. The per-case capture CSV retains the native timing measurements; one
+diagnostic frame is not a performance benchmark. Report matched timing
+alongside visual evidence before enabling any additional contact technique.

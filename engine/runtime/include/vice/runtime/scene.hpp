@@ -6,6 +6,8 @@
 #include <vice/render/mesh_asset.hpp>
 #include <vice/render/rhi.hpp>
 #include <vice/runtime/directional_shadow.hpp>
+#include <vice/runtime/material_cache_telemetry.hpp>
+#include <vice/runtime/render_resolution.hpp>
 #include <vice/runtime/ray_diffuse_gi_settings.hpp>
 #include <vice/runtime/ray_tracing_telemetry.hpp>
 #include <vice/runtime/visibility.hpp>
@@ -364,6 +366,11 @@ struct RuntimeRenderFrameProfile {
     std::optional<std::size_t> resident_objects;
     std::optional<std::size_t> frustum_objects;
     std::optional<std::size_t> hiz_objects;
+    // False after a failed/skipped render; no stale prior-frame observation.
+    bool completed = false;
+    bool virtual_instances_sampled = false;
+    std::uint64_t conventional_texture_residency_generation = 0U;
+    RuntimeMaterialCacheTelemetry material_cache{};
 };
 
 struct RuntimeLegacyForwardSubmission {
@@ -392,6 +399,7 @@ public:
         std::string* diagnostics = nullptr
     );
 
+    // Size scene targets, not the native window or swapchain.
     [[nodiscard]] bool resize(
         platform::WindowMetrics metrics,
         std::string* diagnostics = nullptr
@@ -463,10 +471,30 @@ public:
         std::string* diagnostics = nullptr
     );
 
+    // Independently cap the scene targets; the final tone-map still fills the
+    // supplied native drawable. The existing overload is always native.
+    [[nodiscard]] bool render(
+        const world::World& world,
+        render::Swapchain& swapchain,
+        platform::WindowMetrics output_metrics,
+        RenderResolution resolution,
+        render::Color clear_color,
+        std::string* diagnostics = nullptr
+    );
+
     // Render the standard frame graph to a same-size color attachment without presenting.
     [[nodiscard]] bool render_offscreen(
         const world::World& world,
         render::Texture& target,
+        render::Color clear_color,
+        std::string* diagnostics = nullptr
+    );
+    // Same production tone-map path as the swapchain, suitable for actual
+    // backend readback of independently sized scene and presentation targets.
+    [[nodiscard]] bool render_offscreen(
+        const world::World& world,
+        render::Texture& target,
+        RenderResolution resolution,
         render::Color clear_color,
         std::string* diagnostics = nullptr
     );
@@ -479,6 +507,7 @@ private:
         render::Swapchain* swapchain,
         render::Texture* target,
         platform::WindowMetrics metrics,
+        platform::WindowMetrics output_metrics,
         render::Color clear_color,
         std::string* diagnostics
     );
@@ -487,6 +516,7 @@ private:
         render::Swapchain* swapchain,
         render::Texture* target,
         platform::WindowMetrics metrics,
+        platform::WindowMetrics output_metrics,
         render::Color clear_color,
         std::string* diagnostics
     );

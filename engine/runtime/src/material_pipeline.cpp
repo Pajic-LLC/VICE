@@ -382,6 +382,7 @@ struct RuntimeMaterialLibrary::State {
         bool authored_tangent_stream = false;
     };
 
+    std::shared_ptr<const RuntimeMaterialContentGeneration> content_generation;
     CookedRenderMaterialCatalog catalog;
     RuntimeTextureLibrary textures;
     std::unordered_map<world::ResourceId, MaterialGpu, world::ResourceIdHash> materials;
@@ -403,6 +404,7 @@ bool RuntimeMaterialLibrary::initialize(
         set_diagnostics(diagnostics, "Runtime material library state is unavailable.");
         return false;
     }
+    state_->content_generation.reset();
     state_->materials.clear();
     if (!state_->catalog.load(content_root)) {
         set_diagnostics(diagnostics, state_->catalog.diagnostics());
@@ -649,6 +651,9 @@ bool RuntimeMaterialLibrary::initialize(
         });
     }
 
+    state_->content_generation = std::make_shared<const RuntimeMaterialContentGeneration>(
+        RuntimeMaterialContentGeneration{.device = &device}
+    );
     if (diagnostics != nullptr) diagnostics->clear();
     return true;
 }
@@ -727,6 +732,11 @@ const CookedRenderMaterialCatalog& RuntimeMaterialLibrary::catalog() const noexc
 
 const CookedTextureCatalog& RuntimeMaterialLibrary::texture_catalog() const noexcept {
     return state_->textures.catalog();
+}
+
+std::shared_ptr<const RuntimeMaterialContentGeneration>
+RuntimeMaterialLibrary::content_generation() const noexcept {
+    return state_ != nullptr ? state_->content_generation : nullptr;
 }
 
 std::uint64_t RuntimeMaterialLibrary::texture_residency_generation() const noexcept {

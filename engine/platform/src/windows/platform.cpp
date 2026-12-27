@@ -5,6 +5,7 @@
 #include <windows.h>
 #include <windowsx.h>
 #include <shlobj.h>
+#include <psapi.h>
 
 #include <algorithm>
 #include <cmath>
@@ -152,6 +153,7 @@ public:
     [[nodiscard]] bool focused() const noexcept override;
 
     void set_title(std::string_view title) override;
+    void set_debug_overlay(std::string_view text) override;
     void show() override;
     void hide() override;
 
@@ -167,6 +169,10 @@ private:
     WinPlatformServices* platform_ = nullptr;
     WindowId id_ = invalid_window_id;
     HWND window_ = nullptr;
+    HWND overlay_ = nullptr;
+    HFONT overlay_font_ = nullptr;
+    HBRUSH overlay_brush_ = nullptr;
+    UINT overlay_dpi_ = 0U;
     bool has_last_pointer_ = false;
     double last_pointer_x_ = 0.0;
     double last_pointer_y_ = 0.0;
@@ -237,6 +243,13 @@ public:
 
     void request_quit() override {
         events_.emplace_back(QuitRequested{});
+    }
+
+    [[nodiscard]] std::uint64_t process_resident_memory_bytes() const noexcept override {
+        PROCESS_MEMORY_COUNTERS counters{};
+        counters.cb=static_cast<DWORD>(sizeof(counters));
+        if(!GetProcessMemoryInfo(GetCurrentProcess(),&counters,counters.cb))return 0U;
+        return static_cast<std::uint64_t>(counters.WorkingSetSize);
     }
 
     [[nodiscard]] PlatformPaths paths() const override {
@@ -359,6 +372,46 @@ void WinWindow::set_title(const std::string_view title) {
     }
 }
 
+void WinWindow::set_debug_overlay(const std::string_view text) {
+    if(window_==nullptr)return;
+    if(text.empty()) {if(overlay_)ShowWindow(overlay_,SW_HIDE);return;}
+    if(!overlay_) {
+        // A non-notifying static child does not take keyboard focus and its
+        // default hit test is transparent. No gameplay input is consumed.
+        overlay_=CreateWindowExW(0,L"STATIC",L"",WS_CHILD|SS_LEFT|SS_NOPREFIX,
+            0,0,0,0,window_,nullptr,GetModuleHandleW(nullptr),nullptr);
+        if(!overlay_) {set_title(text);return;}
+        overlay_brush_=CreateSolidBrush(RGB(10,12,13));
+    }
+    const UINT current_dpi=GetDpiForWindow(window_);
+    const UINT dpi=current_dpi?current_dpi:96U;
+    if(!overlay_font_||overlay_dpi_!=dpi) {
+        const auto font=CreateFontW(-MulDiv(12,static_cast<int>(dpi),72),0,0,0,FW_MEDIUM,FALSE,FALSE,FALSE,
+            DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,DEFAULT_QUALITY,FIXED_PITCH|FF_MODERN,L"Consolas");
+        if(font) {
+            SendMessageW(overlay_,WM_SETFONT,reinterpret_cast<WPARAM>(font),FALSE);
+            if(overlay_font_)DeleteObject(overlay_font_);
+            overlay_font_=font;overlay_dpi_=dpi;
+        }
+    }
+    const auto label=utf8_to_wide(text);
+    SetWindowTextW(overlay_,label.c_str());
+    RECT extent{};
+    const auto dc=GetDC(overlay_);
+    if(dc) {
+        const auto previous=overlay_font_?SelectObject(dc,overlay_font_):nullptr;
+        DrawTextW(dc,label.c_str(),-1,&extent,DT_CALCRECT|DT_NOPREFIX);
+        if(previous&&previous!=HGDI_ERROR)SelectObject(dc,previous);
+        ReleaseDC(overlay_,dc);
+    }
+    const int margin=MulDiv(12,static_cast<int>(dpi),96);
+    RECT client{};GetClientRect(window_,&client);
+    const int width=std::max(1,std::min(static_cast<int>(extent.right-extent.left)+8,static_cast<int>(client.right)-margin*2));
+    const int height=std::max(1,std::min(static_cast<int>(extent.bottom-extent.top)+8,static_cast<int>(client.bottom)-margin*2));
+    SetWindowPos(overlay_,HWND_TOP,margin,margin,width,height,SWP_NOACTIVATE|SWP_SHOWWINDOW);
+    InvalidateRect(overlay_,nullptr,TRUE);
+}
+
 void WinWindow::show() {
     if (window_ != nullptr) {
         ShowWindow(window_, SW_SHOW);
@@ -403,6 +456,13 @@ LRESULT CALLBACK WinWindow::window_proc(
 
 LRESULT WinWindow::handle_message(const UINT message, const WPARAM wparam, const LPARAM lparam) {
     switch (message) {
+    case WM_CTLCOLORSTATIC:
+        if(reinterpret_cast<HWND>(lparam)==overlay_&&overlay_&&overlay_brush_) {
+            const auto dc=reinterpret_cast<HDC>(wparam);
+            SetTextColor(dc,RGB(242,245,246));SetBkColor(dc,RGB(10,12,13));
+            return reinterpret_cast<LRESULT>(overlay_brush_);
+        }
+        break;
     case WM_CLOSE:
         platform_->push(Event{WindowCloseRequested{id_}});
         return 0;
@@ -561,6 +621,9 @@ void WinWindow::push_pointer_button(
 }
 
 void WinWindow::close_native() noexcept {
+    if(overlay_) {DestroyWindow(overlay_);overlay_=nullptr;}
+    if(overlay_font_) {DeleteObject(overlay_font_);overlay_font_=nullptr;}
+    if(overlay_brush_) {DeleteObject(overlay_brush_);overlay_brush_=nullptr;}
     if (window_ != nullptr) {
         HWND window = window_;
         SetWindowLongPtrW(window, GWLP_USERDATA, 0);

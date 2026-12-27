@@ -1,5 +1,6 @@
 #import <AppKit/AppKit.h>
 #import <Foundation/Foundation.h>
+#include <mach/mach.h>
 
 #include <vice/core/log.hpp>
 #include <vice/platform/native_window.hpp>
@@ -254,6 +255,13 @@ public:
             }
             app_delegate_ = nil;
         }
+    }
+
+    [[nodiscard]] std::uint64_t process_resident_memory_bytes() const noexcept override {
+        mach_task_basic_info_data_t info{};
+        mach_msg_type_number_t count=MACH_TASK_BASIC_INFO_COUNT;
+        if(task_info(mach_task_self(),MACH_TASK_BASIC_INFO,reinterpret_cast<task_info_t>(&info),&count)!=KERN_SUCCESS)return 0U;
+        return static_cast<std::uint64_t>(info.resident_size);
     }
 
     [[nodiscard]] std::unique_ptr<Window> create_window(const WindowDesc& desc) override {
@@ -537,15 +545,21 @@ void MacWindow::set_debug_overlay(const std::string_view text) {
     @autoreleasepool {
         NSView* view = [window_ contentView];
         if (view == nil) return;
+        if (text.empty()) { if (overlay_ != nil) overlay_.hidden = YES; return; }
         if (overlay_ == nil) {
             overlay_ = [NSTextField labelWithString:@""];
             overlay_.font = [NSFont monospacedSystemFontOfSize:12 weight:NSFontWeightMedium];
             overlay_.textColor = [NSColor whiteColor];
             overlay_.backgroundColor = [NSColor colorWithWhite:0.035 alpha:0.88];
             overlay_.drawsBackground = YES;
+            overlay_.maximumNumberOfLines = 0;
+            overlay_.lineBreakMode = NSLineBreakByClipping;
+            overlay_.selectable = NO;
+            overlay_.editable = NO;
             overlay_.autoresizingMask = NSViewMinYMargin | NSViewMaxXMargin;
-            [view addSubview:overlay_];
+            [view addSubview:overlay_ positioned:NSWindowAbove relativeTo:nil];
         }
+        overlay_.hidden = NO;
         overlay_.stringValue = make_ns_string(text);
         [overlay_ sizeToFit];
         [overlay_ setFrameOrigin:NSMakePoint(12, NSHeight(view.bounds)-NSHeight(overlay_.frame)-12)];

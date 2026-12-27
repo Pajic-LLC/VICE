@@ -1,4 +1,5 @@
 #include <vice/runtime/module_loader.hpp>
+#include <vice/runtime/developer_hud.hpp>
 #include <vice/runtime/presentation_proxy_session.hpp>
 #include <vice/presentation/system.hpp>
 #include <algorithm>
@@ -26,6 +27,8 @@ namespace {
 struct HostBridge {
     GameContext* context = nullptr;
     bool writable = false;
+    bool frame_poses = false;
+    [[nodiscard]] bool can_pose() const noexcept { return writable || frame_poses; }
 };
 
 // A retained HostApi cannot access a callback's World from another thread or phase.
@@ -33,12 +36,13 @@ thread_local HostBridge* active_bridge = nullptr;
 struct CallbackScope {
     HostBridge& bridge;
     HostBridge* previous;
-    CallbackScope(HostBridge& b, GameContext& context, bool writable) : bridge{b}, previous{active_bridge} {
+    CallbackScope(HostBridge& b, GameContext& context, bool writable, bool frame_poses = false) : bridge{b}, previous{active_bridge} {
         bridge.context = &context;
         bridge.writable = writable;
+        bridge.frame_poses = frame_poses;
         active_bridge = &bridge;
     }
-    ~CallbackScope() { active_bridge = previous; bridge.context = nullptr; bridge.writable = false; }
+    ~CallbackScope() { active_bridge = previous; bridge = {}; }
 };
 HostBridge* current_bridge(void* value) noexcept {
     return active_bridge == value ? active_bridge : nullptr;
@@ -895,6 +899,27 @@ module::Result host_control_motor(void* value, module::EntityId id, float rpm, f
     return b->context->presentation->control_motor(persistent_id(id), rpm, load, boost, gain)
         ? module::Result::success : module::Result::invalid_argument;
 }
+module::Result host_motor_path(void* value, module::EntityId id, float radial, float cabin, float cutoff) noexcept {
+    const auto* b = current_bridge(value);
+    if (!b || !b->context || !b->writable) return module::Result::wrong_phase;
+    if (!b->context->presentation) return module::Result::unavailable;
+    return b->context->presentation->motor_path(persistent_id(id), radial, cabin, cutoff)
+        ? module::Result::success : module::Result::invalid_argument;
+}
+module::Result host_motor_cue(void* value, module::EntityId id, module::EntityId sound, float gain) noexcept {
+    const auto* b = current_bridge(value);
+    if (!b || !b->context || !b->writable) return module::Result::wrong_phase;
+    if (!b->context->presentation) return module::Result::unavailable;
+    return b->context->presentation->motor_cue(persistent_id(id), world::ResourceId{persistent_id(sound)}, gain)
+        ? module::Result::success : module::Result::invalid_argument;
+}
+module::Result host_motor_take(void* value, module::EntityId id, module::EntityId sound, float seconds, float blend) noexcept {
+    const auto* b = current_bridge(value);
+    if (!b || !b->context || !b->writable) return module::Result::wrong_phase;
+    if (!b->context->presentation) return module::Result::unavailable;
+    return b->context->presentation->motor_take(persistent_id(id), world::ResourceId{persistent_id(sound)}, seconds, blend)
+        ? module::Result::success : module::Result::invalid_argument;
+}
 module::Result host_bind_audio_program(void *value, module::EntityId output,
     const module::EntityId *cues, std::uint32_t count, std::uint64_t initial_phase_frames) noexcept {
     const auto *bridge = current_bridge(value);
@@ -989,7 +1014,7 @@ module::Result host_read_camera_pose(void* value,module::EntityId id,module::Cam
     result.rotation[0]=rotation.x;result.rotation[1]=rotation.y;result.rotation[2]=rotation.z;result.rotation[3]=rotation.w;*output=result;return module::Result::success;
 }
 module::Result host_set_camera_pose(void* value,module::EntityId id,const module::CameraPose* pose) noexcept {
-    const auto* bridge=current_bridge(value);if(!bridge||!bridge->context||!bridge->writable)return module::Result::wrong_phase;
+    const auto* bridge=current_bridge(value);if(!bridge||!bridge->context||!bridge->can_pose())return module::Result::wrong_phase;
     if(!pose||pose->size<sizeof(module::CameraPose)||persistent_id(id).is_nil())return module::Result::invalid_argument;
     auto& world=bridge->context->world;const auto e=world.find(persistent_id(id));if(!e)return module::Result::not_found;
     if(!world.camera(*e))return module::Result::no_camera;
@@ -1065,7 +1090,7 @@ module::Result host_set_render_mesh_pose(
     void* value, module::EntityId id, const module::RenderMeshPose* pose
 ) noexcept {
     const auto* bridge = current_bridge(value);
-    if (!bridge || !bridge->context || !bridge->writable) return module::Result::wrong_phase;
+    if (!bridge || !bridge->context || !bridge->can_pose()) return module::Result::wrong_phase;
     if (!pose || pose->size < sizeof(module::RenderMeshPose) || persistent_id(id).is_nil())
         return module::Result::invalid_argument;
     auto& world = bridge->context->world;
@@ -1149,7 +1174,33 @@ module::Result host_read_vehicle(void* value,module::EntityId id,module::Vehicle
     return module::Result::unavailable;
 #endif
 }
-module::Result host_control_vehicle(void* value,module::EntityId id,float throttle,float steering,float brake) noexcept {
+module::Result host_publish_developer_vehicle_hud(void* value,const module::DeveloperVehicleTelemetry* request) noexcept {
+    const auto* bridge=current_bridge(value);
+    if(!bridge||!bridge->context||!bridge->writable)return module::Result::wrong_phase;
+    auto& context=*bridge->context;
+    if(!context.developer_vehicle_hud)return module::Result::unavailable;
+    if(!context.developer_vehicle_hud_update||!context.offline_focus||!context.offline_focus->available())return module::Result::wrong_phase;
+    auto& pending=*context.developer_vehicle_hud;
+    pending.reset();
+    if(!request||!valid_developer_vehicle_packet(*request)||request->world_ticks!=context.world.world_clock().ticks)return module::Result::invalid_argument;
+    const auto actor=context.world.find(persistent_id(request->actor));
+    const auto carrier=persistent_id(request->carrier);
+    const auto root=context.world.find(carrier);
+    if(!actor||!root)return module::Result::not_found;
+    const auto attachment=context.world.character_attachment(*actor);
+    if(!attachment||attachment->carrier!=carrier||!context.world.vehicle(*root))return module::Result::invalid_argument;
+#if defined(VICE_RUNTIME_AUTHORED_PHYSICS)
+    if(!context.physics||!context.physics->vehicle(carrier))return module::Result::unavailable;
+    pending=*request;
+    return module::Result::success;
+#else
+    return module::Result::unavailable;
+#endif
+}
+module::Result apply_vehicle(void* value,module::EntityId id,float throttle,float steering,float brake,
+                             const module::TireProfile* tires,module::TireMotion* motion) noexcept {
+    (void)tires;
+    (void)motion;
     const auto* bridge=current_bridge(value);
     if(!bridge || !bridge->context || !bridge->writable)return module::Result::wrong_phase;
     if(persistent_id(id).is_nil() || !std::isfinite(throttle) || !std::isfinite(steering) || !std::isfinite(brake) ||
@@ -1160,14 +1211,42 @@ module::Result host_control_vehicle(void* value,module::EntityId id,float thrott
 #if defined(VICE_RUNTIME_AUTHORED_PHYSICS)
     if(!bridge->context->physics)return module::Result::unavailable;
     using C=rigid_body::VehicleControlResult;
-    switch(bridge->context->physics->control_vehicle(persistent_id(id),throttle,steering,brake)) {
-    case C::applied:return module::Result::success;
+    rigid_body::TireControl settings{};
+    module::TireMotion sample{};
+    if(tires) {
+        settings={tires->front_drive,tires->front_brake,tires->sliding_grip,
+                  tires->roll_relief,tires->effective_mass,tires->handbrake};
+        const auto observed=bridge->context->physics->vehicle(persistent_id(id));
+        if(!observed)return module::Result::reset_required;
+        for(std::size_t i=0;i<4;++i){
+            sample.spin_mps[i]=observed->wheels[i].spin_mps;
+            sample.side_mps[i]=observed->wheels[i].side_mps;
+        }
+    }
+    switch(bridge->context->physics->control_vehicle(persistent_id(id),throttle,steering,brake,tires?&settings:nullptr)) {
+    case C::applied:if(motion)*motion=sample;return module::Result::success;
     case C::not_found:case C::reset_required:return module::Result::reset_required;
     case C::invalid_argument:return module::Result::invalid_argument;
     case C::inactive_region:return module::Result::inactive_region;
     }
 #endif
     return module::Result::unavailable;
+}
+
+module::Result host_control_vehicle(void* value,module::EntityId id,float t,float s,float b) noexcept {
+    return apply_vehicle(value,id,t,s,b,nullptr,nullptr);
+}
+module::Result host_drive_tires(void* value,module::EntityId id,float t,float s,float b,
+                                const module::TireProfile* tires,module::TireMotion* motion) noexcept {
+    if(!tires||!motion)return module::Result::invalid_argument;
+    return apply_vehicle(value,id,t,s,b,tires,motion);
+}
+module::Result host_motor_room(void* value,module::EntityId id,float send,float decay) noexcept {
+    const auto* b=current_bridge(value);
+    if(!b||!b->context||!b->writable)return module::Result::wrong_phase;
+    if(!b->context->presentation)return module::Result::unavailable;
+    return b->context->presentation->motor_room(persistent_id(id),send,decay)
+        ?module::Result::success:module::Result::invalid_argument;
 }
 
 module::Result host_read_character(void* value, module::EntityId id, module::CharacterSnapshot* output) noexcept {
@@ -1980,14 +2059,32 @@ module::Key module_key(platform::Key key) noexcept {
 class DynamicGameModule final : public GameModule {
 public:
     explicit DynamicGameModule(std::unique_ptr<platform::DynamicLibrary> library,
-                               bool offer_local_first_person,bool offer_gamepad,bool offer_visual_joint_offsets,bool offer_presentation_proxies, bool offer_motor) noexcept
-        : library_{std::move(library)},offer_gamepad_{offer_gamepad},offer_visual_joint_offsets_{offer_visual_joint_offsets},offer_presentation_proxies_{offer_presentation_proxies} {
+                               bool offer_local_first_person,bool offer_gamepad,bool offer_visual_joint_offsets,bool offer_presentation_proxies, bool offer_motor, bool offer_developer_vehicle_hud, bool acoustics, bool take, bool frame_poses) noexcept
+        : library_{std::move(library)},offer_gamepad_{offer_gamepad},offer_visual_joint_offsets_{offer_visual_joint_offsets},offer_presentation_proxies_{offer_presentation_proxies}, offer_frame_poses_{frame_poses} {
         host_.size = offer_presentation_proxies?module::host_api_v1_presentation_proxy_extent:offer_visual_joint_offsets?module::host_api_v1_visual_joint_extent:offer_gamepad ? module::host_api_v1_gamepad_extent : offer_local_first_person
             ? module::host_api_v1_local_first_person_extent : module::host_api_v1_legacy_extent;
-        if (offer_motor) {
+        if (offer_motor || acoustics) {
             host_.size = module::host_api_v1_motor_extent;
             host_.bind_motor = &host_bind_motor;
             host_.control_motor = &host_control_motor;
+        }
+        if(offer_developer_vehicle_hud){
+            host_.size=module::host_api_v1_developer_vehicle_hud_extent;
+            host_.publish_developer_vehicle_hud=&host_publish_developer_vehicle_hud;
+        }
+        if (acoustics) {
+            host_.size = module::host_api_v1_motor_acoustics_extent;
+            host_.motor_path = &host_motor_path;
+            host_.motor_cue = &host_motor_cue;
+        }
+        if (take) {
+            host_.size = module::host_api_v1_motor_take_extent;
+            host_.motor_take = &host_motor_take;
+        }
+        if(library_->symbol(module::drive_v1_opt_in,nullptr)!=0U){
+            host_.size=module::host_api_v1_drive_extent;
+            host_.drive_tires=&host_drive_tires;
+            host_.motor_room=&host_motor_room;
         }
         if (offer_gamepad) host_.read_gamepad=&host_read_gamepad;
         if(offer_visual_joint_offsets){host_.set_visual_joint_offsets=&host_set_visual_joint_offsets;host_.read_visual_rig_node=&host_read_visual_rig_node;}
@@ -2132,7 +2229,7 @@ public:
     }
 
     void on_frame(GameContext& context, render::Color& clear_color) override {
-        CallbackScope scope{bridge_, context, false};
+        CallbackScope scope{bridge_, context, false, offer_frame_poses_};
         module::Frame frame;
         frame.offline_focus_available = context.offline_focus && context.offline_focus->available() ? 1U : 0U;
         frame.clear_color = module::Color{
@@ -2163,6 +2260,7 @@ private:
     HostBridge bridge_{};
     module::HostApi host_{};
     bool offer_gamepad_=false,offer_visual_joint_offsets_=false,offer_presentation_proxies_=false;
+    bool offer_frame_poses_ = false;
 };
 
 } // namespace
@@ -2203,8 +2301,12 @@ GameModuleLoadResult load_game_module(const std::filesystem::path& path) {
     const bool offer_gamepad=library->symbol(module::gamepad_v1_opt_in,nullptr)!=0U;
     const bool offer_visual_joint_offsets=library->symbol(module::visual_joint_offsets_v1_opt_in,nullptr)!=0U;
     const bool offer_presentation_proxies=library->symbol(module::presentation_proxies_v1_opt_in,nullptr)!=0U;
+    const bool frame_poses = library->symbol(module::frame_poses_v1_opt_in, nullptr) != 0U;
+    const bool acoustics = library->symbol(module::motor_acoustics_v1_opt_in, nullptr) != 0U;
+    const bool take = library->symbol(module::motor_take_v1_opt_in, nullptr) != 0U;
     const bool offer_motor = library->symbol(module::motor_v1_opt_in, nullptr) != 0U;
-    auto module_instance = std::make_unique<DynamicGameModule>(std::move(library),offer_local_first_person,offer_gamepad,offer_visual_joint_offsets,offer_presentation_proxies,offer_motor);
+    const bool offer_developer_vehicle_hud=library->symbol(module::developer_vehicle_hud_v1_opt_in,nullptr)!=0U;
+    auto module_instance = std::make_unique<DynamicGameModule>(std::move(library),offer_local_first_person,offer_gamepad,offer_visual_joint_offsets,offer_presentation_proxies,offer_motor,offer_developer_vehicle_hud, acoustics || take, take, frame_poses);
     if (!module_instance->initialize(load, diagnostics)) {
         result.diagnostics = "Could not initialize game module `" + path.generic_string() + "`: " + diagnostics;
         return result;

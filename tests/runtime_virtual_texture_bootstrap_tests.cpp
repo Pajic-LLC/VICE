@@ -1,4 +1,7 @@
 #include "gpu_material_resources.hpp"
+#include "gpu_material_scene.hpp"
+#include "material_pipeline.hpp"
+#include <vice/render/material_asset.hpp>
 
 #include <vice/render/virtual_texture_archive.hpp>
 #include <vice/runtime/gpu_virtual_texture_feedback.hpp>
@@ -13,6 +16,7 @@
 #include <fstream>
 #include <iostream>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string>
 #include <vector>
@@ -31,9 +35,31 @@ struct TempDirectory {
     ~TempDirectory() { std::error_code ec; std::filesystem::remove_all(path, ec); }
 };
 
+struct ResourceCounts {
+    std::size_t tiles_created = 0U, tiles_written = 0U, tiles_destroyed = 0U;
+    std::size_t tables_created = 0U, tables_written = 0U, tables_destroyed = 0U;
+    std::size_t samplers_created = 0U, samplers_destroyed = 0U, conventional_created = 0U;
+    [[nodiscard]] auto virtual_and_sampler_counts() const noexcept {
+        return std::array{tiles_created, tiles_written, tiles_destroyed,
+            tables_created, tables_written, tables_destroyed, samplers_created, samplers_destroyed};
+    }
+};
+
 class RecordedTexture final : public render::Texture {
 public:
-    explicit RecordedTexture(const render::TextureDesc& desc) : desc_(desc) {}
+    RecordedTexture(const render::TextureDesc& desc, ResourceCounts& counts)
+        : desc_(desc), counts_(counts),
+          tile_(desc.debug_name == "VICE Runtime virtual texture physical tile"),
+          table_(desc.debug_name == "VICE Runtime virtual texture descriptors" ||
+                 desc.debug_name == "VICE Runtime virtual texture page table") {
+        if (tile_) ++counts_.tiles_created;
+        else if (table_) ++counts_.tables_created;
+        else ++counts_.conventional_created;
+    }
+    ~RecordedTexture() override {
+        if (tile_) ++counts_.tiles_destroyed;
+        if (table_) ++counts_.tables_destroyed;
+    }
     render::TextureDimension dimension() const noexcept override { return desc_.dimension; }
     render::TextureFormat format() const noexcept override { return desc_.format; }
     render::TextureUsage usage() const noexcept override { return desc_.usage; }
@@ -42,24 +68,68 @@ public:
     std::uint32_t depth() const noexcept override { return desc_.depth; }
     std::uint32_t mip_levels() const noexcept override { return desc_.mip_levels; }
     bool write_2d(std::span<const std::byte> bytes, std::uint64_t row, std::uint32_t mip) override {
-        if (mip != 0U || row != 4ULL * width() || bytes.size() != row * height()) return false;
-        data.assign(bytes.begin(), bytes.end());
+        if (mip >= mip_levels() || mip >= 32U || row != 4ULL * std::max(1U, width() >> mip) ||
+            bytes.size() != row * std::max(1U, height() >> mip)) return false;
+        if (mip == 0U) data.assign(bytes.begin(), bytes.end());
+        if (tile_) ++counts_.tiles_written;
+        if (table_) ++counts_.tables_written;
         return true;
     }
     std::vector<std::byte> data;
 private:
     render::TextureDesc desc_;
+    ResourceCounts& counts_;
+    bool tile_ = false, table_ = false;
+};
+
+class RecordedSampler final : public render::Sampler {
+public:
+    explicit RecordedSampler(ResourceCounts& counts) : counts_(counts) { ++counts_.samplers_created; }
+    ~RecordedSampler() override { ++counts_.samplers_destroyed; }
+private:
+    ResourceCounts& counts_;
+};
+
+class RecordedBuffer final : public render::Buffer {
+public:
+    explicit RecordedBuffer(const render::BufferDesc& desc) : desc_(desc), bytes_(static_cast<std::size_t>(desc.size)) {}
+    std::uint64_t size() const noexcept override { return desc_.size; }
+    render::BufferUsage usage() const noexcept override { return desc_.usage; }
+    render::MemoryLocation memory_location() const noexcept override { return desc_.memory; }
+    bool write(std::uint64_t offset, std::span<const std::byte> data) override {
+        if (offset > bytes_.size() || data.size() > bytes_.size() - offset) return false;
+        std::copy(data.begin(), data.end(), bytes_.begin() + static_cast<std::ptrdiff_t>(offset));
+        return true;
+    }
+    bool read(std::uint64_t offset, std::span<std::byte> data) override {
+        if (offset > bytes_.size() || data.size() > bytes_.size() - offset) return false;
+        std::copy_n(bytes_.begin() + static_cast<std::ptrdiff_t>(offset), data.size(), data.begin());
+        return true;
+    }
+private:
+    render::BufferDesc desc_;
+    std::vector<std::byte> bytes_;
 };
 
 class RecordingDevice final : public render::Device {
 public:
+    ResourceCounts resources;
+    bool fail_next_virtual_tile = false;
     render::Backend backend() const noexcept override { return render::Backend::metal; }
     render::DeviceCapabilities capabilities() const noexcept override { return {}; }
-    std::unique_ptr<render::Buffer> create_buffer(const render::BufferDesc&) override { return {}; }
-    std::unique_ptr<render::Texture> create_texture(const render::TextureDesc& desc) override {
-        return std::make_unique<RecordedTexture>(desc);
+    std::unique_ptr<render::Buffer> create_buffer(const render::BufferDesc& desc) override {
+        return std::make_unique<RecordedBuffer>(desc);
     }
-    std::unique_ptr<render::Sampler> create_sampler(const render::SamplerDesc&) override { return {}; }
+    std::unique_ptr<render::Texture> create_texture(const render::TextureDesc& desc) override {
+        if (fail_next_virtual_tile && desc.debug_name == "VICE Runtime virtual texture physical tile") {
+            fail_next_virtual_tile = false;
+            return {};
+        }
+        return std::make_unique<RecordedTexture>(desc, resources);
+    }
+    std::unique_ptr<render::Sampler> create_sampler(const render::SamplerDesc&) override {
+        return std::make_unique<RecordedSampler>(resources);
+    }
     std::unique_ptr<render::ShaderModule> create_shader_module(const render::ShaderModuleDesc&) override { return {}; }
     std::unique_ptr<render::ShaderModule> create_shader_module(const render::ShaderBinaryDesc&) override { return {}; }
     std::unique_ptr<render::GraphicsPipeline> create_graphics_pipeline(const render::GraphicsPipelineDesc&) override { return {}; }
@@ -157,12 +227,42 @@ int main() {
     // The production pool reads exact authored archive tiles and preserves the
     // original texture's color space; no backend or scene-specific assets needed.
     RecordingDevice device;
+    RecordingDevice retry_device;
     RuntimeVirtualTextureResidentPool pool(budget);
-    CHECK(!pool.update(device, catalog, generous.requests));
+    const auto rejected_update = pool.update(device, catalog, generous.requests);
+    CHECK(!rejected_update && rejected_update.committed_resident_logical_bytes == 0U &&
+        rejected_update.successful_staging_peak_logical_bytes == 0U);
+    // Actual one-root transactions exercise atomic staged bytes over the
+    // retained cap, and a failed replacement keeps the existing root.
+    RuntimeVirtualTextureResidentPool one_root_pool(4U);
+    const std::array root_a{roots.requests[0]};
+    const std::array root_b{roots.requests[1]};
+    const auto first_root = one_root_pool.update(device, catalog, root_a);
+    CHECK(first_root && first_root.loaded == 1U && first_root.evicted == 0U &&
+        first_root.committed_resident_logical_bytes == 4U &&
+        first_root.successful_staging_peak_logical_bytes == 4U);
+    device.fail_next_virtual_tile = true;
+    const auto failed_replacement = one_root_pool.update(device, catalog, root_b);
+    CHECK(!failed_replacement && failed_replacement.committed_resident_logical_bytes == 0U &&
+        failed_replacement.successful_staging_peak_logical_bytes == 0U &&
+        one_root_pool.resident(root_a[0]) && !one_root_pool.resident(root_b[0]) &&
+        one_root_pool.resident_bytes() == 4U);
+    const auto second_root = one_root_pool.update(device, catalog, root_b);
+    CHECK(second_root && second_root.loaded == 1U && second_root.evicted == 1U &&
+        second_root.committed_resident_logical_bytes == 4U &&
+        second_root.successful_staging_peak_logical_bytes == 8U &&
+        !one_root_pool.resident(root_a[0]) && one_root_pool.resident(root_b[0]) &&
+        one_root_pool.resident_bytes() == 4U);
     CHECK(pool.resident_bytes() == 0U);
     const auto update = pool.update(device, catalog, plan.requests);
     CHECK(update && update.loaded == plan.requests.size());
     CHECK(pool.resident_bytes() == plan.requested_bytes);
+    CHECK(update.committed_resident_logical_bytes == plan.requested_bytes &&
+        update.successful_staging_peak_logical_bytes == plan.requested_bytes);
+    const auto repeat_update = pool.update(device, catalog, plan.requests);
+    CHECK(repeat_update && repeat_update.loaded == 0U && repeat_update.evicted == 0U &&
+        repeat_update.committed_resident_logical_bytes == plan.requested_bytes &&
+        repeat_update.successful_staging_peak_logical_bytes == plan.requested_bytes);
     for (const auto& tile : pool.tiles()) {
         const auto* record = catalog.find(tile.key.texture);
         CHECK(record != nullptr);
@@ -216,6 +316,172 @@ int main() {
     CHECK((row.base_color_texture & runtime_gpu_virtual_texture_flag) != 0U);
     CHECK((row.normal_texture & runtime_gpu_virtual_texture_flag) != 0U);
     CHECK(row.orm_texture == 2U && row.emissive_texture == 3U);
+    // Actual V4 library and resource table: one conventional-only texture and
+    // two archive-backed texture resources. Keep a refined tile from genuine
+    // feedback resident while the real conventional mip requests change.
+    render::RenderMaterialAsset material_asset;
+    material_asset.version = render::render_material_asset_format_version_v4;
+    material_asset.stable_id = world::PersistentId::parse("70000000-0000-4000-8000-000000000001")->bytes();
+    material_asset.source_fingerprint = 1U;
+    material_asset.base_color_texture = srgb.value.bytes();
+    material_asset.normal_texture = linear.value.bytes();
+    material_asset.orm_texture = legacy.value.bytes();
+    material_asset.emissive_texture = srgb.value.bytes();
+    material_asset.vertex_shader_manifest = "unused/vertex/shader.vice.json";
+    material_asset.fragment_shader_manifest = "unused/fragment/shader.vice.json";
+    const auto material_cooked = render::encode_render_material_asset(material_asset);
+    CHECK(material_cooked);
+    CHECK(write_bytes(temp.path / "test.vmatc", material_cooked.bytes));
+    RuntimeMaterialLibrary library;
+    std::string diagnostic;
+    CHECK(library.initialize(device, render::TextureFormat::rgba16_float, {}, temp.path, &diagnostic));
+    const auto content_generation = library.content_generation();
+    CHECK(content_generation && content_generation->device == &device);
+    const auto built = build_runtime_gpu_material_table_plan(RuntimeGpuMaterialTableBuildInput{
+        .materials = library.catalog().records(), .textures = {}, .validate_texture_references = false,
+    });
+    CHECK(built);
+    RuntimeGpuMaterialResourceTable table;
+    CHECK(table.initialize(device, built.plan, library, &diagnostic));
+    CHECK(!table.virtual_sampling_plan().physical_keys.empty());
+    const auto initial_cache = table.cache_telemetry();
+    CHECK(initial_cache.full_table_initializations == 1U &&
+        initial_cache.conventional_prefix_refreshes == 0U &&
+        initial_cache.virtual_binding_rebuilds == 1U &&
+        initial_cache.virtual_committed_tile_uploads == initial_cache.virtual_resident_tiles &&
+        initial_cache.virtual_resident_tiles == table.virtual_sampling_plan().physical_keys.size() &&
+        initial_cache.virtual_resident_logical_bytes <= initial_cache.virtual_pool_budget_bytes &&
+        initial_cache.virtual_last_staging_peak_logical_bytes == initial_cache.virtual_resident_logical_bytes);
+    std::optional<RuntimeVirtualTextureTileKey> finer;
+    const auto& initial_sampling = table.virtual_sampling_plan();
+    for (std::size_t i = 0U; i < initial_sampling.pages.size(); ++i) {
+        if (initial_sampling.pages[i].resolved_mip > initial_sampling.page_keys[i].mip_level) {
+            finer = initial_sampling.page_keys[i];
+            break;
+        }
+    }
+    CHECK(finer.has_value());
+    const std::array refinement{*finer};
+    CHECK(table.apply_virtual_texture_feedback(device, built.plan, library, refinement, &diagnostic));
+    const auto refined_keys = table.virtual_sampling_plan().physical_keys;
+    const auto refined_cache = table.cache_telemetry();
+    CHECK(refined_cache.full_table_initializations == 1U &&
+        refined_cache.virtual_binding_rebuilds == 2U &&
+        refined_cache.virtual_committed_tile_uploads > initial_cache.virtual_committed_tile_uploads &&
+        refined_cache.virtual_resident_tiles == refined_keys.size() &&
+        refined_cache.virtual_resident_logical_bytes <= refined_cache.virtual_pool_budget_bytes &&
+        refined_cache.virtual_last_staging_peak_logical_bytes >= refined_cache.virtual_resident_logical_bytes);
+    CHECK(std::find(refined_keys.begin(), refined_keys.end(), *finer) != refined_keys.end());
+
+    const auto prefix = built.plan.texture_ids.size();
+    CHECK(table.view().textures.size() > prefix);
+    const std::vector<render::Texture*> physical_suffix(
+        table.view().textures.begin() + static_cast<std::ptrdiff_t>(prefix), table.view().textures.end());
+    const std::vector<render::Sampler*> original_samplers(
+        table.view().samplers.begin(), table.view().samplers.end());
+    const std::vector<RuntimeGpuMaterialRecord> tagged_records(
+        table.material_records().begin(), table.material_records().end());
+    const auto unchanged = device.resources.virtual_and_sampler_counts();
+
+    const auto check_prefix = [&](std::span<render::Texture* const> bindings) {
+        for (std::size_t i = 0U; i < prefix; ++i) {
+            const auto channel = built.plan.texture_channels.empty()
+                ? RuntimeGpuMaterialTextureChannel::base_color : built.plan.texture_channels[i];
+            RuntimeMaterialTextureChannel use = RuntimeMaterialTextureChannel::base_color;
+            if (channel == RuntimeGpuMaterialTextureChannel::normal) use = RuntimeMaterialTextureChannel::normal;
+            else if (channel == RuntimeGpuMaterialTextureChannel::orm) use = RuntimeMaterialTextureChannel::orm;
+            else if (channel == RuntimeGpuMaterialTextureChannel::emissive) use = RuntimeMaterialTextureChannel::emissive;
+            if (bindings[i] != library.resolve_texture(built.plan.texture_ids[i], use)) return false;
+        }
+        return true;
+    };
+    for (unsigned change = 0U; change < 6U; ++change) {
+        const std::array full{RuntimeTextureResidencyRequest{srgb, 0U}, RuntimeTextureResidencyRequest{linear, 1U},
+            RuntimeTextureResidencyRequest{legacy, 0U}};
+        const std::array tail{RuntimeTextureResidencyRequest{srgb, 2U}};
+        const auto prior_generation = library.texture_residency_generation();
+        const auto prior_conventional_allocations = device.resources.conventional_created;
+        CHECK(library.set_texture_mip_residency(change % 2U == 0U
+            ? std::span<const RuntimeTextureResidencyRequest>(full)
+            : std::span<const RuntimeTextureResidencyRequest>(tail), &diagnostic));
+        CHECK(library.texture_residency_generation() > prior_generation);
+        CHECK(device.resources.conventional_created > prior_conventional_allocations);
+        CHECK(library.content_generation() == content_generation);
+        CHECK(table.refresh(device, built.plan, library, &diagnostic));
+        CHECK(check_prefix(table.view().textures));
+        CHECK(std::equal(physical_suffix.begin(), physical_suffix.end(),
+            table.view().textures.begin() + static_cast<std::ptrdiff_t>(prefix), table.view().textures.end()));
+        CHECK(std::equal(original_samplers.begin(), original_samplers.end(),
+            table.view().samplers.begin(), table.view().samplers.end()));
+        CHECK(table.virtual_sampling_plan().physical_keys == refined_keys);
+        CHECK(std::equal(std::as_bytes(table.material_records()).begin(), std::as_bytes(table.material_records()).end(),
+            std::as_bytes(std::span{tagged_records}).begin(), std::as_bytes(std::span{tagged_records}).end()));
+        CHECK(device.resources.virtual_and_sampler_counts() == unchanged);
+        auto expected_cache = refined_cache;
+        expected_cache.conventional_prefix_refreshes = change + 1U;
+        CHECK(table.cache_telemetry() == expected_cache);
+    }
+
+    // Exercise the actual renderer-facing scene refresh too, not just the
+    // resource helper. Conventional generation change cannot recreate VT
+    // resources/samplers or reset the material buffers/feedback.
+    RuntimeGpuMaterialSceneResources scene;
+    CHECK(scene.initialize(device, built.plan, library, &diagnostic));
+    const auto scene_before = device.resources.virtual_and_sampler_counts();
+    auto scene_expected_cache = scene.cache_telemetry();
+    const std::array scene_resident{RuntimeTextureResidencyRequest{legacy, 0U}};
+    CHECK(library.set_texture_mip_residency(scene_resident, &diagnostic));
+    CHECK(scene.refresh_resources(device, library, &diagnostic));
+    CHECK(check_prefix(scene.view().resources.textures));
+    CHECK(device.resources.virtual_and_sampler_counts() == scene_before);
+    ++scene_expected_cache.conventional_prefix_refreshes;
+    CHECK(scene.cache_telemetry() == scene_expected_cache);
+
+    // A genuinely changed conventional material plan must rebuild resources.
+    auto changed_plan = built.plan;
+    changed_plan.records.front().roughness = 0.125F;
+    const auto plan_before = device.resources.tiles_created;
+    CHECK(table.refresh(device, changed_plan, library, &diagnostic));
+    CHECK(device.resources.tiles_created > plan_before);
+    CHECK(table.material_records().front().roughness == 0.125F);
+    CHECK(table.cache_telemetry().full_table_initializations == 2U &&
+        table.cache_telemetry().conventional_prefix_refreshes == 6U &&
+        table.cache_telemetry().virtual_binding_rebuilds == 3U);
+
+    // New content lifetime on the same library/device (even if the catalog
+    // has the same IDs) must rebuild, not preserve stale archive tiles.
+    const auto reinitialized_before = device.resources.tiles_created;
+    CHECK(library.initialize(device, render::TextureFormat::rgba16_float, {}, temp.path, &diagnostic));
+    CHECK(library.content_generation() && library.content_generation() != content_generation);
+    CHECK(!table.apply_virtual_texture_feedback(device, changed_plan, library, refinement, &diagnostic));
+    CHECK(scene.refresh_resources(device, library, &diagnostic));
+    CHECK(device.resources.tiles_created > reinitialized_before);
+    CHECK(check_prefix(scene.view().resources.textures));
+
+    // Initial VT allocation failure deliberately stays conventional; a later
+    // refresh retries rather than pinning a failed bootstrap forever.
+    RuntimeMaterialLibrary retry_library;
+    CHECK(retry_library.initialize(retry_device, render::TextureFormat::rgba16_float, {}, temp.path, &diagnostic));
+    RuntimeGpuMaterialResourceTable retry_table;
+    retry_device.fail_next_virtual_tile = true;
+    CHECK(retry_table.initialize(retry_device, built.plan, retry_library, &diagnostic));
+    CHECK(retry_table.virtual_sampling_plan().physical_keys.empty());
+    const auto fallback_cache = retry_table.cache_telemetry();
+    CHECK(fallback_cache.full_table_initializations == 1U &&
+        fallback_cache.virtual_binding_rebuilds == 0U && fallback_cache.virtual_resident_tiles == 0U &&
+        fallback_cache.virtual_resident_logical_bytes == 0U && fallback_cache.virtual_pool_budget_bytes == 0U);
+    CHECK(retry_table.refresh(retry_device, built.plan, retry_library, &diagnostic));
+    CHECK(!retry_table.virtual_sampling_plan().physical_keys.empty());
+    const auto retried_cache = retry_table.cache_telemetry();
+    CHECK(retried_cache.full_table_initializations == 2U && retried_cache.virtual_binding_rebuilds == 1U &&
+        retried_cache.conventional_prefix_refreshes == 0U && retried_cache.virtual_resident_tiles > 0U);
+    const auto device_transition_before = retry_device.resources.tiles_created;
+    CHECK(scene.refresh_resources(retry_device, retry_library, &diagnostic));
+    CHECK(retry_device.resources.tiles_created > device_transition_before);
+    CHECK(scene.view().plan != nullptr);
+    CHECK(!scene.refresh_resources(device, retry_library, &diagnostic));
+
+    std::cout << "PASS six actual conventional generations retain refined VT tiles, descriptor/page bindings, samplers and tagged records; actual scene refresh no VT allocation/upload/destruction; changed plan, new content/device and failed initial bootstrap rebuild safely\n";
     std::cout << "PASS adaptive bounded texture bootstrap, exact uploads, mixed color spaces, NPOT parent coverage and conventional fallbacks\n";
     return 0;
 }

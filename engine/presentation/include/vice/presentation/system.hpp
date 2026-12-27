@@ -5,7 +5,7 @@
 namespace vice::presentation {
 struct MotorLayer {
     world::ResourceId sound;
-    std::uint32_t turns, bank; // complete revolutions, 0 coast / 1 drive / 2 induction
+    std::uint32_t turns, bank; // complete revolutions, 0 coast / 1 drive / 2 induction / 3 independent induction
     float gain;
 };
 struct AudioObservation {
@@ -44,6 +44,11 @@ class System {
     static constexpr std::size_t max_motor_layers = 24;
     bool bind_motor(world::PersistentId output, std::span<const MotorLayer> layers, float rpm);
     bool control_motor(world::PersistentId output, float rpm, float load, float boost, float gain);
+    // Per-emitter wet send and feedback. Dry by default, 48 kHz.
+    bool motor_room(world::PersistentId output,float send,float decay);
+    bool motor_path(world::PersistentId output, float radial_mps, float cabin, float cutoff_hz);
+    bool motor_cue(world::PersistentId output, world::ResourceId sound, float gain);
+    bool motor_take(world::PersistentId output, world::ResourceId sound, float seconds, float blend);
     static constexpr std::size_t max_audio_program_cues = 128;
     // Cues use existing cooked emitter sound assets. The output's persisted time
     // is the looping program phase; only the mixer clock, not gameplay time, advances it.
@@ -71,6 +76,7 @@ class System {
     [[nodiscard]] bool enabled() const noexcept;
 
   private:
+    std::vector<float> mix_audio(std::size_t frames, bool stage) const;
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };

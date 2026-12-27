@@ -53,7 +53,7 @@ elseif(WIN32)
       src/windows/process.cpp
   )
   target_compile_definitions(vice_platform PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE)
-  target_link_libraries(vice_platform PRIVATE user32 shell32 ole32 bcrypt)
+  target_link_libraries(vice_platform PRIVATE user32 shell32 ole32 bcrypt gdi32 psapi)
 else()
   message(FATAL_ERROR "VICE currently supports macOS and Windows as development targets.")
 endif()
