@@ -15,7 +15,8 @@ int main(){try{
     CK(std::filesystem::create_directory(folder));struct Cleanup{std::filesystem::path p;~Cleanup(){std::error_code ec;std::filesystem::remove_all(p,ec);}}cleanup{folder};
     presentation::Rig rig;rig.id={id(10)};
     rig.nodes={{"mesh",-1,{}, {id(11)}},{"base",-1,{}},{"axis_a",1,{{0,1,0},{},1}},{"axis_b",2,{{0,1,0},{},1}},{"accessory",3,{{0,1,0},{},1},{id(12)}}};
-    rig.clips={{"rest",1,{}}};presentation::Skin skin;skin.node=0;
+    rig.clips={{"rest",1,{}},{"return",1,{{4,presentation::Path::translation,presentation::Interpolation::linear,
+        {{0,{0,3,0,0}},{1,{0,3,0,0}}}}}}};presentation::Skin skin;skin.node=0;
     auto first_inv=math::identity(),second_inv=math::identity();first_inv(1,3)=-1;second_inv(1,3)=-2;
     skin.joints={{2,first_inv},{3,second_inv}};
     presentation::SkinWeights wt;wt.weights[0]=1;wt.joints[0]=1;skin.vertices.assign(3,wt);rig.skins={skin};CK(presentation::valid(rig));
@@ -42,6 +43,9 @@ int main(){try{
     std::vector<presentation::Pose> base;CK(presentation::sample_world_pose(w,root,rig,0,0,base));
     const std::array<std::uint32_t,2> node_ids{2,3};
     CK(w.reserve_articulated_pose(root,1,node_ids)&&w.articulated_owned(root)&&!w.articulated_solver_clear());
+    CK(!w.articulated_render_hold(root));
+    std::vector<presentation::Pose> unobserved;
+    CK(!presentation::sample_world_render_pose(w,root,rig,*w.animation(root),unobserved));
     CK(!w.set_local_position(root,{.4F,0,0})&&!w.destroy_entity(root)&&!w.destroy_entity(e(3))&&!w.clear_character(root));
     CK(!w.set_region_fidelity({1},world::RegionFidelity::reduced)&&!w.handoff_spatial(root,{2}));
     CK(w.set_region_fidelity({2},world::RegionFidelity::reduced)); // other region unaffected
@@ -85,14 +89,41 @@ int main(){try{
        near(rendered[2].spatial.global_position.y,output[4].translation.y));
 #endif
 
+    std::vector<presentation::Pose> before, held;
+    CK(presentation::sample_world_render_pose(w,root,rig,p,before));
     CK(w.transition_articulated_pose(root,1,world::ArticulatedPosePhase::return_verification));
+    const auto hold=w.articulated_render_hold(root);
+    CK(hold && hold->activation==1 && hold->solver_tick==12 && hold->nodes.size()==2);
+    CK(w.articulated_pose(root)->nodes.empty() && !w.articulated_render_hold(e(2)));
+    CK(!presentation::sample_world_visual_pose(w,root,rig,p,output));
+    CK(presentation::sample_world_render_pose(w,root,rig,p,held) && held.size()==before.size());
+    for(std::size_t k=0;k<held.size();++k) {
+        CK(near(before[k].translation.x,held[k].translation.x)&&near(before[k].translation.y,held[k].translation.y));
+    }
 #if defined(VICE_ARTICULATED_FULL_RUNTIME_TEST)
-    rendered=instances();CK(full.apply(w,catalog,rendered)&&rendered.size()==2&&rendered[0].entity==id(4)&&rendered[1].entity==id(6));
+    rendered=instances();CK(full.apply(w,catalog,rendered)&&rendered.size()==4);
+    CK(near(full.find(rendered[0].mesh)->asset->vertices[0].position[0],2.35));
+    CK(near(full.find(rendered[1].mesh)->asset->vertices[0].position[0],0));
 #endif
 
     CK(!w.release_articulated_pose(root,1)&&!presentation::sample_world_pose(w,root,rig,0,0,output)&&!world::encode_world_snapshot(w.snapshot()));
     c=*w.character(root);
-    CK(w.stage_articulated_return(root,1,*w.spatial_state(root),c,p)&&w.articulated_owned(root));
+    const auto from=*w.spatial_state(root);
+    auto relocated=from; relocated.global_position.x+=4.;
+    p.clip=1; // distinctly different rigid accessory, but the held base must stay the published frame
+    CK(w.stage_articulated_return(root,1,relocated,c,p)&&w.articulated_owned(root));
+    CK(!w.articulated_pose(root)->return_presentation_ready && w.articulated_pose(root)->nodes.empty());
+    CK(!presentation::sample_world_pose(w,root,rig,p,output));
+    CK(presentation::sample_world_render_pose(w,root,rig,p,held));
+    for(std::size_t k=0;k<held.size();++k) {
+        CK(near(before[k].translation.x,held[k].translation.x+4.)&&near(before[k].translation.y,held[k].translation.y));
+    }
+    auto wrong=p; wrong.rig={id(11)};CK(!presentation::sample_world_render_pose(w,root,rig,wrong,held));
+#if defined(VICE_ARTICULATED_FULL_RUNTIME_TEST)
+    rendered=instances();CK(full.apply(w,catalog,rendered)&&rendered.size()==4);
+    CK(near(full.find(rendered[0].mesh)->asset->vertices[0].position[0]+4.,2.35));
+    CK(std::abs(rendered[2].spatial.global_position.x-from.global_position.x-before[4].translation.x)<.0002);
+#endif
     CK(!w.release_articulated_pose(root,1)); // actual complete rig part handoff required
     std::vector<presentation::Pose> returned;
     CK(presentation::sample_pose(rig,p.clip,p.time,returned));
@@ -104,10 +135,16 @@ int main(){try{
     CK(!w.publish_articulated_return_parts(root,1,std::span{parts.data(),1}));
     CK(w.publish_articulated_return_parts(root,1,parts));
     CK(w.release_articulated_pose(root,1)&&w.articulated_solver_clear()&&world::encode_world_snapshot(w.snapshot()));
+    CK(!w.articulated_render_hold(root));
     frame();CK(cache.info().evaluated_vertices==3&&near(a.asset->vertices[0].position[0],0)&&near(a.previous[0].position[0],0));
     CK(!w.reserve_articulated_pose(root,1,node_ids)); // stale activation
     CK(w.reserve_articulated_pose(root,2,node_ids)&&w.transition_articulated_pose(root,2,world::ArticulatedPosePhase::quarantined));
+    CK(!w.articulated_render_hold(root)&&!presentation::sample_world_render_pose(w,root,rig,p,output));
     CK(!w.transition_articulated_pose(root,2,world::ArticulatedPosePhase::return_verification)&&!w.release_articulated_pose(root,2));
+    // No prior solver publication for this other owner: verification alone is not permission to show a snapshot.
+    const auto second=e(2); CK(w.reserve_articulated_pose(second,3,node_ids));
+    CK(w.transition_articulated_pose(second,3,world::ArticulatedPosePhase::return_verification));
+    CK(!w.articulated_render_hold(second)&&!presentation::sample_world_render_pose(w,second,rig,p,output));
     CK(!w.set_region_fidelity({1},world::RegionFidelity::reduced)&&!world::encode_world_snapshot(w.snapshot()));
     std::cout<<"Actual World lease/serialization & CPU runtime skinning revision/history (typed synthetic solver samples, no native GPU) PASS\n";
 }catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}}

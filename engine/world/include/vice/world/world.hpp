@@ -174,6 +174,7 @@ public:
     bool publish_articulated_return_parts(EntityId,std::uint64_t activation,std::span<const ArticulatedReturnPart>);
     bool release_articulated_pose(EntityId,std::uint64_t activation);
     [[nodiscard]] std::optional<ArticulatedPoseView> articulated_pose(EntityId) const noexcept;
+    [[nodiscard]] std::optional<ArticulatedRenderHold> articulated_render_hold(EntityId) const noexcept;
     [[nodiscard]] std::uint64_t articulated_pose_revision(EntityId) const noexcept;
     [[nodiscard]] bool articulated_owned(EntityId)const noexcept;
     [[nodiscard]] bool articulated_region_owned(RegionId)const noexcept;
@@ -384,6 +385,8 @@ private:
         std::uint64_t activation=0,solver_tick=0,revision=0;
         ArticulatedPosePhase phase=ArticulatedPosePhase::reserved;
         bool return_prepared=false,return_presentation_ready=false;
+        std::optional<AnimationPlayer> published_base;
+        SpatialState published_root{};
         std::vector<std::uint32_t> expected_nodes;
         std::vector<ArticulatedNodePose> nodes;
     };

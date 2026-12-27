@@ -46,6 +46,13 @@ struct AnimationPlayer {
     float blend_weight = 0;
     friend bool operator==(const AnimationPlayer &, const AnimationPlayer &) = default;
 };
+// Read-only render snapshot. Never a current solver observation or an animation authority.
+struct ArticulatedRenderHold {
+    AnimationPlayer base;
+    SpatialState captured_root;
+    std::uint64_t activation = 0, solver_tick = 0;
+    std::span<const ArticulatedNodePose> nodes; // borrowed until World mutation
+};
 struct RigPart {
     PersistentId root{};
     std::uint32_t node = 0;
