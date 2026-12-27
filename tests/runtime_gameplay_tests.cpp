@@ -20,11 +20,14 @@ vice::world::PersistentId id(const char* text) { return *vice::world::Persistent
 int main() {
     using namespace vice;
     const auto parsed = tools::world_cooker::parse_source_manifest(
-        "vice-world-source 1\nregion 1 10 1000000000000 0 0 0 0 0 full none\nregion 2 20 1000000000000 0 0 0 0 0 inactive none\n"
+        "vice-world-source 1\nresource 93000000-0000-4000-8000-000000000008\n"
+        "region 1 10 1000000000000 0 0 0 0 0 full none\nregion 2 20 1000000000000 0 0 0 0 0 inactive none\n"
         "entity 93000000-0000-4000-8000-000000000001 spatial 1000000000000 -0.5 0 1 rigid_box static 100 0.5 100 0 0 0 0 0 0 0.5 0 discrete solid\n"
         "entity 93000000-0000-4000-8000-000000000002 spatial 1000000000000.25 5 0 1 rigid_box dynamic 0.5 0.5 0.5 0 0 0 0 0 0 0.5 0 discrete solid\n"
         "entity 93000000-0000-4000-8000-000000000003 spatial 1000000000020 3 0 1 rigid_box kinematic 0.5 0.5 0.5 0 0 0 0 0 0 0.5 0 discrete solid\n"
         "entity 93000000-0000-4000-8000-000000000004 spatial 1000000000000 3 0 2 rigid_box dynamic 0.5 0.5 0.5 0 0 0 0 0 0 0.5 0 discrete solid\n"
+        "entity 93000000-0000-4000-8000-000000000006 spatial 1000000000000 0 0 1 camera perspective 60 .1 200 primary\n"
+        "entity 93000000-0000-4000-8000-000000000007 spatial 1000000000000 0 0 1 resource render_mesh 93000000-0000-4000-8000-000000000008\n"
         "entity 93000000-0000-4000-8000-000000000005 none\n");
     require(parsed.snapshot.has_value(), "parse arbitrary authored project");
     world::World world;
@@ -59,6 +62,17 @@ int main() {
     render::Color color;
     lifecycle.frame(color);
     require(color.red == 0.75F, "render callback can read state but cannot mutate physics");
+    const auto eye = *world.find(id("93000000-0000-4000-8000-000000000006"));
+    const auto trim = *world.find(id("93000000-0000-4000-8000-000000000007"));
+    for (int i = 0; i < 3; ++i) {
+        if (i == 2) require(physics.step(&diagnostics), "step after late visual writes");
+        lifecycle.frame(color);
+        const auto solved = world.spatial_state(actor)->global_position;
+        const auto camera = world.spatial_state(eye)->global_position;
+        const auto panel = world.spatial_state(trim)->global_position;
+        require(color.red == 0.75F && camera.x == solved.x && panel.x == solved.x &&
+                camera.y == solved.y + 1 && panel.y == solved.y, "poses match the latest solved body even on repeated frames");
+    }
     world::World resumed;
     const auto encoded = world::encode_world_snapshot(world.snapshot());
     const auto decoded = world::decode_world_snapshot(encoded.bytes);

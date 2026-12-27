@@ -863,6 +863,9 @@ inline constexpr const char* developer_vehicle_hud_v1_opt_in="vice_enable_develo
 inline constexpr std::size_t host_api_v1_developer_vehicle_hud_extent=
     offsetof(HostApi,publish_developer_vehicle_hud)+sizeof(decltype(HostApi::publish_developer_vehicle_hud));
 
+// Opt in to absolute camera and render-only mesh poses in on_frame, after
+// physics. These writes persist in World. Do not integrate motion in on_frame.
+inline constexpr const char* frame_poses_v1_opt_in = "vice_enable_frame_poses_v1";
 inline constexpr const char* motor_acoustics_v1_opt_in = "vice_enable_motor_acoustics_v1";
 inline constexpr std::size_t host_api_v1_motor_acoustics_extent =
     offsetof(HostApi, motor_cue) + sizeof(decltype(HostApi::motor_cue));

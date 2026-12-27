@@ -27,6 +27,8 @@ namespace {
 struct HostBridge {
     GameContext* context = nullptr;
     bool writable = false;
+    bool frame_poses = false;
+    [[nodiscard]] bool can_pose() const noexcept { return writable || frame_poses; }
 };
 
 // A retained HostApi cannot access a callback's World from another thread or phase.
@@ -34,12 +36,13 @@ thread_local HostBridge* active_bridge = nullptr;
 struct CallbackScope {
     HostBridge& bridge;
     HostBridge* previous;
-    CallbackScope(HostBridge& b, GameContext& context, bool writable) : bridge{b}, previous{active_bridge} {
+    CallbackScope(HostBridge& b, GameContext& context, bool writable, bool frame_poses = false) : bridge{b}, previous{active_bridge} {
         bridge.context = &context;
         bridge.writable = writable;
+        bridge.frame_poses = frame_poses;
         active_bridge = &bridge;
     }
-    ~CallbackScope() { active_bridge = previous; bridge.context = nullptr; bridge.writable = false; }
+    ~CallbackScope() { active_bridge = previous; bridge = {}; }
 };
 HostBridge* current_bridge(void* value) noexcept {
     return active_bridge == value ? active_bridge : nullptr;
@@ -1011,7 +1014,7 @@ module::Result host_read_camera_pose(void* value,module::EntityId id,module::Cam
     result.rotation[0]=rotation.x;result.rotation[1]=rotation.y;result.rotation[2]=rotation.z;result.rotation[3]=rotation.w;*output=result;return module::Result::success;
 }
 module::Result host_set_camera_pose(void* value,module::EntityId id,const module::CameraPose* pose) noexcept {
-    const auto* bridge=current_bridge(value);if(!bridge||!bridge->context||!bridge->writable)return module::Result::wrong_phase;
+    const auto* bridge=current_bridge(value);if(!bridge||!bridge->context||!bridge->can_pose())return module::Result::wrong_phase;
     if(!pose||pose->size<sizeof(module::CameraPose)||persistent_id(id).is_nil())return module::Result::invalid_argument;
     auto& world=bridge->context->world;const auto e=world.find(persistent_id(id));if(!e)return module::Result::not_found;
     if(!world.camera(*e))return module::Result::no_camera;
@@ -1087,7 +1090,7 @@ module::Result host_set_render_mesh_pose(
     void* value, module::EntityId id, const module::RenderMeshPose* pose
 ) noexcept {
     const auto* bridge = current_bridge(value);
-    if (!bridge || !bridge->context || !bridge->writable) return module::Result::wrong_phase;
+    if (!bridge || !bridge->context || !bridge->can_pose()) return module::Result::wrong_phase;
     if (!pose || pose->size < sizeof(module::RenderMeshPose) || persistent_id(id).is_nil())
         return module::Result::invalid_argument;
     auto& world = bridge->context->world;
@@ -2025,8 +2028,8 @@ module::Key module_key(platform::Key key) noexcept {
 class DynamicGameModule final : public GameModule {
 public:
     explicit DynamicGameModule(std::unique_ptr<platform::DynamicLibrary> library,
-                               bool offer_local_first_person,bool offer_gamepad,bool offer_visual_joint_offsets,bool offer_presentation_proxies, bool offer_motor, bool offer_developer_vehicle_hud, bool acoustics, bool take) noexcept
-        : library_{std::move(library)},offer_gamepad_{offer_gamepad},offer_visual_joint_offsets_{offer_visual_joint_offsets},offer_presentation_proxies_{offer_presentation_proxies} {
+                               bool offer_local_first_person,bool offer_gamepad,bool offer_visual_joint_offsets,bool offer_presentation_proxies, bool offer_motor, bool offer_developer_vehicle_hud, bool acoustics, bool take, bool frame_poses) noexcept
+        : library_{std::move(library)},offer_gamepad_{offer_gamepad},offer_visual_joint_offsets_{offer_visual_joint_offsets},offer_presentation_proxies_{offer_presentation_proxies}, offer_frame_poses_{frame_poses} {
         host_.size = offer_presentation_proxies?module::host_api_v1_presentation_proxy_extent:offer_visual_joint_offsets?module::host_api_v1_visual_joint_extent:offer_gamepad ? module::host_api_v1_gamepad_extent : offer_local_first_person
             ? module::host_api_v1_local_first_person_extent : module::host_api_v1_legacy_extent;
         if (offer_motor || acoustics) {
@@ -2190,7 +2193,7 @@ public:
     }
 
     void on_frame(GameContext& context, render::Color& clear_color) override {
-        CallbackScope scope{bridge_, context, false};
+        CallbackScope scope{bridge_, context, false, offer_frame_poses_};
         module::Frame frame;
         frame.offline_focus_available = context.offline_focus && context.offline_focus->available() ? 1U : 0U;
         frame.clear_color = module::Color{
@@ -2221,6 +2224,7 @@ private:
     HostBridge bridge_{};
     module::HostApi host_{};
     bool offer_gamepad_=false,offer_visual_joint_offsets_=false,offer_presentation_proxies_=false;
+    bool offer_frame_poses_ = false;
 };
 
 } // namespace
@@ -2261,11 +2265,12 @@ GameModuleLoadResult load_game_module(const std::filesystem::path& path) {
     const bool offer_gamepad=library->symbol(module::gamepad_v1_opt_in,nullptr)!=0U;
     const bool offer_visual_joint_offsets=library->symbol(module::visual_joint_offsets_v1_opt_in,nullptr)!=0U;
     const bool offer_presentation_proxies=library->symbol(module::presentation_proxies_v1_opt_in,nullptr)!=0U;
+    const bool frame_poses = library->symbol(module::frame_poses_v1_opt_in, nullptr) != 0U;
     const bool acoustics = library->symbol(module::motor_acoustics_v1_opt_in, nullptr) != 0U;
     const bool take = library->symbol(module::motor_take_v1_opt_in, nullptr) != 0U;
     const bool offer_motor = library->symbol(module::motor_v1_opt_in, nullptr) != 0U;
     const bool offer_developer_vehicle_hud=library->symbol(module::developer_vehicle_hud_v1_opt_in,nullptr)!=0U;
-    auto module_instance = std::make_unique<DynamicGameModule>(std::move(library),offer_local_first_person,offer_gamepad,offer_visual_joint_offsets,offer_presentation_proxies,offer_motor,offer_developer_vehicle_hud, acoustics || take, take);
+    auto module_instance = std::make_unique<DynamicGameModule>(std::move(library),offer_local_first_person,offer_gamepad,offer_visual_joint_offsets,offer_presentation_proxies,offer_motor,offer_developer_vehicle_hud, acoustics || take, take, frame_poses);
     if (!module_instance->initialize(load, diagnostics)) {
         result.diagnostics = "Could not initialize game module `" + path.generic_string() + "`: " + diagnostics;
         return result;
