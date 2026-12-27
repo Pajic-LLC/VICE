@@ -2,6 +2,7 @@
 
 #include <array>
 #include <cassert>
+#include <iostream>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -153,11 +154,12 @@ public:
     }
     [[nodiscard]] std::unique_ptr<CommandList> create_command_list() override { return nullptr; }
     SubmissionId submit(std::unique_ptr<CommandList>) override { return invalid_submission; }
-    [[nodiscard]] SubmissionId completed_submission() const noexcept override { return invalid_submission; }
+    [[nodiscard]] SubmissionId completed_submission() const noexcept override { return completed; }
     bool wait_for_submission(SubmissionId) override { return false; }
     bool wait_idle() override { return false; }
     [[nodiscard]] std::unique_ptr<Swapchain> create_swapchain(platform::Window&) override { return nullptr; }
 
+    SubmissionId completed = invalid_submission;
     bool fail_next_buffer_allocation = false;
     bool fail_next_buffer_write = false;
     std::uint32_t buffer_create_count = 0U;
@@ -178,7 +180,7 @@ public:
         if (!is_valid(desc)) return false;
         ++query_count;
         sizes = {
-            .result_size = desc.type == AccelerationStructureType::bottom_level ? 4096U : 8192U,
+            .result_size = (desc.type == AccelerationStructureType::bottom_level ? 4096U : 8192U) + size_adjustment,
             .build_scratch_size = 2048U,
             .update_scratch_size = 1024U,
         };
@@ -194,6 +196,7 @@ public:
         return std::make_unique<TestAccelerationStructure>(desc.type, sizes.result_size);
     }
 
+    std::uint64_t size_adjustment = 0U;
     std::uint32_t query_count = 0U;
     std::uint32_t create_count = 0U;
 };
@@ -201,6 +204,8 @@ public:
 struct RecordedBuild {
     AccelerationStructureType type = AccelerationStructureType::bottom_level;
     bool update = false;
+    bool in_place = false;
+    std::vector<const AccelerationStructure*> bottoms;
     std::vector<std::uint32_t> instance_ids;
     std::vector<std::uint32_t> masks;
     std::vector<std::array<float, 12>> transforms;
@@ -217,8 +222,11 @@ public:
         RecordedBuild recorded{
             .type = desc.type,
             .update = source != nullptr,
+            .in_place = source == &destination,
+            .bottoms = {}, .instance_ids = {}, .masks = {}, .transforms = {},
         };
         for (const auto& instance : desc.instances) {
+            recorded.bottoms.push_back(instance.bottom_level);
             recorded.instance_ids.push_back(instance.instance_id);
             recorded.masks.push_back(instance.mask);
             recorded.transforms.push_back(instance.transform);
@@ -550,5 +558,140 @@ int main() {
     assert(!executor.has_tlas());
     assert(executor.telemetry() == RuntimeRayTracingTelemetry{});
 
+    // Always-on Release checks for the completed-fence ownership mode.
+#define CHECK_SYNCHRONOUS(condition) do { \
+    if (!(condition)) { std::cerr << "Synchronous ray tracing check failed: " << __LINE__ \
+        << ": " #condition << '\n'; return __LINE__; } \
+} while (false)
+    TestRayDevice frame_device;
+    TestRayDevice other_device;
+    TestRayCommandList frame_commands;
+    RuntimeRayTracingSceneExecutor frame_executor;
+    TestBuffer new_vertices{4096U, BufferUsage::vertex};
+    Buffer* current_vertices = &vertices;
+    std::uint64_t current_bind = 123U;
+    const RuntimeRayTracingGeometryResolver bound_geometry = [&](const RuntimeRayTracingBlasKey&) {
+        return std::optional<RuntimeRayTracingGeometryBinding>{RuntimeRayTracingGeometryBinding{
+            .vertex_buffer = current_vertices,
+            .vertex_stride = 32U,
+            .index_buffer = &indices,
+            .bind_mesh_fingerprint = current_bind,
+        }};
+    };
+    auto frame_plan = plan;
+    frame_device.completed = 5U; // prior unrelated GPU submission is NOT this frame.
+    auto f = frame_executor.execute_synchronous_frame(frame_device, frame_commands, frame_plan, bound_geometry);
+    CHECK_SYNCHRONOUS(f && f.counters.blas_creates == 1U && f.counters.tlas_builds == 1U);
+    CHECK_SYNCHRONOUS(frame_device.create_count == 2U);
+    const auto initial_bottom = frame_commands.builds.back().bottoms[0];
+    const auto initial_top = frame_executor.active_tlas();
+    CHECK_SYNCHRONOUS(!frame_executor.execute_synchronous_frame(frame_device, frame_commands, frame_plan, bound_geometry));
+    CHECK_SYNCHRONOUS(!frame_executor.complete_synchronous_frame(frame_device, 5U));
+    CHECK_SYNCHRONOUS(!frame_executor.complete_synchronous_frame(frame_device, 6U));
+    CHECK_SYNCHRONOUS(!frame_executor.complete_synchronous_frame(other_device, 1U));
+    frame_device.completed = 6U;
+    CHECK_SYNCHRONOUS(frame_executor.complete_synchronous_frame(frame_device, 6U));
+    CHECK_SYNCHRONOUS(!frame_executor.complete_synchronous_frame(frame_device, 6U));
+    CHECK_SYNCHRONOUS(!frame_executor.execute(frame_device, frame_commands, frame_plan, bound_geometry));
+
+    // The mesh deforms but every instance transform remains identical. Both
+    // structures must refit, retaining their native allocations/identity.
+    ++frame_plan.blases[0].key.source_fingerprint;
+    f = frame_executor.execute_synchronous_frame(frame_device, frame_commands, frame_plan, bound_geometry);
+    CHECK_SYNCHRONOUS(f && f.counters.blas_refits == 1U && f.counters.blas_evictions == 0U);
+    CHECK_SYNCHRONOUS(f.counters.tlas_refits == 1U && f.counters.tlas_reuses == 0U && f.counters.tlas_builds == 0U);
+    CHECK_SYNCHRONOUS(frame_commands.builds[frame_commands.builds.size()-2U].in_place);
+    CHECK_SYNCHRONOUS(frame_commands.builds.back().in_place && frame_commands.builds.back().bottoms[0] == initial_bottom);
+    CHECK_SYNCHRONOUS(frame_executor.active_tlas() == initial_top && frame_device.create_count == 2U);
+    frame_device.completed = 7U;
+    CHECK_SYNCHRONOUS(frame_executor.complete_synchronous_frame(frame_device, 7U));
+
+    // Truly identical state reuses both, then moving only a rigid instance
+    // updates the same TLAS without touching BLAS geometry.
+    f = frame_executor.execute_synchronous_frame(frame_device, frame_commands, frame_plan, bound_geometry);
+    CHECK_SYNCHRONOUS(f && f.counters.blas_reuses == 1U && f.counters.tlas_reuses == 1U);
+    frame_device.completed = 8U;
+    CHECK_SYNCHRONOUS(frame_executor.complete_synchronous_frame(frame_device, 8U));
+    frame_plan.instances[0].transform[3] += 1.F;
+    f = frame_executor.execute_synchronous_frame(frame_device, frame_commands, frame_plan, bound_geometry);
+    CHECK_SYNCHRONOUS(f && f.counters.blas_reuses == 1U && f.counters.tlas_refits == 1U);
+    CHECK_SYNCHRONOUS(frame_commands.builds.back().in_place && frame_device.create_count == 2U);
+    frame_device.completed = 9U;
+    CHECK_SYNCHRONOUS(frame_executor.complete_synchronous_frame(frame_device, 9U));
+
+    // Bound repeated native TLAS refits with a real fresh tree after 60.
+    std::size_t refits = 2U, rebuilds = 0U;
+    for (unsigned i = 0U; i < 59U; ++i) {
+        ++frame_plan.blases[0].key.source_fingerprint;
+        f = frame_executor.execute_synchronous_frame(frame_device, frame_commands, frame_plan, bound_geometry);
+        CHECK_SYNCHRONOUS(f && f.counters.blas_refits == 1U && !f.counters.blas_evictions);
+        refits += f.counters.tlas_refits;
+        rebuilds += f.counters.tlas_builds;
+        ++frame_device.completed;
+        CHECK_SYNCHRONOUS(frame_executor.complete_synchronous_frame(frame_device, frame_device.completed));
+    }
+    CHECK_SYNCHRONOUS(refits == 60U && rebuilds == 1U && frame_device.create_count == 3U);
+    CHECK_SYNCHRONOUS(!frame_commands.builds.back().update && frame_commands.builds.back().bottoms[0] == initial_bottom);
+
+    // GPU buffer identity changes without changing the key: full BLAS and
+    // full TLAS rebuild, then pose-only refits resume on the new identity.
+    current_vertices = &new_vertices;
+    f = frame_executor.execute_synchronous_frame(frame_device, frame_commands, frame_plan, bound_geometry);
+    CHECK_SYNCHRONOUS(f && f.counters.blas_rebuilds == 1U && f.counters.blas_evictions == 1U && f.counters.tlas_builds == 1U);
+    CHECK_SYNCHRONOUS(!frame_commands.builds.back().update && frame_device.create_count == 5U);
+    ++frame_device.completed;
+    CHECK_SYNCHRONOUS(frame_executor.complete_synchronous_frame(frame_device, frame_device.completed));
+    ++current_bind;
+    ++frame_plan.blases[0].key.source_fingerprint;
+    f = frame_executor.execute_synchronous_frame(frame_device, frame_commands, frame_plan, bound_geometry);
+    CHECK_SYNCHRONOUS(f && f.counters.blas_rebuilds == 1U && f.counters.tlas_builds == 1U);
+    CHECK_SYNCHRONOUS(frame_device.create_count == 7U);
+    ++frame_device.completed;
+    CHECK_SYNCHRONOUS(frame_executor.complete_synchronous_frame(frame_device, frame_device.completed));
+
+    // Changed geometry counts, queried allocation footprint and TLAS topology
+    // each require a full rebuild, not an attempted in-place reinterpretation.
+    frame_plan.blases[0].key.index_count = 39U;
+    ++frame_plan.blases[0].key.source_fingerprint;
+    f = frame_executor.execute_synchronous_frame(frame_device, frame_commands, frame_plan, bound_geometry);
+    CHECK_SYNCHRONOUS(f && f.counters.blas_rebuilds == 1U && f.counters.tlas_builds == 1U);
+    ++frame_device.completed;
+    CHECK_SYNCHRONOUS(frame_executor.complete_synchronous_frame(frame_device, frame_device.completed));
+    frame_device.size_adjustment = 256U;
+    ++frame_plan.blases[0].key.source_fingerprint;
+    f = frame_executor.execute_synchronous_frame(frame_device, frame_commands, frame_plan, bound_geometry);
+    CHECK_SYNCHRONOUS(f && f.counters.blas_rebuilds == 1U && f.counters.tlas_builds == 1U);
+    ++frame_device.completed;
+    CHECK_SYNCHRONOUS(frame_executor.complete_synchronous_frame(frame_device, frame_device.completed));
+    frame_plan.instances[0].mask = 0xF0U;
+    f = frame_executor.execute_synchronous_frame(frame_device, frame_commands, frame_plan, bound_geometry);
+    CHECK_SYNCHRONOUS(f && f.counters.blas_reuses == 1U && f.counters.tlas_builds == 1U);
+    ++frame_device.completed;
+    CHECK_SYNCHRONOUS(frame_executor.complete_synchronous_frame(frame_device, frame_device.completed));
+
+    // A device replacement cannot retain handles from the previous owner.
+    TestRayCommandList other_commands;
+    f = frame_executor.execute_synchronous_frame(other_device, other_commands, frame_plan, bound_geometry);
+    CHECK_SYNCHRONOUS(f && f.counters.blas_creates == 1U && f.counters.tlas_builds == 1U && other_device.create_count == 2U);
+    other_device.completed = 1U;
+    CHECK_SYNCHRONOUS(frame_executor.complete_synchronous_frame(other_device, 1U));
+    // An unexpected failed plan cannot be marked as submitted; caller must
+    // abandon the frame and reset after any command recording is discarded.
+    auto broken_plan = frame_plan;
+    broken_plan.instances[0].blas_index = 99U;
+    CHECK_SYNCHRONOUS(!frame_executor.execute_synchronous_frame(other_device, other_commands, broken_plan, bound_geometry));
+    other_device.completed = 2U;
+    CHECK_SYNCHRONOUS(!frame_executor.complete_synchronous_frame(other_device, 2U));
+    CHECK_SYNCHRONOUS(!frame_executor.execute_synchronous_frame(other_device, other_commands, frame_plan, bound_geometry));
+    frame_executor.reset();
+    CHECK_SYNCHRONOUS(frame_executor.active_tlas() == nullptr);
+    auto duplicate_plan = frame_plan;
+    duplicate_plan.blases.push_back(duplicate_plan.blases.front());
+    const auto before_duplicate = other_commands.builds.size();
+    CHECK_SYNCHRONOUS(!frame_executor.execute_synchronous_frame(other_device, other_commands, duplicate_plan, bound_geometry));
+    CHECK_SYNCHRONOUS(other_commands.builds.size() == before_duplicate);
+    frame_executor.reset();
+    std::cout << "PASS completed-fence AS allocation reuse, exact deformation + TLAS refit, bounded rebuilds, binding/topology/size/device fallback, and prior fence rejection\n";
+#undef CHECK_SYNCHRONOUS
     return 0;
 }

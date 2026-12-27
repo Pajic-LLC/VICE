@@ -55,6 +55,22 @@ public:
         const RuntimeRayTracingGeometryResolver& geometry_resolver
     );
 
+    // The synchronous scene renderer can safely reuse acceleration-structure
+    // allocations across completed submissions. Each successful recording must
+    // be paired with its actual completed submission before another recording.
+    // A failed recording/submission requires the caller to abandon the frame
+    // and reset only after that command list is no longer in flight.
+    [[nodiscard]] RuntimeRayTracingExecutionResult execute_synchronous_frame(
+        render::Device& device,
+        render::CommandList& commands,
+        const RuntimeRayTracingScenePlan& plan,
+        const RuntimeRayTracingGeometryResolver& geometry_resolver
+    );
+    [[nodiscard]] bool complete_synchronous_frame(
+        render::Device& device,
+        render::SubmissionId submission
+    ) noexcept;
+
     void reset() noexcept;
 
     [[nodiscard]] std::size_t cached_blas_count() const noexcept { return blases_.size(); }
@@ -84,7 +100,17 @@ private:
         RuntimeRayTracingBlasKey key{};
         RuntimeRayTracingGeometryBinding binding{};
         std::shared_ptr<render::AccelerationStructure> structure;
+        render::AccelerationStructureBuildSizes sizes{};
     };
+
+    [[nodiscard]] RuntimeRayTracingExecutionResult execute_impl(
+        render::Device& device,
+        render::CommandList& commands,
+        const RuntimeRayTracingScenePlan& plan,
+        const RuntimeRayTracingGeometryResolver& geometry_resolver,
+        bool synchronous,
+        bool allow_in_place
+    );
 
     void refresh_telemetry(
         bool supported,
@@ -93,6 +119,16 @@ private:
 
     std::vector<CachedBlas> blases_;
     std::shared_ptr<render::AccelerationStructure> tlas_;
+    render::AccelerationStructureBuildSizes tlas_sizes_{};
+    // Bound periods of incremental TLAS refits so changing geometry does not
+    // accumulate indefinitely in an old acceleration-tree partition.
+    static constexpr std::uint32_t maximum_consecutive_tlas_refits = 60U;
+    std::uint32_t consecutive_tlas_refits_ = 0U;
+    render::Device* synchronous_device_ = nullptr;
+    render::SubmissionId last_completed_synchronous_submission_ = render::invalid_submission;
+    render::SubmissionId synchronous_recording_start_submission_ = render::invalid_submission;
+    bool synchronous_recording_pending_ = false;
+    bool synchronous_recording_succeeded_ = false;
     std::vector<RuntimeRayTracingBlasKey> previous_blas_keys_;
     std::vector<RuntimeRayTracingInstancePlan> previous_instances_;
     // This mapping is committed only together with a successful active TLAS

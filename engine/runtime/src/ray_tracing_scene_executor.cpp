@@ -9,22 +9,17 @@
 #include <span>
 #include <utility>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace vice::runtime {
 namespace {
 
-[[nodiscard]] bool same_tlas_topology(
-    const std::span<const RuntimeRayTracingBlasKey> previous_blases,
-    const std::span<const RuntimeRayTracingBlasKey> current_blases,
+[[nodiscard]] bool same_instance_topology(
     const std::span<const RuntimeRayTracingInstancePlan> previous_instances,
     const std::span<const RuntimeRayTracingInstancePlan> current_instances
 ) noexcept {
-    if (previous_blases.size() != current_blases.size() ||
-        previous_instances.size() != current_instances.size() ||
-        !std::equal(previous_blases.begin(), previous_blases.end(), current_blases.begin())) {
-        return false;
-    }
+    if (previous_instances.size() != current_instances.size()) return false;
     for (std::size_t index = 0U; index < current_instances.size(); ++index) {
         const auto& previous = previous_instances[index];
         const auto& current = current_instances[index];
@@ -36,6 +31,15 @@ namespace {
         }
     }
     return true;
+}
+
+[[nodiscard]] bool same_build_sizes(
+    const render::AccelerationStructureBuildSizes& left,
+    const render::AccelerationStructureBuildSizes& right
+) noexcept {
+    return left.result_size == right.result_size &&
+        left.build_scratch_size == right.build_scratch_size &&
+        left.update_scratch_size == right.update_scratch_size;
 }
 
 [[nodiscard]] std::vector<RuntimeRayTracingBlasKey> blas_keys(
@@ -177,6 +181,83 @@ RuntimeRayTracingExecutionResult RuntimeRayTracingSceneExecutor::execute(
     const RuntimeRayTracingScenePlan& plan,
     const RuntimeRayTracingGeometryResolver& geometry_resolver
 ) {
+    if (synchronous_device_ != nullptr) {
+        return {.diagnostics = "Runtime ray tracing cannot mix replacement and synchronous frame ownership."};
+    }
+    return execute_impl(device, commands, plan, geometry_resolver, false, false);
+}
+
+RuntimeRayTracingExecutionResult RuntimeRayTracingSceneExecutor::execute_synchronous_frame(
+    render::Device& device,
+    render::CommandList& commands,
+    const RuntimeRayTracingScenePlan& plan,
+    const RuntimeRayTracingGeometryResolver& geometry_resolver
+) {
+    if (!plan) {
+        return {.diagnostics = plan.diagnostics.empty() ?
+            "Runtime ray tracing scene plan is invalid." : plan.diagnostics};
+    }
+    if (!render::supports_acceleration_structures(device.capabilities())) {
+        if (synchronous_recording_pending_) {
+            return {.diagnostics = "Runtime ray tracing cannot discard an uncompleted frame."};
+        }
+        reset();
+        return {};
+    }
+    if (synchronous_recording_pending_) {
+        return {.diagnostics = "Runtime ray tracing previous recorded frame is not confirmed complete."};
+    }
+    if (synchronous_device_ == nullptr && (!blases_.empty() || tlas_ != nullptr)) {
+        return {.diagnostics = "Runtime ray tracing must reset before changing frame ownership."};
+    }
+    if (synchronous_device_ != nullptr && synchronous_device_ != &device) {
+        // An outstanding recording was rejected above. All prior owned GPU
+        // work was confirmed complete; no handles can cross the device change.
+        reset();
+    }
+    synchronous_device_ = &device;
+    const bool supported_backend = device.backend() == render::Backend::metal ||
+        device.backend() == render::Backend::direct3d12;
+    const bool allow_in_place = supported_backend &&
+        last_completed_synchronous_submission_ != render::invalid_submission &&
+        device.completed_submission() >= last_completed_synchronous_submission_;
+    // If a previously confirmed submission ever becomes invalid for this
+    // device, do not fall through to reuse potentially stale GPU data.
+    if (last_completed_synchronous_submission_ != render::invalid_submission &&
+        device.completed_submission() < last_completed_synchronous_submission_) {
+        return {.diagnostics = "Runtime ray tracing lost its completed-frame fence."};
+    }
+    synchronous_recording_start_submission_ = device.completed_submission();
+    synchronous_recording_pending_ = true;
+    synchronous_recording_succeeded_ = false;
+    auto result = execute_impl(device, commands, plan, geometry_resolver, true, allow_in_place);
+    synchronous_recording_succeeded_ = static_cast<bool>(result);
+    return result;
+}
+
+bool RuntimeRayTracingSceneExecutor::complete_synchronous_frame(
+    render::Device& device,
+    const render::SubmissionId submission
+) noexcept {
+    if (synchronous_device_ != &device || !synchronous_recording_pending_ ||
+        !synchronous_recording_succeeded_ || submission == render::invalid_submission ||
+        submission <= last_completed_synchronous_submission_ ||
+        submission <= synchronous_recording_start_submission_ ||
+        device.completed_submission() < submission) return false;
+    last_completed_synchronous_submission_ = submission;
+    synchronous_recording_pending_ = false;
+    synchronous_recording_succeeded_ = false;
+    return true;
+}
+
+RuntimeRayTracingExecutionResult RuntimeRayTracingSceneExecutor::execute_impl(
+    render::Device& device,
+    render::CommandList& commands,
+    const RuntimeRayTracingScenePlan& plan,
+    const RuntimeRayTracingGeometryResolver& geometry_resolver,
+    const bool synchronous,
+    const bool allow_in_place
+) {
     RuntimeRayTracingExecutionResult result;
     if (!plan) {
         result.diagnostics = plan.diagnostics.empty()
@@ -209,6 +290,20 @@ RuntimeRayTracingExecutionResult RuntimeRayTracingSceneExecutor::execute(
         }
     }
 
+    if (synchronous) {
+        // Each native structure can be updated at most once in a frame; the
+        // planner already produces unique keys, but reject malformed input
+        // before recording an in-place operation into a shared allocation.
+        std::unordered_set<world::ResourceId, world::ResourceIdHash> unique_meshes;
+        unique_meshes.reserve(plan.blases.size());
+        for (const auto& blas : plan.blases) {
+            if (!blas.key.mesh.valid() || !unique_meshes.insert(blas.key.mesh).second) {
+                result.diagnostics = "Runtime ray tracing synchronous plan contains an invalid or duplicate BLAS mesh.";
+                return result;
+            }
+        }
+    }
+
     PendingSceneInstanceMap pending_scene_map;
     if (!plan.instances.empty() &&
         !prepare_scene_instance_map(
@@ -230,23 +325,29 @@ RuntimeRayTracingExecutionResult RuntimeRayTracingSceneExecutor::execute(
     previous_by_mesh.reserve(blases_.size());
     for (std::size_t i = 0; i < blases_.size(); ++i) previous_by_mesh.emplace(blases_[i].key.mesh, i);
     std::vector<bool> retained(blases_.size(), false);
+    bool refitted_in_place = false;
     for (const auto& planned_blas : plan.blases) {
         const auto found = previous_by_mesh.find(planned_blas.key.mesh);
         const auto* previous = found == previous_by_mesh.end() ? nullptr : &blases_[found->second];
-        if (previous && previous->key == planned_blas.key && previous->structure) {
+        // The synchronous path checks the real buffer binding even when a
+        // cooked fingerprint has not changed. Recreated/evicted backing
+        // buffers must never silently qualify for a stable-handle update.
+        const auto resolved = synchronous ? geometry_resolver(planned_blas.key) : std::nullopt;
+        if (previous && previous->key == planned_blas.key && previous->structure &&
+            (!synchronous || (resolved && previous->binding == *resolved))) {
             next_blases.push_back(*previous);
             retained[found->second] = true;
             ++result.counters.blas_reuses;
             continue;
         }
 
-        const auto binding = geometry_resolver(planned_blas.key);
+        const auto binding = synchronous ? resolved : geometry_resolver(planned_blas.key);
         if (!binding.has_value()) {
             result.diagnostics = "Runtime ray tracing could not resolve resident geometry for a BLAS plan.";
             return result;
         }
         const bool replaces_mesh_generation = previous != nullptr;
-        const bool can_refit = replaces_mesh_generation && previous->structure != nullptr &&
+        bool can_refit = replaces_mesh_generation && previous->structure != nullptr &&
             binding->bind_mesh_fingerprint != 0U && previous->binding == *binding &&
             previous->key.stable_id == planned_blas.key.stable_id &&
             previous->key.vertex_count == planned_blas.key.vertex_count &&
@@ -285,24 +386,37 @@ RuntimeRayTracingExecutionResult RuntimeRayTracingSceneExecutor::execute(
             result.diagnostics = "Runtime ray tracing could not query BLAS build sizes.";
             return result;
         }
-        auto native = render::create_acceleration_structure(device, build_desc, sizes);
-        if (native == nullptr) {
-            result.diagnostics = "Runtime ray tracing could not allocate a BLAS.";
-            return result;
+        // Both supported native APIs permit the same source and destination.
+        // Reuse only an exactly matching allocation footprint, otherwise build
+        // a new structure and let the TLAS see the new native handle.
+        if (synchronous && can_refit && !same_build_sizes(previous->sizes, sizes)) can_refit = false;
+        const bool in_place = allow_in_place && can_refit;
+        std::shared_ptr<render::AccelerationStructure> structure;
+        if (in_place) {
+            structure = previous->structure;
+        } else {
+            structure = render::create_acceleration_structure(device, build_desc, sizes);
+            if (structure == nullptr) {
+                result.diagnostics = "Runtime ray tracing could not allocate a BLAS.";
+                return result;
+            }
         }
         auto* const source = can_refit ? previous->structure.get() : nullptr;
-        if (!render::build_acceleration_structure(commands, *native, build_desc, source)) {
+        if (!render::build_acceleration_structure(commands, *structure, build_desc, source)) {
             result.diagnostics = can_refit
                 ? "Runtime ray tracing could not record a BLAS refit."
                 : "Runtime ray tracing could not record a BLAS build.";
             return result;
         }
-
-        std::shared_ptr<render::AccelerationStructure> structure{std::move(native)};
+        if (in_place) {
+            retained[found->second] = true;
+            refitted_in_place = true;
+        }
         next_blases.push_back(CachedBlas{
             .key = planned_blas.key,
             .binding = *binding,
             .structure = std::move(structure),
+            .sizes = sizes,
         });
         if (can_refit) {
             ++result.counters.blas_refits;
@@ -321,6 +435,8 @@ RuntimeRayTracingExecutionResult RuntimeRayTracingSceneExecutor::execute(
     if (plan.instances.empty()) {
         blases_ = std::move(next_blases);
         tlas_.reset();
+        tlas_sizes_ = {};
+        consecutive_tlas_refits_ = 0U;
         previous_blas_keys_ = current_blas_keys;
         previous_instances_.clear();
         active_scene_instance_indices_.clear();
@@ -358,13 +474,18 @@ RuntimeRayTracingExecutionResult RuntimeRayTracingSceneExecutor::execute(
         return result;
     }
 
-    const bool topology_matches = tlas_ != nullptr && same_tlas_topology(
-        previous_blas_keys_,
-        current_blas_keys,
-        previous_instances_,
-        plan.instances
-    );
-    if (topology_matches && previous_instances_ == plan.instances) {
+    const bool same_blas_handles = blases_.size() == next_blases.size() && std::equal(
+        blases_.begin(), blases_.end(), next_blases.begin(), [](const auto& left, const auto& right) {
+            return left.key.mesh == right.key.mesh && left.structure == right.structure;
+        });
+    const bool matching_blas_topology = synchronous ? same_blas_handles :
+        previous_blas_keys_ == current_blas_keys;
+    bool topology_matches = tlas_ != nullptr && matching_blas_topology &&
+        same_instance_topology(previous_instances_, plan.instances);
+    // In-place BLAS deformation may change its bounds with identical instance
+    // transforms. Those changes still require TLAS refit; do not reuse a stale
+    // top-level tree merely because the instance descriptors are unchanged.
+    if (topology_matches && previous_instances_ == plan.instances && !refitted_in_place) {
         if (!record_scene_instance_map_copy(commands, pending_scene_map, result.diagnostics)) {
             return result;
         }
@@ -386,14 +507,24 @@ RuntimeRayTracingExecutionResult RuntimeRayTracingSceneExecutor::execute(
         result.diagnostics = "Runtime ray tracing could not query TLAS build sizes.";
         return result;
     }
-    auto next_tlas_native = render::create_acceleration_structure(device, tlas_desc, tlas_sizes);
-    if (next_tlas_native == nullptr) {
-        result.diagnostics = "Runtime ray tracing could not allocate a TLAS.";
-        return result;
+    if (synchronous && topology_matches &&
+        (!same_build_sizes(tlas_sizes_, tlas_sizes) ||
+         consecutive_tlas_refits_ >= maximum_consecutive_tlas_refits)) {
+        topology_matches = false;
     }
-
+    const bool tlas_in_place = allow_in_place && topology_matches;
+    std::shared_ptr<render::AccelerationStructure> next_tlas;
+    if (tlas_in_place) {
+        next_tlas = tlas_;
+    } else {
+        next_tlas = render::create_acceleration_structure(device, tlas_desc, tlas_sizes);
+        if (next_tlas == nullptr) {
+            result.diagnostics = "Runtime ray tracing could not allocate a TLAS.";
+            return result;
+        }
+    }
     render::AccelerationStructure* source = topology_matches ? tlas_.get() : nullptr;
-    if (!render::build_acceleration_structure(commands, *next_tlas_native, tlas_desc, source)) {
+    if (!render::build_acceleration_structure(commands, *next_tlas, tlas_desc, source)) {
         result.diagnostics = topology_matches
             ? "Runtime ray tracing could not record a TLAS refit."
             : "Runtime ray tracing could not record a TLAS build.";
@@ -403,9 +534,9 @@ RuntimeRayTracingExecutionResult RuntimeRayTracingSceneExecutor::execute(
         return result;
     }
 
-    std::shared_ptr<render::AccelerationStructure> next_tlas{std::move(next_tlas_native)};
     blases_ = std::move(next_blases);
     tlas_ = std::move(next_tlas);
+    tlas_sizes_ = tlas_sizes;
     previous_blas_keys_ = current_blas_keys;
     previous_instances_ = plan.instances;
     if (pending_scene_map.changed) {
@@ -415,8 +546,10 @@ RuntimeRayTracingExecutionResult RuntimeRayTracingSceneExecutor::execute(
     }
     if (topology_matches) {
         ++result.counters.tlas_refits;
+        consecutive_tlas_refits_ = saturating_add(consecutive_tlas_refits_, 1U);
     } else {
         ++result.counters.tlas_builds;
+        consecutive_tlas_refits_ = 0U;
     }
     refresh_telemetry(true, result.counters);
     return result;
@@ -425,6 +558,13 @@ RuntimeRayTracingExecutionResult RuntimeRayTracingSceneExecutor::execute(
 void RuntimeRayTracingSceneExecutor::reset() noexcept {
     blases_.clear();
     tlas_.reset();
+    tlas_sizes_ = {};
+    consecutive_tlas_refits_ = 0U;
+    synchronous_device_ = nullptr;
+    last_completed_synchronous_submission_ = render::invalid_submission;
+    synchronous_recording_start_submission_ = render::invalid_submission;
+    synchronous_recording_pending_ = false;
+    synchronous_recording_succeeded_ = false;
     previous_blas_keys_.clear();
     previous_instances_.clear();
     active_scene_instance_indices_.clear();
