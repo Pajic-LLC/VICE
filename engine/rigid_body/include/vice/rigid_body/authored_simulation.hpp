@@ -127,6 +127,13 @@ public:
     // solver-grounded root before releasing the graph. No caller "ready" flag.
     [[nodiscard]] ragdoll::Result recover_matching_articulation(world::PersistentId,world::GlobalPosition,
         const world::AnimationPlayer&,const presentation::System&);
+    // Queue a one-shot bounded motor attempt using only an actually sampleable registered actor rig.
+    // No capsule restoration, root relocation, animation selection or handoff declaration here.
+    [[nodiscard]] ragdoll::Result start_matching_articulation_alignment(world::PersistentId, std::uint64_t activation,
+        world::GlobalPosition candidate,const world::AnimationPlayer& clip,const presentation::System&,
+        ragdoll::AlignPolicy policy);
+    struct AlignmentObservation { ragdoll::AlignState state=ragdoll::AlignState::idle;ragdoll::AlignError error{}; };
+    [[nodiscard]] std::optional<AlignmentObservation> articulation_alignment(world::PersistentId,std::uint64_t activation)const noexcept;
     [[nodiscard]] articulated_host::Phase articulation_phase(world::PersistentId owner)const noexcept;
     // Active balance is only available to an explicitly admitted physical session.
     [[nodiscard]] std::optional<ragdoll::BalancePhase> articulation_balance_phase(world::PersistentId owner)const noexcept;
