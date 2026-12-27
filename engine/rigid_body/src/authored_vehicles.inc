@@ -27,6 +27,8 @@ bool AuthoredSimulation::State::drive_vehicles() {
         record.observed.forward_speed=math::dot(body->linear_velocity,forward);
         for(std::size_t wheel=0;wheel<4;++wheel) {
             auto& observed=record.observed.wheels[wheel];
+            const float prior_spin=record.spin[wheel];
+            record.spin[wheel]=0;
             observed.suspension_length=v.suspension_travel;
             const auto mount=vehicle_add(body->position,vehicle_rotate(body->orientation,
                 {(wheel%2==0?-0.5F:0.5F)*v.track,v.mount_height,(wheel<2?0.5F:-0.5F)*v.wheelbase}));
@@ -47,20 +49,49 @@ bool AuthoredSimulation::State::drive_vehicles() {
             direction=math::normalize(direction-vehicle_scale(hit->normal,math::dot(direction,hit->normal)));
             const auto side=math::normalize(math::cross(hit->normal,direction));
             const float speed=math::dot(relative,direction),slip=math::dot(relative,side);
-            const float drive=v.throttle*v.drive_force*0.25F;
-            const float braking=std::clamp(-speed*body->mass/(4*dt)-drive,-v.brake*v.brake_force*0.25F,v.brake*v.brake_force*0.25F);
+            const auto& tires=record.tires;
+            const bool front=wheel<2;
+            const float bias=tires ? (front?tires->front_drive:1-tires->front_drive) : .5F;
+            const float drive=v.throttle*v.drive_force*(.5F*bias);
+            const float brake_share=tires ? (front?tires->front_brake:1-tires->front_brake) : .5F;
+            const float parking=tires&&!front ? tires->handbrake : 0;
+            const float brake_force=.5F*v.brake_force*std::max(parking,v.brake*brake_share);
+            const float braking=std::clamp(-speed*body->mass/(4*dt)-drive,-brake_force,brake_force);
             float longitudinal=drive+braking;
             float lateral=-slip*std::min(v.lateral_stiffness,body->mass/(4*dt));
+
+            float limit=std::min(10.0F,v.tire_friction*surface->friction)*load;
+            // Integrate excess wheel force as tread speed above rolling.
+            // Stored spin consumes grip on lift until it dissipates. Brake
+            // lock releases lateral authority without creating drive torque.
+            float& spin=record.spin[wheel];
+            if(tires) {
+                spin=prior_spin;
+                const float slide=std::clamp(std::hypot(spin,slip)*.25F,0.F,1.F);
+                limit*=std::lerp(1.F,tires->sliding_grip,slide);
+                lateral*=1-.82F*std::max(parking,std::min(1.F,std::abs(spin)*.125F));
+                const float available=std::sqrt(std::max(0.F,limit*limit-std::min(.85F*limit*limit,lateral*lateral)));
+                const float wanted=drive+spin*tires->effective_mass/dt;
+                const float delivered=std::clamp(wanted,-available,available);
+                const float residual=wanted-delivered;
+                spin=std::clamp(std::copysign(std::max(0.F,std::abs(residual)-brake_force),residual)
+                                *dt/tires->effective_mass,-65.F,65.F);
+                longitudinal=delivered+std::clamp(-speed*body->mass/(4*dt)-delivered,-brake_force,brake_force);
+            }
             const float demand=std::hypot(longitudinal,lateral);
-            const float limit=std::min(10.0F,v.tire_friction*surface->friction)*load;
             if(demand>limit && demand>0){longitudinal*=limit/demand;lateral*=limit/demand;}
             const auto force=vehicle_add(vehicle_scale(hit->normal,load),vehicle_add(vehicle_scale(direction,longitudinal),vehicle_scale(side,lateral)));
             const auto impulse=vehicle_scale(force,dt);
-            if(!target->apply_body_impulse(*participant,impulse,hit->point))return false;
+            // Shorten the tire roll arm only. Spring and longitudinal
+            // impulses still act at the contact, preserving pitch and travel.
+            const auto relief=tires ? vehicle_scale(side,lateral*dt*tires->roll_relief) : math::Vec3{};
+            if(!target->apply_body_impulse(*participant,impulse-relief,hit->point))return false;
+            if(tires && !target->apply_body_impulse(*participant,relief,
+                vehicle_add(hit->point,vehicle_scale(up,math::dot(body->position-hit->point,up)))))return false;
             if(road.expected_body.motion==world::RigidMotion::dynamic_body && !target->apply_body_impulse(hit->participant,vehicle_scale(impulse,-1),hit->point))return false;
             observed={true,road.owner,surface->id,
                 {region->origin.x+hit->point.x,region->origin.y+hit->point.y,region->origin.z+hit->point.z},
-                hit->normal,length,load,longitudinal,lateral};
+                hit->normal,length,load,longitudinal,lateral,spin,slip};
         }
     }
     return true;
@@ -83,7 +114,13 @@ bool AuthoredSimulation::State::publish_vehicles() {
     }
     vehicle_revision=world->vehicle_revision();return true;
 }
-VehicleControlResult AuthoredSimulation::control_vehicle(world::PersistentId owner,float throttle,float steering,float brake) {
+VehicleControlResult AuthoredSimulation::control_vehicle(world::PersistentId owner,float throttle,float steering,float brake,const TireControl* tires) {
+    if(tires) {
+        const auto unit=[](float x){return x>=0 && x<=1;};
+        if(!unit(tires->front_drive)||!unit(tires->front_brake)||!unit(tires->sliding_grip)||
+           !unit(tires->roll_relief)||!unit(tires->handbrake)||
+           !(tires->effective_mass>=1 && tires->effective_mass<=10000))return VehicleControlResult::invalid_argument;
+    }
     if(!std::isfinite(throttle)||!std::isfinite(steering)||!std::isfinite(brake)||std::abs(throttle)>1||std::abs(steering)>1||brake<0||brake>1)return VehicleControlResult::invalid_argument;
     if(!state_->world)return VehicleControlResult::not_found;
     const auto found=state_->vehicle_lookup.find(owner);
@@ -97,6 +134,8 @@ VehicleControlResult AuthoredSimulation::control_vehicle(world::PersistentId own
     if(region->fidelity==world::RegionFidelity::inactive)return VehicleControlResult::inactive_region;
     auto current=record.expected;current.throttle=throttle;current.steering=steering;current.brake=brake;
     if(!state_->world->set_vehicle(record.entity,current))return VehicleControlResult::reset_required;
+    if(tires) record.tires=*tires;
+    else {record.tires.reset();record.spin={};}
     record.expected=current;record.observed.state=current;state_->vehicle_revision=state_->world->vehicle_revision();
     return VehicleControlResult::applied;
 }

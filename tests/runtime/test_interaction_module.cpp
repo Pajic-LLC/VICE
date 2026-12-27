@@ -50,6 +50,7 @@ public:
     }
     void on_frame(Context& c,Frame& f) override {
         CameraPose pose;CharacterAttachmentSnapshot a;
+        valid_ &= c.set_render_mesh_pose(entity(4), {}) == Result::wrong_phase;
         valid_ &= c.read_camera_pose(entity(4),pose)==Result::success && c.set_camera_pose(entity(4),pose)==Result::wrong_phase;
         CameraLens lens;
         valid_ &= c.read_camera_lens(entity(4), lens) == Result::success &&

@@ -50,6 +50,19 @@ public:
         EntitySnapshot state;
         ok_ &= context.read_entity(entity(2), state) == Result::success;
         ok_ &= context.set_body_velocity(entity(2), {}) == Result::wrong_phase;
+        CameraPose eye;
+        RenderMeshPose trim;
+        eye.position[0] = trim.position[0] = state.position[0];
+        eye.position[1] = state.position[1] + 1;
+        trim.position[1] = state.position[1];
+        ok_ &= context.set_camera_pose(entity(6), eye) == Result::success;
+        ok_ &= context.set_render_mesh_pose(entity(7), trim) == Result::success;
+        ok_ &= context.set_render_mesh_pose(entity(2), trim) == Result::invalid_argument;
+        ok_ &= context.set_camera_lens(entity(6), {}) == Result::wrong_phase;
+        Result background = Result::success;
+        std::thread worker{[&] { background = context.set_camera_pose(entity(6), eye); }};
+        worker.join();
+        ok_ &= background == Result::wrong_phase;
         frame.clear_color.red = ok_ ? 0.75F : 0.0F;
     }
     void on_stop(Context& context) override {
@@ -57,6 +70,7 @@ public:
     }
 };
 }
+extern "C" VICE_GAME_MODULE_EXPORT void vice_enable_frame_poses_v1() {}
 VICE_GAME_MODULE(Gameplay)
 extern "C" VICE_GAME_MODULE_EXPORT std::uint32_t vice_gameplay_probe() noexcept {
     vice::runtime::module::EntitySnapshot snapshot;

@@ -4,8 +4,8 @@
 using vice::presentation::ContentBudget;
 static_assert([] {
     ContentBudget budget;
-    const auto max = ContentBudget::pool_bytes;
-    if (!budget.admit(true, max) || !budget.admit(false, max)) return false;
+    static_assert(ContentBudget::pcm_bytes == 96U * 1024U * 1024U);
+    if (!budget.admit(true, ContentBudget::rig_bytes) || !budget.admit(false, ContentBudget::pcm_bytes)) return false;
     return !budget.admit(true, 1) && !budget.admit(false, 1) &&
            !budget.admit(false, std::numeric_limits<std::uintmax_t>::max()) && budget.files == 2;
 }());

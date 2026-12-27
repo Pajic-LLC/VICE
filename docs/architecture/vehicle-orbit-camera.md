@@ -19,14 +19,20 @@ The frame follows the transformed geometric center, with no driver shoulder
 offset and a slightly elevated rear home pitch. The shared camera uses a sphere
 enclosing the scaled authored chassis box to derive a distance from the narrower
 applied/target vertical lens cone; standard, wide and close modes stay distinct.
-In a steady unobstructed landscape view the entire box fits within that cone
-for every orbit yaw. Retaining the original smoothed tracking allows temporary
-lag during fast chassis movement. The collision arm can retract near obstacles,
-so complete framing is not promised inside a confined space.
+In a settled unobstructed landscape view the entire box fits within that cone
+for every orbit yaw. The opted-in translational pivot now uses the fresh
+chassis observation every fixed simulation update. Absolute world-position
+smoothing made the prior aim and obstruction queries trail with road speed
+(approximately 3.33 m at 30 m/s with a 120 Hz update and 115 ms time constant).
+Only the angular orbit, lens and arm recovery retain intentional damping. The
+host still executes ordinary module updates before the subsequent physics tick;
+this is not a new render-time interpolation/zero-frame-latency claim. The
+collision arm can retract near obstacles, so complete framing is not promised
+inside a confined space.
 
 Right-stick response, angle sign, quiet recentring delay/rate, rear look and
 modal ownership retain existing behavior. Only the optional vehicle home pitch
-and framing change. Three collision rays originate at the actual smoothed
+and framing/tracking change. Three collision rays originate at the fresh
 chassis boom center and exclude the exact carrier; extension remains damped,
 while obstacles retract the arm immediately. A collision too close for a usable
 eye position rejects the unsafe pose. A carrier/region change resets
@@ -36,5 +42,8 @@ first-person authored cabin-eye and local view path remain independent.
 The profile provides no physics, model import, seat, input mapping or platform
 API changes. Portable host-callback tests prove the geometry, complete framing
 in clear space, collision contraction/extension, original controls, carrier
-isolation and legacy parity. Native camera feel and visual validation remain
+isolation and legacy parity. Moving trajectories exercise 30, 60, 120 Hz and
+mixed update intervals, hard acceleration, turns, brakes, reversing, manual
+look and real callback ray origins; they check the actual fresh chassis aim
+and boom (not a simulated replacement camera). Native camera feel and visual validation remain
 consumer-specific.

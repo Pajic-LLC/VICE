@@ -1,4 +1,5 @@
-#include <vice/runtime/motor_drivetrain.hpp>
+#include <vice/runtime/induction_voice.hpp>
+#include <vice/runtime/drive_feedback.hpp>
 #include <vice/runtime/standard_gameplay_controls.hpp>
 #include <cmath>
 #include <cstdlib>
@@ -11,6 +12,174 @@ g::CouplingProfile profile(){g::CouplingProfile p{};p.motor={};p.motor.induction
 sdk::VehicleSnapshot observation(float speed=0,bool contact=true){sdk::VehicleSnapshot v{};v.forward_speed=speed;for(auto& w:v.wheels)w.grounded=contact;return v;}
 constexpr double dt=1./120;
 int main(){
+ {
+    sdk::GamepadSnapshot p;
+    p.connected=p.focused=p.armed=1;
+    p.right_trigger=p.left_trigger=p.right_x=1;
+    p.buttons=sdk::gamepad_mask(sdk::GamepadButton::right_shoulder);
+    const auto input=g::driving_pad(p,false);
+    ck(input.hand && input.gas>.99F && input.brake>.99F && input.look.x>.99F,"independent controls");
+    ck(g::driving_pad(p,true).look.x==0,"wheel owns orbit");
+    p.armed=0;ck(!g::driving_pad(p,false).hand,"unarmed pad");
+    g::RoadFeedback fx;
+    sdk::TireMotion slip{{0,0,45,45},{}};
+    fx.observe(slip,0,.1F);
+    g::LinkedDrive d{};
+    d.valid=d.force_authorized=true;d.estimated_gear=1;d.throttle=1;d.rpm=900;
+    fx.couple(d,{},0);
+    ck(d.throttle==0 && d.rpm==6000 && fx.scrub>.9F,"driven axle reaches limiter");
+    ck(fx.governor(observation(),.2F).forward_speed==0 &&
+       fx.governor(observation(10),.2F).forward_speed==12,"bounded governor");
+    g::VehicleWake<2> wake;
+    wake.emit({1e8,0,0},{2,1,0},.12F);
+    wake.advance(.1F,2,1);
+    ck(wake.particles[0].point[0]>1e8 && wake.particles[0].velocity.x<2,"detached plume");
+    wake.advance(.1F,2,1);
+    ck(wake.particles[0].remaining==0,"plume expiry");
+    fx.observe(slip,1,.1F);ck(fx.driven_spin==0,"undriven wheel");
+    for(int j=0;j<120;++j)fx.receiver(0,.4F,.01F);
+    ck(fx.receiver(1,.4F,.2F)<.65F,"radio envelope");
+    g::InductionVoice blower;
+    g::InductionProfile ip{1500,3000,.008F,.04F,.54F,1,.1F,.4F,3};
+    ip.pedal_presence=.25F;d.rpm=900;
+    ck(blower.configure(ip)&&blower.step(d,1,true).gain>.15F,"first tick induction");
+    ip.pedal_presence=NAN;ck(!blower.configure(ip),"invalid presence");
+ }
+ {
+    g::InductionVoice blower;
+    g::LinkedDrive driven{};
+    driven.valid = driven.force_authorized = true;
+    driven.rpm = 4000;
+    g::InductionProfile profile{1000,3200,.01F,.025F,.65F,.75F,.1F,.5F,9};
+    ck(blower.configure(profile), "configure induction");
+    ck(!blower.step(driven,1,true).tip_in, "no edge at startup on held input");
+    blower.step(driven,0,true);
+    ck(blower.step(driven,1,true).tip_in, "new pedal opens bypass voice");
+    blower.step(driven,0,true);
+    ck(!blower.step(driven,1,true).tip_in, "debounce");
+    for (int i=0;i<30;++i) ck(!blower.step(driven,1,true).tip_in, "no held retrigger");
+    driven.shift_cut = true;
+    for (int i=0;i<20;++i) ck(blower.step(driven,1,true).gain >= .64F, "retain loaded whine");
+    ck(blower.step(driven,1,true).release == 0, "held pedal does not vent on shift");
+    ck(blower.step(driven,0,true).release > .64F, "lift reports pressure before decay");
+    for (int i=0;i<20;++i) ck(blower.step(driven,0,true).release == 0, "one vent per lift");
+    ck(blower.step(driven,0,true).gain < .01F, "actual lift vents even in shift");
+    driven.shift_cut = false;
+    driven.neutral_rev = true;
+    for (int i=0;i<30;++i) blower.step(driven,1,true);
+    ck(std::abs(blower.step(driven,1,true).gain-.75F)<.001F, "free rev tuning");
+    driven.force_authorized = false;
+    ck(blower.step(driven,1,true).gain==0, "authority reset");
+    driven.force_authorized = true;
+    ck(!blower.step(driven,1,true).tip_in && !blower.step(driven,0,false).tip_in, "rearm");
+    profile.shift_recovery_seconds = .12F;
+    ck(blower.configure(profile), "opt in to shift recovery");
+    driven.neutral_rev = false;
+    blower.step(driven,0,true);
+    driven.shift_cut = true;
+    for (int i=0; i<20; ++i) {
+        auto cut = blower.step(driven,1,true);
+        ck(!cut.tip_in && cut.gain==0, "store fresh opening through cut");
+    }
+    driven.shift_cut = false;
+    auto resume = blower.step(driven,1,true);
+    ck(resume.tip_in && resume.gain>0 && resume.gain<.1F, "delayed attack on re-engagement");
+    for (int i=0; i<90; ++i) ck(!blower.step(driven,1,true).tip_in, "one deferred edge");
+    ck(blower.step(driven,1,true).gain>.99F, "pressure recovers");
+    driven.shift_cut = true;
+    blower.step(driven,0,true);
+    blower.step(driven,1,true);
+    blower.step(driven,0,true);
+    driven.shift_cut = false;
+    ck(!blower.step(driven,0,true).tip_in, "release cancels queued attack");
+    profile.shift_recovery_seconds = std::numeric_limits<float>::infinity();
+    ck(!blower.configure(profile), "invalid recovery time");
+    profile.shift_recovery_seconds = 0;
+    profile.pressure_variation = .25F;
+    g::InductionVoice repeat;
+    ck(blower.configure(profile) && repeat.configure(profile), "pressure opt-in");
+    float lo = 1, hi = 0;
+    for (int i=0; i<1800; ++i) {
+        const auto a = blower.step(driven,.8F,true);
+        const auto b = repeat.step(driven,.8F,true);
+        ck(a.gain==b.gain && !a.tip_in && !a.release, "repeatable hold with no new edges");
+        if (i>60) { lo = std::min(lo,a.gain); hi = std::max(hi,a.gain); }
+    }
+    ck(lo >= .479F && hi <= .801F && hi-lo > .1F, "bounded moving pressure");
+    ck(blower.step(driven,0,true).release>.63F, "physical stored pressure independent of variation");
+    for (int i=0; i<90; ++i) blower.step(driven,0,true);
+    ck(blower.step(driven,0,true).gain==0, "no flutter at rest");
+    profile.pressure_variation = .51F;
+    ck(!blower.configure(profile), "excess pressure modulation");
+    profile.pressure_variation = 0;
+    profile.trigger_pedal = profile.rearm_pedal;
+    ck(!blower.configure(profile) && blower.step(driven,1,true).gain==0, "invalid profile clears state");
+ }
+
+ {
+    g::InductionVoice base, tuned;
+    g::InductionProfile p{1000,4000,.025F,.09F,.12F,.8F,.1F,.5F,10,.1F};
+    ck(base.configure(p), "legacy bypass");
+    p.upshift_fall_seconds = .024F;
+    p.downshift_gain = .3F;
+    ck(tuned.configure(p), "directional shift response");
+    g::LinkedDrive d{};
+    d.valid=d.force_authorized=true;
+    d.rpm=5000;
+    d.estimated_gear=2;
+    for (int i=0; i<90; ++i) ck(tuned.step(d,1,true).gain==base.step(d,1,true).gain, "unchanged hold");
+    d.estimated_gear=3;
+    d.shift_cut=true;
+    for (int i=0; i<8; ++i) ck(tuned.step(d,1,true).gain<base.step(d,1,true).gain, "faster powered cut");
+    d.shift_cut=false;
+    d.rpm=2600;
+    for (int i=0; i<160; ++i) tuned.step(d,0,true);
+    d.estimated_gear=2;
+    d.shift_cut=true;
+    d.rpm=3000;
+    auto match=tuned.step(d,0,true);
+    ck(match.gain>0 && !match.tip_in && !match.release, "rev match follows rising crank without a pedal edge");
+    ck(tuned.step(d,0,true).gain<match.gain, "no repeated blip");
+    d.force_authorized=false;
+    ck(tuned.step(d,0,true).gain==0, "cancel on authority loss");
+    d.force_authorized=true;
+    d.rpm=4700;
+    ck(tuned.step(d,0,true).gain==0, "no stale downshift on reentry");
+    p.downshift_gain=1.01F;
+    ck(!tuned.configure(p), "invalid blip");
+    p.downshift_gain=0;
+    p.upshift_fall_seconds=std::numeric_limits<float>::quiet_NaN();
+    ck(!tuned.configure(p), "invalid shift fall time");
+ }
+ {
+    g::SweepMotion sweep;
+    for (int i=0; i<120; ++i) ck(sweep.step(1+i/120.F,true)==1, "uninterrupted sweep");
+    for (int i=0; i<90; ++i) sweep.step(2+(i%2)*.012F,true);
+    ck(sweep.step(2,true)==0, "oscillating hold falls back to steady layers");
+    for (int i=0; i<30; ++i) sweep.step(2+i/120.F,true);
+    ck(sweep.step(2.25F,true)==1, "pull recovers after hold");
+    ck(sweep.step(2,false)==0 && sweep.step(1,true)==1, "reopen immediately");
+    ck(sweep.step(std::numeric_limits<float>::quiet_NaN(),true)==0, "invalid sweep target");
+
+    sdk::MotorTune tune{};
+    auto v = observation(16);
+    v.brake = 1;
+    sdk::MotorDrive motor{};
+    motor.gear = 3;
+    ck(motor.update(tune,v,1.F/120) && motor.gear == 3, "unchanged coast threshold by default");
+    tune.brake_downshift_rpm = 2800;
+    v.brake = .1F;
+    ck(motor.update(tune,v,1.F/120) && motor.gear == 3, "light brake retains gear");
+    v.brake = 1;
+    ck(motor.update(tune,v,1.F/120) && motor.gear == 2 && motor.shift_left > 0 &&
+       motor.load == 0 && motor.boost == 0, "firm brake selects lower gear without power");
+    tune.brake_downshift_rpm = 5000;
+    v.forward_speed = 19;
+    ck(motor.update(tune,v,.6F) && motor.gear == 2, "reject projected over-rev in first");
+    tune.brake_downshift_rpm = std::numeric_limits<float>::quiet_NaN();
+    ck(!tune.valid(), "non-finite brake tune");
+ }
+
  g::MotorDrivetrain link;ck(link.configure(profile()),"explicit game tune");
  auto p=profile();
  auto out=link.step(observation(),{1,0,true},{0,.88F,false},false,false,dt);

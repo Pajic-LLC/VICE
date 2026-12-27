@@ -331,6 +331,11 @@ struct VehicleWheelSnapshot {
     Vector3 normal{};
     float suspension_length=0,normal_force=0,longitudinal_force=0,lateral_force=0;
 };
+struct TireProfile {
+    float front_drive=.5F, front_brake=.6F, sliding_grip=.8F, roll_relief=0;
+    float effective_mass=100, handbrake=0;
+};
+struct TireMotion { float spin_mps[4]{}, side_mps[4]{}; };
 struct VehicleSnapshot {
     std::uint32_t size=sizeof(VehicleSnapshot);
     float throttle=0,steering=0,brake=0,forward_speed=0;
@@ -445,7 +450,7 @@ struct AudioSnapshot {
 };
 struct MotorLayer {
     EntityId sound{}; // Sound resource ID, not an emitter entity.
-    std::uint32_t turns = 0, bank = 0; // revolutions per loop, 0 coast / 1 drive / 2 induction
+    std::uint32_t turns = 0, bank = 0; // revolutions per loop, 0 coast / 1 drive / 2 induction / 3 independent induction
     float gain = 1;
 };
 struct AudioProgramSnapshot {
@@ -840,6 +845,11 @@ struct HostApi {
     Result (*bind_motor)(void*, EntityId, const MotorLayer*, std::uint32_t, float) noexcept = nullptr;
     Result (*control_motor)(void*, EntityId, float, float, float, float) noexcept = nullptr;
     Result (*publish_developer_vehicle_hud)(void*,const DeveloperVehicleTelemetry*) noexcept = nullptr;
+    Result (*motor_path)(void*, EntityId, float, float, float) noexcept = nullptr;
+    Result (*motor_cue)(void*, EntityId, EntityId, float) noexcept = nullptr;
+    Result (*motor_take)(void*, EntityId, EntityId, float, float) noexcept = nullptr;
+    Result (*drive_tires)(void*,EntityId,float,float,float,const TireProfile*,TireMotion*) noexcept=nullptr;
+    Result (*motor_room)(void*,EntityId,float,float) noexcept=nullptr;
 };
 
 inline constexpr std::size_t host_api_v1_size = offsetof(HostApi, read_entity);
@@ -859,6 +869,19 @@ inline constexpr const char* motor_v1_opt_in = "vice_enable_motor_audio_v1";
 inline constexpr const char* developer_vehicle_hud_v1_opt_in="vice_enable_developer_vehicle_hud_v1";
 inline constexpr std::size_t host_api_v1_developer_vehicle_hud_extent=
     offsetof(HostApi,publish_developer_vehicle_hud)+sizeof(decltype(HostApi::publish_developer_vehicle_hud));
+
+// Opt in to absolute camera and render-only mesh poses in on_frame, after
+// physics. These writes persist in World. Do not integrate motion in on_frame.
+inline constexpr const char* frame_poses_v1_opt_in = "vice_enable_frame_poses_v1";
+inline constexpr const char* motor_acoustics_v1_opt_in = "vice_enable_motor_acoustics_v1";
+inline constexpr std::size_t host_api_v1_motor_acoustics_extent =
+    offsetof(HostApi, motor_cue) + sizeof(decltype(HostApi::motor_cue));
+inline constexpr const char* motor_take_v1_opt_in = "vice_enable_motor_take_v1";
+inline constexpr std::size_t host_api_v1_motor_take_extent =
+    offsetof(HostApi, motor_take) + sizeof(decltype(HostApi::motor_take));
+
+inline constexpr const char* drive_v1_opt_in="vice_enable_drive_v1";
+inline constexpr std::size_t host_api_v1_drive_extent=offsetof(HostApi,motor_room)+sizeof(decltype(HostApi::motor_room));
 
 struct ModuleApi {
     std::uint32_t abi_version = module::abi_version;
@@ -998,6 +1021,16 @@ public:
     [[nodiscard]] Result read_vehicle(EntityId id,VehicleSnapshot& output) const noexcept {
         if(!host_ || host_->size<offsetof(HostApi,read_vehicle)+sizeof(host_->read_vehicle) || !host_->read_vehicle)return Result::unavailable;
         return host_->read_vehicle(host_->context,id,&output);
+    }
+    // Returns contact motion from the last completed physics tick.
+    [[nodiscard]] Result drive_tires(EntityId id,float throttle,float steer,float brake,
+                                     const TireProfile& tires,TireMotion& motion) const noexcept {
+        if(!host_||host_->size<host_api_v1_drive_extent||!host_->drive_tires)return Result::unavailable;
+        return host_->drive_tires(host_->context,id,throttle,steer,brake,&tires,&motion);
+    }
+    [[nodiscard]] Result motor_room(EntityId id,float send,float decay) const noexcept {
+        if(!host_||host_->size<host_api_v1_drive_extent||!host_->motor_room)return Result::unavailable;
+        return host_->motor_room(host_->context,id,send,decay);
     }
     [[nodiscard]] Result control_vehicle(EntityId id,float throttle,float steering,float brake) const noexcept {
         if(!host_ || host_->size<offsetof(HostApi,control_vehicle)+sizeof(host_->control_vehicle) || !host_->control_vehicle)return Result::unavailable;
@@ -1151,6 +1184,23 @@ public:
     [[nodiscard]] Result control_motor(EntityId output, float rpm, float load, float boost, float gain) const noexcept {
         if (!host_ || host_->size < host_api_v1_motor_extent || !host_->control_motor) return Result::unavailable;
         return host_->control_motor(host_->context, output, rpm, load, boost, gain);
+    }
+    // Positive radial speed recedes. Cabin blend 1 routes to the center.
+    [[nodiscard]] Result motor_path(EntityId output, float radial_mps, float cabin, float cutoff_hz) const noexcept {
+        if (!host_ || host_->size < host_api_v1_motor_acoustics_extent || !host_->motor_path)
+            return Result::unavailable;
+        return host_->motor_path(host_->context, output, radial_mps, cabin, cutoff_hz);
+    }
+    [[nodiscard]] Result motor_cue(EntityId output, EntityId sound, float gain) const noexcept {
+        if (!host_ || host_->size < host_api_v1_motor_acoustics_extent || !host_->motor_cue)
+            return Result::unavailable;
+        return host_->motor_cue(host_->context, output, sound, gain);
+    }
+    // Follow a position in a recorded sweep at natural pitch. Blend 0 restores the loop bank.
+    [[nodiscard]] Result motor_take(EntityId output, EntityId sound, float seconds, float blend) const noexcept {
+        if (!host_ || host_->size < host_api_v1_motor_take_extent || !host_->motor_take)
+            return Result::unavailable;
+        return host_->motor_take(host_->context, output, sound, seconds, blend);
     }
     [[nodiscard]] Result publish_developer_vehicle_hud(const DeveloperVehicleTelemetry& value)const noexcept {
         if(!host_||host_->size<host_api_v1_developer_vehicle_hud_extent||!host_->publish_developer_vehicle_hud)return Result::unavailable;

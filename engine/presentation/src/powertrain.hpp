@@ -1,10 +1,35 @@
 #pragma once
 #include <vice/presentation/system.hpp>
+#include "motor_take.hpp"
 #include <algorithm>
 #include <array>
+#include <memory>
 #include <cmath>
 
 namespace vice::presentation::detail {
+// Two early wall reflections and a damped diffuse return. Preview mixes
+// restart from committed history, including across wrap and variable blocks.
+struct MotorRoom {
+    struct Delay {
+        std::array<float,4096> line{};
+        unsigned cursor=0;
+        float low=0,wet=0,feedback=0;
+    };
+    Delay current{},scratch{};
+    float send=0,decay=0;
+    void commit(){current=scratch;}
+    std::array<float,2> process(float input) {
+        auto& d=scratch;
+        d.wet+=.00065F*(send-d.wet);
+        d.feedback+=.001F*(decay-d.feedback);
+        auto tap=[&](unsigned frames){return d.line[(d.cursor-frames)&4095U];};
+        const float a=tap(859),b=tap(1279),c=tap(2617),e=tap(3943);
+        d.low+=.32F*((c+e)*.5F-d.low);
+        d.line[d.cursor]=input*d.wet+d.feedback*d.low;
+        d.cursor=(d.cursor+1)&4095U;
+        return {.39F*a+.17F*b+.3F*c,.39F*b+.17F*a+.3F*e};
+    }
+};
 // One clock for the entire bank. World emitter time is seconds at 3600 rpm.
 // A silent layer therefore resumes at the same crank angle as every other layer.
 struct Powertrain {
@@ -13,7 +38,7 @@ struct Powertrain {
         double turns;
         float rpm, gain;
     };
-    std::array<std::vector<Layer>, 3> banks;
+    std::array<std::vector<Layer>, 4> banks;
     struct State { float rpm, load, boost, gain; };
     State from{}, to{};
 
@@ -46,27 +71,80 @@ struct Powertrain {
         // Linear fade for crank-aligned harmonics. Avoid doubling coherent tones.
         return std::lerp(sample(lo, phase), sample(*hi, phase), t);
     }
+    struct Path {
+        float doppler = 1, cabin = 0, alpha = 1;
+    };
+    std::unique_ptr<MotorRoom> room;
+    MotorTake take{};
+    struct History {
+        MotorTake::Cursor cursor{};
+        const Sound* cue = nullptr;
+        double position = 0;
+        float level = 0, low = 0, left = 0, right = 0;
+        bool initialized = false;
+    };
+    bool spatial = false;
+    Path path{}, target{};
+    History history{}, pending{};
+
+    // Integrate exactly the same linear received-frequency ramp used by mix.
+    // Actual shaft RPM, not apparent pitch, selects the pair of source layers.
     double advance(std::size_t frames) const {
-        return static_cast<double>(frames) * (from.rpm + to.rpm) / (2.0 * 48000 * 3600);
+        return static_cast<double>(frames) * (from.rpm * path.doppler + to.rpm * target.doppler)
+               / (2.0 * 48000 * 3600);
     }
-    void mix(std::span<float> stereo, double time, float left, float right) const {
+    History mix(std::span<float> stereo, double time, float left, float right, bool active) const {
+        auto h = history;
         const auto n = stereo.size() / 2;
-        if (!n) return;
+        if (!n) return h;
+        const float center = active ? std::sqrt(.5F) : 0.F;
+        left = std::lerp(left, center, target.cabin);
+        right = std::lerp(right, center, target.cabin);
+        if (!spatial || !h.initialized) {
+            h.left = left;
+            h.right = right;
+        }
+        if(room)room->scratch=room->current;
         double phase = time * 60;
-        const double slope = (to.rpm - from.rpm) / static_cast<double>(n);
+        const double initial = from.rpm * path.doppler;
+        const double slope = (to.rpm * target.doppler - initial) / static_cast<double>(n);
         for (std::size_t i = 0; i < n; ++i) {
             const float t = static_cast<float>(i) / static_cast<float>(n);
-            const double rpm = from.rpm + slope * static_cast<double>(i);
-            const float r = static_cast<float>(rpm);
+            const float r = std::lerp(from.rpm, to.rpm, t);
             const float load = std::lerp(from.load, to.load, t);
             const float boost = std::lerp(from.boost, to.boost, t);
             const float body = std::lerp(blend(banks[0], phase, r), blend(banks[1], phase, r), load);
             const float whine = boost > 0 ? boost * blend(banks[2], phase, r) : 0;
-            const float v = (body + whine) * std::lerp(from.gain, to.gain, t);
-            stereo[2*i] += left * v;
-            stereo[2*i+1] += right * v;
-            phase += (rpm + 0.5 * slope) / 2880000.0;
+            float v = body + whine;
+            if (take.blend > 0 || h.cursor.blend > 0)
+                v = take.mix(h.cursor, v, t, std::lerp(path.doppler, target.doppler, t));
+            // Optional dry induction survives a full sweep blend. Bank 2
+            // still crossfades with the body for takes with baked-in boost.
+            if (boost > 0 && !banks[3].empty()) v += boost * blend(banks[3], phase, r);
+            v *= std::lerp(from.gain, to.gain, t);
+            if (h.cue) {
+                const auto& pcm = h.cue->samples;
+                const auto at = static_cast<std::size_t>(h.position);
+                const float next = at + 1 < pcm.size() ? pcm[at + 1] : 0.F;
+                v += h.level * std::lerp(pcm[at], next, static_cast<float>(h.position - static_cast<double>(at)));
+                h.position += std::lerp(path.doppler, target.doppler, t);
+                if (h.position >= static_cast<double>(pcm.size())) h.cue = nullptr;
+            }
+            if (spatial) {
+                h.low = std::lerp(h.low, v, std::lerp(path.alpha, target.alpha, t));
+                v = h.low;
+            }
+            const auto wet=room?room->process(active?v:0.F):std::array<float,2>{};
+            stereo[2*i] += std::lerp(h.left, left, t) * (v+wet[0]);
+            stereo[2*i+1] += std::lerp(h.right, right, t) * (v+wet[1]);
+            phase += (initial + (static_cast<double>(i) + .5) * slope) / 2880000.0;
         }
+        h.left = left;
+        h.right = right;
+        h.cursor.blend = take.blend;
+        if (!take.blend) h.cursor = {};
+        h.initialized = true;
+        return h;
     }
 };
 } // namespace vice::presentation::detail
