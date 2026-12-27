@@ -12,6 +12,12 @@ inline constexpr std::uint32_t right_stick_click=gamepad_mask(GamepadButton::rig
 inline constexpr std::uint32_t stick_click_mask=left_stick_click|right_stick_click;
 inline constexpr std::uint64_t stick_chord_window_us=80'000;
 
+// Relaxed timing is opt-in for a cosmetic gesture: a dropped render frame
+// can put >80 ms between otherwise consecutive snapshot observations.
+// Still require clean press edges, both held, uninterrupted focus and a
+// neutral rearm. This cannot infer taps missed entirely by native polling.
+enum class StickChordTiming : std::uint8_t { strict, cosmetic };
+
 struct StickChordIntent {
     bool accepted_update=false,chord_started=false,chord_held=false,chord_released=false,cancelled=false;
     bool owns_sticks=false; // original stick actions must not consume raw edges
@@ -23,6 +29,7 @@ class StickChord final {
     std::uint32_t first_=0;
     std::uint64_t at_=0,last_at_=0,last_sequence_=0;
     bool seen_=false;
+    StickChordTiming timing_=StickChordTiming::strict;
 
     void disarm() noexcept {state_=State::neutral;first_=0;at_=0;}
     [[nodiscard]] StickChordIntent cancel(bool accepted) noexcept {
@@ -37,6 +44,8 @@ class StickChord final {
         return {.accepted_update=true,.chord_started=true,.chord_held=true,.owns_sticks=true};
     }
 public:
+    StickChord() noexcept = default;
+    explicit StickChord(StickChordTiming timing) noexcept : timing_(timing) {}
     // Call only for explicit input-session replacement. A reconnect within a
     // session uses the neutral gate and never replays a synthetic release.
     void reset_input_session() noexcept {disarm();seen_=false;last_at_=last_sequence_=0;}
@@ -58,7 +67,9 @@ public:
                 return cancel(false);
             }
         }
-        const bool bounded_observation=seen_&&observed_update_us-last_at_<=stick_chord_window_us;
+        const auto window=timing_==StickChordTiming::cosmetic?160'000ULL:stick_chord_window_us;
+        const auto max_observation=timing_==StickChordTiming::cosmetic?250'000ULL:stick_chord_window_us;
+        const bool bounded_observation=seen_&&observed_update_us-last_at_<=max_observation;
         seen_=true;last_sequence_=p.sequence;last_at_=observed_update_us;
         if(interrupt||p.connected!=1||p.focused!=1||p.armed!=1)return cancel(true);
         const auto held=p.buttons&stick_click_mask,down=p.pressed&stick_click_mask,up=p.released&stick_click_mask;
@@ -105,7 +116,7 @@ public:
                 }
                 if(!(held&first_)||(down&first_)||up)return cancel(true);
                 if((held&other)!=(down&other))return cancel(true);
-                if(observed_update_us-at_<=stick_chord_window_us){
+                if(observed_update_us-at_<=window){
                     if((down&other)&&held==stick_click_mask)return start();
                     return reserved();
                 }
