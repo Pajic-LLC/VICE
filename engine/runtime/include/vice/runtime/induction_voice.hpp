@@ -10,6 +10,9 @@ struct InductionProfile {
     float shift_retention, free_rev_gain;
     float rearm_pedal, trigger_pedal;
     unsigned retrigger_ticks;
+    // Opt in to a slower pressure recovery after torque returns. Retain
+    // a fresh pedal edge across the cut only while the request persists.
+    float shift_recovery_seconds = 0;
 };
 struct InductionFrame {
     float gain = 0;
@@ -23,6 +26,7 @@ class InductionVoice {
     InductionProfile profile_{};
     float gain_ = 0;
     unsigned cooldown_ = 0;
+    bool recovering_ = false;
     bool configured_ = false, armed_ = false, loaded_ = false;
 public:
     bool configure(InductionProfile p) noexcept {
@@ -33,7 +37,7 @@ public:
               p.shift_retention >= 0 && p.shift_retention <= 1 &&
               p.free_rev_gain >= 0 && p.free_rev_gain <= 1 &&
               p.rearm_pedal >= 0 && p.rearm_pedal < p.trigger_pedal && p.trigger_pedal <= 1 &&
-              p.retrigger_ticks <= 1200)) return false;
+              p.retrigger_ticks <= 1200 && p.shift_recovery_seconds >= 0 && p.shift_recovery_seconds <= 2)) return false;
         profile_ = p;
         configured_ = true;
         return true;
@@ -47,7 +51,7 @@ public:
             !(drive.rpm >= 100 && drive.rpm <= 30000 && pedal >= 0 && pedal <= 1)) {
             gain_ = 0;
             cooldown_ = 0;
-            armed_ = loaded_ = false;
+            armed_ = loaded_ = recovering_ = false;
             return {};
         }
         const auto& p = profile_;
@@ -59,14 +63,19 @@ public:
         } else if (pedal >= p.trigger_pedal) loaded_ = true;
         const bool edge = armed_ && pedal >= p.trigger_pedal;
         const bool fire = edge && !cooldown_ && !drive.shift_cut;
-        if (edge) armed_ = false;
+        const bool delayed = p.shift_recovery_seconds > 0 && drive.shift_cut;
+        if (edge && !delayed) armed_ = false;
+        if (pedal <= p.rearm_pedal) recovering_ = false;
+        else if (delayed) recovering_ = true;
         if (fire) cooldown_ = p.retrigger_ticks;
         const float u = std::clamp((drive.rpm - p.onset_rpm) / (p.full_rpm - p.onset_rpm), 0.F, 1.F);
         float target = pedal * pedal * u * u * (3.F - 2.F*u);
         if (drive.neutral_rev) target *= p.free_rev_gain;
         if (drive.shift_cut) target = std::min(gain_, target * p.shift_retention);
-        const float tau = target > gain_ ? p.opening_seconds : p.closing_seconds;
+        const float attack = recovering_ ? p.shift_recovery_seconds : p.opening_seconds;
+        const float tau = target > gain_ ? attack : p.closing_seconds;
         gain_ += (target - gain_) * -std::expm1(-1.F / (120.F * tau));
+        if (!drive.shift_cut && gain_ >= target - .01F) recovering_ = false;
         if (gain_ < 1.e-5F && target == 0) gain_ = 0;
         return {gain_, fire, release};
     }
