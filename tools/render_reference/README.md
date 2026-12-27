@@ -318,3 +318,29 @@ The [December 27 Metal measurements](evidence/ground-contact/metal-balanced-2026
 The stock VICE Lab world binds the older V2 `vice_lab_surface.vmat`. Its former depth bias was a fixed normalized offset, so the equivalent receiver displacement increased with the cascade span. The V2 directional receiver now uses the same metric, receiver-plane-corrected 3×3 PCF as the V3/V4 materials. It does not change those newer materials, their AO, the ray-shadow path, or any world's authored lighting.
 
 For a local A/B, supply the original V2 shader from base revision `ec2019d32979d8db9b15df10ec2b0e449675c19e` to `legacy_contact_bias_gate.py --baseline-shader <original.hlsl> --cli <vice> --capture <vice_render_reference> --work <fresh-output>`. The test cooks the shipped Lab material and checker texture in a neutral receiver scene. Open-floor and zero-sun captures isolate direct visibility at the same pixels; the measured grounded, raised and open controls must all pass. This is not a zoo beauty capture.
+
+
+### Opt-in traced diffuse reception on ordinary opaque forward materials
+
+With the existing V3 material version and stock `vice_surface_vs` vertex entry,
+choose `fragment vice_opaque_bounce_fs` only for an opaque surface that should
+receive the scene's traced diffuse bounce. It retains the ordinary dielectric
+BRDF and metal, normal, roughness and AO maps. It does **not** select skin wrap,
+transmission, or a stylized rim. With diffuse GI disabled, an unavailable
+receiver guide, or insufficient history it falls back to the stock sky/probe
+estimate. Existing `vice_surface_fs`, skin, transparency, and indexed V4
+materials are not opted in.
+
+The opt-in records one extra depth-equal guide draw for each visible opted-in
+mesh when GI is enabled. It shares the existing opaque normal/roughness guide
+and diffuse GI history and creates no additional GI image or ray dispatch
+when that path is already active. It is not a free or global quality toggle.
+Qualify both appearance and frame cost in the actual consumer before adoption.
+
+Neutral native test (same Metal/DX12 host for stock and opted in, linear HDR):
+
+```sh
+python tools/render_reference/opaque_forward_bounce_gate.py --phase cook --tools build/tools --work /tmp/vice-forward-bounce
+python tools/render_reference/opaque_forward_bounce_gate.py --phase capture --tools build/tools --work /tmp/vice-forward-bounce
+python tools/render_reference/opaque_forward_bounce_gate.py --phase timing --tools build/tools --work /tmp/vice-forward-bounce
+```
