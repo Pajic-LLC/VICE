@@ -493,6 +493,11 @@ std::optional<Pose> System::visual_node_pose(world::PersistentId id,std::uint32_
     return pose[node];
 }
 bool System::can_sample_animation(world::PersistentId id,const world::AnimationPlayer& intent) const {
+    std::vector<Pose> poses;
+    return sample_animation_intent(id,intent,poses);
+}
+bool System::sample_animation_intent(world::PersistentId id,const world::AnimationPlayer& intent,std::vector<Pose>& poses) const {
+    poses.clear();
     if(!impl_->current()||!world::valid(intent))return false;
     const auto entity=impl_->world->find(id);
     const auto live=entity?impl_->world->animation(*entity):std::nullopt;
@@ -500,7 +505,6 @@ bool System::can_sample_animation(world::PersistentId id,const world::AnimationP
     const auto rig=impl_->rigs.find(intent.rig);
     if(rig==impl_->rigs.end()||intent.clip>=rig->second.clips.size()||
        (intent.blend_weight>0&&intent.blend_clip>=rig->second.clips.size()))return false;
-    std::vector<Pose> poses;
     return intent.blend_weight>0
         ? sample_blended_pose(rig->second,intent.clip,intent.time,intent.blend_clip,intent.blend_time,intent.blend_weight,poses)
         : sample_pose(rig->second,intent.clip,intent.time,poses);
