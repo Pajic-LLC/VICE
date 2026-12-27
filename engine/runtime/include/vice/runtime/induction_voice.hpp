@@ -17,6 +17,10 @@ struct InductionProfile {
     // modulation or second playback clock. Zero preserves the original gain.
     float pressure_variation = 0;
     std::uint32_t pressure_seed = 1;
+    // Optional bypass fall time for a powered upshift. Zero uses the
+    // normal closing response. Rev matching follows observed RPM rise.
+    float upshift_fall_seconds = 0;
+    float downshift_gain = 0;
 };
 struct InductionFrame {
     float gain = 0;
@@ -46,6 +50,8 @@ class InductionVoice {
     }
     unsigned cooldown_ = 0;
     bool recovering_ = false;
+    int gear_ = 0, direction_ = 0;
+    float previous_rpm_ = 0;
     bool configured_ = false, armed_ = false, loaded_ = false;
 public:
     bool configure(InductionProfile p) noexcept {
@@ -57,7 +63,9 @@ public:
               p.free_rev_gain >= 0 && p.free_rev_gain <= 1 &&
               p.rearm_pedal >= 0 && p.rearm_pedal < p.trigger_pedal && p.trigger_pedal <= 1 &&
               p.retrigger_ticks <= 1200 && p.shift_recovery_seconds >= 0 && p.shift_recovery_seconds <= 2 &&
-              p.pressure_variation >= 0 && p.pressure_variation <= .5F)) return false;
+              p.pressure_variation >= 0 && p.pressure_variation <= .5F &&
+              p.upshift_fall_seconds >= 0 && p.upshift_fall_seconds <= 2 &&
+              p.downshift_gain >= 0 && p.downshift_gain <= 1)) return false;
         profile_ = p;
         state_ = p.pressure_seed ? p.pressure_seed : 1;
         configured_ = true;
@@ -70,7 +78,8 @@ public:
     InductionFrame step(const LinkedDrive& drive, float pedal, bool running) noexcept {
         if (!configured_ || !running || !drive.valid || !drive.force_authorized ||
             !(drive.rpm >= 100 && drive.rpm <= 30000 && pedal >= 0 && pedal <= 1)) {
-            slow_ = fast_ = 0;
+            slow_ = fast_ = previous_rpm_ = 0;
+            direction_ = gear_ = 0;
             gain_ = 0;
             cooldown_ = 0;
             armed_ = loaded_ = recovering_ = false;
@@ -93,9 +102,23 @@ public:
         const float u = std::clamp((drive.rpm - p.onset_rpm) / (p.full_rpm - p.onset_rpm), 0.F, 1.F);
         float target = pedal * pedal * u * u * (3.F - 2.F*u);
         if (drive.neutral_rev) target *= p.free_rev_gain;
-        if (drive.shift_cut) target = std::min(gain_, target * p.shift_retention);
+        const int gear = drive.estimated_gear;
+        if (!drive.shift_cut || drive.neutral_rev || gear <= 0 || gear_ <= 0) direction_ = 0;
+        else if (gear != gear_) direction_ = gear > gear_ ? 1 : -1;
+        // First few ticks carry the strongest blip. A falling or stationary
+        // shaft cannot produce a repeated blip, even with the cut held.
+        const float rise = std::clamp((drive.rpm - previous_rpm_) * (120.F / std::max(100.F, p.full_rpm)), 0.F, 1.F);
+        previous_rpm_ = drive.rpm;
+        gear_ = gear;
+        if (drive.shift_cut) {
+            target = std::min(gain_, target * p.shift_retention);
+            if (direction_ < 0)
+                target = std::max(target, p.downshift_gain * rise * u);
+        }
         const float attack = recovering_ ? p.shift_recovery_seconds : p.opening_seconds;
-        const float tau = target > gain_ ? attack : p.closing_seconds;
+        const float fall = direction_ > 0 && pedal > p.rearm_pedal && p.upshift_fall_seconds > 0
+            ? p.upshift_fall_seconds : p.closing_seconds;
+        const float tau = target > gain_ ? (direction_ < 0 ? p.opening_seconds : attack) : fall;
         gain_ += (target - gain_) * -std::expm1(-1.F / (120.F * tau));
         if (!drive.shift_cut && gain_ >= target - .01F) recovering_ = false;
         if (gain_ < 1.e-5F && target == 0) gain_ = 0;
