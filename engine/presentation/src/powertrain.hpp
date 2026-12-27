@@ -3,9 +3,33 @@
 #include "motor_take.hpp"
 #include <algorithm>
 #include <array>
+#include <memory>
 #include <cmath>
 
 namespace vice::presentation::detail {
+// Two early wall reflections and a damped diffuse return. Preview mixes
+// restart from committed history, including across wrap and variable blocks.
+struct MotorRoom {
+    struct Delay {
+        std::array<float,4096> line{};
+        unsigned cursor=0;
+        float low=0,wet=0,feedback=0;
+    };
+    Delay current{},scratch{};
+    float send=0,decay=0;
+    void commit(){current=scratch;}
+    std::array<float,2> process(float input) {
+        auto& d=scratch;
+        d.wet+=.00065F*(send-d.wet);
+        d.feedback+=.001F*(decay-d.feedback);
+        auto tap=[&](unsigned frames){return d.line[(d.cursor-frames)&4095U];};
+        const float a=tap(859),b=tap(1279),c=tap(2617),e=tap(3943);
+        d.low+=.32F*((c+e)*.5F-d.low);
+        d.line[d.cursor]=input*d.wet+d.feedback*d.low;
+        d.cursor=(d.cursor+1)&4095U;
+        return {.39F*a+.17F*b+.3F*c,.39F*b+.17F*a+.3F*e};
+    }
+};
 // One clock for the entire bank. World emitter time is seconds at 3600 rpm.
 // A silent layer therefore resumes at the same crank angle as every other layer.
 struct Powertrain {
@@ -50,6 +74,7 @@ struct Powertrain {
     struct Path {
         float doppler = 1, cabin = 0, alpha = 1;
     };
+    std::unique_ptr<MotorRoom> room;
     MotorTake take{};
     struct History {
         MotorTake::Cursor cursor{};
@@ -79,6 +104,7 @@ struct Powertrain {
             h.left = left;
             h.right = right;
         }
+        if(room)room->scratch=room->current;
         double phase = time * 60;
         const double initial = from.rpm * path.doppler;
         const double slope = (to.rpm * target.doppler - initial) / static_cast<double>(n);
@@ -108,8 +134,9 @@ struct Powertrain {
                 h.low = std::lerp(h.low, v, std::lerp(path.alpha, target.alpha, t));
                 v = h.low;
             }
-            stereo[2*i] += std::lerp(h.left, left, t) * v;
-            stereo[2*i+1] += std::lerp(h.right, right, t) * v;
+            const auto wet=room?room->process(active?v:0.F):std::array<float,2>{};
+            stereo[2*i] += std::lerp(h.left, left, t) * (v+wet[0]);
+            stereo[2*i+1] += std::lerp(h.right, right, t) * (v+wet[1]);
             phase += (initial + (static_cast<double>(i) + .5) * slope) / 2880000.0;
         }
         h.left = left;

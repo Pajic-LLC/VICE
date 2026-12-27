@@ -85,6 +85,22 @@ int main(){
     const float speed=physics.vehicle(id(2))->forward_speed;require(physics.control_vehicle(id(2),0,0,1)==C::applied,"brake input");ticks(physics,180);
     require(std::abs(physics.vehicle(id(2))->forward_speed)<0.1F && speed>3,"braking stops without driving backward");
     require(physics.control_vehicle(id(2),-1,0,0)==C::applied,"reverse input");ticks(physics,120);require(physics.vehicle(id(2))->forward_speed<-3,"reverse uses tyre traction");
+    {
+        auto road=load(.5F);
+        rigid_body::AuthoredSimulation sim;
+        require(sim.reset(road,jobs),"split axle bootstrap");ticks(sim,120);
+        rigid_body::TireControl tune{0,1,.65F,.32F,65,0};
+        require(sim.control_vehicle(id(2),1,0,1,&tune)==C::applied,"front brake stand");
+        ticks(sim,120);
+        const auto spin=sim.vehicle(id(2));
+        require(spin && spin->wheels[2].spin_mps>2 && spin->wheels[0].spin_mps==0 &&
+                std::abs(spin->forward_speed)<.4F,"stationary driven-wheel slip");
+        tune.front_drive=-1;
+        require(sim.control_vehicle(id(2),1,0,0,&tune)==C::invalid_argument,"reject invalid bias");
+        require(sim.control_vehicle(id(2),0,0,1)==C::applied,"legacy control");
+        ticks(sim,1);
+        require(sim.vehicle(id(2))->wheels[2].spin_mps==0,"release transient state");
+    }
     // Road coefficient controls actual acceleration; zero-grip road supports but cannot drive.
     float speeds[3]{};unsigned index=0;
     for(float friction:{1.0F,0.15F,0.0F}) {

@@ -72,6 +72,8 @@ struct AuthoredSimulation::State {
         world::EntityId entity;
         world::Vehicle expected;
         VehicleObservation observed;
+        std::optional<TireControl> tires{};
+        std::array<float,4> spin{};
     };
     std::vector<VehicleRecord> vehicles;
     std::unordered_map<world::PersistentId,std::size_t,world::PersistentIdHash> vehicle_lookup;

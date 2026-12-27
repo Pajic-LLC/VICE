@@ -122,6 +122,15 @@ void motor_test() {
             "dry induction with full sweep");
     require(mixer.control_motor(id,1800,1,0,1) && mixer.advance(.01) &&
             std::abs(mixer.render_audio(40).front()-.17678F)<.001F, "lift during sweep");
+    require(sdk::Context(&host).motor_room({},1,.5F)==sdk::Result::unavailable,"pre-drive ABI");
+    require(!mixer.motor_room(id,NAN,.5F)&&!mixer.motor_room(id,1,1),"room limits");
+    const auto dry=mixer.render_audio(4800);
+    require(mixer.motor_room(id,.75F,.67F),"enter enclosure");
+    const auto wet=mixer.render_audio(4800);
+    require(wet==mixer.render_audio(4800) && wet.front()==dry.front() && wet.back()>dry.back()+.02F,
+            "delayed non-consuming preview");
+    require(mixer.advance(.1) && mixer.motor_room(id,0,.67F) &&
+            mixer.render_audio(1).front()>dry.front()+.01F,"preserve reflection tail");
     routes.back().bank = 4;
     require(!mixer.bind_motor(id,routes,1800), "invalid bank");
 

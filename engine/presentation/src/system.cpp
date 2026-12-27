@@ -154,7 +154,7 @@ bool System::reset(world::World &w, const std::filesystem::path &root, std::stri
                 const auto bytes = it->file_size(error);
                 if (error || !budget.admit(ext == ".vrigc", bytes))
                     return fail(d,
-                                "Cooked presentation asset budget exceeded (64 MiB rigs, 64 MiB PCM, 512 files total).");
+                                "Cooked presentation asset budget exceeded (64 MiB rigs, 96 MiB PCM, 512 files total).");
             }
             if (ext == ".vrigc") {
                 auto rig = read_rig(it->path(), d);
@@ -439,6 +439,7 @@ bool System::advance_timed(double seconds, double audio_seconds, std::string *d)
             voice.from = voice.to;
             voice.path = voice.target;
             if (voice.spatial) voice.history = voice.pending;
+            if (voice.room) voice.room->commit();
         }
     impl_->output.push(mixed);
     return true;
@@ -626,6 +627,15 @@ bool System::control_motor(world::PersistentId output, float rpm, float load, fl
     p->gain = gain;
     if (!impl_->world->set_audio_emitter(*entity, *p)) return false;
     voice->second.to = {rpm, load, boost, gain};
+    return true;
+}
+bool System::motor_room(world::PersistentId output,float send,float decay) {
+    if(!impl_->current() || !(send>=0 && send<=1 && decay>=0 && decay<=.88F))return false;
+    const auto it=impl_->motors.find(output);
+    if(it==impl_->motors.end() || !it->second.spatial)return false;
+    auto& voice=it->second;
+    if(!voice.room && send>0)voice.room=std::make_unique<detail::MotorRoom>();
+    if(voice.room){voice.room->send=send;voice.room->decay=decay;}
     return true;
 }
 bool System::motor_path(world::PersistentId output, float radial, float cabin, float cutoff) {

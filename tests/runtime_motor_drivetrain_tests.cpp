@@ -1,4 +1,5 @@
 #include <vice/runtime/induction_voice.hpp>
+#include <vice/runtime/drive_feedback.hpp>
 #include <vice/runtime/standard_gameplay_controls.hpp>
 #include <cmath>
 #include <cstdlib>
@@ -11,6 +12,39 @@ g::CouplingProfile profile(){g::CouplingProfile p{};p.motor={};p.motor.induction
 sdk::VehicleSnapshot observation(float speed=0,bool contact=true){sdk::VehicleSnapshot v{};v.forward_speed=speed;for(auto& w:v.wheels)w.grounded=contact;return v;}
 constexpr double dt=1./120;
 int main(){
+ {
+    sdk::GamepadSnapshot p;
+    p.connected=p.focused=p.armed=1;
+    p.right_trigger=p.left_trigger=p.right_x=1;
+    p.buttons=sdk::gamepad_mask(sdk::GamepadButton::right_shoulder);
+    const auto input=g::driving_pad(p,false);
+    ck(input.hand && input.gas>.99F && input.brake>.99F && input.look.x>.99F,"independent controls");
+    ck(g::driving_pad(p,true).look.x==0,"wheel owns orbit");
+    p.armed=0;ck(!g::driving_pad(p,false).hand,"unarmed pad");
+    g::RoadFeedback fx;
+    sdk::TireMotion slip{{0,0,45,45},{}};
+    fx.observe(slip,0,.1F);
+    g::LinkedDrive d{};
+    d.valid=d.force_authorized=true;d.estimated_gear=1;d.throttle=1;d.rpm=900;
+    fx.couple(d,{},0);
+    ck(d.throttle==0 && d.rpm==6000 && fx.scrub>.9F,"driven axle reaches limiter");
+    ck(fx.governor(observation(),.2F).forward_speed==0 &&
+       fx.governor(observation(10),.2F).forward_speed==12,"bounded governor");
+    g::VehicleWake<2> wake;
+    wake.emit({1e8,0,0},{2,1,0},.12F);
+    wake.advance(.1F,2,1);
+    ck(wake.particles[0].point[0]>1e8 && wake.particles[0].velocity.x<2,"detached plume");
+    wake.advance(.1F,2,1);
+    ck(wake.particles[0].remaining==0,"plume expiry");
+    fx.observe(slip,1,.1F);ck(fx.driven_spin==0,"undriven wheel");
+    for(int j=0;j<120;++j)fx.receiver(0,.4F,.01F);
+    ck(fx.receiver(1,.4F,.2F)<.65F,"radio envelope");
+    g::InductionVoice blower;
+    g::InductionProfile ip{1500,3000,.008F,.04F,.54F,1,.1F,.4F,3};
+    ip.pedal_presence=.25F;d.rpm=900;
+    ck(blower.configure(ip)&&blower.step(d,1,true).gain>.15F,"first tick induction");
+    ip.pedal_presence=NAN;ck(!blower.configure(ip),"invalid presence");
+ }
  {
     g::InductionVoice blower;
     g::LinkedDrive driven{};
