@@ -753,6 +753,19 @@ public:
         return TextureFormat::bgra8_unorm;
     }
 
+    [[nodiscard]] bool tag_sdr_srgb_presentation() override {
+        if (!valid_ || swapchain_ == nullptr) return false;
+        // DXGI G22/P709 is the conventional full-range SDR sRGB transfer,
+        // not scRGB, PQ/HDR10, a new RTV format or another encoding pass.
+        constexpr auto color_space = DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709;
+        UINT support = 0U;
+        if (FAILED(swapchain_->CheckColorSpaceSupport(color_space, &support)) ||
+            (support & DXGI_SWAP_CHAIN_COLOR_SPACE_SUPPORT_FLAG_PRESENT) == 0U) {
+            return false; // Leave the platform's native SDR default unchanged.
+        }
+        return SUCCEEDED(swapchain_->SetColorSpace1(color_space));
+    }
+
     bool resize(const platform::WindowMetrics metrics) override {
         if (!valid_ || swapchain_ == nullptr) {
             return false;

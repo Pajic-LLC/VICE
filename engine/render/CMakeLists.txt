@@ -59,12 +59,14 @@ if(APPLE)
   find_library(APPKIT_FRAMEWORK_RENDER AppKit REQUIRED)
   find_library(METAL_FRAMEWORK Metal REQUIRED)
   find_library(QUARTZCORE_FRAMEWORK QuartzCore REQUIRED)
+  find_library(COREGRAPHICS_FRAMEWORK_RENDER CoreGraphics REQUIRED)
   target_link_libraries(
     vice_render
     PRIVATE
       ${APPKIT_FRAMEWORK_RENDER}
       ${METAL_FRAMEWORK}
       ${QUARTZCORE_FRAMEWORK}
+      ${COREGRAPHICS_FRAMEWORK_RENDER}
   )
 elseif(WIN32)
   target_sources(
