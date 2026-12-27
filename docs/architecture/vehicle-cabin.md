@@ -1,0 +1,15 @@
+# Vehicle cabin and contact feedback
+
+Export vice_enable_cabin_v1 in a game module to use submit_stereo and scaled_pose. The two callbacks extend the host table. Old hosts and modules without the extension keep their existing interface. Include vice/runtime/vehicle_cabin.hpp for reusable steering, stereo, thermal and plume helpers.
+
+## Radio path
+
+Supply one interleaved stereo block of finite floats in [-1,1] at 48 kHz per update, 400 frames at 120 Hz. The next nonzero presentation advance consumes the block once. Last valid submission wins. Preview reads are repeatable. Missing frames are silent and surplus frames are discarded. The maximum is 12000 frames. The bus is transient, shares the existing device mix, and applies a soft peak knee only while supplied. No private media belongs in the engine.
+
+StereoCursor reads seekable interleaved little-endian signed PCM16 cue files on little-endian systems. Use a cue under 2 GiB for portability. Select the track from a game-owned program clock and supply a frame offset. Read only audible stations and advance the others logically. Open and read are synchronous on the calling thread. Stage files locally or provide asynchronous prefetch for slow media. The game owns playlists and restores their phase after a save. CabinStereo accepts normalized stereo, an inside fraction and volume. Each listener owns its own filter state. Bass, presence, width and early reflections are game tunable.
+
+## Transient effects and steering
+
+Use scaled_pose for visual-only entities with absolute positive scales up to 100. Normal pose updates leave scale unchanged. TireHeat integrates slip speed in m/s and normal force in N at each tire, accumulating fractional emission credit. Store particles in world coordinates. Sample plume over their life to obtain size, rise and a density envelope for game-selected material variants. Do not apply tire emission to unloaded contacts. Separate exhaust rate and energy from tire heating.
+
+RoadSteering takes a signed intent, longitudinal speed in m/s and seconds. Calibrate wheelbase in metres and lock in radians to the simulated chassis. Corner acceleration and compliance limit the steering request. No force or automatic yaw correction is applied. Use drive_tires to tune axle bias, braking, breakaway and handbrake separately.
