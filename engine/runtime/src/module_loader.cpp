@@ -6,6 +6,7 @@
 #include <array>
 #if defined(VICE_RUNTIME_AUTHORED_PHYSICS)
 #include <vice/rigid_body/authored_simulation.hpp>
+#include "module_articulation_registry.hpp"
 #endif
 
 #include <vice/core/log.hpp>
@@ -28,6 +29,10 @@ struct HostBridge {
     GameContext* context = nullptr;
     bool writable = false;
     bool frame_poses = false;
+#if defined(VICE_RUNTIME_AUTHORED_PHYSICS)
+    articulation_module::Registry* puppet_registry=nullptr;
+    enum class PuppetStage { none,bind,update } puppet_stage=PuppetStage::none;
+#endif
     [[nodiscard]] bool can_pose() const noexcept { return writable || frame_poses; }
 };
 
@@ -70,6 +75,31 @@ module::Result host_request_local_first_person(
     pending=*request;
     return module::Result::success;
 }
+#if defined(VICE_RUNTIME_AUTHORED_PHYSICS)
+// Only the active thread's real start or positive-delta update callback gets a
+// registry. Retained pointers cannot mutate from event/frame/stop or other threads.
+template<class F> module::Result with_puppet(void* context,HostBridge::PuppetStage stage,F callback) noexcept {
+    auto* b=current_bridge(context);
+    if(!b||!b->context||!b->writable||!b->puppet_registry||b->puppet_stage!=stage)return module::Result::wrong_phase;
+    try{return callback(*b->puppet_registry,*b->context);}catch(...){return module::Result::unavailable;}
+}
+module::Result puppet_bind(void* h,module::EntityId id,const module::PuppetProfile* p) noexcept {
+    return with_puppet(h,HostBridge::PuppetStage::bind,[&](auto& r,auto& c){
+        return p&&p->size==sizeof(*p)?r.bind(c,articulation_module::actor_id(id),*p):module::Result::invalid_argument;});
+}
+module::Result puppet_begin(void* h,module::EntityId id) noexcept {
+    return with_puppet(h,HostBridge::PuppetStage::update,[&](auto& r,auto& c){return r.begin(c,articulation_module::actor_id(id));});
+}
+module::Result puppet_observe(void* h,module::EntityId id,module::PuppetObservation* s) noexcept {
+    return with_puppet(h,HostBridge::PuppetStage::update,[&](auto& r,auto& c){
+        return s&&s->size==sizeof(*s)?r.observe(c,articulation_module::actor_id(id),*s):module::Result::invalid_argument;});
+}
+module::Result puppet_recover(void* h,module::EntityId id,const module::PuppetReturn* s) noexcept {
+    return with_puppet(h,HostBridge::PuppetStage::update,[&](auto& r,auto& c){
+        return s&&s->size==sizeof(*s)?r.recover(c,articulation_module::actor_id(id),*s):module::Result::invalid_argument;});
+}
+constexpr module::PuppetApi puppet_api{sizeof(module::PuppetApi),&puppet_bind,&puppet_begin,&puppet_observe,&puppet_recover};
+#endif
 world::PersistentId persistent_id(module::EntityId id) noexcept {
     world::PersistentId::Bytes bytes{};
     for (std::size_t i = 0; i < bytes.size(); ++i) bytes[i] = id.bytes[i];
@@ -2082,7 +2112,7 @@ module::Key module_key(platform::Key key) noexcept {
 class DynamicGameModule final : public GameModule {
 public:
     explicit DynamicGameModule(std::unique_ptr<platform::DynamicLibrary> library,
-                               bool offer_local_first_person,bool offer_gamepad,bool offer_visual_joint_offsets,bool offer_presentation_proxies, bool offer_motor, bool offer_developer_vehicle_hud, bool acoustics, bool take, bool frame_poses) noexcept
+                               bool offer_local_first_person,bool offer_gamepad,bool offer_visual_joint_offsets,bool offer_presentation_proxies, bool offer_motor, bool offer_developer_vehicle_hud, bool acoustics, bool take, bool frame_poses, bool offer_puppet)
         : library_{std::move(library)},offer_gamepad_{offer_gamepad},offer_visual_joint_offsets_{offer_visual_joint_offsets},offer_presentation_proxies_{offer_presentation_proxies}, offer_frame_poses_{frame_poses} {
         host_.size = offer_presentation_proxies?module::host_api_v1_presentation_proxy_extent:offer_visual_joint_offsets?module::host_api_v1_visual_joint_extent:offer_gamepad ? module::host_api_v1_gamepad_extent : offer_local_first_person
             ? module::host_api_v1_local_first_person_extent : module::host_api_v1_legacy_extent;
@@ -2114,6 +2144,15 @@ public:
             host_.submit_stereo=&host_submit_stereo;
             host_.scaled_pose=&host_scaled_pose;
         }
+#if defined(VICE_RUNTIME_AUTHORED_PHYSICS)
+        if(offer_puppet){
+            puppet_=std::make_unique<articulation_module::Registry>();
+            host_.size=module::host_api_v1_puppet_extent;
+            host_.puppet=&puppet_api;
+        }
+#else
+        (void)offer_puppet;
+#endif
         if (offer_gamepad) host_.read_gamepad=&host_read_gamepad;
         if(offer_visual_joint_offsets){host_.set_visual_joint_offsets=&host_set_visual_joint_offsets;host_.read_visual_rig_node=&host_read_visual_rig_node;}
         if(offer_presentation_proxies){host_.admit_presentation_proxies=&host_admit_presentation_proxies;host_.apply_presentation_proxies=&host_apply_presentation_proxies;host_.read_presentation_proxy=&host_read_presentation_proxy;}
@@ -2241,6 +2280,9 @@ public:
 
     bool on_start(GameContext& context) override {
         CallbackScope scope{bridge_, context, true};
+#if defined(VICE_RUNTIME_AUTHORED_PHYSICS)
+        bridge_.puppet_registry=puppet_.get();bridge_.puppet_stage=HostBridge::PuppetStage::bind;
+#endif
         const bool result = api_.start(api_.state, &host_);
         return result;
     }
@@ -2253,6 +2295,11 @@ public:
 
     void on_update(GameContext& context, const double delta_seconds) override {
         CallbackScope scope{bridge_, context, true};
+#if defined(VICE_RUNTIME_AUTHORED_PHYSICS)
+        if(std::isfinite(delta_seconds)&&delta_seconds>0){
+            bridge_.puppet_registry=puppet_.get();bridge_.puppet_stage=HostBridge::PuppetStage::update;
+        }
+#endif
         api_.update(api_.state, &host_, delta_seconds);
     }
 
@@ -2289,6 +2336,9 @@ private:
     module::HostApi host_{};
     bool offer_gamepad_=false,offer_visual_joint_offsets_=false,offer_presentation_proxies_=false;
     bool offer_frame_poses_ = false;
+#if defined(VICE_RUNTIME_AUTHORED_PHYSICS)
+    std::unique_ptr<articulation_module::Registry> puppet_;
+#endif
 };
 
 } // namespace
@@ -2334,7 +2384,8 @@ GameModuleLoadResult load_game_module(const std::filesystem::path& path) {
     const bool take = library->symbol(module::motor_take_v1_opt_in, nullptr) != 0U;
     const bool offer_motor = library->symbol(module::motor_v1_opt_in, nullptr) != 0U;
     const bool offer_developer_vehicle_hud=library->symbol(module::developer_vehicle_hud_v1_opt_in,nullptr)!=0U;
-    auto module_instance = std::make_unique<DynamicGameModule>(std::move(library),offer_local_first_person,offer_gamepad,offer_visual_joint_offsets,offer_presentation_proxies,offer_motor,offer_developer_vehicle_hud, acoustics || take, take, frame_poses);
+    const bool library_puppet=library->symbol(module::puppet_v1_opt_in,nullptr)!=0U;
+    auto module_instance = std::make_unique<DynamicGameModule>(std::move(library),offer_local_first_person,offer_gamepad,offer_visual_joint_offsets,offer_presentation_proxies,offer_motor,offer_developer_vehicle_hud, acoustics || take, take, frame_poses, library_puppet);
     if (!module_instance->initialize(load, diagnostics)) {
         result.diagnostics = "Could not initialize game module `" + path.generic_string() + "`: " + diagnostics;
         return result;

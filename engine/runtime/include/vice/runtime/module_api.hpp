@@ -723,6 +723,42 @@ struct RuleInfoSnapshot {
 struct RuleDispatchSnapshot {
     std::uint32_t size = sizeof(RuleDispatchSnapshot), evaluated = 0, applied = 0, rejected = 0, pending = 0;
 };
+// Optional, fixed-layout native module extension. Deliberately contains no solver IDs,
+// native pointers to rigs, impulses, animation override or "make this physical" shortcut.
+enum class PuppetShape : std::uint32_t { box=1, sphere=2, capsule=3 };
+struct PuppetPart {
+    std::uint32_t node=0; PuppetShape shape{};
+    Vector3 dimensions{}, com_to_node{}; Quaternion com_to_node_rotation{};
+    float friction=.5F, restitution=0;
+};
+struct PuppetFrame { Vector3 anchor{}, axis{}, normal{}; };
+struct PuppetLink {
+    std::uint32_t parent=0,child=0; PuppetFrame frames[2]{};
+    float swing=0,twist_min=0,twist_max=0;
+    Vector3 neutral{}, forward_response{}, side_response{}, brace{};
+    float frequency_hz=0,damping_ratio=0,swing_torque=0,twist_torque=0;
+};
+struct PuppetProfile {
+    std::uint32_t size=sizeof(PuppetProfile), rig_nodes=0, count=0, support_mask=0;
+    EntityId rig{}; PuppetPart parts[16]{}; PuppetLink links[15]{};
+    Vector3 local_up{0,1,0},local_forward{0,0,1};
+    float support_radius=0,fall_radius=0,upright_min_dot=0,fall_min_dot=0,prediction_seconds=0,brace_strength=0;
+    std::uint32_t no_support_grace_ticks=0,recovery_ticks=0,quiet_ticks=0,return_clip=0;
+    float settle_linear=0,settle_angular=0,max_return_planar=0,max_return_vertical=0,ground_probe=0,slop=0;
+};
+enum class PuppetState : std::uint32_t { unowned, waiting, balancing, stumbling, fallen, return_ready, verifying, quarantined };
+struct PuppetObservation {
+    std::uint32_t size=sizeof(PuppetObservation); PuppetState phase=PuppetState::unowned;
+    std::uint64_t activation=0, solver_tick=0;
+};
+struct PuppetReturn { std::uint32_t size=sizeof(PuppetReturn),reserved=0; std::uint64_t activation=0; double x=0,y=0,z=0; };
+struct PuppetApi {
+    std::uint32_t size=sizeof(PuppetApi);
+    Result (*bind)(void*,EntityId,const PuppetProfile*) noexcept=nullptr; // start only; no simulation mutation
+    Result (*begin)(void*,EntityId) noexcept=nullptr;                    // explicit positive-dt update
+    Result (*observe)(void*,EntityId,PuppetObservation*) noexcept=nullptr;
+    Result (*recover)(void*,EntityId,const PuppetReturn*) noexcept=nullptr;
+};
 struct HostApi {
     std::uint32_t abi_version = module::abi_version;
     std::uint32_t size = sizeof(HostApi);
@@ -852,6 +888,7 @@ struct HostApi {
     Result (*motor_room)(void*,EntityId,float,float) noexcept=nullptr;
     Result (*submit_stereo)(void*,const float*,std::uint32_t) noexcept=nullptr;
     Result (*scaled_pose)(void*,EntityId,const RenderMeshPose*,Vector3) noexcept=nullptr;
+    const PuppetApi* puppet=nullptr;
 };
 
 inline constexpr std::size_t host_api_v1_size = offsetof(HostApi, read_entity);
@@ -887,6 +924,12 @@ inline constexpr std::size_t host_api_v1_cabin_extent=offsetof(HostApi,scaled_po
 inline constexpr const char* drive_v1_opt_in="vice_enable_drive_v1";
 inline constexpr std::size_t host_api_v1_drive_extent=offsetof(HostApi,motor_room)+sizeof(decltype(HostApi::motor_room));
 
+inline constexpr const char* puppet_v1_opt_in="vice_enable_active_articulation_v1";
+inline constexpr std::size_t host_api_v1_puppet_extent=offsetof(HostApi,puppet)+sizeof(decltype(HostApi::puppet));
+// Preserve the released cabin tail; optional puppets must not reuse either callback slot.
+static_assert(offsetof(HostApi,submit_stereo)==host_api_v1_drive_extent);
+static_assert(offsetof(HostApi,scaled_pose)==host_api_v1_drive_extent+sizeof(decltype(HostApi::submit_stereo)));
+static_assert(offsetof(HostApi,puppet)==host_api_v1_cabin_extent);
 struct ModuleApi {
     std::uint32_t abi_version = module::abi_version;
     std::uint32_t size = sizeof(ModuleApi);
@@ -909,6 +952,22 @@ class Context final {
 public:
     explicit Context(const HostApi* host) noexcept : host_{host} {}
     using AudioProgramSnapshot = module::AudioProgramSnapshot;
+    [[nodiscard]] const PuppetApi* puppet() const noexcept {
+        return host_ && host_->size>=host_api_v1_puppet_extent && host_->puppet &&
+               host_->puppet->size==sizeof(PuppetApi) ? host_->puppet : nullptr;
+    }
+    [[nodiscard]] Result bind_puppet(EntityId actor,const PuppetProfile& profile) const noexcept {
+        auto* p=puppet(); return p&&p->bind?p->bind(host_->context,actor,&profile):Result::unavailable;
+    }
+    [[nodiscard]] Result begin_puppet(EntityId actor) const noexcept {
+        auto* p=puppet(); return p&&p->begin?p->begin(host_->context,actor):Result::unavailable;
+    }
+    [[nodiscard]] Result observe_puppet(EntityId actor,PuppetObservation& observation) const noexcept {
+        auto* p=puppet(); return p&&p->observe?p->observe(host_->context,actor,&observation):Result::unavailable;
+    }
+    [[nodiscard]] Result recover_puppet(EntityId actor,const PuppetReturn& candidate) const noexcept {
+        auto* p=puppet(); return p&&p->recover?p->recover(host_->context,actor,&candidate):Result::unavailable;
+    }
 
     [[nodiscard]] Result read_gamepad(GamepadSnapshot& output) const noexcept {
         if (!host_ || host_->size<offsetof(HostApi,read_gamepad)+sizeof(host_->read_gamepad) || !host_->read_gamepad)
