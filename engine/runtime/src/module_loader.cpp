@@ -1197,7 +1197,10 @@ module::Result host_publish_developer_vehicle_hud(void* value,const module::Deve
     return module::Result::unavailable;
 #endif
 }
-module::Result host_control_vehicle(void* value,module::EntityId id,float throttle,float steering,float brake) noexcept {
+module::Result apply_vehicle(void* value,module::EntityId id,float throttle,float steering,float brake,
+                             const module::TireProfile* tires,module::TireMotion* motion) noexcept {
+    (void)tires;
+    (void)motion;
     const auto* bridge=current_bridge(value);
     if(!bridge || !bridge->context || !bridge->writable)return module::Result::wrong_phase;
     if(persistent_id(id).is_nil() || !std::isfinite(throttle) || !std::isfinite(steering) || !std::isfinite(brake) ||
@@ -1208,14 +1211,42 @@ module::Result host_control_vehicle(void* value,module::EntityId id,float thrott
 #if defined(VICE_RUNTIME_AUTHORED_PHYSICS)
     if(!bridge->context->physics)return module::Result::unavailable;
     using C=rigid_body::VehicleControlResult;
-    switch(bridge->context->physics->control_vehicle(persistent_id(id),throttle,steering,brake)) {
-    case C::applied:return module::Result::success;
+    rigid_body::TireControl settings{};
+    module::TireMotion sample{};
+    if(tires) {
+        settings={tires->front_drive,tires->front_brake,tires->sliding_grip,
+                  tires->roll_relief,tires->effective_mass,tires->handbrake};
+        const auto observed=bridge->context->physics->vehicle(persistent_id(id));
+        if(!observed)return module::Result::reset_required;
+        for(std::size_t i=0;i<4;++i){
+            sample.spin_mps[i]=observed->wheels[i].spin_mps;
+            sample.side_mps[i]=observed->wheels[i].side_mps;
+        }
+    }
+    switch(bridge->context->physics->control_vehicle(persistent_id(id),throttle,steering,brake,tires?&settings:nullptr)) {
+    case C::applied:if(motion)*motion=sample;return module::Result::success;
     case C::not_found:case C::reset_required:return module::Result::reset_required;
     case C::invalid_argument:return module::Result::invalid_argument;
     case C::inactive_region:return module::Result::inactive_region;
     }
 #endif
     return module::Result::unavailable;
+}
+
+module::Result host_control_vehicle(void* value,module::EntityId id,float t,float s,float b) noexcept {
+    return apply_vehicle(value,id,t,s,b,nullptr,nullptr);
+}
+module::Result host_drive_tires(void* value,module::EntityId id,float t,float s,float b,
+                                const module::TireProfile* tires,module::TireMotion* motion) noexcept {
+    if(!tires||!motion)return module::Result::invalid_argument;
+    return apply_vehicle(value,id,t,s,b,tires,motion);
+}
+module::Result host_motor_room(void* value,module::EntityId id,float send,float decay) noexcept {
+    const auto* b=current_bridge(value);
+    if(!b||!b->context||!b->writable)return module::Result::wrong_phase;
+    if(!b->context->presentation)return module::Result::unavailable;
+    return b->context->presentation->motor_room(persistent_id(id),send,decay)
+        ?module::Result::success:module::Result::invalid_argument;
 }
 
 module::Result host_read_character(void* value, module::EntityId id, module::CharacterSnapshot* output) noexcept {
@@ -2049,6 +2080,11 @@ public:
         if (take) {
             host_.size = module::host_api_v1_motor_take_extent;
             host_.motor_take = &host_motor_take;
+        }
+        if(library_->symbol(module::drive_v1_opt_in,nullptr)!=0U){
+            host_.size=module::host_api_v1_drive_extent;
+            host_.drive_tires=&host_drive_tires;
+            host_.motor_room=&host_motor_room;
         }
         if (offer_gamepad) host_.read_gamepad=&host_read_gamepad;
         if(offer_visual_joint_offsets){host_.set_visual_joint_offsets=&host_set_visual_joint_offsets;host_.read_visual_rig_node=&host_read_visual_rig_node;}

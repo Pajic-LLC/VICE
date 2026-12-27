@@ -21,6 +21,9 @@ struct InductionProfile {
     // normal closing response. Rev matching follows observed RPM rise.
     float upshift_fall_seconds = 0;
     float downshift_gain = 0;
+    // Feed-through before full bypass closure. A fast throttle blip
+    // excites the belt at current crank speed even below boost onset.
+    float pedal_presence = 0;
 };
 struct InductionFrame {
     float gain = 0;
@@ -65,7 +68,7 @@ public:
               p.retrigger_ticks <= 1200 && p.shift_recovery_seconds >= 0 && p.shift_recovery_seconds <= 2 &&
               p.pressure_variation >= 0 && p.pressure_variation <= .5F &&
               p.upshift_fall_seconds >= 0 && p.upshift_fall_seconds <= 2 &&
-              p.downshift_gain >= 0 && p.downshift_gain <= 1)) return false;
+              p.downshift_gain >= 0 && p.downshift_gain <= 1 && p.pedal_presence >= 0 && p.pedal_presence <= 1)) return false;
         profile_ = p;
         state_ = p.pressure_seed ? p.pressure_seed : 1;
         configured_ = true;
@@ -101,6 +104,7 @@ public:
         if (fire) cooldown_ = p.retrigger_ticks;
         const float u = std::clamp((drive.rpm - p.onset_rpm) / (p.full_rpm - p.onset_rpm), 0.F, 1.F);
         float target = pedal * pedal * u * u * (3.F - 2.F*u);
+        target += p.pedal_presence * pedal * (1.F-target);
         if (drive.neutral_rev) target *= p.free_rev_gain;
         const int gear = drive.estimated_gear;
         if (!drive.shift_cut || drive.neutral_rev || gear <= 0 || gear_ <= 0) direction_ = 0;

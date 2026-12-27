@@ -331,6 +331,11 @@ struct VehicleWheelSnapshot {
     Vector3 normal{};
     float suspension_length=0,normal_force=0,longitudinal_force=0,lateral_force=0;
 };
+struct TireProfile {
+    float front_drive=.5F, front_brake=.6F, sliding_grip=.8F, roll_relief=0;
+    float effective_mass=100, handbrake=0;
+};
+struct TireMotion { float spin_mps[4]{}, side_mps[4]{}; };
 struct VehicleSnapshot {
     std::uint32_t size=sizeof(VehicleSnapshot);
     float throttle=0,steering=0,brake=0,forward_speed=0;
@@ -843,6 +848,8 @@ struct HostApi {
     Result (*motor_path)(void*, EntityId, float, float, float) noexcept = nullptr;
     Result (*motor_cue)(void*, EntityId, EntityId, float) noexcept = nullptr;
     Result (*motor_take)(void*, EntityId, EntityId, float, float) noexcept = nullptr;
+    Result (*drive_tires)(void*,EntityId,float,float,float,const TireProfile*,TireMotion*) noexcept=nullptr;
+    Result (*motor_room)(void*,EntityId,float,float) noexcept=nullptr;
 };
 
 inline constexpr std::size_t host_api_v1_size = offsetof(HostApi, read_entity);
@@ -872,6 +879,9 @@ inline constexpr std::size_t host_api_v1_motor_acoustics_extent =
 inline constexpr const char* motor_take_v1_opt_in = "vice_enable_motor_take_v1";
 inline constexpr std::size_t host_api_v1_motor_take_extent =
     offsetof(HostApi, motor_take) + sizeof(decltype(HostApi::motor_take));
+
+inline constexpr const char* drive_v1_opt_in="vice_enable_drive_v1";
+inline constexpr std::size_t host_api_v1_drive_extent=offsetof(HostApi,motor_room)+sizeof(decltype(HostApi::motor_room));
 
 struct ModuleApi {
     std::uint32_t abi_version = module::abi_version;
@@ -1011,6 +1021,16 @@ public:
     [[nodiscard]] Result read_vehicle(EntityId id,VehicleSnapshot& output) const noexcept {
         if(!host_ || host_->size<offsetof(HostApi,read_vehicle)+sizeof(host_->read_vehicle) || !host_->read_vehicle)return Result::unavailable;
         return host_->read_vehicle(host_->context,id,&output);
+    }
+    // Returns contact motion from the last completed physics tick.
+    [[nodiscard]] Result drive_tires(EntityId id,float throttle,float steer,float brake,
+                                     const TireProfile& tires,TireMotion& motion) const noexcept {
+        if(!host_||host_->size<host_api_v1_drive_extent||!host_->drive_tires)return Result::unavailable;
+        return host_->drive_tires(host_->context,id,throttle,steer,brake,&tires,&motion);
+    }
+    [[nodiscard]] Result motor_room(EntityId id,float send,float decay) const noexcept {
+        if(!host_||host_->size<host_api_v1_drive_extent||!host_->motor_room)return Result::unavailable;
+        return host_->motor_room(host_->context,id,send,decay);
     }
     [[nodiscard]] Result control_vehicle(EntityId id,float throttle,float steering,float brake) const noexcept {
         if(!host_ || host_->size<offsetof(HostApi,control_vehicle)+sizeof(host_->control_vehicle) || !host_->control_vehicle)return Result::unavailable;

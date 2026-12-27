@@ -15,6 +15,7 @@ struct MotorTune {
     unsigned gears = 6;
     // Optional zero-pedal threshold at full brake. Zero keeps legacy coasting.
     float brake_downshift_rpm = 0;
+    float free_attack_seconds=.19F, free_release_seconds=.43F;
     bool valid() const noexcept {
         if (!(idle >= 100 && idle < stall && stall < limit && limit <= 30000 &&
               radius >= .05F && radius <= 5 && final_drive > 0 && final_drive <= 50 &&
@@ -22,6 +23,8 @@ struct MotorTune {
               induction_start >= 0 && induction_start < induction_full && induction_full <= 30000 &&
               (brake_downshift_rpm == 0 ||
                (brake_downshift_rpm >= idle * 1.5F && brake_downshift_rpm < limit)) &&
+              free_attack_seconds>=.02F && free_attack_seconds<=2 &&
+              free_release_seconds>=.02F && free_release_seconds<=2 &&
               gears && gears <= ratios.size())) return false;
         float prev = 100;
         for (unsigned i = 0; i < gears; ++i) {
@@ -77,7 +80,7 @@ struct MotorDrive {
             const float converter = (t.stall - t.idle) * pedal *
                 std::clamp(1.F - (coupled - t.idle) / (t.limit - t.idle), 0.F, 1.F);
             const float goal = free ? std::lerp(t.idle, t.limit, pedal) : coupled + converter;
-            const float response = free ? (goal > rpm ? .19F : .43F) :
+            const float response = free ? (goal > rpm ? t.free_attack_seconds : t.free_release_seconds) :
                 shift_left > 0 ? t.shift_seconds * .34F : (goal > rpm ? .095F : .135F);
             rpm += (std::min(t.limit, goal) - rpm) * -std::expm1(-dt / response);
             const float cut = shift_left > 0 ? .16F : 1.F;

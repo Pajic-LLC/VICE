@@ -45,6 +45,11 @@ struct SolidRayHit {
     float distance = 0;
 };
 
+// Optional runtime tire model. Supply with each control command.
+// Spin is transient contact state, cleared on reset or legacy control.
+struct TireControl {
+    float front_drive, front_brake, sliding_grip, roll_relief, effective_mass, handbrake;
+};
 struct WheelObservation {
     bool grounded = false;
     world::PersistentId supporting_entity{};
@@ -55,6 +60,7 @@ struct WheelObservation {
     float normal_force = 0;
     float longitudinal_force = 0;
     float lateral_force = 0;
+    float spin_mps = 0, side_mps = 0;
 };
 struct VehicleObservation {
     world::Vehicle state;
@@ -92,7 +98,8 @@ public:
     [[nodiscard]] BodyControlResult set_body_velocity(world::PersistentId owner, math::Vec3 linear, math::Vec3 angular);
     [[nodiscard]] AttachmentControlResult attach_character(world::PersistentId character,world::PersistentId carrier,math::Vec3 offset,float max_distance);
     [[nodiscard]] AttachmentControlResult detach_character(world::PersistentId character,math::Vec3 exit_offset,float max_speed,float max_drop);
-    [[nodiscard]] VehicleControlResult control_vehicle(world::PersistentId owner, float throttle, float steering, float brake);
+    [[nodiscard]] VehicleControlResult control_vehicle(world::PersistentId owner, float throttle, float steering, float brake,
+                                                       const TireControl* tires = nullptr);
     [[nodiscard]] std::optional<VehicleObservation> vehicle(world::PersistentId owner) const noexcept;
     [[nodiscard]] std::size_t vehicle_count() const noexcept;
     [[nodiscard]] std::optional<SwingTwistObservation>
