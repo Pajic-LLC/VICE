@@ -22,6 +22,7 @@
 #include "fallback_shaders.hpp"
 #include "depth_shaders.hpp"
 #include "directional_shadow_cache.hpp"
+#include "directional_shadow_tile_clear.hpp"
 #include "environment_pipeline.hpp"
 #include "gpu_material_scene.hpp"
 #include "gpu_motion_history.hpp"
@@ -4927,28 +4928,10 @@ bool RuntimeSceneRenderer::render_legacy(
                 return false;
             }
 
-            if (!clear_full) {
-                if (!commands->set_graphics_pipeline(*state_->shadow_tile_clear_pipeline)) {
-                    set_diagnostics(diagnostics,"Could not bind directional shadow repair pipeline."); return false;
-                }
-                constexpr auto size=runtime_shadow_map_size/detail::shadow_tiles_per_axis;
-                static_assert(runtime_shadow_map_size%detail::shadow_tiles_per_axis==0U);
-                for(unsigned y=0;y<8U;++y) {
-                    unsigned x=0;
-                    while(x<8U) {
-                        const auto bits=repair_masks[cascade_index]>>(y*8U);
-                        if (!(bits & (1U<<x))) { ++x; continue; }
-                        const auto first=x++;
-                        while(x<8U && (bits & (1U<<x))) ++x;
-                        if (!commands->set_scissor_rect({.x=static_cast<std::int32_t>(first*size),.y=static_cast<std::int32_t>(y*size),.width=(x-first)*size,.height=size})
-                            || !commands->draw(3U)) {
-                            set_diagnostics(diagnostics,"Could not clear directional shadow repair tiles."); return false;
-                        }
-                    }
-                }
-                if (!commands->set_scissor_rect({.width=runtime_shadow_map_size,.height=runtime_shadow_map_size})) {
-                    set_diagnostics(diagnostics,"Could not restore directional shadow scissor."); return false;
-                }
+            if (!clear_full && !detail::clear_directional_shadow_tiles(*commands, *state_->shadow_tile_clear_pipeline,
+                    repair_masks[cascade_index], runtime_shadow_map_size)) {
+                set_diagnostics(diagnostics, "Could not clear directional shadow repair tiles.");
+                return false;
             }
 
             const auto& opaque_ranges = opaque_batches[cascade_index];

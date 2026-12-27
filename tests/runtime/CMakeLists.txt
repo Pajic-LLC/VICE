@@ -530,6 +530,15 @@ add_test(
   COMMAND vice_runtime_hiz_history_tests
 )
 
+if(APPLE OR WIN32)
+  add_executable(vice_directional_shadow_tile_gpu_tests ../directional_shadow_tile_gpu_tests.cpp)
+  target_include_directories(vice_directional_shadow_tile_gpu_tests PRIVATE "${PROJECT_SOURCE_DIR}/engine/runtime/src")
+  target_link_libraries(vice_directional_shadow_tile_gpu_tests PRIVATE VICE::Runtime)
+  target_compile_features(vice_directional_shadow_tile_gpu_tests PRIVATE cxx_std_23)
+  vice_enable_warnings(vice_directional_shadow_tile_gpu_tests)
+  add_test(NAME vice_directional_shadow_tile_gpu_tests COMMAND vice_directional_shadow_tile_gpu_tests)
+endif()
+
 add_executable(vice_directional_shadow_cascade_cache_tests ../directional_shadow_cascade_cache_tests.cpp)
 target_include_directories(vice_directional_shadow_cascade_cache_tests PRIVATE "${PROJECT_SOURCE_DIR}/engine/runtime/src")
 target_link_libraries(vice_directional_shadow_cascade_cache_tests PRIVATE VICE::Runtime)
