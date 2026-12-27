@@ -83,6 +83,41 @@ int main(){
  }
 
  {
+    g::InductionVoice base, tuned;
+    g::InductionProfile p{1000,4000,.025F,.09F,.12F,.8F,.1F,.5F,10,.1F};
+    ck(base.configure(p), "legacy bypass");
+    p.upshift_fall_seconds = .024F;
+    p.downshift_gain = .3F;
+    ck(tuned.configure(p), "directional shift response");
+    g::LinkedDrive d{};
+    d.valid=d.force_authorized=true;
+    d.rpm=5000;
+    d.estimated_gear=2;
+    for (int i=0; i<90; ++i) ck(tuned.step(d,1,true).gain==base.step(d,1,true).gain, "unchanged hold");
+    d.estimated_gear=3;
+    d.shift_cut=true;
+    for (int i=0; i<8; ++i) ck(tuned.step(d,1,true).gain<base.step(d,1,true).gain, "faster powered cut");
+    d.shift_cut=false;
+    d.rpm=2600;
+    for (int i=0; i<160; ++i) tuned.step(d,0,true);
+    d.estimated_gear=2;
+    d.shift_cut=true;
+    d.rpm=3000;
+    auto match=tuned.step(d,0,true);
+    ck(match.gain>0 && !match.tip_in && !match.release, "rev match follows rising crank without a pedal edge");
+    ck(tuned.step(d,0,true).gain<match.gain, "no repeated blip");
+    d.force_authorized=false;
+    ck(tuned.step(d,0,true).gain==0, "cancel on authority loss");
+    d.force_authorized=true;
+    d.rpm=4700;
+    ck(tuned.step(d,0,true).gain==0, "no stale downshift on reentry");
+    p.downshift_gain=1.01F;
+    ck(!tuned.configure(p), "invalid blip");
+    p.downshift_gain=0;
+    p.upshift_fall_seconds=std::numeric_limits<float>::quiet_NaN();
+    ck(!tuned.configure(p), "invalid shift fall time");
+ }
+ {
     g::SweepMotion sweep;
     for (int i=0; i<120; ++i) ck(sweep.step(1+i/120.F,true)==1, "uninterrupted sweep");
     for (int i=0; i<90; ++i) sweep.step(2+(i%2)*.012F,true);

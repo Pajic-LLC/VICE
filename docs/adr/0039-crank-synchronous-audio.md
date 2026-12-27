@@ -141,3 +141,12 @@ This modulates presentation gain only, bounded at unity. Allow headroom
 with the pedal or free-rev gain for positive excursions. Use distinct nonzero
 pressure_seed values for nearby vehicles. The default zero depth preserves
 existing playback. The release value is still stored bypass pressure.
+
+### Shift direction
+
+Set `upshift_fall_seconds` to give powered upshifts a faster bypass decay
+than a pedal lift. An optional `downshift_gain` models the brief intake
+opening of an automatic rev match. It follows positive crank acceleration
+during the lower-gear cut and fades when the shaft settles. Both controls
+default to zero. Drive one induction layer with the resulting gain. These
+settings never modify gear, torque, crank phase or pedal events.
