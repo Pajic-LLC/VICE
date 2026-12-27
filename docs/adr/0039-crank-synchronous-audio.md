@@ -101,3 +101,20 @@ A 14 ms overlap eases the transition. The recording replaces a fraction of
 the bank before motor gain, events and the listener filter. Preview and advance
 share the existing transactional history. Long holds can repeat small parts
 of a sweep. Use steady bank layers where the recording has no matching pull.
+
+## Sustained induction and pedal release
+
+Bank 3 is optional independent induction. Its crank-synchronous layers use
+the same boost command as bank 2, but enter after the recorded sweep blend.
+This keeps a separately recorded rotating assembly audible even when the
+body comes entirely from a sweep. Bank 2 still fades with the looped body.
+Leave headroom when mixing independent layers with a full-scale take.
+The existing motor gain, listener path and Doppler apply to both routes.
+
+For modules driving a take at 120 Hz, the optional `SweepMotion` helper
+returns a blend multiplier. Feed it the source time and whether the vehicle
+is pulling. It falls back to sustained loops when progress stalls, rejects
+alternating seek jitter, and resets on lift. It does not control pitch.
+`InductionVoice` also exposes the pre-decay gain once when the pedal drops
+below the rearm threshold after an opening. Use this value to scale a
+recorded release. A transmission cut alone does not trigger that event.

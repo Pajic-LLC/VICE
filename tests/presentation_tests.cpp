@@ -110,6 +110,21 @@ void motor_test() {
             mixer.motor_take(id,take,.25F,0) && mixer.advance(.01) &&
             std::abs(mixer.render_audio(20).front()-.07071F)<.001F, "seek back and return to crank bank");
 
+    // Both induction routes are bound. Only the independent one should
+    // survive a full take. The emitter is centered so each ear gets sqrt(.5).
+    layers[0].turns = 1;
+    auto routes = std::array{layers[0], layers[1], layers[2], layers[2]};
+    routes.back().bank = 3;
+    routes.back().gain = .5F;
+    require(mixer.bind_motor(id,routes,1800) && mixer.motor_path(id,0,1,24000) &&
+            mixer.motor_take(id,take,.25F,1) && mixer.control_motor(id,1800,1,1,1) &&
+            mixer.advance(.02) && std::abs(mixer.render_audio(40).front()-.28284F)<.001F,
+            "dry induction with full sweep");
+    require(mixer.control_motor(id,1800,1,0,1) && mixer.advance(.01) &&
+            std::abs(mixer.render_audio(40).front()-.17678F)<.001F, "lift during sweep");
+    routes.back().bank = 4;
+    require(!mixer.bind_motor(id,routes,1800), "invalid bank");
+
     namespace cars = sdk::gameplay::vehicles;
     cars::CombustionVoice voice;
     require(voice.configure({}, {1500,120,2,3,.6F}), "voice profile");

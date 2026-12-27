@@ -14,7 +14,7 @@ struct Powertrain {
         double turns;
         float rpm, gain;
     };
-    std::array<std::vector<Layer>, 3> banks;
+    std::array<std::vector<Layer>, 4> banks;
     struct State { float rpm, load, boost, gain; };
     State from{}, to{};
 
@@ -92,6 +92,9 @@ struct Powertrain {
             float v = body + whine;
             if (take.blend > 0 || h.cursor.blend > 0)
                 v = take.mix(h.cursor, v, t, std::lerp(path.doppler, target.doppler, t));
+            // Optional dry induction survives a full sweep blend. Bank 2
+            // still crossfades with the body for takes with baked-in boost.
+            if (boost > 0 && !banks[3].empty()) v += boost * blend(banks[3], phase, r);
             v *= std::lerp(from.gain, to.gain, t);
             if (h.cue) {
                 const auto& pcm = h.cue->samples;
