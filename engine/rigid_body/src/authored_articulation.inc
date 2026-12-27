@@ -245,8 +245,39 @@ ragdoll::Result AuthoredSimulation::begin_articulation(world::PersistentId owner
     }
     state_->quarantine(a);return R::quarantined;
 }
+namespace {
+bool matches_grounded_handoff(world::World& w,world::PersistentId id,world::EntityId e,
+    const presentation::System& presented,const world::AnimationPlayer& clip,
+    math::Vec3 grounded_local,unsigned parts){
+    const auto live=w.articulated_pose(e);
+    const auto tr=w.authored_transform(e).value_or(world::AuthoredTransform{});
+    if(!live||live->phase!=world::ArticulatedPosePhase::live||!live->solver_tick||live->nodes.size()!=parts||
+       std::abs(tr.scale.x-1.F)>.001F||std::abs(tr.scale.y-1.F)>.001F||std::abs(tr.scale.z-1.F)>.001F)return false;
+    const ragdoll::Pose root{grounded_local,{tr.rotation.x,tr.rotation.y,tr.rotation.z,tr.rotation.w}};
+    if(!ragdoll::detail::valid(root))return false;
+    std::vector<presentation::Pose> poses;if(!presented.sample_animation_intent(id,clip,poses))return false;
+    for(const auto& n:live->nodes){
+        if(n.node>=poses.size())return false;
+        const auto& p=poses[n.node];if(!std::isfinite(p.scale)||std::abs(p.scale-1.F)>.001F)return false;
+        const auto x=ragdoll::detail::compose(root,{p.translation,p.rotation});const auto u=x.orientation,v=n.domain_rotation;
+        const float dot=std::abs(u.x*v.x+u.y*v.y+u.z*v.z+u.w*v.w);
+        // Maximum 7.5 cm / 15 degrees per actual physical link at the join.
+        if(!ragdoll::detail::valid(x)||!ragdoll::detail::valid({n.domain_position,v})||
+           ragdoll::detail::norm(x.position-n.domain_position)>.075F||dot<.99145F)return false;
+    }
+    return true;
+}
+}
 ragdoll::Result AuthoredSimulation::recover_articulation(world::PersistentId owner,world::GlobalPosition candidate,
     const world::AnimationPlayer& playback,const presentation::System& presented,bool reviewed){
+    return recover_articulation_impl(owner,candidate,playback,presented,reviewed,false);
+}
+ragdoll::Result AuthoredSimulation::recover_matching_articulation(world::PersistentId owner,world::GlobalPosition candidate,
+    const world::AnimationPlayer& playback,const presentation::System& presented){
+    return recover_articulation_impl(owner,candidate,playback,presented,true,true);
+}
+ragdoll::Result AuthoredSimulation::recover_articulation_impl(world::PersistentId owner,world::GlobalPosition candidate,
+    const world::AnimationPlayer& playback,const presentation::System& presented,bool reviewed,bool strict){
     using R=ragdoll::Result;using namespace articulated_host;
     if(!reviewed||!state_->world||!state_->articulation_leases||state_->unpublished_step||!state_->controllers_current())return R::invalid;
     auto* a=state_->active_articulation(owner);
@@ -260,7 +291,10 @@ ragdoll::Result AuthoredSimulation::recover_articulation(world::PersistentId own
         R result=R::quarantined;
         try{
             result=a->session->recover({local->x,local->y,local->z},[&](auto point,float radius,float height){
-                return state_->peer_clear(owner,a->token.id.region,point,radius,height);
+                // Session has already resolved the ground height. Check BEFORE graph teardown.
+                return state_->peer_clear(owner,a->token.id.region,point,radius,height)&&
+                    (!strict||matches_grounded_handoff(*state_->world,owner,a->token.id.generation,
+                        presented,playback,point,a->profile.count));
             },true);
         }catch(...){state_->quarantine(*a);return R::quarantined;}
         const NativeOutcome observed{result,a->session->mode(),capsule_witness(*d,a->token.id.capsule),graph_witness(*d,a->profile),state_->coordinator.step_index()};
@@ -286,6 +320,7 @@ std::optional<ragdoll::BalancePhase> AuthoredSimulation::articulation_balance_ph
        a->session->mode()!=ragdoll::Mode::physical)return std::nullopt;
     return a->session->balance_phase();
 }
+std::uint64_t AuthoredSimulation::articulation_epoch()const noexcept{return state_->articulation_world_epoch;}
 bool AuthoredSimulation::articulation_checkpoint_allowed()const noexcept{
     return !state_->articulation_leases||state_->articulation_leases->may_checkpoint_or_live_reset();
 }

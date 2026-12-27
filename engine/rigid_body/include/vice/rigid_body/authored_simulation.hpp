@@ -123,9 +123,15 @@ public:
     [[nodiscard]] ragdoll::Result recover_articulation(world::PersistentId owner,world::GlobalPosition candidate,
         const world::AnimationPlayer& reviewed_return,const presentation::System& current_presentation,
         bool recovery_transition_complete);
+    // Project the reviewed return clip against every live node at the actual
+    // solver-grounded root before releasing the graph. No caller "ready" flag.
+    [[nodiscard]] ragdoll::Result recover_matching_articulation(world::PersistentId,world::GlobalPosition,
+        const world::AnimationPlayer&,const presentation::System&);
     [[nodiscard]] articulated_host::Phase articulation_phase(world::PersistentId owner)const noexcept;
     // Active balance is only available to an explicitly admitted physical session.
     [[nodiscard]] std::optional<ragdoll::BalancePhase> articulation_balance_phase(world::PersistentId owner)const noexcept;
+    // Non-serializable generation of this actual World/physics reset, never a persistent actor handle.
+    [[nodiscard]] std::uint64_t articulation_epoch()const noexcept;
     [[nodiscard]] bool articulation_checkpoint_allowed()const noexcept;
     [[nodiscard]] std::size_t character_count() const noexcept;
     [[nodiscard]] const simulation::Coordinator& coordinator() const noexcept;
@@ -141,6 +147,8 @@ public:
     ) const;
 
 private:
+    [[nodiscard]] ragdoll::Result recover_articulation_impl(world::PersistentId,world::GlobalPosition,
+        const world::AnimationPlayer&,const presentation::System&,bool,bool);
     struct State;
     std::unique_ptr<State> state_;
 };
