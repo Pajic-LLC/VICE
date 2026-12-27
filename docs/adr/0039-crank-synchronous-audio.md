@@ -84,3 +84,20 @@ The optional tip_in edge can trigger a short intake cue. The caller selects
 the sound and decides priority over other cues. The existing crank clock
 still determines the pitch of the bank. No measured boost, extra torque or
 turbocharger inertia is implied by this envelope.
+
+## Recorded sweeps
+
+A module exporting `vice_enable_motor_take_v1` gets the motor and acoustics
+extensions plus `motor_take(output, sound, seconds, blend)`. The module maps
+its load, gear and RPM to a target time each tick. Keep at least 100 ms of PCM
+on either side of the target. Invalid commands leave the prior target intact.
+The installed command persists until replaced. Blend zero restores the
+underlying bank, whose crank clock continues throughout.
+
+The mono 48 kHz recording plays at its recorded pitch with the same Doppler
+as the bank. When drift exceeds 60 ms or the source changes, a bounded
+correlation search within 10 ms of the request selects the next read position.
+A 14 ms overlap eases the transition. The recording replaces a fraction of
+the bank before motor gain, events and the listener filter. Preview and advance
+share the existing transactional history. Long holds can repeat small parts
+of a sweep. Use steady bank layers where the recording has no matching pull.

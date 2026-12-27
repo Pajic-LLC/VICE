@@ -842,6 +842,7 @@ struct HostApi {
     Result (*publish_developer_vehicle_hud)(void*,const DeveloperVehicleTelemetry*) noexcept = nullptr;
     Result (*motor_path)(void*, EntityId, float, float, float) noexcept = nullptr;
     Result (*motor_cue)(void*, EntityId, EntityId, float) noexcept = nullptr;
+    Result (*motor_take)(void*, EntityId, EntityId, float, float) noexcept = nullptr;
 };
 
 inline constexpr std::size_t host_api_v1_size = offsetof(HostApi, read_entity);
@@ -865,6 +866,9 @@ inline constexpr std::size_t host_api_v1_developer_vehicle_hud_extent=
 inline constexpr const char* motor_acoustics_v1_opt_in = "vice_enable_motor_acoustics_v1";
 inline constexpr std::size_t host_api_v1_motor_acoustics_extent =
     offsetof(HostApi, motor_cue) + sizeof(decltype(HostApi::motor_cue));
+inline constexpr const char* motor_take_v1_opt_in = "vice_enable_motor_take_v1";
+inline constexpr std::size_t host_api_v1_motor_take_extent =
+    offsetof(HostApi, motor_take) + sizeof(decltype(HostApi::motor_take));
 
 struct ModuleApi {
     std::uint32_t abi_version = module::abi_version;
@@ -1168,6 +1172,12 @@ public:
         if (!host_ || host_->size < host_api_v1_motor_acoustics_extent || !host_->motor_cue)
             return Result::unavailable;
         return host_->motor_cue(host_->context, output, sound, gain);
+    }
+    // Follow a position in a recorded sweep at natural pitch. Blend 0 restores the loop bank.
+    [[nodiscard]] Result motor_take(EntityId output, EntityId sound, float seconds, float blend) const noexcept {
+        if (!host_ || host_->size < host_api_v1_motor_take_extent || !host_->motor_take)
+            return Result::unavailable;
+        return host_->motor_take(host_->context, output, sound, seconds, blend);
     }
     [[nodiscard]] Result publish_developer_vehicle_hud(const DeveloperVehicleTelemetry& value)const noexcept {
         if(!host_||host_->size<host_api_v1_developer_vehicle_hud_extent||!host_->publish_developer_vehicle_hud)return Result::unavailable;

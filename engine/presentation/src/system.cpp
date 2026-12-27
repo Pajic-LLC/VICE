@@ -639,6 +639,17 @@ bool System::motor_path(world::PersistentId output, float radial, float cabin, f
     voice.spatial = true;
     return true;
 }
+bool System::motor_take(world::PersistentId output, world::ResourceId sound, float seconds, float blend) {
+    if (!impl_->current() || !(blend >= 0 && blend <= 1)) return false;
+    const auto it = impl_->motors.find(output);
+    const auto pcm = impl_->sounds.find(sound);
+    const double frame = static_cast<double>(seconds) * 48000;
+    if (it == impl_->motors.end() || pcm == impl_->sounds.end() ||
+        !(frame >= 4800 && frame + 4800 <= static_cast<double>(pcm->second.samples.size()))) return false;
+    it->second.take = {&pcm->second, frame, blend};
+    it->second.spatial = true;
+    return true;
+}
 bool System::motor_cue(world::PersistentId output, world::ResourceId sound, float gain) {
     if (!impl_->current() || !(gain >= 0 && gain <= 1)) return false;
     const auto it = impl_->motors.find(output);

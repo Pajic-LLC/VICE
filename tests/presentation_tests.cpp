@@ -54,6 +54,11 @@ void motor_test() {
         require(presentation::write_pcm(f.workspace.cooked_root / ("motor"+std::to_string(i)+".vpcmc"),
             {asset,std::vector<float>(1600,.1F * static_cast<float>(i+1)),48000}), "motor fixture");
     }
+    const auto take = world::ResourceId{world::PersistentId::random()};
+    std::vector<float> recording(48000, .25F);
+    std::fill(recording.begin() + 24000, recording.end(), -.25F);
+    require(w.create_resource(take).has_value() &&
+            presentation::write_pcm(f.workspace.cooked_root / "take.vpcmc", {take, recording, 48000}), "take asset");
     require(w.set_spatial_state(entity,*w.spatial_state(*w.find(camera))) &&
             w.set_audio_emitter(entity,{.sound=layers[0].sound,.gain=1}), "motor emitter");
     presentation::System mixer;
@@ -85,6 +90,25 @@ void motor_test() {
             std::abs(w.audio_emitter(entity)->time-before-.0175)<1e-7, "received pitch ramp");
     require(mixer.motor_cue(id,layers[1].sound,1) && mixer.render_audio(20).front()<.02F &&
             mixer.advance(.01) && mixer.render_audio(20).front()>.12F, "path history across blocks");
+
+    host.size = sdk::host_api_v1_motor_acoustics_extent;
+    require(sdk::Context(&host).motor_take({}, {}, .3F, 1) == sdk::Result::unavailable, "pre-take ABI");
+    require(!mixer.motor_take(id, take, NAN, 1) && !mixer.motor_take(id, take, .95F, 1) &&
+            !mixer.motor_take(id, take, .3F, 2) && !mixer.motor_take(id, layers[0].sound, .1F, 1),
+            "take position, guard and blend bounds");
+    require(mixer.motor_cue(id,layers[0].sound,0) && mixer.motor_path(id,0,1,24000) &&
+            mixer.control_motor(id,1800,0,0,1) && mixer.motor_take(id,take,.4F,1) && mixer.advance(.01),
+            "take start");
+    const auto hold = mixer.render_audio(9600);
+    require(hold.size() == 19200 && hold == mixer.render_audio(9600) && hold.back() > .17F && mixer.advance(.2), "take hold and preview");
+    require(mixer.motor_take(id,take,.75F,1), "take seek");
+    const auto jump = mixer.render_audio(960);
+    require(jump.front() > .17F && jump.back() < -.17F && mixer.advance(.02), "overlap on seek");
+    for (std::size_t i=2; i<jump.size(); ++i)
+        require(std::abs(jump[i]-jump[i-2]) < .002F, "continuous seek");
+    require(mixer.motor_take(id,take,.4F,1) && mixer.advance(.02) && mixer.render_audio(20).front() > .17F &&
+            mixer.motor_take(id,take,.25F,0) && mixer.advance(.01) &&
+            std::abs(mixer.render_audio(20).front()-.07071F)<.001F, "seek back and return to crank bank");
 
     namespace cars = sdk::gameplay::vehicles;
     cars::CombustionVoice voice;
