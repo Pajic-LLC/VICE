@@ -84,6 +84,49 @@ int main() {
     assert(!tools::environment_cooker::parse_source_manifest(manifest + "background_intensity 1\n").source.has_value());
     assert(!tools::environment_cooker::parse_source_manifest(global_manifest + "background_intensity 1\n").source.has_value());
 
+    // Old versions have no atmospheric override. Explicit zero is a real,
+    // lossless override, not a way to accidentally re-enable default haze.
+    assert(!legacy_decoded.asset->aerial_density_per_meter);
+    assert(decoded.asset->version == render::environment_asset_format_version_v2);
+    assert(!decoded.asset->aerial_density_per_meter && !panorama_asset.asset->aerial_density_per_meter);
+    auto &parse = tools::environment_cooker::parse_source_manifest;
+    for (const std::string invalid : {"aerial_density_per_meter -1", "aerial_density_per_meter nan",
+         "aerial_density_per_meter inf", "aerial_density_per_meter 0 1",
+         "aerial_density_per_meter 0\naerial_density_per_meter 0.1"}) {
+        assert(!parse(global_manifest + invalid + "\n").source);
+    }
+    assert(!parse(manifest + "aerial_density_per_meter 0\n").source); // local reflection probe
+    for (const float density : {0.0F, 0.0009F}) {
+        const auto authored = parse(global_manifest + "aerial_density_per_meter " + std::to_string(density) + "\n");
+        assert(authored.source && authored.source->aerial_density_per_meter == density);
+        const auto result = tools::environment_cooker::cook(*authored.source, image_bytes);
+        assert(result.success && result.bytes.size() == panorama.bytes.size() + sizeof(float));
+        const auto readback = render::decode_environment_asset(result.bytes);
+        assert(readback && readback.asset->version == render::environment_asset_format_version_v4);
+        assert(readback.asset->aerial_density_per_meter == density);
+        assert(readback.asset->background_intensity == panorama_asset.asset->background_intensity);
+        assert(readback.asset->irradiance_rgba16f == panorama_asset.asset->irradiance_rgba16f);
+        assert(readback.asset->specular_rgba16f == panorama_asset.asset->specular_rgba16f);
+        assert(readback.asset->brdf_lut_rgba16f == panorama_asset.asset->brdf_lut_rgba16f);
+        assert(render::encode_environment_asset(*readback.asset).bytes == result.bytes);
+        auto broken = *readback.asset;
+        broken.scope = render::EnvironmentScope::local_probe;
+        assert(!render::encode_environment_asset(broken));
+        broken = *readback.asset;
+        broken.version = render::environment_asset_format_version_v3;
+        assert(!render::encode_environment_asset(broken));
+        broken = *readback.asset;
+        broken.aerial_density_per_meter.reset();
+        assert(!render::encode_environment_asset(broken));
+        auto nonfinite = result.bytes;
+        constexpr std::size_t density_offset = v2_scope_offset + 1 + sizeof(float);
+        for (std::size_t n = density_offset; n < density_offset + sizeof(float); ++n)
+            nonfinite[n] = std::byte{0xff};
+        assert(!render::decode_environment_asset(nonfinite));
+        nonfinite.resize(density_offset + 1);
+        assert(!render::decode_environment_asset(nonfinite));
+    }
+
     // A sun-sized HDR source retains its sharp background texel. Its rough
     // reflection spreads that energy over a wider area without overflowing half floats.
     auto hdr_source = *panorama_source.source;

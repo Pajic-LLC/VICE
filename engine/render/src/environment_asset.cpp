@@ -25,6 +25,7 @@ constexpr std::size_t header_size_v1 = environment_asset_magic_size + sizeof(std
     sizeof(std::uint32_t) * 6U;
 constexpr std::size_t header_size_v2 = header_size_v1 + sizeof(std::uint8_t);
 constexpr std::size_t header_size_v3 = header_size_v2 + sizeof(float);
+constexpr std::size_t header_size_v4 = header_size_v3 + sizeof(float);
 constexpr std::uint32_t max_dimension = 16'384U;
 constexpr std::uint32_t max_mip_levels = 16U;
 constexpr std::uint64_t max_payload_bytes = 1024ULL * 1024ULL * 1024ULL;
@@ -153,7 +154,10 @@ EnvironmentAssetEncodeResult encode_environment_asset(const EnvironmentAsset& as
     std::uint64_t irradiance_bytes = 0U;
     std::uint64_t specular_bytes = 0U;
     std::uint64_t brdf_bytes = 0U;
-    if ((asset.version != environment_asset_format_version_v2 && asset.version != environment_asset_format_version_v3) ||
+    if (asset.version < environment_asset_format_version_v2 || asset.version > environment_asset_format_version ||
+        ((asset.version == environment_asset_format_version_v4) != asset.aerial_density_per_meter.has_value()) ||
+        (asset.aerial_density_per_meter && (asset.scope != EnvironmentScope::global ||
+            !std::isfinite(*asset.aerial_density_per_meter) || *asset.aerial_density_per_meter < 0.0F)) ||
         !valid_environment_id(asset.stable_id) ||
         !valid(asset.scope) || asset.source_fingerprint == 0U ||
         !std::isfinite(asset.intensity) || asset.intensity < 0.0F ||
@@ -175,7 +179,8 @@ EnvironmentAssetEncodeResult encode_environment_asset(const EnvironmentAsset& as
     payload.insert(payload.end(), asset.specular_rgba16f.begin(), asset.specular_rgba16f.end());
     payload.insert(payload.end(), asset.brdf_lut_rgba16f.begin(), asset.brdf_lut_rgba16f.end());
 
-    result.bytes.reserve((asset.version == environment_asset_format_version_v3 ? header_size_v3 : header_size_v2) +
+    result.bytes.reserve((asset.version == environment_asset_format_version_v4 ? header_size_v4 :
+        asset.version == environment_asset_format_version_v3 ? header_size_v3 : header_size_v2) +
         payload.size());
     result.bytes.insert(result.bytes.end(), environment_magic.begin(), environment_magic.end());
     append_u32(result.bytes, asset.version);
@@ -194,6 +199,7 @@ EnvironmentAssetEncodeResult encode_environment_asset(const EnvironmentAsset& as
     if (asset.version >= environment_asset_format_version_v3) {
         append_f32(result.bytes, asset.background_intensity);
     }
+    if (asset.aerial_density_per_meter) append_f32(result.bytes, *asset.aerial_density_per_meter);
     result.bytes.insert(result.bytes.end(), payload.begin(), payload.end());
     return result;
 }
@@ -245,6 +251,15 @@ EnvironmentAssetDecodeResult decode_environment_asset(const std::span<const std:
         return result;
     }
 
+    if (asset.version == environment_asset_format_version_v4) {
+        float density = 0.0F;
+        if (!reader.read_f32(density) || !std::isfinite(density) || density < 0.0F ||
+            asset.scope != EnvironmentScope::global) {
+            result.diagnostics = "Environment asset aerial density is invalid or incomplete.";
+            return result;
+        }
+        asset.aerial_density_per_meter = density;
+    }
     std::uint64_t irradiance_bytes = 0U;
     std::uint64_t specular_bytes = 0U;
     std::uint64_t brdf_bytes = 0U;

@@ -23,6 +23,8 @@ artwork in source control or the project's asset store.
 
 A global `.venv` can set `background_intensity` to a positive linear scale to display its HDR panorama. The background uses mip zero of the environment's specular map, so `specular_size` also sets its resolution. The background and reflections share `rotation_degrees`, while `intensity` controls the environment lighting separately. A missing or zero `background_intensity` selects the procedural atmosphere.
 
+An optional `aerial_density_per_meter` on the camera's **global** environment sets homogeneous aerial extinction (nonnegative inverse metres) for receivers that already support atmospheric transport. Omit it to retain the historical default (0.00045/m); `0` disables only that transport. It does not change material roughness, sky brightness, sky disk, exposure, local reflection probes, or add a post pass. Only authored overrides cook as V4: legacy V1–V3 environments remain readable and unchanged source still cooks identically. This is uniform distance-based layering, not a height-fog volume. A distant silhouette still needs distant geometry.
+
 For rough reflections, the cooker filters the input panorama over the solid angle represented by each sample. This lets bright sources such as the sun contribute to soft highlights while preserving the sharp background in mip zero.
 
 The environment cooker stores diffuse irradiance integrated over the hemisphere. Raster PBR divides those samples by π for the Lambert BRDF. The cosine-weighted ray path samples incoming radiance directly, which already gives the normalized factor. An opaque ray hit keeps a valid zero contribution until history can supply the radiance of the hit surface.
