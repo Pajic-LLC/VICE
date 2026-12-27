@@ -27,6 +27,8 @@ bool AuthoredSimulation::State::drive_vehicles() {
         record.observed.forward_speed=math::dot(body->linear_velocity,forward);
         for(std::size_t wheel=0;wheel<4;++wheel) {
             auto& observed=record.observed.wheels[wheel];
+            const float prior_spin=record.spin[wheel];
+            record.spin[wheel]=0;
             observed.suspension_length=v.suspension_travel;
             const auto mount=vehicle_add(body->position,vehicle_rotate(body->orientation,
                 {(wheel%2==0?-0.5F:0.5F)*v.track,v.mount_height,(wheel<2?0.5F:-0.5F)*v.wheelbase}));
@@ -64,6 +66,7 @@ bool AuthoredSimulation::State::drive_vehicles() {
             // lock releases lateral authority without creating drive torque.
             float& spin=record.spin[wheel];
             if(tires) {
+                spin=prior_spin;
                 const float slide=std::clamp(std::hypot(spin,slip)*.25F,0.F,1.F);
                 limit*=std::lerp(1.F,tires->sliding_grip,slide);
                 lateral*=1-.82F*std::max(parking,std::min(1.F,std::abs(spin)*.125F));

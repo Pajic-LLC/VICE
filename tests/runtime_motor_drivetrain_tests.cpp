@@ -28,6 +28,14 @@ int main(){
     d.valid=d.force_authorized=true;d.estimated_gear=1;d.throttle=1;d.rpm=900;
     fx.couple(d,{},0);
     ck(d.throttle==0 && d.rpm==6000 && fx.scrub>.9F,"driven axle reaches limiter");
+    ck(fx.governor(observation(),.2F).forward_speed==0 &&
+       fx.governor(observation(10),.2F).forward_speed==12,"bounded governor");
+    g::VehicleWake<2> wake;
+    wake.emit({1e8,0,0},{2,1,0},.12F);
+    wake.advance(.1F,2,1);
+    ck(wake.particles[0].point[0]>1e8 && wake.particles[0].velocity.x<2,"detached plume");
+    wake.advance(.1F,2,1);
+    ck(wake.particles[0].remaining==0,"plume expiry");
     fx.observe(slip,1,.1F);ck(fx.driven_spin==0,"undriven wheel");
     for(int j=0;j<120;++j)fx.receiver(0,.4F,.01F);
     ck(fx.receiver(1,.4F,.2F)<.65F,"radio envelope");

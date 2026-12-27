@@ -31,7 +31,14 @@ struct RoadFeedback {
         const float target=std::clamp((peak-1.5F)/9.F,0.F,1.F);
         scrub+=(target-scrub)*-std::expm1(-dt*(target>scrub?33.F:8.F));
     }
-    // Use rolling speed for automatic gear selection. Wheel overspeed
+    // Admit only a bounded fraction of wheel overspeed to the shift
+    // governor. A stationary burnout cannot run through all gears.
+    VehicleSnapshot governor(VehicleSnapshot v,float fraction) const noexcept {
+        if(v.forward_speed>0 && driven_spin>0 && fraction>0 && fraction<=.25F)
+            v.forward_speed+=std::min(v.forward_speed*fraction,driven_spin);
+        return v;
+    }
+    // Wheel overspeed
     // raises crank pitch and hits the rev limiter before road speed does.
     void couple(LinkedDrive& d,const MotorTune& t,float speed) const noexcept {
         if(!d.valid||!d.force_authorized||d.estimated_gear<1||d.estimated_gear>int(t.gears)||
@@ -49,6 +56,35 @@ struct RoadFeedback {
         const float target=1-std::clamp(load,0.F,1.F)*std::clamp(depth,0.F,1.F);
         radio+=(target-radio)*-std::expm1(-dt*(target<radio?12.F:3.F));
         return radio;
+    }
+};
+// Fixed-capacity, world-space wake for authored transparent mesh instances.
+// Tick in simulation time. Render the returned positions after physics.
+template<std::size_t N> struct VehicleWake {
+    static_assert(N>0);
+    struct Puff {
+        std::array<double,3> point{};
+        Vector3 velocity{};
+        float remaining=0;
+    };
+    std::array<Puff,N> particles{};
+    std::size_t next=0;
+    void emit(std::array<double,3> point,Vector3 velocity,float lifetime) noexcept {
+        if(!(lifetime>0 && lifetime<=10) || !std::isfinite(std::hypot(velocity.x,velocity.y,velocity.z)))return;
+        for(double p:point)if(!std::isfinite(p))return;
+        particles[next]={point,velocity,lifetime};
+        next=(next+1)%N;
+    }
+    void advance(float dt,float drag,float rise) noexcept {
+        if(!(dt>0 && dt<=.25F && drag>=0 && drag<=100 && std::abs(rise)<=100))return;
+        const float decay=std::exp(-drag*dt);
+        for(auto& p:particles)if(p.remaining>0){
+            p.remaining=std::max(0.F,p.remaining-dt);
+            p.point[0]+=p.velocity.x*dt;
+            p.point[1]+=p.velocity.y*dt;
+            p.point[2]+=p.velocity.z*dt;
+            p.velocity={p.velocity.x*decay,p.velocity.y*decay+rise*dt,p.velocity.z*decay};
+        }
     }
 };
 } // namespace vice::runtime::module::gameplay::vehicles

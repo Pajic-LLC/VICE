@@ -154,7 +154,7 @@ bool System::reset(world::World &w, const std::filesystem::path &root, std::stri
                 const auto bytes = it->file_size(error);
                 if (error || !budget.admit(ext == ".vrigc", bytes))
                     return fail(d,
-                                "Cooked presentation asset budget exceeded (64 MiB rigs, 64 MiB PCM, 512 files total).");
+                                "Cooked presentation asset budget exceeded (64 MiB rigs, 96 MiB PCM, 512 files total).");
             }
             if (ext == ".vrigc") {
                 auto rig = read_rig(it->path(), d);

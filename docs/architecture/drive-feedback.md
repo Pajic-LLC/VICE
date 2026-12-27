@@ -18,7 +18,9 @@ starts with rolling tires. Reapply the profile on every authorized update.
 * Feed the returned prior contact speeds to RoadFeedback once per step.
   Use scrub for tire effects, spin_mps plus road speed for wheel phase,
   and couple after drivetrain estimation and before submitting force and
-  audio. The automatic uses road speed. This approximates wheel overspeed,
+  audio. The optional governor adds a bounded fraction of measured spin to
+  road speed for earlier shifts. VehicleWake stores expiring world-space
+  exhaust and tire particles for game-authored meshes. This approximates wheel overspeed,
   without differential simulation or a physical clutch. Tune each vehicle.
 * Enable motor acoustics and establish motor_path before motor_room.
   Supply a continuous per-emitter send (0–1) and feedback (0–0.88) from
