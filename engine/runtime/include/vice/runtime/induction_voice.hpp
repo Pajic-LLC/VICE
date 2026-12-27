@@ -13,6 +13,10 @@ struct InductionProfile {
     // Opt in to a slower pressure recovery after torque returns. Retain
     // a fresh pedal edge across the cut only while the request persists.
     float shift_recovery_seconds = 0;
+    // Peak fractional pressure variation under sustained load. No pitch
+    // modulation or second playback clock. Zero preserves the original gain.
+    float pressure_variation = 0;
+    std::uint32_t pressure_seed = 1;
 };
 struct InductionFrame {
     float gain = 0;
@@ -25,6 +29,21 @@ struct InductionFrame {
 class InductionVoice {
     InductionProfile profile_{};
     float gain_ = 0;
+    std::uint32_t state_ = 1;
+    float slow_ = 0, fast_ = 0;
+    float noise() noexcept {
+        state_ ^= state_ << 13;
+        state_ ^= state_ >> 17;
+        state_ ^= state_ << 5;
+        return static_cast<float>(state_ >> 8) / 8388608.F - 1.F;
+    }
+    float pressure(float depth) noexcept {
+        // Independent slow drift and intake flutter. Smooth at the control
+        // rate and limit the excursion before scaling the bypass envelope.
+        slow_ += .026F * (noise() - slow_);
+        fast_ += .19F * (noise() - fast_);
+        return 1.F + depth * std::tanh(6.F * slow_ + 1.9F * fast_);
+    }
     unsigned cooldown_ = 0;
     bool recovering_ = false;
     bool configured_ = false, armed_ = false, loaded_ = false;
@@ -37,8 +56,10 @@ public:
               p.shift_retention >= 0 && p.shift_retention <= 1 &&
               p.free_rev_gain >= 0 && p.free_rev_gain <= 1 &&
               p.rearm_pedal >= 0 && p.rearm_pedal < p.trigger_pedal && p.trigger_pedal <= 1 &&
-              p.retrigger_ticks <= 1200 && p.shift_recovery_seconds >= 0 && p.shift_recovery_seconds <= 2)) return false;
+              p.retrigger_ticks <= 1200 && p.shift_recovery_seconds >= 0 && p.shift_recovery_seconds <= 2 &&
+              p.pressure_variation >= 0 && p.pressure_variation <= .5F)) return false;
         profile_ = p;
+        state_ = p.pressure_seed ? p.pressure_seed : 1;
         configured_ = true;
         return true;
     }
@@ -49,6 +70,7 @@ public:
     InductionFrame step(const LinkedDrive& drive, float pedal, bool running) noexcept {
         if (!configured_ || !running || !drive.valid || !drive.force_authorized ||
             !(drive.rpm >= 100 && drive.rpm <= 30000 && pedal >= 0 && pedal <= 1)) {
+            slow_ = fast_ = 0;
             gain_ = 0;
             cooldown_ = 0;
             armed_ = loaded_ = recovering_ = false;
@@ -77,7 +99,8 @@ public:
         gain_ += (target - gain_) * -std::expm1(-1.F / (120.F * tau));
         if (!drive.shift_cut && gain_ >= target - .01F) recovering_ = false;
         if (gain_ < 1.e-5F && target == 0) gain_ = 0;
-        return {gain_, fire, release};
+        const float scale = p.pressure_variation > 0 ? pressure(p.pressure_variation) : 1.F;
+        return {std::min(1.F, gain_ * scale), fire, release};
     }
 };
 

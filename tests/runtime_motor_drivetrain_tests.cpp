@@ -61,6 +61,23 @@ int main(){
     profile.shift_recovery_seconds = std::numeric_limits<float>::infinity();
     ck(!blower.configure(profile), "invalid recovery time");
     profile.shift_recovery_seconds = 0;
+    profile.pressure_variation = .25F;
+    g::InductionVoice repeat;
+    ck(blower.configure(profile) && repeat.configure(profile), "pressure opt-in");
+    float lo = 1, hi = 0;
+    for (int i=0; i<1800; ++i) {
+        const auto a = blower.step(driven,.8F,true);
+        const auto b = repeat.step(driven,.8F,true);
+        ck(a.gain==b.gain && !a.tip_in && !a.release, "repeatable hold with no new edges");
+        if (i>60) { lo = std::min(lo,a.gain); hi = std::max(hi,a.gain); }
+    }
+    ck(lo >= .479F && hi <= .801F && hi-lo > .1F, "bounded moving pressure");
+    ck(blower.step(driven,0,true).release>.63F, "physical stored pressure independent of variation");
+    for (int i=0; i<90; ++i) blower.step(driven,0,true);
+    ck(blower.step(driven,0,true).gain==0, "no flutter at rest");
+    profile.pressure_variation = .51F;
+    ck(!blower.configure(profile), "excess pressure modulation");
+    profile.pressure_variation = 0;
     profile.trigger_pedal = profile.rearm_pedal;
     ck(!blower.configure(profile) && blower.step(driven,1,true).gain==0, "invalid profile clears state");
  }
