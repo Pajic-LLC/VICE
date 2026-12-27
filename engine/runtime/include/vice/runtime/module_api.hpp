@@ -754,6 +754,11 @@ struct PuppetObservation {
     std::uint64_t activation=0, solver_tick=0;
 };
 struct PuppetReturn { std::uint32_t size=sizeof(PuppetReturn),reserved=0; std::uint64_t activation=0; double x=0,y=0,z=0; };
+// Optional separate startup-only record. The established profile/table layout is unchanged.
+struct PuppetPhysicalSprings {
+    std::uint32_t size=sizeof(PuppetPhysicalSprings), link_mask=0;
+    struct Entry {float stiffness_nm_per_rad=0,damping_nm_s_per_rad=0;} links[15]{};
+};
 struct PuppetApi {
     std::uint32_t size=sizeof(PuppetApi);
     Result (*bind)(void*,EntityId,const PuppetProfile*) noexcept=nullptr; // start only; no simulation mutation
@@ -891,6 +896,7 @@ struct HostApi {
     Result (*submit_stereo)(void*,const float*,std::uint32_t) noexcept=nullptr;
     Result (*scaled_pose)(void*,EntityId,const RenderMeshPose*,Vector3) noexcept=nullptr;
     const PuppetApi* puppet=nullptr;
+    Result (*bind_physical_puppet)(void*,EntityId,const PuppetProfile*,const PuppetPhysicalSprings*) noexcept=nullptr;
 };
 
 inline constexpr std::size_t host_api_v1_size = offsetof(HostApi, read_entity);
@@ -932,6 +938,9 @@ inline constexpr std::size_t host_api_v1_puppet_extent=offsetof(HostApi,puppet)+
 static_assert(offsetof(HostApi,submit_stereo)==host_api_v1_drive_extent);
 static_assert(offsetof(HostApi,scaled_pose)==host_api_v1_drive_extent+sizeof(decltype(HostApi::submit_stereo)));
 static_assert(offsetof(HostApi,puppet)==host_api_v1_cabin_extent);
+inline constexpr const char* puppet_physical_springs_v1_opt_in="vice_enable_articulation_physical_springs_v1";
+inline constexpr std::size_t host_api_v1_puppet_springs_extent=offsetof(HostApi,bind_physical_puppet)+sizeof(decltype(HostApi::bind_physical_puppet));
+static_assert(offsetof(HostApi,bind_physical_puppet)==host_api_v1_puppet_extent);
 struct ModuleApi {
     std::uint32_t abi_version = module::abi_version;
     std::uint32_t size = sizeof(ModuleApi);
@@ -960,6 +969,10 @@ public:
     }
     [[nodiscard]] Result bind_puppet(EntityId actor,const PuppetProfile& profile) const noexcept {
         auto* p=puppet(); return p&&p->bind?p->bind(host_->context,actor,&profile):Result::unavailable;
+    }
+    [[nodiscard]] Result bind_puppet(EntityId actor,const PuppetProfile& profile,const PuppetPhysicalSprings& springs) const noexcept {
+        if(!puppet()||host_->size<host_api_v1_puppet_springs_extent||!host_->bind_physical_puppet)return Result::unavailable;
+        return host_->bind_physical_puppet(host_->context,actor,&profile,&springs);
     }
     [[nodiscard]] Result begin_puppet(EntityId actor) const noexcept {
         auto* p=puppet(); return p&&p->begin?p->begin(host_->context,actor):Result::unavailable;

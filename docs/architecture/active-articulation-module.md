@@ -46,3 +46,15 @@ two-link model, invokes Jolt and publishes solved World poses. The matching clip
 the capsule, a deliberately mismatched clip does not, and stale generation/activation and
 wrong callback phases fail closed. No production character, get-up animation, game, GPU
 capture or platform not actually tested is implied.
+
+## Optional physically dimensioned drives
+
+A module exporting *both* the active-articulation extension and
+`vice_enable_articulation_physical_springs_v1` may register an explicit
+`PuppetPhysicalSprings` record alongside the unchanged base profile in the same startup call.
+The nonempty bit mask indexes physical links, not skeleton nodes or body IDs.
+Only the selected entries may carry nonzero data. Stiffness and damping have SI angular spring units;
+the per-link torque limits and joint angular stops still apply. The source uses the same
+physical stiffness/damping scaled by the existing brace-strength factor while bracing.
+The addition does not change the previously released cabin callbacks or the v1 puppet profile/table.
+An older host or a module without the extra opt-in does not silently register a substituted drive.

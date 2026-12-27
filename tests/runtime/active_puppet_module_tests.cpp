@@ -9,7 +9,7 @@ using namespace fixture;
 #define CK(...) do{if(!(__VA_ARGS__))throw std::runtime_error(# __VA_ARGS__);}while(0)
 namespace {
 world::PersistentId id(unsigned n){world::PersistentId::Bytes b{};b[0]=0xaf;b[15]=static_cast<std::uint8_t>(n);return world::PersistentId{b};}
-void actual(bool mismatch){
+void actual(bool mismatch,const char* module_path=VICE_ACTIVE_PUPPET_TEST_DYLIB){
     world::World w;world::RegionDesc r;r.id={1};r.simulation_island={9};r.origin={1e12,0,0};r.fidelity=world::RegionFidelity::full;
     CK(w.register_region(r)&&w.create_resource({id(10)})&&w.create_resource({id(11)}));
     const auto floor=w.create_entity(id(2)), root=w.create_entity(id(1)), part=w.create_entity(id(4));CK(floor&&root&&part);
@@ -28,7 +28,7 @@ void actual(bool mismatch){
     {std::ofstream out(folder/"two.vrigc");out<<presentation::serialize_rig(rig);CK(out.good());}
     presentation::System presentation;CK(presentation.reset(w,folder));jobs::Scheduler jobs{jobs::SchedulerConfig{.worker_count=1}};
     rigid_body::AuthoredSimulation sim;std::string why;CK(sim.reset(w,jobs,&why));for(unsigned i=0;i<45;++i)CK(sim.step(&why));
-    auto loaded=runtime::load_game_module(VICE_ACTIVE_PUPPET_TEST_DYLIB);CK(loaded);
+    auto loaded=runtime::load_game_module(module_path);CK(loaded);
     project::Manifest manifest;runtime::GameContext c{manifest,w};c.presentation=&presentation;c.physics=&sim;
     auto& m=*loaded.module;CK(m.on_start(c)&&sim.articulation_checkpoint_allowed());m.on_event(c,platform::Event{platform::WindowFocusChanged{.focused=true}});
     m.on_update(c,0);CK(!w.articulated_owned(*root));bool acquired=false,measured=false,refused=false,done=false;
@@ -47,4 +47,4 @@ void actual(bool mismatch){
     m.on_stop(c);std::cout<<"native module + current pose / solver / presentation, mismatched="<<mismatch<<" acquired="<<acquired<<" measured="<<measured<<" recovered="<<done<<" refused="<<refused<<'\n';
 }
 }
-int main(){try{CK(runtime::load_game_module(VICE_PRIOR_CABIN_DYLIB));actual(false);actual(true);return 0;}catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}
+int main(){try{CK(runtime::load_game_module(VICE_PRIOR_CABIN_DYLIB));actual(false);actual(true);actual(false,VICE_PHYSICAL_PUPPET_TEST_DYLIB);actual(true,VICE_PHYSICAL_PUPPET_TEST_DYLIB);return 0;}catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

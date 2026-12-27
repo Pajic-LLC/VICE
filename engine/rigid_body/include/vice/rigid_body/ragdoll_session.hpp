@@ -151,7 +151,13 @@ public:
     Session(Session&&)=delete;Session& operator=(Session&&)=delete;
     ~Session(){(void)cleanup();}
     [[nodiscard]] Mode mode()const noexcept{return mode_;}
-    [[nodiscard]] BalancePhase balance_phase()const noexcept{return balance_.phase();}
+    // A contact controller may reach its supported threshold before the independent
+    // full-rig quiet window. Never tell a consumer the actor is ready during that gap.
+    [[nodiscard]] BalancePhase balance_phase()const noexcept{
+        const auto phase=balance_.phase();
+        return phase==BalancePhase::return_ready&&quiet_<profile_.quiet_ticks
+            ?(balance_.powered()?BalancePhase::balancing:BalancePhase::fallen):phase;
+    }
     [[nodiscard]] std::uint64_t activation()const noexcept{return active_id_;}
     [[nodiscard]] bool capsule_suspended()const noexcept{return suspended_;}
 
@@ -266,7 +272,7 @@ public:
     // observations never return a partial palette or reconstructed rest pose.
     [[nodiscard]] std::optional<Snapshot> snapshot() const noexcept {
         if(mode_!=Mode::physical||!suspended_||domain_->fidelity()!=simulation::Fidelity::full)return std::nullopt;
-        Snapshot s{};s.state=mode_;s.character=authored_.id;s.activation=active_id_;s.solver_tick=last_tick_;s.quiet_ticks=quiet_;s.count=profile_.count;s.balance_phase=balance_.phase();
+        Snapshot s{};s.state=mode_;s.character=authored_.id;s.activation=active_id_;s.solver_tick=last_tick_;s.quiet_ticks=quiet_;s.count=profile_.count;s.balance_phase=balance_phase();
         for(unsigned i=0;i<profile_.count;++i){
             const auto b=domain_->body_state(profile_.parts[i].body);
             if(!b)return std::nullopt;
