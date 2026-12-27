@@ -2,7 +2,7 @@
 // VICE fictional articulated-character domain primitive. This source slice
 // is opt-in; it does not register a world component, mutate a game project,
 // infer a physical skeleton from skin weights, or add a public game-module ABI.
-#include <vice/rigid_body/rigid_body.hpp>
+#include <vice/rigid_body/active_balance.hpp>
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -44,6 +44,7 @@ struct Profile {
     float settle_linear=0,settle_angular=0;
     float max_recover_planar_distance=0,max_recover_vertical_distance=0;
     float recover_ground_probe=0,placement_slop=0;
+    std::optional<BalanceProfile> active_balance; // optional; default remains passive
 };
 enum class Mode {idle,physical,quarantined};
 enum class Result {
@@ -58,6 +59,7 @@ struct Snapshot {
     unsigned quiet_ticks=0;
     std::array<JointPose,max_parts> joints{};
     std::uint8_t count=0;
+    BalancePhase balance_phase=BalancePhase::inactive;
 };
 namespace detail {
 inline bool finite(math::Vec3 v) noexcept{return std::isfinite(v.x)&&std::isfinite(v.y)&&std::isfinite(v.z);}
@@ -104,7 +106,7 @@ inline bool valid(HingeLocalFrame f) noexcept {
         std::abs(math::dot(f.axis,f.normal))<.001F;
 }
 inline bool valid(const Profile& p) noexcept {
-    if(!p.authored||p.count<2||p.count>max_parts||!p.standing_probe||!p.rig_node_count||p.rig_node_count>128||
+    if(!p.authored||p.count<2||p.count>max_parts||(p.active_balance&&!balance_detail::valid(*p.active_balance,p))||!p.standing_probe||!p.rig_node_count||p.rig_node_count>128||
        p.quiet_ticks<1||p.quiet_ticks>600||!bounded(p.settle_linear,.01F,2)||!bounded(p.settle_angular,.01F,4)||
        !bounded(p.max_recover_planar_distance,.05F,3)||!bounded(p.max_recover_vertical_distance,.05F,3)||
        !bounded(p.recover_ground_probe,.05F,3)||!bounded(p.placement_slop,0,.025F))return false;
@@ -149,6 +151,7 @@ public:
     Session(Session&&)=delete;Session& operator=(Session&&)=delete;
     ~Session(){(void)cleanup();}
     [[nodiscard]] Mode mode()const noexcept{return mode_;}
+    [[nodiscard]] BalancePhase balance_phase()const noexcept{return balance_.phase();}
     [[nodiscard]] std::uint64_t activation()const noexcept{return active_id_;}
     [[nodiscard]] bool capsule_suspended()const noexcept{return suspended_;}
 
@@ -162,6 +165,7 @@ public:
         if(mode_!=Mode::idle||suspended_)return Result::busy;
         if(!exclusive_owner||!activation||activation<=last_activation_||domain_->fidelity()!=simulation::Fidelity::full||
             !valid(profile)||!valid(authored)||body_poses.size()!=profile.count)return Result::invalid;
+        if constexpr(!motor_capable) {if(profile.active_balance)return Result::unavailable;}
         const auto origin=domain_->character_state(authored.id);
         if(!origin||!finite(origin->position)||!finite(origin->velocity)||origin->pending_jump_speed)return Result::invalid;
         for(unsigned i=0;i<profile.count;++i){
@@ -235,9 +239,9 @@ public:
     // Once per actual completed physics step, not renderer frames or wall time.
     [[nodiscard]] Result post_step(std::uint64_t solver_tick) noexcept {
         if(mode_!=Mode::physical||!suspended_||!solver_tick)return Result::invalid;
-        if(domain_->fidelity()!=simulation::Fidelity::full){quiet_=0;return Result::unavailable;}
+        if(domain_->fidelity()!=simulation::Fidelity::full){quiet_=0;if(profile_.active_balance){mode_=Mode::quarantined;return Result::quarantined;}return Result::unavailable;}
         if(solver_tick<=last_tick_)return Result::invalid;
-        if(last_tick_&&solver_tick-last_tick_!=1){last_tick_=solver_tick;quiet_=0;return Result::unavailable;}
+        if(last_tick_&&solver_tick-last_tick_!=1){last_tick_=solver_tick;quiet_=0;if(profile_.active_balance){mode_=Mode::quarantined;return Result::quarantined;}return Result::unavailable;}
         last_tick_=solver_tick;bool settled=true;
         for(unsigned i=0;i<profile_.count;++i){
             const auto body=domain_->body_state(profile_.parts[i].body);
@@ -245,14 +249,24 @@ public:
             settled=settled&&detail::still(*body,profile_);
             if(i&&!current_link(i)){mode_=Mode::quarantined;quiet_=0;return Result::quarantined;}
         }
-        quiet_=settled?std::min(quiet_+1U,profile_.quiet_ticks):0U;return Result::applied;
+        quiet_=settled?std::min(quiet_+1U,profile_.quiet_ticks):0U;
+        if constexpr(motor_capable) {
+            if(profile_.active_balance){
+                // No solver step intervenes during a bounded command batch. A backend
+                // rejection retains ownership, no partial pose publication or release.
+                try {if(!balance_.after_solver_step(*domain_,profile_,*profile_.active_balance,settled)){
+                    mode_=Mode::quarantined;quiet_=0;return Result::quarantined;
+                }} catch (...) {mode_=Mode::quarantined;quiet_=0;return Result::quarantined;}
+            }
+        }
+        return Result::applied;
     }
     // Actual physics -> explicit rig local COM mapping; callers convert domain
     // positions to World doubles and apply to the admitted rig only. Failed
     // observations never return a partial palette or reconstructed rest pose.
     [[nodiscard]] std::optional<Snapshot> snapshot() const noexcept {
         if(mode_!=Mode::physical||!suspended_||domain_->fidelity()!=simulation::Fidelity::full)return std::nullopt;
-        Snapshot s{};s.state=mode_;s.character=authored_.id;s.activation=active_id_;s.solver_tick=last_tick_;s.quiet_ticks=quiet_;s.count=profile_.count;
+        Snapshot s{};s.state=mode_;s.character=authored_.id;s.activation=active_id_;s.solver_tick=last_tick_;s.quiet_ticks=quiet_;s.count=profile_.count;s.balance_phase=balance_.phase();
         for(unsigned i=0;i<profile_.count;++i){
             const auto b=domain_->body_state(profile_.parts[i].body);
             if(!b)return std::nullopt;
@@ -270,7 +284,7 @@ public:
         using namespace detail;
         if(mode_!=Mode::physical||!suspended_||!exclusive_owner||!finite(candidate))return Result::invalid;
         if(domain_->fidelity()!=simulation::Fidelity::full)return Result::unavailable;
-        if(quiet_<profile_.quiet_ticks)return Result::not_settled;
+        if(quiet_<profile_.quiet_ticks||(profile_.active_balance&&balance_.phase()!=BalancePhase::return_ready))return Result::not_settled;
         // Do not trust an old quiet window if the owner has supplied a
         // changed solver state before this writable recovery attempt.
         for(unsigned i=0;i<profile_.count;++i){
@@ -317,12 +331,17 @@ public:
         suspended_=false;reset_idle();return Result::applied;
     }
 private:
+    static constexpr bool motor_capable=requires(DomainType& d, ConstraintId id, SwingTwistMotorDesc motor, simulation::ParticipantId body, QueryFilter filter){
+        d.set_swing_twist_motor(id,motor);d.body_contacts(body,.005F,filter);
+    };
+    ActiveBalance balance_;
     bool current_link(unsigned child) const noexcept {
         const auto& link=profile_.links[child-1];
         const auto joint=domain_->constraint_state(link.id);
         return joint&&joint->enabled&&joint->type==ConstraintType::swing_twist&&
             joint->first==profile_.parts[link.parent].body&&joint->second==profile_.parts[link.child].body&&
-            joint->motor_mode==ConstraintMotorMode::off&&joint->twist_motor_mode==ConstraintMotorMode::off;
+            joint->motor_mode==(balance_.powered()?ConstraintMotorMode::position:ConstraintMotorMode::off)&&
+            joint->twist_motor_mode==(balance_.powered()?ConstraintMotorMode::position:ConstraintMotorMode::off);
     }
     bool blocked(const ShapePose& pose,const QueryFilter& filter) const {
         const auto hits=domain_->overlap_shape(pose,filter);
@@ -357,7 +376,7 @@ private:
         }
         return ok;
     }
-    void reset_idle() noexcept{mode_=Mode::idle;active_id_=last_tick_=0;quiet_=0;profile_={};authored_={};}
+    void reset_idle() noexcept{balance_={};mode_=Mode::idle;active_id_=last_tick_=0;quiet_=0;profile_={};authored_={};}
     DomainType* domain_;
     Profile profile_{};
     CharacterDesc authored_{};
