@@ -104,6 +104,16 @@ module::Result puppet_recover(void* h,module::EntityId id,const module::PuppetRe
     return with_puppet(h,HostBridge::PuppetStage::update,[&](auto& r,auto& c){
         return s&&s->size==sizeof(*s)?r.recover(c,articulation_module::actor_id(id),*s):module::Result::invalid_argument;});
 }
+module::Result bind_return_catalog(void* h,module::EntityId id,const module::PuppetReturnCatalog* p) noexcept {
+    return with_puppet(h,HostBridge::PuppetStage::bind,[&](auto& r,auto& c){return p&&p->size==sizeof(*p)?r.bind_returns(c,articulation_module::actor_id(id),*p):module::Result::invalid_argument;});
+}
+module::Result align_to_entry(void* h,module::EntityId id,const module::PuppetReturn* p,std::uint32_t slot) noexcept {
+    return with_puppet(h,HostBridge::PuppetStage::update,[&](auto& r,auto& c){return p&&p->size==sizeof(*p)?r.align(c,articulation_module::actor_id(id),*p,slot):module::Result::invalid_argument;});
+}
+module::Result alignment_observe(void* h,module::EntityId id,std::uint64_t a,module::PuppetAlignmentObservation* p) noexcept {
+    return with_puppet(h,HostBridge::PuppetStage::update,[&](auto& r,auto& c){return p&&p->size==sizeof(*p)?r.observe_alignment(c,articulation_module::actor_id(id),a,*p):module::Result::invalid_argument;});
+}
+constexpr module::PuppetAlignmentApi align_api{sizeof(module::PuppetAlignmentApi),&bind_return_catalog,&align_to_entry,&alignment_observe};
 constexpr module::PuppetApi puppet_api{sizeof(module::PuppetApi),&puppet_bind,&puppet_begin,&puppet_observe,&puppet_recover};
 #endif
 world::PersistentId persistent_id(module::EntityId id) noexcept {
@@ -2158,6 +2168,10 @@ public:
             if(library_->symbol(module::puppet_physical_springs_v1_opt_in,nullptr)!=0U){
                 host_.size=module::host_api_v1_puppet_springs_extent;
                 host_.bind_physical_puppet=&bind_physical_puppet;
+            }
+            if(library_->symbol(module::puppet_alignment_v1_opt_in,nullptr)!=0U){
+                host_.size=module::host_api_v1_puppet_alignment_extent;
+                host_.puppet_alignment=&align_api;
             }
         }
 #else
