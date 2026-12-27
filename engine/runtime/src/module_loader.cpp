@@ -87,6 +87,12 @@ module::Result puppet_bind(void* h,module::EntityId id,const module::PuppetProfi
     return with_puppet(h,HostBridge::PuppetStage::bind,[&](auto& r,auto& c){
         return p&&p->size==sizeof(*p)?r.bind(c,articulation_module::actor_id(id),*p):module::Result::invalid_argument;});
 }
+module::Result bind_physical_puppet(void* h,module::EntityId id,const module::PuppetProfile* p,const module::PuppetPhysicalSprings* spring) noexcept {
+    return with_puppet(h,HostBridge::PuppetStage::bind,[&](auto& r,auto& c){
+        return p && p->size==sizeof(*p) && spring && spring->size==sizeof(*spring)
+            ? r.bind(c,articulation_module::actor_id(id),*p,spring) : module::Result::invalid_argument;
+    });
+}
 module::Result puppet_begin(void* h,module::EntityId id) noexcept {
     return with_puppet(h,HostBridge::PuppetStage::update,[&](auto& r,auto& c){return r.begin(c,articulation_module::actor_id(id));});
 }
@@ -2149,6 +2155,10 @@ public:
             puppet_=std::make_unique<articulation_module::Registry>();
             host_.size=module::host_api_v1_puppet_extent;
             host_.puppet=&puppet_api;
+            if(library_->symbol(module::puppet_physical_springs_v1_opt_in,nullptr)!=0U){
+                host_.size=module::host_api_v1_puppet_springs_extent;
+                host_.bind_physical_puppet=&bind_physical_puppet;
+            }
         }
 #else
         (void)offer_puppet;

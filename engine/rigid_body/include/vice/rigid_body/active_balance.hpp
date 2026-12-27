@@ -14,6 +14,7 @@ struct BalanceLink {
     // Authored constraint-space angles: twist X, swing vector Y/Z (radians).
     math::Vec3 neutral{}, forward_response{}, side_response{}, brace{};
     float frequency_hz = 0, damping_ratio = 0, swing_torque = 0, twist_torque = 0;
+    std::optional<AngularDriveSpring> physical_spring;
 };
 struct BalanceProfile {
     std::array<BalanceLink, 15> links{};
@@ -62,6 +63,9 @@ template <class Physical> bool valid(const BalanceProfile &b, const Physical &p)
             !between(a.damping_ratio, .1F, 3) || !between(a.swing_torque, .001F, 10000) ||
             !between(a.twist_torque, .001F, 10000))
             return false;
+        if (a.physical_spring &&
+            (!between(a.physical_spring->stiffness_nm_per_rad,.001F,1.e6F) ||
+             !between(a.physical_spring->damping_nm_s_per_rad,0,1.e5F))) return false;
         for (auto v : {a.neutral, a.brace})
             if (!between(v.x, l.twist_min, l.twist_max) || std::hypot(v.y, v.z) > l.swing_half_angle)
                 return false;
@@ -189,6 +193,9 @@ class ActiveBalance {
             } else {
                 m.target_orientation = target(v);
                 m.drive_spring = {a.frequency_hz, a.damping_ratio};
+                if (a.physical_spring)
+                    m.physical_spring=AngularDriveSpring{a.physical_spring->stiffness_nm_per_rad*gain,
+                                                         a.physical_spring->damping_nm_s_per_rad*gain};
                 m.max_swing_axis_torque = a.swing_torque * gain;
                 m.max_twist_torque = a.twist_torque * gain;
             }

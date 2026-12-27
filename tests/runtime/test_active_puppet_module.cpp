@@ -21,7 +21,17 @@ public:
         bad=p;bad.links[0].parent=9;good_ &= c.bind_puppet(id(1),bad)==Result::invalid_argument;
         bad=p;bad.return_clip=999;good_ &= c.bind_puppet(id(1),bad)==Result::invalid_argument;
         bad=p;bad.size=1;good_ &= c.bind_puppet(id(1),bad)==Result::invalid_argument;
+        PuppetPhysicalSprings springs;springs.link_mask=1U;springs.links[0]={600.0F,33.0F};
+#if defined(VICE_CHECK_PHYSICAL_SPRING_PROFILE)
+        auto wrong=springs;wrong.size=0;good_ &= c.bind_puppet(id(1),p,wrong)==Result::invalid_argument;
+        wrong=springs;wrong.link_mask=4;good_ &= c.bind_puppet(id(1),p,wrong)==Result::invalid_argument;
+        wrong=springs;wrong.links[5].stiffness_nm_per_rad=20;good_ &= c.bind_puppet(id(1),p,wrong)==Result::invalid_argument;
+        wrong=springs;wrong.links[0].damping_nm_s_per_rad=-1;good_ &= c.bind_puppet(id(1),p,wrong)==Result::invalid_argument;
+        good_ &= c.bind_puppet(id(1),p,springs)==Result::success && c.bind_puppet(id(1),p)==Result::duplicate_id;
+#else
+        good_ &= c.bind_puppet(id(1),p,springs)==Result::unavailable;
         good_ &= c.bind_puppet(id(1),p)==Result::success&&c.bind_puppet(id(1),p)==Result::duplicate_id;
+#endif
         return good_;
     }
     void on_event(Context& c,const Event&) override{good_ &= c.begin_puppet(id(1))==Result::wrong_phase;}
@@ -49,8 +59,16 @@ public:
     void on_stop(Context& c) override{good_ &= c.begin_puppet(id(1))==Result::wrong_phase;}
 };
 }
+#if defined(VICE_CHECK_PHYSICAL_SPRING_PROFILE)
+extern "C" VICE_GAME_MODULE_EXPORT void vice_enable_articulation_physical_springs_v1() noexcept {}
+#endif
 extern "C" VICE_GAME_MODULE_EXPORT void vice_enable_active_articulation_v1() noexcept {}
 extern "C" VICE_GAME_MODULE_EXPORT bool vice_game_module_load(std::uint32_t version,const HostApi* host,ModuleApi* out) noexcept{
-    if(!host||host->size!=host_api_v1_puppet_extent||!host->puppet||host->read_gamepad||host->motor_take||host->submit_stereo||host->scaled_pose)return false;
+#if defined(VICE_CHECK_PHYSICAL_SPRING_PROFILE)
+    if(!host||host->size!=host_api_v1_puppet_springs_extent||!host->bind_physical_puppet)return false;
+#else
+    if(!host||host->size!=host_api_v1_puppet_extent)return false;
+#endif
+    if(!host->puppet||host->read_gamepad||host->motor_take||host->submit_stereo||host->scaled_pose)return false;
     return detail::load<Check>(version,host,out);
 }

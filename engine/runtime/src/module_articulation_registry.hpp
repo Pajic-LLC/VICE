@@ -18,8 +18,13 @@ inline math::Quat q(module::Quaternion a) noexcept {return {a.x,a.y,a.z,a.w};}
 // No module-controlled solver ids or materials; registered primitive shapes use the
 // domain's normal default material/density. Numbers below are placeholders only for
 // existing shape/topology validation. AuthoredSimulation allocates ALL real IDs.
-inline std::optional<rd::Profile> decode(const module::PuppetProfile& a) noexcept {
+inline std::optional<rd::Profile> decode(const module::PuppetProfile& a,const module::PuppetPhysicalSprings* drive=nullptr) noexcept {
     if(a.size!=sizeof(a)||a.count<2||a.count>rd::max_parts||a.support_mask>65535||actor_id(a.rig).is_nil())return {};
+    if(drive){
+        if(drive->size!=sizeof(*drive)||!drive->link_mask||drive->link_mask>>(a.count-1U))return {};
+        for(unsigned i=0;i<15;++i) if(!(drive->link_mask&(1U<<i))&&
+            (drive->links[i].stiffness_nm_per_rad!=0||drive->links[i].damping_nm_s_per_rad!=0))return {};
+    }
     rd::Profile p; p.authored=true; p.count=static_cast<std::uint8_t>(a.count); p.rig_node_count=a.rig_nodes;p.standing_probe={99};
     p.quiet_ticks=a.quiet_ticks;p.settle_linear=a.settle_linear;p.settle_angular=a.settle_angular;
     p.max_recover_planar_distance=a.max_return_planar;p.max_recover_vertical_distance=a.max_return_vertical;
@@ -43,7 +48,11 @@ inline std::optional<rd::Profile> decode(const module::PuppetProfile& a) noexcep
         l.parent=static_cast<std::uint8_t>(x.parent);l.child=static_cast<std::uint8_t>(i);l.id={i};
         for(unsigned j=0;j<2;++j) l.local_frames[j]={v(x.frames[j].anchor),v(x.frames[j].axis),v(x.frames[j].normal)};
         l.swing_half_angle=x.swing;l.twist_min=x.twist_min;l.twist_max=x.twist_max;
-        m={v(x.neutral),v(x.forward_response),v(x.side_response),v(x.brace),x.frequency_hz,x.damping_ratio,x.swing_torque,x.twist_torque};
+        m={v(x.neutral),v(x.forward_response),v(x.side_response),v(x.brace),x.frequency_hz,x.damping_ratio,x.swing_torque,x.twist_torque,{}};
+        if(drive && (drive->link_mask&(1U<<(i-1)))) {
+            const auto& s=drive->links[i-1];
+            m.physical_spring=rigid_body::AngularDriveSpring{s.stiffness_nm_per_rad,s.damping_nm_s_per_rad};
+        }
     }
     return rd::detail::valid(p)?std::optional{p}:std::nullopt;
 }
@@ -65,10 +74,10 @@ struct Registered {
 };
 class Registry final {
 public:
-    R bind(GameContext& c,world::PersistentId actor,const module::PuppetProfile& wire){
+    R bind(GameContext& c,world::PersistentId actor,const module::PuppetProfile& wire,const module::PuppetPhysicalSprings* spring=nullptr){
         if(!c.physics||!c.presentation||!c.presentation->bound_to(c.world))return R::unavailable;
         if(!c.physics->articulation_epoch()||actor.is_nil())return R::invalid_argument;
-        const auto root=c.world.find(actor); const auto catalog=decode(wire); if(!root||!catalog)return R::invalid_argument;
+        const auto root=c.world.find(actor); const auto catalog=decode(wire,spring); if(!root||!catalog)return R::invalid_argument;
         world::AnimationPlayer target;target.rig={actor_id(wire.rig)};target.clip=wire.return_clip;target.time=0;target.playing=true;target.looping=false;
         const auto observed=c.presentation->animation(actor);
         if(!c.world.character(*root)||!observed||observed->node_count!=catalog->rig_node_count||
