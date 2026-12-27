@@ -132,3 +132,12 @@ that tone. A crank-synchronous bank 3 layer can run with a body-only sweep
 and no bank 2. Check the recorded body for residual whine before adding an
 independent layer. Unsynchronized recordings of the same assembly can
 produce two distinct pitches even when both follow the same RPM command.
+
+### Holding induction under load
+
+With a single crank-synchronous layer, set InductionProfile::pressure_variation
+to a fractional depth in [0, 0.5] to add filtered pressure drift and flutter.
+This modulates presentation gain only, bounded at unity. Allow headroom
+with the pedal or free-rev gain for positive excursions. Use distinct nonzero
+pressure_seed values for nearby vehicles. The default zero depth preserves
+existing playback. The release value is still stored bypass pressure.
