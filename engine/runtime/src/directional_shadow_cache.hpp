@@ -11,6 +11,19 @@ struct DirectionalShadowCaster {
     std::uint64_t geometry_fingerprint;
     std::uint32_t index_count;
 
+    // Membership is the exact same conservative light-space admission used
+    // by the draw, never primary-camera visibility. Keep it outside the depth
+    // comparison: changing cascade 2 membership does not affect cascade 0.
+    static_assert(runtime_shadow_cascade_count <= 8U);
+    std::uint8_t cascades = static_cast<std::uint8_t>((1U << runtime_shadow_cascade_count) - 1U);
+    std::array<float, 4U> local_sphere{};
+    [[nodiscard]] bool drawn_in(std::size_t i) const noexcept {
+        return (cascades & (1U << i)) != 0U;
+    }
+    [[nodiscard]] bool same_draw(const DirectionalShadowCaster& other) const noexcept {
+        return mesh == other.mesh && mask == other.mask && model == other.model &&
+               geometry_fingerprint == other.geometry_fingerprint && index_count == other.index_count;
+    }
     friend bool operator==(const DirectionalShadowCaster&, const DirectionalShadowCaster&) = default;
 };
 
@@ -49,10 +62,28 @@ struct DirectionalShadowSnapshot {
     [[nodiscard]] std::array<bool, runtime_shadow_cascade_count> dirty_cascades(
         const DirectionalShadowSnapshot& next
     ) const noexcept {
-        const bool same_casters = texture_generation == next.texture_generation && casters == next.casters;
         std::array<bool, runtime_shadow_cascade_count> dirty{};
         for (std::size_t i = 0U; i < dirty.size(); ++i) {
-            dirty[i] = !same_casters || !valid[i] || projections[i] != next.projections[i];
+            dirty[i] = !valid[i] || projections[i] != next.projections[i];
+        }
+        if (texture_generation == next.texture_generation && casters == next.casters) return dirty;
+        for (std::size_t i = 0U; i < dirty.size(); ++i) {
+            if (dirty[i]) continue;
+            std::size_t a = 0U, b = 0U;
+            while (true) {
+                while (a < casters.size() && !casters[a].drawn_in(i)) ++a;
+                while (b < next.casters.size() && !next.casters[b].drawn_in(i)) ++b;
+                if (a == casters.size() || b == next.casters.size()) {
+                    dirty[i] = a != casters.size() || b != next.casters.size();
+                    break;
+                }
+                const auto& old = casters[a++];
+                const auto& now = next.casters[b++];
+                if (!old.same_draw(now) || (now.mask && texture_generation != next.texture_generation)) {
+                    dirty[i] = true;
+                    break;
+                }
+            }
         }
         return dirty;
     }
