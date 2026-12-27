@@ -141,6 +141,13 @@ void motor_test() {
             "delayed non-consuming preview");
     require(mixer.advance(.1) && mixer.motor_room(id,0,.67F) &&
             mixer.render_audio(1).front()>dry.front()+.01F,"preserve reflection tail");
+    const auto late=mixer.render_audio(12000);
+    float spread=0;
+    for(std::size_t i=12000;i<late.size();i+=2){
+        require(std::isfinite(late[i]) && std::isfinite(late[i+1]),"finite decay");
+        spread+=std::abs(late[i]-late[i+1]);
+    }
+    require(spread>.01F && late==mixer.render_audio(12000),"diffuse stereo tail across wraps");
     routes.back().bank = 4;
     require(!mixer.bind_motor(id,routes,1800), "invalid bank");
 

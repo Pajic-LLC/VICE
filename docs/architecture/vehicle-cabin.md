@@ -13,3 +13,11 @@ StereoCursor reads seekable interleaved little-endian signed PCM16 cue files on 
 Use scaled_pose for visual-only entities with absolute positive scales up to 100. Normal pose updates leave scale unchanged. TireHeat integrates slip speed in m/s and normal force in N at each tire, accumulating fractional emission credit. Store particles in world coordinates. Sample plume over their life to obtain size, rise and a density envelope for game-selected material variants. Do not apply tire emission to unloaded contacts. Separate exhaust rate and energy from tire heating.
 
 RoadSteering takes a signed intent, longitudinal speed in m/s and seconds. Calibrate wheelbase in metres and lock in radians to the simulated chassis. Corner acceleration and compliance limit the steering request. No force or automatic yaw correction is applied. Use drive_tires to tune axle bias, braking, breakaway and handbrake separately.
+
+## Monitoring and friction
+
+Set CabinVoicing::direct_outside to crossfade back to the original stereo program at zero cabin mix. Leave it false for a source heard through a closed vehicle shell. The optional rear_fill adds delayed energy from the same side. Select the cabin fraction from the active listener and keep program transport running across view changes.
+
+Include vice/runtime/brake_contact.hpp and use a BrakeContact with a distinct seed per wheel. Call step once per 48 kHz sample with normalized applied effort, tread speed in metres per second and wheel radius in metres. Feed zero effort for unloaded wheels. Mix the returned signal with other stereo sources before submitting one block. Tire slide is a separate source. The model excites damped resonances with speed-modulated friction and releases on stopping.
+
+Motor room sends use two early wall paths and four damped feedback delays. Keep updating the spatial voice after leaving an enclosure with zero send and nonzero decay to hear the remaining tail.
