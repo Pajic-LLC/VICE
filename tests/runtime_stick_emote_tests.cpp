@@ -1,3 +1,7 @@
+#ifdef NDEBUG
+#undef NDEBUG // These checks must also execute in Release CI.
+#endif
+#include <initializer_list>
 #include <vice/runtime/gesture_emote.hpp>
 #include <cassert>
 #include <cstdint>
@@ -9,7 +13,7 @@ struct Feed {
     StickChord chord;
     GamepadSnapshot state;
     std::uint64_t at=0;
-    Feed(){state.connected=state.focused=state.armed=1;}
+    explicit Feed(StickChordTiming timing=StickChordTiming::strict): chord(timing){state.connected=state.focused=state.armed=1;}
     StickChordIntent sample(std::uint32_t buttons,std::uint64_t elapsed=8333,bool interrupted=false,bool allow_chord=true) {
         state.pressed=buttons&~state.buttons;state.released=state.buttons&~buttons;
         state.buttons=buttons;++state.sequence;at+=elapsed;
@@ -56,6 +60,45 @@ void lone_and_late(){
     ambiguous.state.pressed=B;ambiguous.state.released=B;
     x=ambiguous.chord.step(ambiguous.state,ambiguous.at);
     assert(x.cancelled&&!x.chord_started&&!x.ordinary_pressed&&!x.ordinary_released);
+}
+void cosmetic_slow_frames(){
+    constexpr auto cosmetic=StickChordTiming::cosmetic;
+    // Slow outer frames can place two clean transitions on one observed sample.
+    // Test boundaries, normal rates and measured slow-frame intervals.
+    for(auto dt:{8'333ULL,16'667ULL,80'001ULL,100'000ULL,146'940ULL,250'000ULL}){
+        Feed f(cosmetic);(void)f.sample(0);
+        auto x=f.sample(B,dt);assert(x.chord_started&&x.chord_held&&x.owns_sticks);
+        assert(!x.ordinary_pressed);
+        x=f.sample(0,dt);assert(x.chord_released&&!x.ordinary_released);
+        (void)f.sample(0);assert(f.sample(B,dt).chord_started);
+    }
+    for(const auto first:{L,R}){
+        for(auto stagger:{8'333ULL,80'001ULL,133'000ULL,160'000ULL}){
+            Feed f(cosmetic);(void)f.sample(0);
+            auto x=f.sample(first,150'000);assert(x.owns_sticks&&!x.chord_started);
+            x=f.sample(B,stagger);assert(x.chord_started&&x.chord_held);
+            for(int i=0;i<100;++i){x=f.sample(B);assert(x.chord_held&&!x.chord_started);}
+            x=f.sample(first);assert(x.chord_released);
+            x=f.sample(B);assert(!x.chord_started&&!x.chord_held); // no release/repress double-fire
+            (void)f.sample(0);assert(f.sample(B).chord_started);
+        }
+        Feed late(cosmetic);(void)late.sample(0);(void)late.sample(first);
+        auto x=late.sample(B,160'001);assert(x.ordinary_pressed==B&&!x.chord_started);
+        Feed ordinary(cosmetic);(void)ordinary.sample(0);(void)ordinary.sample(first);
+        x=ordinary.sample(0);assert(x.ordinary_pressed==first&&x.ordinary_released==first);
+    }
+    Feed f(cosmetic);(void)f.sample(0);
+    auto x=f.sample(B,250'001);assert(x.cancelled&&!x.chord_started);
+    (void)f.sample(0);x=f.sample(B);assert(x.chord_started);
+    f.state.focused=0;x=f.sample(B);assert(x.cancelled&&!x.chord_released);
+    f.state.focused=1;x=f.sample(B);assert(!x.chord_started);
+    (void)f.sample(0);f.state.sequence+=1;x=f.sample(B);assert(x.cancelled&&!x.chord_started);
+    (void)f.sample(0);x=f.sample(B,16'667,false,false);assert(!x.chord_started&&x.ordinary_pressed==B);
+    f.chord.reset_input_session();assert(!f.sample(B).chord_started);
+    (void)f.sample(0);x=f.sample(B);assert(x.chord_started); // same policy after focus reset
+    Feed ambiguity(cosmetic);(void)ambiguity.sample(0);
+    ambiguity.state.buttons=0;ambiguity.state.released=ambiguity.state.pressed=B;ambiguity.at+=150'000;++ambiguity.state.sequence;
+    x=ambiguity.chord.step(ambiguity.state,ambiguity.at);assert(x.cancelled&&!x.chord_started&&!x.chord_released);
 }
 void unavailable_chord_is_ordinary(){
     Feed f;(void)f.sample(0,8333,false,false);
@@ -150,4 +193,4 @@ void ordinary_cancel_wins(){
     assert((!GestureTiming{24,0,36,true}.valid()));
 }
 }
-int main(){neutral_and_chord();lone_and_late();unavailable_chord_is_ordinary();loss_and_duplicate();tap_exact();indefinite_loop_and_release();ordinary_cancel_wins();}
+int main(){cosmetic_slow_frames();neutral_and_chord();lone_and_late();unavailable_chord_is_ordinary();loss_and_duplicate();tap_exact();indefinite_loop_and_release();ordinary_cancel_wins();}

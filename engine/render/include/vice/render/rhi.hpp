@@ -837,6 +837,10 @@ public:
     [[nodiscard]] virtual TextureFormat color_format() const noexcept = 0;
     virtual bool resize(platform::WindowMetrics metrics) = 0;
     virtual bool clear_and_present(Color color) = 0;
+    // Opt-in metadata only: caller already writes SDR sRGB-encoded pixels
+    // into a non-sRGB UNORM drawable. Never changes the texture format or
+    // performs a second output transfer. False means not explicitly tagged.
+    [[nodiscard]] virtual bool tag_sdr_srgb_presentation() { return false; }
 };
 
 class Device {

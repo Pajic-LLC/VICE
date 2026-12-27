@@ -1,0 +1,154 @@
+{
+  "schema": "vice-neutral-grounding-evidence-v1",
+  "source_revision": "ec2019d32979d8db9b15df10ec2b0e449675c19e",
+  "target": "Apple M2 Pro; Metal; macOS 27.0.1 arm64",
+  "fixture": "indirect_contact_gate.py",
+  "profile": "balanced",
+  "extent": [
+    480,
+    300
+  ],
+  "warm_frames": 36,
+  "hdr_frame": 0,
+  "exposure": 1,
+  "units": {
+    "values": "Median green-channel linear HDR readback. Visibility is dimensionless.",
+    "distance": "metres"
+  },
+  "capture": {
+    "presentation_profile": "balanced",
+    "camera_x": "0",
+    "camera_y": "4.8",
+    "camera_z": "0",
+    "camera_qx": "-0.707107",
+    "camera_qy": "0",
+    "camera_qz": "0",
+    "camera_qw": "0.707107",
+    "world_ticks": "0",
+    "ray_instances": "3",
+    "shadow_ray": "0"
+  },
+  "panorama_only_near": {
+    "full-ao": {
+      "grounded": 0.716796875,
+      "floating": 0.984375,
+      "open_floor": 1
+    },
+    "full-indirect": {
+      "grounded": 0.09295654296875,
+      "floating": 0.1273193359375,
+      "open_floor": 0.13720703125
+    },
+    "full-gi-only": {
+      "grounded": 0.094482421875,
+      "floating": 0.1273193359375,
+      "open_floor": 0.13720703125
+    },
+    "no-rays-ao": {
+      "grounded": 1,
+      "floating": 1,
+      "open_floor": 1
+    },
+    "no-rays-indirect": {
+      "grounded": 0.1385498046875,
+      "floating": 0.1385498046875,
+      "open_floor": 0.1385498046875
+    },
+    "ao-only-indirect": {
+      "grounded": 0.099334716796875,
+      "floating": 0.13641357421875,
+      "open_floor": 0.1385498046875
+    },
+    "direct-control": {
+      "grounded": 0,
+      "floating": 0,
+      "open_floor": 0
+    },
+    "beauty": {
+      "grounded": 0.097320556640625,
+      "floating": 0.133056640625,
+      "open_floor": 0.1533203125
+    }
+  },
+  "sun_directional_visibility": {
+    "grounded": {
+      "near_downsun": 0,
+      "near_upsun": 1,
+      "raised_cast": 1,
+      "far_downsun": 1
+    },
+    "floating": {
+      "near_downsun": 1,
+      "near_upsun": 1,
+      "raised_cast": 0,
+      "far_downsun": 1
+    },
+    "open_floor": {
+      "near_downsun": 1,
+      "near_upsun": 1,
+      "raised_cast": 1,
+      "far_downsun": 1
+    }
+  },
+  "sun_directional_visibility_without_ao_or_gi": {
+    "grounded": {
+      "near_downsun": 0,
+      "near_upsun": 1,
+      "raised_cast": 1,
+      "far_downsun": 1
+    },
+    "floating": {
+      "near_downsun": 1,
+      "near_upsun": 1,
+      "raised_cast": 0,
+      "far_downsun": 1
+    },
+    "open_floor": {
+      "near_downsun": 1,
+      "near_upsun": 1,
+      "raised_cast": 1,
+      "far_downsun": 1
+    }
+  },
+  "sun_direct_diffuse": {
+    "grounded": {
+      "near_downsun": 0,
+      "near_upsun": 0.1370849609375,
+      "raised_cast": 0.1370849609375,
+      "far_downsun": 0.1370849609375
+    },
+    "floating": {
+      "near_downsun": 0.1370849609375,
+      "near_upsun": 0.1370849609375,
+      "raised_cast": 0,
+      "far_downsun": 0.1370849609375
+    },
+    "open_floor": {
+      "near_downsun": 0.1370849609375,
+      "near_upsun": 0.1370849609375,
+      "raised_cast": 0.1370849609375,
+      "far_downsun": 0.1370849609375
+    }
+  },
+  "sun_direct_diffuse_without_ao_or_gi": {
+    "grounded": {
+      "near_downsun": 0,
+      "near_upsun": 0.1370849609375,
+      "raised_cast": 0.1370849609375,
+      "far_downsun": 0.1370849609375
+    },
+    "floating": {
+      "near_downsun": 0.1370849609375,
+      "near_upsun": 0.1370849609375,
+      "raised_cast": 0,
+      "far_downsun": 0.1370849609375
+    },
+    "open_floor": {
+      "near_downsun": 0.1370849609375,
+      "near_upsun": 0.1370849609375,
+      "raised_cast": 0.1370849609375,
+      "far_downsun": 0.1370849609375
+    }
+  },
+  "notes": "The V4 neutral fixture shows contact where the geometry actually touches, with separate raised-caster and open-floor controls. Does not establish a particular game's asset placement, visual quality, FPS, or physical display parity."
+}

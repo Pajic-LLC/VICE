@@ -18,12 +18,21 @@ inline constexpr std::uint32_t runtime_gpu_resource_unassigned =
     std::numeric_limits<std::uint32_t>::max();
 inline constexpr std::uint32_t runtime_gpu_virtual_texture_flag = 0x80000000U;
 inline constexpr std::uint32_t runtime_gpu_virtual_texture_index_mask = 0x7FFFFFFFU;
+// The material's packed sampler word also carries an explicit surface flag.
+// Its low three bits remain the virtual min/mag/mip filters; the existing
+// all-ones unassigned sentinel is not a surface marker.
+inline constexpr std::uint32_t runtime_gpu_material_opaque_foliage_flag = 0x100U;
+[[nodiscard]] constexpr bool runtime_gpu_material_has_opaque_foliage(const std::uint32_t flags) noexcept {
+    return flags != runtime_gpu_resource_unassigned &&
+        (flags & runtime_gpu_material_opaque_foliage_flag) != 0U;
+}
 
 enum class RuntimeGpuMaterialTextureChannel : std::uint8_t {
     base_color,
     normal,
     orm,
     emissive,
+    optical_orm,
 };
 
 struct RuntimeGpuMaterialSampler {
@@ -52,7 +61,8 @@ struct RuntimeGpuMaterialRecord {
     std::uint32_t orm_texture = runtime_gpu_resource_unassigned;
     std::uint32_t emissive_texture = runtime_gpu_resource_unassigned;
     std::uint32_t sampler = runtime_gpu_resource_unassigned;
-    // Virtual texture descriptor table, page table, and packed min/mag/mip filters.
+    // Virtual texture descriptor table, page table, and packed min/mag/mip filters
+    // plus opt-in material surface flags. The 80-byte GPU record ABI is unchanged.
     std::uint32_t reserved[3]{};
 };
 

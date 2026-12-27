@@ -3,6 +3,7 @@
 
 #include <cassert>
 #include <cmath>
+#include <iostream>
 #include <string>
 
 namespace {
@@ -284,5 +285,43 @@ int main() {
     unsafe.vertex_shader_manifest = "../escape/shader.vice.json";
     assert(!render::encode_render_material_asset(unsafe));
 
+    // Opt-in indexed leaf codec retains the legacy binary layout and rejects
+    // any competing metallic/alpha/custom-shader interpretation in both paths.
+#define CHECK_FOLIAGE(condition) do { \
+    if (!(condition)) { std::cerr << "Foliage asset check: " #condition << '\n'; return 1; } \
+} while (false)
+    auto source_v6 = source_v4;
+    replace_text(source_v6, "vice-render-material 4", "vice-render-material 6");
+    replace_text(source_v6, "metallic 0.4", "metallic 0");
+    const auto parsed_v6 = tools::render_material_cooker::parse_source_manifest(source_v6);
+    CHECK_FOLIAGE(parsed_v6.source && parsed_v6.source->version == 6U);
+    const auto cooked_v6 = tools::render_material_cooker::cook(*parsed_v6.source,
+        "gpu_pbr.shaders/vertex/shader.vice.json", "gpu_pbr.shaders/fragment/shader.vice.json");
+    CHECK_FOLIAGE(cooked_v6.success && cooked_v6.bytes.size() == cooked_v4.bytes.size());
+    const auto decoded_v6 = render::decode_render_material_asset(cooked_v6.bytes);
+    CHECK_FOLIAGE(decoded_v6.asset && render::render_material_uses_opaque_thin_foliage(decoded_v6.asset->version));
+    CHECK_FOLIAGE(render::render_material_uses_gpu_scene_pbr(decoded_v6.asset->version));
+    CHECK_FOLIAGE(!render::render_material_uses_alpha_blending(decoded_v6.asset->version));
+    CHECK_FOLIAGE(decoded_v6.asset->metallic == 0.0F && decoded_v6.asset->base_color.alpha == 1.0F);
+    CHECK_FOLIAGE(!render::render_material_uses_opaque_thin_foliage(4U));
+    auto wrong = source_v6;
+    replace_text(wrong, "metallic 0", "metallic .3");
+    CHECK_FOLIAGE(!tools::render_material_cooker::parse_source_manifest(wrong).source);
+    wrong = source_v6;
+    replace_text(wrong, "base_color 0.7 0.8 0.9 1", "base_color 0.7 0.8 0.9 .3");
+    CHECK_FOLIAGE(!tools::render_material_cooker::parse_source_manifest(wrong).source);
+    wrong = source_v6;
+    replace_text(wrong, "shaders/vice_gpu_pbr_surface.hlsl", "shaders/custom.hlsl");
+    CHECK_FOLIAGE(!tools::render_material_cooker::parse_source_manifest(wrong).source);
+    auto wrong_asset = *decoded_v6.asset;
+    wrong_asset.metallic = 0.5F;
+    CHECK_FOLIAGE(!render::encode_render_material_asset(wrong_asset));
+    wrong_asset = *decoded_v6.asset;
+    wrong_asset.base_color.alpha = 0.5F;
+    CHECK_FOLIAGE(!render::encode_render_material_asset(wrong_asset));
+    const auto reencoded_v4 = render::encode_render_material_asset(*decoded_v4.asset);
+    CHECK_FOLIAGE(reencoded_v4 && reencoded_v4.bytes == cooked_v4.bytes);
+    std::cout << "PASS V6 opaque indexed foliage source/codec and unchanged V4 roundtrip\n";
+#undef CHECK_FOLIAGE
     return 0;
 }

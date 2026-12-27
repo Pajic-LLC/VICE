@@ -481,6 +481,68 @@ int main() {
     CHECK(scene.view().plan != nullptr);
     CHECK(!scene.refresh_resources(device, retry_library, &diagnostic));
 
+    // V6 uses a distinct conservative linear fallback and shares actual
+    // archive-backed thickness tiles. Confirm flags survive both address
+    // modes, texture updates, tagged pages, and an intentionally wrong map.
+    RecordingDevice leaf_device;
+    RuntimeMaterialLibrary leaf_library;
+    auto leaf_asset = material_asset;
+    leaf_asset.version = render::render_material_asset_format_version_v6;
+    leaf_asset.stable_id = world::PersistentId::parse("70000000-0000-4000-8000-000000000002")->bytes();
+    leaf_asset.orm_texture = linear.value.bytes();
+    const auto leaf_cooked = render::encode_render_material_asset(leaf_asset);
+    CHECK(leaf_cooked && write_bytes(temp.path / "leaf.vmatc", leaf_cooked.bytes));
+    auto clamp_leaf = leaf_asset;
+    clamp_leaf.stable_id = world::PersistentId::parse("70000000-0000-4000-8000-000000000003")->bytes();
+    clamp_leaf.address_u = render::AddressMode::clamp_to_edge;
+    clamp_leaf.address_v = render::AddressMode::clamp_to_edge;
+    const auto clamp_cooked = render::encode_render_material_asset(clamp_leaf);
+    CHECK(clamp_cooked && write_bytes(temp.path / "clamp-leaf.vmatc", clamp_cooked.bytes));
+    CHECK(leaf_library.initialize(leaf_device, render::TextureFormat::rgba16_float, {}, temp.path, &diagnostic));
+    const auto leaf_plan = build_runtime_gpu_material_table_plan(RuntimeGpuMaterialTableBuildInput{
+        .materials = leaf_library.catalog().records(), .textures = {}, .validate_texture_references = false,
+    });
+    CHECK(leaf_plan);
+    const auto leaf_index = leaf_plan.plan.material_index(world::ResourceId{world::PersistentId{leaf_asset.stable_id}});
+    const auto clamp_index = leaf_plan.plan.material_index(world::ResourceId{world::PersistentId{clamp_leaf.stable_id}});
+    CHECK(leaf_index && clamp_index);
+    for (auto i : {*leaf_index, *clamp_index}) {
+        const auto& leaf_record = leaf_plan.plan.records[i];
+        CHECK(runtime_gpu_material_has_opaque_foliage(leaf_record.reserved[2]));
+        CHECK(leaf_plan.plan.texture_channels[leaf_record.orm_texture] == RuntimeGpuMaterialTextureChannel::optical_orm);
+    }
+    const auto* optical_fallback = dynamic_cast<RecordedTexture*>(leaf_library.resolve_texture(linear, RuntimeMaterialTextureChannel::optical_orm));
+    const auto* metal_fallback = dynamic_cast<RecordedTexture*>(leaf_library.resolve_texture(linear, RuntimeMaterialTextureChannel::orm));
+    CHECK(optical_fallback && metal_fallback && optical_fallback != metal_fallback);
+    CHECK(optical_fallback->format() == render::TextureFormat::rgba8_unorm && optical_fallback->data[2] == std::byte{255U});
+    CHECK(metal_fallback->data[2] == std::byte{0U});
+    RuntimeGpuMaterialResourceTable leaf_table;
+    CHECK(leaf_table.initialize(leaf_device, leaf_plan.plan, leaf_library, &diagnostic));
+    const auto& repeat_row = leaf_table.material_records()[*leaf_index];
+    const auto clamp_row = leaf_table.material_records()[*clamp_index];
+    CHECK(runtime_gpu_material_has_opaque_foliage(repeat_row.reserved[2]) && (repeat_row.reserved[2] & 7U) == 7U);
+    CHECK((repeat_row.orm_texture & runtime_gpu_virtual_texture_flag) != 0U);
+    CHECK(runtime_gpu_material_has_opaque_foliage(clamp_row.reserved[2]) &&
+        (clamp_row.orm_texture & runtime_gpu_virtual_texture_flag) == 0U);
+    CHECK(leaf_table.view().textures[clamp_row.orm_texture] == optical_fallback);
+    const std::array leaf_resident{RuntimeTextureResidencyRequest{linear, 1U}};
+    CHECK(leaf_library.set_texture_mip_residency(leaf_resident, &diagnostic));
+    CHECK(leaf_table.refresh(leaf_device, leaf_plan.plan, leaf_library, &diagnostic));
+    CHECK(leaf_table.view().textures[clamp_row.orm_texture] != optical_fallback);
+    CHECK(runtime_gpu_material_has_opaque_foliage(leaf_table.material_records()[*clamp_index].reserved[2]));
+    CHECK(leaf_library.set_texture_mip_residency({}, &diagnostic));
+    CHECK(leaf_table.refresh(leaf_device, leaf_plan.plan, leaf_library, &diagnostic));
+    CHECK(leaf_table.view().textures[clamp_row.orm_texture] == optical_fallback);
+    auto wrong_leaf = leaf_asset;
+    wrong_leaf.stable_id = world::PersistentId::parse("70000000-0000-4000-8000-000000000004")->bytes();
+    wrong_leaf.orm_texture = srgb.value.bytes();
+    const auto wrong_cooked = render::encode_render_material_asset(wrong_leaf);
+    CHECK(wrong_cooked && write_bytes(temp.path / "wrong-leaf.vmatc", wrong_cooked.bytes));
+    RuntimeMaterialLibrary wrong_library;
+    CHECK(!wrong_library.initialize(leaf_device, render::TextureFormat::rgba16_float, {}, temp.path, &diagnostic));
+    CHECK(diagnostic.find("linear optical ORM") != std::string::npos && !wrong_library.content_generation());
+    std::cout << "PASS real V6 leaf library, linear thickness, conventional conservative fallback, both sampler modes and retained VT flags\n";
+
     std::cout << "PASS six actual conventional generations retain refined VT tiles, descriptor/page bindings, samplers and tagged records; actual scene refresh no VT allocation/upload/destruction; changed plan, new content/device and failed initial bootstrap rebuild safely\n";
     std::cout << "PASS adaptive bounded texture bootstrap, exact uploads, mixed color spaces, NPOT parent coverage and conventional fallbacks\n";
     return 0;

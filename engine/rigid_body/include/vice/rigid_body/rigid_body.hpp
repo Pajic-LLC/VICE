@@ -530,6 +530,9 @@ public:
         const QueryFilter& filter = {}
     ) const;
 
+    // Per-pair clipped face contact points (not a single arbitrary representative).
+    // Useful for actual support areas; legacy contact/hit arrangements stay unchanged.
+    [[nodiscard]] std::vector<QueryHit> body_contact_patch(simulation::ParticipantId,float,const QueryFilter&) const;
     [[nodiscard]] std::span<const ContactEvent> contact_events() const noexcept;
     // Narrow-phase contacts for the current body pose, including sleeping bodies.
     [[nodiscard]] std::vector<QueryHit> body_contacts(simulation::ParticipantId participant,
@@ -544,6 +547,7 @@ public:
     [[nodiscard]] std::size_t constraint_count() const noexcept;
 
 private:
+    [[nodiscard]] std::vector<QueryHit> body_contacts_impl(simulation::ParticipantId,float,const QueryFilter&,bool) const;
     class Impl;
     struct CharacterRuntimeState;
     struct ConstraintRuntimeState;
