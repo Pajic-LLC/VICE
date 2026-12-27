@@ -886,6 +886,8 @@ struct HostApi {
     Result (*motor_take)(void*, EntityId, EntityId, float, float) noexcept = nullptr;
     Result (*drive_tires)(void*,EntityId,float,float,float,const TireProfile*,TireMotion*) noexcept=nullptr;
     Result (*motor_room)(void*,EntityId,float,float) noexcept=nullptr;
+    Result (*submit_stereo)(void*,const float*,std::uint32_t) noexcept=nullptr;
+    Result (*scaled_pose)(void*,EntityId,const RenderMeshPose*,Vector3) noexcept=nullptr;
     const PuppetApi* puppet=nullptr;
 };
 
@@ -917,11 +919,17 @@ inline constexpr const char* motor_take_v1_opt_in = "vice_enable_motor_take_v1";
 inline constexpr std::size_t host_api_v1_motor_take_extent =
     offsetof(HostApi, motor_take) + sizeof(decltype(HostApi::motor_take));
 
+inline constexpr const char* cabin_v1_opt_in="vice_enable_cabin_v1";
+inline constexpr std::size_t host_api_v1_cabin_extent=offsetof(HostApi,scaled_pose)+sizeof(decltype(HostApi::scaled_pose));
 inline constexpr const char* drive_v1_opt_in="vice_enable_drive_v1";
 inline constexpr std::size_t host_api_v1_drive_extent=offsetof(HostApi,motor_room)+sizeof(decltype(HostApi::motor_room));
 
 inline constexpr const char* puppet_v1_opt_in="vice_enable_active_articulation_v1";
 inline constexpr std::size_t host_api_v1_puppet_extent=offsetof(HostApi,puppet)+sizeof(decltype(HostApi::puppet));
+// Preserve the released cabin tail; optional puppets must not reuse either callback slot.
+static_assert(offsetof(HostApi,submit_stereo)==host_api_v1_drive_extent);
+static_assert(offsetof(HostApi,scaled_pose)==host_api_v1_drive_extent+sizeof(decltype(HostApi::submit_stereo)));
+static_assert(offsetof(HostApi,puppet)==host_api_v1_cabin_extent);
 struct ModuleApi {
     std::uint32_t abi_version = module::abi_version;
     std::uint32_t size = sizeof(ModuleApi);
@@ -1082,6 +1090,15 @@ public:
                                      const TireProfile& tires,TireMotion& motion) const noexcept {
         if(!host_||host_->size<host_api_v1_drive_extent||!host_->drive_tires)return Result::unavailable;
         return host_->drive_tires(host_->context,id,throttle,steer,brake,&tires,&motion);
+    }
+    // One interleaved stereo block at 48 kHz for the next presentation advance.
+    [[nodiscard]] Result submit_stereo(const float* samples,std::uint32_t frames) const noexcept {
+        if(!host_||host_->size<host_api_v1_cabin_extent||!host_->submit_stereo)return Result::unavailable;
+        return host_->submit_stereo(host_->context,samples,frames);
+    }
+    [[nodiscard]] Result scaled_pose(EntityId id,const RenderMeshPose& pose,Vector3 scale) const noexcept {
+        if(!host_||host_->size<host_api_v1_cabin_extent||!host_->scaled_pose)return Result::unavailable;
+        return host_->scaled_pose(host_->context,id,&pose,scale);
     }
     [[nodiscard]] Result motor_room(EntityId id,float send,float decay) const noexcept {
         if(!host_||host_->size<host_api_v1_drive_extent||!host_->motor_room)return Result::unavailable;

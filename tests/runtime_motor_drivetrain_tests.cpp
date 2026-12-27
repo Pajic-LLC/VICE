@@ -1,3 +1,4 @@
+#include <vice/runtime/vehicle_cabin.hpp>
 #include <vice/runtime/induction_voice.hpp>
 #include <vice/runtime/drive_feedback.hpp>
 #include <vice/runtime/standard_gameplay_controls.hpp>
@@ -12,6 +13,33 @@ g::CouplingProfile profile(){g::CouplingProfile p{};p.motor={};p.motor.induction
 sdk::VehicleSnapshot observation(float speed=0,bool contact=true){sdk::VehicleSnapshot v{};v.forward_speed=speed;for(auto& w:v.wheels)w.grounded=contact;return v;}
 constexpr double dt=1./120;
 int main(){
+    {
+        g::RoadSteering slow,fast;
+        for(int i=0;i<120;++i){
+            slow.step(1,2,.008F);
+            fast.step(1,32,.008F);
+        }
+        ck(slow.rack>.99F&&fast.rack<.2F&&fast.rack>.04F,"speed-sensitive lock");
+        for(int i=0;i<120;++i)fast.step(0,30,.008F);
+        ck(fast.rack<.001F,"rack return");
+        g::TireHeat tire;
+        bool emitted=false;
+        for(int i=0;i<120;++i)ck(!tire.advance(15,0,.008F),"no airborne smoke");
+        for(int i=0;i<120;++i)emitted|=tire.advance(16,4000,.008F);
+        ck(emitted&&tire.heat>.9F,"sustained slip heats tire");
+        const auto a=g::plume(.1F,1,1,.1F,.7F),b=g::plume(.8F,1,1,.1F,.7F);
+        ck(a.radius<b.radius&&a.opacity>b.opacity&&g::plume(1,1,1,.1F,.7F).opacity==0,"plume lifetime");
+        g::CabinStereo sound;
+        for(int i=0;i<8000;++i)sound.step(0,0,1,1);
+        auto impulse=sound.step(.4F,-.4F,1,1);
+        ck(impulse[0]>.4F&&impulse[1]<-.4F,"preserve stereo polarity");
+        float tail=0;
+        for(int i=0;i<600;++i){
+            const auto y=sound.step(0,0,1,1);
+            if(i>100)tail+=std::abs(y[0]);
+        }
+        ck(tail>.01F&&std::abs(sound.step(4,4,1,2)[0])<1,"reflection and limiter");
+    }
  {
     sdk::GamepadSnapshot p;
     p.connected=p.focused=p.armed=1;

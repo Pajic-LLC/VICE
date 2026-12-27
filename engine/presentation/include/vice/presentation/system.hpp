@@ -45,6 +45,7 @@ class System {
     bool bind_motor(world::PersistentId output, std::span<const MotorLayer> layers, float rpm);
     bool control_motor(world::PersistentId output, float rpm, float load, float boost, float gain);
     // Per-emitter wet send and feedback. Dry by default, 48 kHz.
+    bool submit_stereo(std::span<const float> interleaved);
     bool motor_room(world::PersistentId output,float send,float decay);
     bool motor_path(world::PersistentId output, float radial_mps, float cabin, float cutoff_hz);
     bool motor_cue(world::PersistentId output, world::ResourceId sound, float gain);

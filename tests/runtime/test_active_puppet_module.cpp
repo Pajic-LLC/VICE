@@ -51,6 +51,6 @@ public:
 }
 extern "C" VICE_GAME_MODULE_EXPORT void vice_enable_active_articulation_v1() noexcept {}
 extern "C" VICE_GAME_MODULE_EXPORT bool vice_game_module_load(std::uint32_t version,const HostApi* host,ModuleApi* out) noexcept{
-    if(!host||host->size!=host_api_v1_puppet_extent||!host->puppet||host->read_gamepad||host->motor_take)return false;
+    if(!host||host->size!=host_api_v1_puppet_extent||!host->puppet||host->read_gamepad||host->motor_take||host->submit_stereo||host->scaled_pose)return false;
     return detail::load<Check>(version,host,out);
 }

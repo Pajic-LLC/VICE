@@ -1116,8 +1116,8 @@ module::Result host_set_render_material(void* value, module::EntityId id, module
         ? module::Result::success : module::Result::invalid_argument;
 }
 
-module::Result host_set_render_mesh_pose(
-    void* value, module::EntityId id, const module::RenderMeshPose* pose
+module::Result mesh_pose(
+    void* value, module::EntityId id, const module::RenderMeshPose* pose,const module::Vector3* scale
 ) noexcept {
     const auto* bridge = current_bridge(value);
     if (!bridge || !bridge->context || !bridge->can_pose()) return module::Result::wrong_phase;
@@ -1134,13 +1134,25 @@ module::Result host_set_render_mesh_pose(
 
     auto transform = world.authored_transform(*entity).value_or(world::AuthoredTransform{});
     transform.rotation = {pose->rotation[0], pose->rotation[1], pose->rotation[2], pose->rotation[3]};
+    if(scale) {
+        if(!(scale->x>0 && scale->y>0 && scale->z>0 && scale->x<=100 && scale->y<=100 && scale->z<=100))
+            return module::Result::invalid_argument;
+        transform.scale={scale->x,scale->y,scale->z};
+    }
     const world::GlobalPosition position{pose->position[0], pose->position[1], pose->position[2]};
     if (!world::finite(position) || !world::valid(transform)) return module::Result::invalid_argument;
-    // Preserve the entity's region and authored scale, and validate both records before changing either.
+    // Preserve the region and any unspecified scale, and validate both records before changing either.
     if (!world.set_authored_transform(*entity, transform) ||
         !world.set_spatial_state(*entity, {position, spatial->region}))
         return module::Result::invalid_argument;
     return module::Result::success;
+}
+
+module::Result host_set_render_mesh_pose(void* value,module::EntityId id,const module::RenderMeshPose* pose) noexcept {
+    return mesh_pose(value,id,pose,nullptr);
+}
+module::Result host_scaled_pose(void* value,module::EntityId id,const module::RenderMeshPose* pose,module::Vector3 scale) noexcept {
+    return mesh_pose(value,id,pose,&scale);
 }
 
 module::Result host_read_camera_lens(void* value, module::EntityId id, module::CameraLens* output) noexcept {
@@ -1271,6 +1283,17 @@ module::Result host_drive_tires(void* value,module::EntityId id,float t,float s,
     if(!tires||!motion)return module::Result::invalid_argument;
     return apply_vehicle(value,id,t,s,b,tires,motion);
 }
+module::Result host_submit_stereo(void* value,const float* samples,std::uint32_t frames) noexcept {
+    const auto* b=current_bridge(value);
+    if(!b||!b->context||!b->writable)return module::Result::wrong_phase;
+    if(!b->context->presentation)return module::Result::unavailable;
+    if(!samples||!frames||frames>12000U)return module::Result::invalid_argument;
+    try {
+        return b->context->presentation->submit_stereo({samples,frames*2U})
+            ?module::Result::success:module::Result::invalid_argument;
+    } catch(...) {return module::Result::unavailable;}
+}
+
 module::Result host_motor_room(void* value,module::EntityId id,float send,float decay) noexcept {
     const auto* b=current_bridge(value);
     if(!b||!b->context||!b->writable)return module::Result::wrong_phase;
@@ -2115,6 +2138,11 @@ public:
             host_.size=module::host_api_v1_drive_extent;
             host_.drive_tires=&host_drive_tires;
             host_.motor_room=&host_motor_room;
+        }
+        if(library_->symbol(module::cabin_v1_opt_in,nullptr)!=0U){
+            host_.size=module::host_api_v1_cabin_extent;
+            host_.submit_stereo=&host_submit_stereo;
+            host_.scaled_pose=&host_scaled_pose;
         }
 #if defined(VICE_RUNTIME_AUTHORED_PHYSICS)
         if(offer_puppet){

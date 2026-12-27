@@ -62,6 +62,7 @@ struct System::Impl {
     };
     std::unordered_map<world::PersistentId, Program, world::PersistentIdHash> programs;
     std::unordered_map<world::PersistentId, detail::Powertrain, world::PersistentIdHash> motors;
+    std::vector<float> stereo_bus;
     AudioOutput output;
     double remainder = 0;
     std::uint64_t audio_frame_clock = 0;
@@ -202,6 +203,13 @@ bool System::reset(world::World &w, const std::filesystem::path &root, std::stri
     impl_ = std::move(next);
     return advance(0, d);
 }
+bool System::submit_stereo(std::span<const float> samples) {
+    if (!impl_->current() || !enabled() || samples.empty() || samples.size()>24000U || samples.size()%2U)
+        return false;
+    for(float v:samples) if(!std::isfinite(v) || std::abs(v)>1.F) return false;
+    impl_->stereo_bus.assign(samples.begin(),samples.end());
+    return true;
+}
 std::vector<float> System::render_audio(std::size_t frames) const {
     return mix_audio(frames, false);
 }
@@ -265,6 +273,12 @@ std::vector<float> System::mix_audio(std::size_t frames, bool stage) const {
             stereo[i * 2] += value * o.left_gain;
             stereo[i * 2 + 1] += value * o.right_gain;
         }
+    }
+    // Keep previews idempotent. Soft knee only on the opt-in bus, before
+    // the final hardware clamp. Leave quiet program material uncompressed.
+    for(std::size_t i=0;i<std::min(stereo.size(),impl_->stereo_bus.size());++i) {
+        const float x=stereo[i]+impl_->stereo_bus[i];
+        stereo[i]=std::abs(x)<.82F?x:std::copysign(.82F+.18F*std::tanh((std::abs(x)-.82F)/.18F),x);
     }
     for (auto &v : stereo)
         v = std::clamp(v, -1.0F, 1.0F);
@@ -434,6 +448,7 @@ bool System::advance_timed(double seconds, double audio_seconds, std::string *d)
             return fail(d, "Could not publish sound clock.");
     impl_->remainder = wanted - static_cast<double>(frames);
     impl_->audio_frame_clock += frames;
+    if(frames) impl_->stereo_bus.clear();
     if (frames)
         for (auto& [id, voice] : impl_->motors) {
             voice.from = voice.to;

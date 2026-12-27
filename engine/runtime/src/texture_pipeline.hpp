@@ -17,6 +17,7 @@ enum class RuntimeMaterialTextureChannel : std::uint8_t {
     normal,
     orm,
     emissive,
+    optical_orm,
 };
 
 class RuntimeTextureLibrary final {
@@ -33,7 +34,8 @@ public:
         render::Device& device,
         const std::filesystem::path& content_root,
         std::string* diagnostics = nullptr,
-        bool eager_upload = true
+        bool eager_upload = true,
+        bool include_optical_fallback = false
     );
 
     [[nodiscard]] bool set_residency(

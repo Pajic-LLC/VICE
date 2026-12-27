@@ -457,6 +457,20 @@ int run_native_game(
         return 1;
     }
 
+    // This player alone opts in: the terminal gameplay tone-map writes
+    // piecewise sRGB into BGRA8 UNORM. Other window clients (Lab/editor)
+    // retain their native default until they choose their own contract.
+    const auto refresh_sdr_tag = [&] {
+        return swapchain->color_format() == render::TextureFormat::bgra8_unorm &&
+            swapchain->tag_sdr_srgb_presentation();
+    };
+    bool tagged_sdr = refresh_sdr_tag();
+    const auto report_sdr_tag = [&] {
+        if (tagged_sdr) log(LogLevel::info, "Presentation color: explicitly tagged SDR sRGB (BGRA8 UNORM).");
+        else log(LogLevel::warning, "Presentation color: explicit SDR sRGB tag unavailable; retaining platform presentation.");
+    };
+    report_sdr_tag();
+
     RuntimeSceneRenderer scene_renderer;
     std::string scene_diagnostics;
     if (!scene_renderer.initialize(
@@ -710,6 +724,16 @@ int run_native_game(
                     );
                     running = false;
                     exit_code = 1;
+                }
+                if (drawable && running) {
+                    // A real native resize/back-buffer recreation can occur
+                    // on a different display. Scene-only resolution toggles
+                    // do not touch the swapchain or its color contract.
+                    const bool refreshed = refresh_sdr_tag();
+                    if (refreshed != tagged_sdr) {
+                        tagged_sdr = refreshed;
+                        report_sdr_tag();
+                    }
                 }
             }
         }

@@ -1,0 +1,386 @@
+{
+  "schema": "vice.render_reference.stock_v2_contact.v1",
+  "date_utc": "2026-12-27",
+  "device": "Apple M2 Pro",
+  "backend": "Metal",
+  "operating_system": "macOS 27.0.1",
+  "native_runtime_commit": "ec2019d32979d8db9b15df10ec2b0e449675c19e",
+  "shader_and_driver_commit": "0cfd0bb423a3dda3438c42148c9209cc3451d544",
+  "extent": [
+    480,
+    300
+  ],
+  "warm_frames": 36,
+  "verdict": "passed",
+  "scope": "Stock Lab V2 checker material on controlled geometry; not a game-world or performance measurement.",
+  "measurement": {
+    "before": {
+      "receipts": {
+        "closed-lit": {
+          "fixture": {
+            "shader_sha256": "1c69ad01bb45ba93612e19838a9d64131ccbbe9cbd8c3ab59f4451bcca6d5a85",
+            "stock_files": {
+              "materials/vice_lab_surface.vmat": "19b89b7fab12edf3b6fbc9d7746baa701dc82f3cc13ea7b68d314747e78b4fef",
+              "textures/vice_lab_checker.vtex": "1d4e5c63555097dd36180c61da658646f4125b465be8024aa51e9f9aaf6189de",
+              "textures/vice_lab_checker.ppm": "c78f21484ce58bb41f8563c73867b1b652dff281bec426916918b7c1e4d316b9"
+            },
+            "world_sha256": "3d5fbf20cdb5738c27cabc7af31f033f3afa73035f6c1ecd9337b524937b5439",
+            "posts": true,
+            "sun_intensity": 1.5
+          },
+          "capture": {
+            "presentation_profile": "balanced",
+            "camera_x": "0",
+            "camera_y": "4.8",
+            "camera_z": "0",
+            "camera_qx": "-0.707107",
+            "camera_qy": "0",
+            "camera_qz": "0",
+            "camera_qw": "0.707107",
+            "world_ticks": "0",
+            "ray_instances": "3",
+            "shadow_ray": "0"
+          },
+          "ray_instances": 3,
+          "gi_active": 0
+        },
+        "closed-ambient": {
+          "fixture": {
+            "shader_sha256": "1c69ad01bb45ba93612e19838a9d64131ccbbe9cbd8c3ab59f4451bcca6d5a85",
+            "stock_files": {
+              "materials/vice_lab_surface.vmat": "19b89b7fab12edf3b6fbc9d7746baa701dc82f3cc13ea7b68d314747e78b4fef",
+              "textures/vice_lab_checker.vtex": "1d4e5c63555097dd36180c61da658646f4125b465be8024aa51e9f9aaf6189de",
+              "textures/vice_lab_checker.ppm": "c78f21484ce58bb41f8563c73867b1b652dff281bec426916918b7c1e4d316b9"
+            },
+            "world_sha256": "30b87bf6023fa7811acebc0eed6756e668aa772045f6f8d57ed7e86de21a3b5b",
+            "posts": true,
+            "sun_intensity": 0
+          },
+          "capture": {
+            "presentation_profile": "balanced",
+            "camera_x": "0",
+            "camera_y": "4.8",
+            "camera_z": "0",
+            "camera_qx": "-0.707107",
+            "camera_qy": "0",
+            "camera_qz": "0",
+            "camera_qw": "0.707107",
+            "world_ticks": "0",
+            "ray_instances": "3",
+            "shadow_ray": "0"
+          },
+          "ray_instances": 3,
+          "gi_active": 0
+        },
+        "open-lit": {
+          "fixture": {
+            "shader_sha256": "1c69ad01bb45ba93612e19838a9d64131ccbbe9cbd8c3ab59f4451bcca6d5a85",
+            "stock_files": {
+              "materials/vice_lab_surface.vmat": "19b89b7fab12edf3b6fbc9d7746baa701dc82f3cc13ea7b68d314747e78b4fef",
+              "textures/vice_lab_checker.vtex": "1d4e5c63555097dd36180c61da658646f4125b465be8024aa51e9f9aaf6189de",
+              "textures/vice_lab_checker.ppm": "c78f21484ce58bb41f8563c73867b1b652dff281bec426916918b7c1e4d316b9"
+            },
+            "world_sha256": "6e8a70512968342d73f1ada36af15f0a1a2730dd03509ae21650bd1300d0f38b",
+            "posts": false,
+            "sun_intensity": 1.5
+          },
+          "capture": {
+            "presentation_profile": "balanced",
+            "camera_x": "0",
+            "camera_y": "4.8",
+            "camera_z": "0",
+            "camera_qx": "-0.707107",
+            "camera_qy": "0",
+            "camera_qz": "0",
+            "camera_qw": "0.707107",
+            "world_ticks": "0",
+            "ray_instances": "1",
+            "shadow_ray": "0"
+          },
+          "ray_instances": 1,
+          "gi_active": 0
+        },
+        "open-ambient": {
+          "fixture": {
+            "shader_sha256": "1c69ad01bb45ba93612e19838a9d64131ccbbe9cbd8c3ab59f4451bcca6d5a85",
+            "stock_files": {
+              "materials/vice_lab_surface.vmat": "19b89b7fab12edf3b6fbc9d7746baa701dc82f3cc13ea7b68d314747e78b4fef",
+              "textures/vice_lab_checker.vtex": "1d4e5c63555097dd36180c61da658646f4125b465be8024aa51e9f9aaf6189de",
+              "textures/vice_lab_checker.ppm": "c78f21484ce58bb41f8563c73867b1b652dff281bec426916918b7c1e4d316b9"
+            },
+            "world_sha256": "7c697c6e4957ae072fa6fa1c5e99683c5683525004f88dea187217305a7b287c",
+            "posts": false,
+            "sun_intensity": 0
+          },
+          "capture": {
+            "presentation_profile": "balanced",
+            "camera_x": "0",
+            "camera_y": "4.8",
+            "camera_z": "0",
+            "camera_qx": "-0.707107",
+            "camera_qy": "0",
+            "camera_qz": "0",
+            "camera_qw": "0.707107",
+            "world_ticks": "0",
+            "ray_instances": "1",
+            "shadow_ray": "0"
+          },
+          "ray_instances": 1,
+          "gi_active": 0
+        }
+      },
+      "direct_visibility": {
+        "grounded": {
+          "near_downsun": [
+            1,
+            1,
+            1
+          ],
+          "near_upsun": [
+            1,
+            1,
+            1
+          ],
+          "raised_cast": [
+            1,
+            1,
+            1
+          ],
+          "far_downsun": [
+            1,
+            1,
+            1
+          ]
+        },
+        "floating": {
+          "near_downsun": [
+            1,
+            1,
+            1
+          ],
+          "near_upsun": [
+            1,
+            1,
+            1
+          ],
+          "raised_cast": [
+            0,
+            0,
+            0
+          ],
+          "far_downsun": [
+            1,
+            1,
+            1
+          ]
+        },
+        "open_floor": {
+          "near_downsun": [
+            1,
+            1,
+            1
+          ],
+          "near_upsun": [
+            1,
+            1,
+            1
+          ],
+          "raised_cast": [
+            1,
+            1,
+            1
+          ],
+          "far_downsun": [
+            1,
+            1,
+            1
+          ]
+        }
+      }
+    },
+    "after": {
+      "receipts": {
+        "closed-lit": {
+          "fixture": {
+            "shader_sha256": "4f8b898e631c400091d6ccd837a5ee6ba7b31ca38f35629c45c1418564aa3784",
+            "stock_files": {
+              "materials/vice_lab_surface.vmat": "19b89b7fab12edf3b6fbc9d7746baa701dc82f3cc13ea7b68d314747e78b4fef",
+              "textures/vice_lab_checker.vtex": "1d4e5c63555097dd36180c61da658646f4125b465be8024aa51e9f9aaf6189de",
+              "textures/vice_lab_checker.ppm": "c78f21484ce58bb41f8563c73867b1b652dff281bec426916918b7c1e4d316b9"
+            },
+            "world_sha256": "3d5fbf20cdb5738c27cabc7af31f033f3afa73035f6c1ecd9337b524937b5439",
+            "posts": true,
+            "sun_intensity": 1.5
+          },
+          "capture": {
+            "presentation_profile": "balanced",
+            "camera_x": "0",
+            "camera_y": "4.8",
+            "camera_z": "0",
+            "camera_qx": "-0.707107",
+            "camera_qy": "0",
+            "camera_qz": "0",
+            "camera_qw": "0.707107",
+            "world_ticks": "0",
+            "ray_instances": "3",
+            "shadow_ray": "0"
+          },
+          "ray_instances": 3,
+          "gi_active": 0
+        },
+        "closed-ambient": {
+          "fixture": {
+            "shader_sha256": "4f8b898e631c400091d6ccd837a5ee6ba7b31ca38f35629c45c1418564aa3784",
+            "stock_files": {
+              "materials/vice_lab_surface.vmat": "19b89b7fab12edf3b6fbc9d7746baa701dc82f3cc13ea7b68d314747e78b4fef",
+              "textures/vice_lab_checker.vtex": "1d4e5c63555097dd36180c61da658646f4125b465be8024aa51e9f9aaf6189de",
+              "textures/vice_lab_checker.ppm": "c78f21484ce58bb41f8563c73867b1b652dff281bec426916918b7c1e4d316b9"
+            },
+            "world_sha256": "30b87bf6023fa7811acebc0eed6756e668aa772045f6f8d57ed7e86de21a3b5b",
+            "posts": true,
+            "sun_intensity": 0
+          },
+          "capture": {
+            "presentation_profile": "balanced",
+            "camera_x": "0",
+            "camera_y": "4.8",
+            "camera_z": "0",
+            "camera_qx": "-0.707107",
+            "camera_qy": "0",
+            "camera_qz": "0",
+            "camera_qw": "0.707107",
+            "world_ticks": "0",
+            "ray_instances": "3",
+            "shadow_ray": "0"
+          },
+          "ray_instances": 3,
+          "gi_active": 0
+        },
+        "open-lit": {
+          "fixture": {
+            "shader_sha256": "4f8b898e631c400091d6ccd837a5ee6ba7b31ca38f35629c45c1418564aa3784",
+            "stock_files": {
+              "materials/vice_lab_surface.vmat": "19b89b7fab12edf3b6fbc9d7746baa701dc82f3cc13ea7b68d314747e78b4fef",
+              "textures/vice_lab_checker.vtex": "1d4e5c63555097dd36180c61da658646f4125b465be8024aa51e9f9aaf6189de",
+              "textures/vice_lab_checker.ppm": "c78f21484ce58bb41f8563c73867b1b652dff281bec426916918b7c1e4d316b9"
+            },
+            "world_sha256": "6e8a70512968342d73f1ada36af15f0a1a2730dd03509ae21650bd1300d0f38b",
+            "posts": false,
+            "sun_intensity": 1.5
+          },
+          "capture": {
+            "presentation_profile": "balanced",
+            "camera_x": "0",
+            "camera_y": "4.8",
+            "camera_z": "0",
+            "camera_qx": "-0.707107",
+            "camera_qy": "0",
+            "camera_qz": "0",
+            "camera_qw": "0.707107",
+            "world_ticks": "0",
+            "ray_instances": "1",
+            "shadow_ray": "0"
+          },
+          "ray_instances": 1,
+          "gi_active": 0
+        },
+        "open-ambient": {
+          "fixture": {
+            "shader_sha256": "4f8b898e631c400091d6ccd837a5ee6ba7b31ca38f35629c45c1418564aa3784",
+            "stock_files": {
+              "materials/vice_lab_surface.vmat": "19b89b7fab12edf3b6fbc9d7746baa701dc82f3cc13ea7b68d314747e78b4fef",
+              "textures/vice_lab_checker.vtex": "1d4e5c63555097dd36180c61da658646f4125b465be8024aa51e9f9aaf6189de",
+              "textures/vice_lab_checker.ppm": "c78f21484ce58bb41f8563c73867b1b652dff281bec426916918b7c1e4d316b9"
+            },
+            "world_sha256": "7c697c6e4957ae072fa6fa1c5e99683c5683525004f88dea187217305a7b287c",
+            "posts": false,
+            "sun_intensity": 0
+          },
+          "capture": {
+            "presentation_profile": "balanced",
+            "camera_x": "0",
+            "camera_y": "4.8",
+            "camera_z": "0",
+            "camera_qx": "-0.707107",
+            "camera_qy": "0",
+            "camera_qz": "0",
+            "camera_qw": "0.707107",
+            "world_ticks": "0",
+            "ray_instances": "1",
+            "shadow_ray": "0"
+          },
+          "ray_instances": 1,
+          "gi_active": 0
+        }
+      },
+      "direct_visibility": {
+        "grounded": {
+          "near_downsun": [
+            0,
+            0,
+            0
+          ],
+          "near_upsun": [
+            1,
+            1,
+            1
+          ],
+          "raised_cast": [
+            1,
+            1,
+            1
+          ],
+          "far_downsun": [
+            1,
+            1,
+            1
+          ]
+        },
+        "floating": {
+          "near_downsun": [
+            1,
+            1,
+            1
+          ],
+          "near_upsun": [
+            1,
+            1,
+            1
+          ],
+          "raised_cast": [
+            0,
+            0,
+            0
+          ],
+          "far_downsun": [
+            1,
+            1,
+            1
+          ]
+        },
+        "open_floor": {
+          "near_downsun": [
+            1,
+            1,
+            1
+          ],
+          "near_upsun": [
+            1,
+            1,
+            1
+          ],
+          "raised_cast": [
+            1,
+            1,
+            1
+          ],
+          "far_downsun": [
+            1,
+            1,
+            1
+          ]
+        }
+      }
+    }
+  }
+}

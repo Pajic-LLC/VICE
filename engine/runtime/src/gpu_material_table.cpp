@@ -69,6 +69,11 @@ void set_diagnostics(std::string* const diagnostics, std::string message) {
     return std::find(resources.begin(), resources.end(), resource) != resources.end();
 }
 
+[[nodiscard]] RuntimeGpuMaterialTextureChannel orm_channel(const std::uint32_t version) noexcept {
+    return render::render_material_uses_opaque_thin_foliage(version)
+        ? RuntimeGpuMaterialTextureChannel::optical_orm : RuntimeGpuMaterialTextureChannel::orm;
+}
+
 struct TextureSlot {
     world::ResourceId resource{};
     RuntimeGpuMaterialTextureChannel channel = RuntimeGpuMaterialTextureChannel::base_color;
@@ -177,7 +182,7 @@ RuntimeGpuMaterialTableBuildResult build_runtime_gpu_material_table_plan(
         const std::array texture_resources{
             std::pair{texture_resource(material->asset.base_color_texture), RuntimeGpuMaterialTextureChannel::base_color},
             std::pair{texture_resource(material->asset.normal_texture), RuntimeGpuMaterialTextureChannel::normal},
-            std::pair{texture_resource(material->asset.orm_texture), RuntimeGpuMaterialTextureChannel::orm},
+            std::pair{texture_resource(material->asset.orm_texture), orm_channel(material->asset.version)},
             std::pair{texture_resource(material->asset.emissive_texture), RuntimeGpuMaterialTextureChannel::emissive},
         };
         for (const auto& [texture, channel] : texture_resources) {
@@ -242,8 +247,11 @@ RuntimeGpuMaterialTableBuildResult build_runtime_gpu_material_table_plan(
             texture_slots, normal, RuntimeGpuMaterialTextureChannel::normal
         );
         record.orm_texture = texture_index(
-            texture_slots, orm, RuntimeGpuMaterialTextureChannel::orm
+            texture_slots, orm, orm_channel(material->asset.version)
         );
+        if (render::render_material_uses_opaque_thin_foliage(material->asset.version)) {
+            record.reserved[2] = runtime_gpu_material_opaque_foliage_flag;
+        }
         record.emissive_texture = texture_index(
             texture_slots, emissive, RuntimeGpuMaterialTextureChannel::emissive
         );
