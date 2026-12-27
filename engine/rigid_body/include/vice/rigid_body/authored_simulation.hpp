@@ -124,6 +124,8 @@ public:
         const world::AnimationPlayer& reviewed_return,const presentation::System& current_presentation,
         bool recovery_transition_complete);
     [[nodiscard]] articulated_host::Phase articulation_phase(world::PersistentId owner)const noexcept;
+    // Active balance is only available to an explicitly admitted physical session.
+    [[nodiscard]] std::optional<ragdoll::BalancePhase> articulation_balance_phase(world::PersistentId owner)const noexcept;
     [[nodiscard]] bool articulation_checkpoint_allowed()const noexcept;
     [[nodiscard]] std::size_t character_count() const noexcept;
     [[nodiscard]] const simulation::Coordinator& coordinator() const noexcept;
