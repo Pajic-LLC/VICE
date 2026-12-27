@@ -5,7 +5,7 @@
 namespace vice::presentation {
 struct MotorLayer {
     world::ResourceId sound;
-    std::uint32_t turns, bank; // complete revolutions, 0 coast / 1 drive / 2 induction
+    std::uint32_t turns, bank; // complete revolutions, 0 coast / 1 drive / 2 induction / 3 independent induction
     float gain;
 };
 struct AudioObservation {

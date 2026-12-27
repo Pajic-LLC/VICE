@@ -445,7 +445,7 @@ struct AudioSnapshot {
 };
 struct MotorLayer {
     EntityId sound{}; // Sound resource ID, not an emitter entity.
-    std::uint32_t turns = 0, bank = 0; // revolutions per loop, 0 coast / 1 drive / 2 induction
+    std::uint32_t turns = 0, bank = 0; // revolutions per loop, 0 coast / 1 drive / 2 induction / 3 independent induction
     float gain = 1;
 };
 struct AudioProgramSnapshot {

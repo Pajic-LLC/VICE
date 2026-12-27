@@ -14,13 +14,16 @@ struct InductionProfile {
 struct InductionFrame {
     float gain = 0;
     bool tip_in = false;
+    // Residual pressure at a pedal release, once per opening. A torque
+    // reduction with the pedal held does not vent the intake.
+    float release = 0;
 };
 
 class InductionVoice {
     InductionProfile profile_{};
     float gain_ = 0;
     unsigned cooldown_ = 0;
-    bool configured_ = false, armed_ = false;
+    bool configured_ = false, armed_ = false, loaded_ = false;
 public:
     bool configure(InductionProfile p) noexcept {
         *this = {};
@@ -44,12 +47,16 @@ public:
             !(drive.rpm >= 100 && drive.rpm <= 30000 && pedal >= 0 && pedal <= 1)) {
             gain_ = 0;
             cooldown_ = 0;
-            armed_ = false;
+            armed_ = loaded_ = false;
             return {};
         }
         const auto& p = profile_;
         if (cooldown_) --cooldown_;
-        if (pedal <= p.rearm_pedal) armed_ = true;
+        const float release = loaded_ && pedal <= p.rearm_pedal ? gain_ : 0;
+        if (pedal <= p.rearm_pedal) {
+            armed_ = true;
+            loaded_ = false;
+        } else if (pedal >= p.trigger_pedal) loaded_ = true;
         const bool edge = armed_ && pedal >= p.trigger_pedal;
         const bool fire = edge && !cooldown_ && !drive.shift_cut;
         if (edge) armed_ = false;
@@ -61,7 +68,33 @@ public:
         const float tau = target > gain_ ? p.opening_seconds : p.closing_seconds;
         gain_ += (target - gain_) * -std::expm1(-1.F / (120.F * tau));
         if (gain_ < 1.e-5F && target == 0) gain_ = 0;
-        return {gain_, fire};
+        return {gain_, fire, release};
+    }
+};
+
+// For RPM-addressed recordings. Estimate forward motion over a short
+// interval so noise on a held throttle cannot sustain a repeated grain.
+// Call once per 120 Hz tick. Multiply the requested take mix by the result.
+class SweepMotion {
+    float last_ = 0, motion_ = 0;
+    bool active_ = false;
+public:
+    float step(float seconds, bool pulling) noexcept {
+        if (!pulling || !(seconds >= 0 && std::isfinite(seconds))) {
+            *this = {};
+            return 0;
+        }
+        if (!active_) motion_ = 1;
+        else {
+            // Cap seeks at normal speed. Backward corrections count against
+            // forward motion so oscillating RPM does not read as acceleration.
+            const float rate = std::clamp((seconds - last_) * 120.F, -1.F, 1.F);
+            motion_ += (rate - motion_) * .085F;
+        }
+        active_ = true;
+        last_ = seconds;
+        const float u = std::clamp((motion_ - .08F) / .34F, 0.F, 1.F);
+        return u*u*(3.F-2.F*u);
     }
 };
 } // namespace vice::runtime::module::gameplay::vehicles

@@ -26,7 +26,9 @@ int main(){
     for (int i=0;i<30;++i) ck(!blower.step(driven,1,true).tip_in, "no held retrigger");
     driven.shift_cut = true;
     for (int i=0;i<20;++i) ck(blower.step(driven,1,true).gain >= .64F, "retain loaded whine");
-    for (int i=0;i<20;++i) blower.step(driven,0,true);
+    ck(blower.step(driven,1,true).release == 0, "held pedal does not vent on shift");
+    ck(blower.step(driven,0,true).release > .64F, "lift reports pressure before decay");
+    for (int i=0;i<20;++i) ck(blower.step(driven,0,true).release == 0, "one vent per lift");
     ck(blower.step(driven,0,true).gain < .01F, "actual lift vents even in shift");
     driven.shift_cut = false;
     driven.neutral_rev = true;
@@ -41,6 +43,15 @@ int main(){
  }
 
  {
+    g::SweepMotion sweep;
+    for (int i=0; i<120; ++i) ck(sweep.step(1+i/120.F,true)==1, "uninterrupted sweep");
+    for (int i=0; i<90; ++i) sweep.step(2+(i%2)*.012F,true);
+    ck(sweep.step(2,true)==0, "oscillating hold falls back to steady layers");
+    for (int i=0; i<30; ++i) sweep.step(2+i/120.F,true);
+    ck(sweep.step(2.25F,true)==1, "pull recovers after hold");
+    ck(sweep.step(2,false)==0 && sweep.step(1,true)==1, "reopen immediately");
+    ck(sweep.step(std::numeric_limits<float>::quiet_NaN(),true)==0, "invalid sweep target");
+
     sdk::MotorTune tune{};
     auto v = observation(16);
     v.brake = 1;
