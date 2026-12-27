@@ -190,7 +190,9 @@ RenderMaterialEncodeResult encode_render_material_asset(const RenderMaterialAsse
         !finite_color(asset.base_color) || !safe_relative_path(asset.vertex_shader_manifest) ||
         !safe_relative_path(asset.fragment_shader_manifest) ||
         (asset.version >= render_material_asset_format_version_v2 && !valid_v2_surface(asset)) ||
-        (asset.version >= render_material_asset_format_version_v3 && !valid_v3_surface(asset))) {
+        (asset.version >= render_material_asset_format_version_v3 && !valid_v3_surface(asset)) ||
+        (render_material_uses_opaque_thin_foliage(asset.version) &&
+            (asset.metallic != 0.0F || asset.base_color.alpha != 1.0F))) {
         result.diagnostics = "Render material asset contains invalid identity, surface data, or shader paths.";
         return result;
     }
@@ -345,7 +347,9 @@ RenderMaterialDecodeResult decode_render_material_asset(const std::span<const st
     if (!finite_color(asset.base_color) || !safe_relative_path(asset.vertex_shader_manifest) ||
         !safe_relative_path(asset.fragment_shader_manifest) ||
         (asset.version >= render_material_asset_format_version_v2 && !valid_v2_surface(asset)) ||
-        (asset.version >= render_material_asset_format_version_v3 && !valid_v3_surface(asset))) {
+        (asset.version >= render_material_asset_format_version_v3 && !valid_v3_surface(asset)) ||
+        (render_material_uses_opaque_thin_foliage(asset.version) &&
+            (asset.metallic != 0.0F || asset.base_color.alpha != 1.0F))) {
         result.diagnostics = "Render material asset payload contains invalid values.";
         return result;
     }

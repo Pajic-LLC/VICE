@@ -13,7 +13,7 @@ from pathlib import Path
 
 import numpy as np
 from PIL import Image
-from scenes import Fixture, ROOT, rgbe
+from scenes import Fixture, ROOT, rgbe, sun
 
 
 def analytic_sky(path, kind):
@@ -22,7 +22,7 @@ def analytic_sky(path, kind):
     radiance = np.full((h, w, 3), .50)
     if kind == "back":
         radiance[:, np.sin(azimuth) > 0, :] = .015
-    elif kind == "black":
+    elif kind in ("black", "front-sun", "back-sun", "blocked-sun"):
         radiance.fill(0)
     elif kind != "uniform":
         raise ValueError(kind)
@@ -34,17 +34,30 @@ def analytic_sky(path, kind):
                 out.write(bytes((w,)) + channel.tobytes())
 
 
-def fixture(root, sky, shader=None):
+def fixture(root, sky, shader=None, *, indexed=False):
     f = Fixture(root, "vice-leaf-irradiance-" + sky, (0., 0., 5.), 0, "black", 50)
+    if sky in ("front-sun", "back-sun", "blocked-sun"):
+        f.lights = [sun(0 if sky == "front-sun" else 180, 1.5, (1, 1, 1))]
     for i, (name, b, leaf) in enumerate([("thin", 0, True), ("thick", 255, True), ("control", 0, False)]):
         orm = f.texture("orm" + name, Image.new("RGB", (4, 4), (255, 192, b)))
-        f.material(name, (.13, .44, .09, 1), rough=.75, kind="leaf" if leaf else "opaque", orm=orm)
+        f.material(name, (.13, .44, .09, 1), rough=.75,
+                   kind="leaf" if leaf and not indexed else "opaque", orm=orm)
         x = (-1.60, 0, 1.60)[i]
         f.quad(name, name, [(x-.65, -.7, 0), (x+.65, -.7, 0), (x+.65, .7, 0), (x-.65, .7, 0)])
+    if sky == "blocked-sun":
+        # One real opaque blocker behind the receivers, on the light-facing
+        # side. It never covers the camera-facing test pixels.
+        blocker = f.material("blocker", (.1, .1, .1, 1), rough=1)
+        f.boxes("occluder", blocker, [((-3, -2, -1.1), (3, 2, -1.0))])
     f.finish()
+    if indexed:
+        for name in ("thin", "thick"):
+            material = f.assets / "materials" / f"{name}.vmat"
+            material.write_text(material.read_text().replace("vice-render-material 4", "vice-render-material 6"))
     analytic_sky(f.assets / "environment/sky.hdr", sky)
     if shader:
-        (f.assets / "shaders/vice_surface_v3.hlsl").write_bytes(shader.read_bytes())
+        target = "vice_gpu_pbr_surface.hlsl" if indexed else "vice_surface_v3.hlsl"
+        (f.assets / "shaders" / target).write_bytes(shader.read_bytes())
 
 
 def evaluate(results):
@@ -61,6 +74,21 @@ def evaluate(results):
         raise AssertionError("material glows in darkness")
 
 
+def evaluate_direct(results):
+    front, back, blocked = (results[name] for name in ("front-sun", "back-sun", "blocked-sun"))
+    control = np.array(front["control"])
+    if control[1] < .025 or max(back["control"]) > .0005:
+        raise AssertionError("direct ordinary control did not establish illuminated front and dark back")
+    if not back["thin"][1] > 2 * back["thick"][1] > .005:
+        raise AssertionError("direct backlit leaf must respond to authored thickness")
+    for label in ("thin", "thick"):
+        total = np.array(front[label]) + np.array(back[label])
+        if not np.allclose(total, control, rtol=.07, atol=.003):
+            raise AssertionError(f"front/back direct diffuse energy split failed: {label}")
+        if max(blocked[label]) > .003:
+            raise AssertionError("transmitted sunlight ignored opaque blocker")
+
+
 def run(args):
     root = args.output.resolve()
     root.mkdir(parents=True, exist_ok=False)
@@ -69,17 +97,20 @@ def run(args):
         with log.open("w") as out:
             subprocess.run([str(x) for x in cmd], check=True, stdout=out, stderr=subprocess.STDOUT,
                            env={**os.environ, "VICE_GAMEPLAY_RENDER_PROFILE": "standard",
-                                "VICE_REFERENCE_DISABLE": "ao,gi,reflections"})
-    for sky in ("uniform", "back", "black"):
+                                "VICE_REFERENCE_DISABLE": "ao,gi,reflections,ray-shadows,taa" if args.indexed else "ao,gi,reflections"})
+    cases = ("uniform", "back", "black", "front-sun", "back-sun", "blocked-sun") if args.indexed else ("uniform", "back", "black")
+    for sky in cases:
         location = root / sky
-        fixture(location, sky, args.shader)
+        fixture(location, sky, args.shader, indexed=args.indexed)
         command([args.vice, "project", "build", location / "reference.viceproj"], location / "cook.log")
         data = json.loads((location / "cook.log").read_text())["data"]
         cap = location / "capture"
         cap.mkdir()
-        # Capture diffuse IBL only; screen-space and ray effects are disabled above.
+        # Isolate diffuse IBL or actual shadowed direct diffuse. Screen-space
+        # and ray effects are disabled above to measure the material itself.
+        view = 4 if sky.endswith("-sun") else 8
         command([args.capture, data["runtime_manifest"], data["runtime_content_root"], cap,
-                 240, 144, 2, 1, 0., 1., 8], location / "native.log")
+                 240, 144, 2, 1, 0., 1., view], location / "native.log")
         with (cap / "0-raw.rgba16f").open("rb") as fh:
             if tuple(map(int, fh.readline().split())) != (240, 144, 0):
                 raise ValueError("unexpected native readback header")
@@ -88,6 +119,9 @@ def run(args):
                         for name, px in (("thin", 71), ("thick", 120), ("control", 169))}
     (root / "measurements.json").write_text(json.dumps(records, indent=2) + "\n")
     evaluate(records)
+    if args.indexed:
+        evaluate_direct(records)
+        print("PASS actual indexed opaque foliage: direct front/back energy and shadow blocker")
     print("PASS: uniform diffuse energy, backlighting thickness and dark room")
 
 
@@ -97,4 +131,5 @@ if __name__ == "__main__":
     parser.add_argument("--capture", required=True, type=Path)
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--shader", type=Path, help="optional isolated candidate; defaults to current checkout")
+    parser.add_argument("--indexed", action="store_true", help="test V6 opaque indexed foliage and shadowed sunlight")
     run(parser.parse_args())

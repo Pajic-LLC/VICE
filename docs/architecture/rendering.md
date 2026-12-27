@@ -253,17 +253,44 @@ two-sided, orthonormal tangent frame, including at finely tiled UVs.
 
 ## Thin foliage materials
 
-For modeled leaf blades, pair `vice_surface_vs` with
-`vice_thin_foliage_fs` from `vice_surface_v3.hlsl`. Use front and back faces
-with opposite normals. The linear packed map stores occlusion in red,
-roughness in green, and normalized optical thickness in blue. Give veins a
-higher thickness and retain a separate opaque material for bark and stems.
+For **modeled, fully covered leaf blades**, opt in to `vice-render-material 6`
+(`opaque_thin_foliage` in the Blender mapping). V6 uses the same indexed
+`vice_gpu_pbr_vs` / `vice_gpu_pbr_fs` shader contract, mesh batching, opaque
+camera depth, motion, ray visibility, and geometry shadow passes as V4.
+Only the explicitly selected material changes its diffuse response. V1–V5
+assets and their meanings are unchanged; alpha-cutout cards must not use V6.
 
-The fragment uses the base color as pigment and adds attenuated diffuse
-transmission for lights on the opposite side of the blade. Light range,
-spot cones and shadow visibility apply to both sides. The leaf still writes
-opaque depth and casts the usual geometry shadow. Transmitted light is
-evaluated at the leaf surface.
+Use actual geometric front and back surfaces, with appropriate normals; give
+bark, stems and mixed blade/rachis parts their own ordinary V4 material. The
+linear packed map stores occlusion in red, roughness in green, and normalized
+optical thickness in blue (0 thinner, 1 thicker). The material is dielectric
+(metallic 0) and opaque (base factor alpha 1); its normal and optical ORM
+textures must both be linear. The Blender mapping requires explicit authored
+optical thickness and rejects an alpha texture or metallic input. Preserve
+albedo pigmentation and texture resolution; vary thickness with authored vein
+information instead of interpreting old metallic zero as a thin leaf. The
+separate optical fallback is the thickest value if conventional residency
+omits the authored map; ordinary ORM fallback behavior is unchanged.
+
+The indexed fragment uses the existing thin-sheet pigment/attenuation model,
+subtracts its transmission share from the front diffuse response and adds
+shadowed diffuse transmission from the opposite side. Point/spot range,
+cones, and all directional/point shadow visibility remain in force. The
+remaining front GI and specular use the original path. The back diffuse
+hemisphere uses the global/local probe irradiance with the existing spatial
+weights and opaque contact AO; it is an irradiance approximation, not a new
+opposite-hemisphere ray trace. Uniform irradiance conserves diffuse energy,
+while thinner optical maps transmit more light. No new texture binding,
+record size, or per-leaf direct draw is required.
+
+The legacy direct `vice_surface_vs` + `vice_thin_foliage_fs` path remains
+available; existing Blender `thin_foliage` and `masked_foliage` mappings
+retain their prior V5 blended contracts. For an actual native V6 material
+witness use `tools/render_reference/foliage_irradiance_gate.py --indexed`
+with qualified built tools. It tests uniform/back/black illumination and
+front/back directional diffuse energy plus a real opaque shadow blocker.
+Portable codec/material tests and shader compilation do not substitute for
+this native render measurement.
 
 ## Sky-matched local radiance
 

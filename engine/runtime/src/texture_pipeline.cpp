@@ -275,7 +275,8 @@ namespace {
     desc.array_layers = 1U;
     desc.sample_count = 1U;
     desc.format = channel == RuntimeMaterialTextureChannel::normal ||
-            channel == RuntimeMaterialTextureChannel::orm
+            channel == RuntimeMaterialTextureChannel::orm ||
+            channel == RuntimeMaterialTextureChannel::optical_orm
         ? render::TextureFormat::rgba8_unorm
         : render::TextureFormat::rgba8_unorm_srgb;
     desc.usage = render::TextureUsage::sampled | render::TextureUsage::copy_destination;
@@ -296,6 +297,11 @@ namespace {
         break;
     case RuntimeMaterialTextureChannel::emissive:
         texel = {std::byte{0U}, std::byte{0U}, std::byte{0U}, std::byte{255U}};
+        break;
+    case RuntimeMaterialTextureChannel::optical_orm:
+        // The least transmissive authored thickness, not metallic ORM's
+        // zero-blue fallback, when a conventional leaf texture is evicted.
+        texel = {std::byte{255U}, std::byte{255U}, std::byte{255U}, std::byte{255U}};
         break;
     }
     if (!texture->write_2d(texel, 4U)) return nullptr;
@@ -356,7 +362,7 @@ struct RuntimeTextureLibrary::State {
         std::uint64_t bytes = 0U;
     };
     std::unordered_map<world::ResourceId, ResidentTexture, world::ResourceIdHash> textures;
-    std::array<std::unique_ptr<render::Texture>, 4U> fallbacks;
+    std::array<std::unique_ptr<render::Texture>, 5U> fallbacks;
     std::uint64_t generation = 0U;
     std::unique_ptr<render::TextureStartupMemoryLedger> startup_ledger;
 };
@@ -370,7 +376,8 @@ bool RuntimeTextureLibrary::initialize(
     render::Device& device,
     const std::filesystem::path& content_root,
     std::string* const diagnostics,
-    const bool eager_upload
+    const bool eager_upload,
+    const bool include_optical_fallback
 ) {
     const auto fail = [&](std::string message) {
         if (diagnostics != nullptr) *diagnostics = std::move(message);
@@ -397,6 +404,7 @@ bool RuntimeTextureLibrary::initialize(
     }
 
     for (std::size_t index = 0U; index < state_->fallbacks.size(); ++index) {
+        if (index == channel_index(RuntimeMaterialTextureChannel::optical_orm) && !include_optical_fallback) continue;
         state_->fallbacks[index] = create_fallback(
             device,
             static_cast<RuntimeMaterialTextureChannel>(index)

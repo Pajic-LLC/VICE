@@ -59,6 +59,8 @@ void set_diagnostics(std::string* const diagnostics, std::string message) {
         return RuntimeMaterialTextureChannel::orm;
     case RuntimeGpuMaterialTextureChannel::emissive:
         return RuntimeMaterialTextureChannel::emissive;
+    case RuntimeGpuMaterialTextureChannel::optical_orm:
+        return RuntimeMaterialTextureChannel::optical_orm;
     }
     return RuntimeMaterialTextureChannel::base_color;
 }

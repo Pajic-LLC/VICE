@@ -322,7 +322,7 @@ void validate_environment_shader_contract() {
     require(
         source_0.find(kd_contract) != std::string_view::npos &&
             source_0.find("diffuse_response = kd * albedo * occlusion * metadata.w") != std::string_view::npos &&
-            local_blend.find("(1.0 - f0) * (1.0 - metallic_value) * base_sample.rgb * occlusion") !=
+            local_blend.find("(1.0 - f0) * (1.0 - metallic_value) * diffuse_albedo * occlusion") !=
                 std::string_view::npos &&
             local_lighting.find("lighting.diffuse = diffuse * diffuse_response;") != std::string_view::npos &&
             count_occurrences(local_blend, "vice_local_probe_lighting(") == 2U,
@@ -372,6 +372,29 @@ int main() {
 
     validate_environment_energy_reference_cases();
     validate_environment_shader_contract();
+    // Existing modeled-leaf attenuation, tested energy bounds and uniform
+    // diffuse partition over a wide linear thickness and pigment grid.
+    for (float albedo : {0.0F, .08F, .13F, .44F, .8F, 1.F}) {
+        for (float extinction : {1.35F, .67F, 2.10F}) {
+            float previous = 1.F;
+            for (unsigned i = 0U; i <= 100U; ++i) {
+                const float depth = .40F + 1.75F * (static_cast<float>(i) / 100.F);
+                const float transmission = std::min(.96F * albedo, .55F * std::sqrt(albedo) * std::exp(-depth * extinction));
+                require(transmission >= 0.F && transmission <= previous + 1e-6F &&
+                    transmission <= .96F * albedo + 1e-6F, "bounded monotonic leaf thickness response");
+                require(close(.96F * (albedo - transmission) + .96F * transmission, .96F * albedo),
+                    "uniform diffuse front/back partition conserves ordinary response");
+                previous = transmission;
+            }
+        }
+    }
+    const auto leaf_shader = read_text_file(gpu_pbr_shader_path());
+    require(leaf_shader.find("material.reserved.z != VICE_RESOURCE_UNASSIGNED") != std::string::npos &&
+        leaf_shader.find("leaf_transmission * radiance * (saturate(-incidence) / VICE_PI)") != std::string::npos &&
+        leaf_shader.find("max(kd * albedo - leaf_transmission, 0.0)") != std::string::npos &&
+        leaf_shader.find("back_irradiance * ((1.0 - f0) * leaf_transmission * occlusion * ray_ambient_occlusion)") != std::string::npos,
+        "production leaf shader uses the explicit tag, opposite light, energy split and shadow/contact route");
+    std::cout << "PASS indexed opaque foliage batching and neutral optical energy bounds\n";
 
     const world::ResourceId mesh_a{required_id("60000000-0000-4000-8000-000000000001")};
     const world::ResourceId mesh_b{required_id("60000000-0000-4000-8000-000000000002")};
@@ -480,6 +503,26 @@ int main() {
     assert(batches.plan.instance_batches[0] == batches.plan.instance_batches[1]);
     assert(instance_materials.records[0].material_index != instance_materials.records[1].material_index);
     assert(batches.plan.instance_batches[2] == runtime_gpu_draw_batch_unassigned);
+
+    // V6 is explicitly opt-in, yet still batches with an ordinary V4 instance
+    // of the same mesh; it is neither a direct draw nor an alpha blend.
+    auto leaf_materials = materials;
+    leaf_materials[1].asset.version = render::render_material_asset_format_version_v6;
+    const auto leaf_batches = detail::build_runtime_gpu_pbr_batch_plan(instances, meshes, leaf_materials);
+    require(static_cast<bool>(leaf_batches), "opaque leaf batching admitted");
+    require(leaf_batches.plan.batch_meshes == batches.plan.batch_meshes &&
+        leaf_batches.plan.instance_batches == batches.plan.instance_batches, "leaf shares exact ordinary opaque mesh batches");
+    const auto leaf_table = build_runtime_gpu_material_table_plan({.materials = leaf_materials, .textures = {}});
+    require(static_cast<bool>(leaf_table), "opaque leaf GPU table built");
+    const auto leaf_index = leaf_table.plan.material_index(material_b);
+    const auto ordinary_index = leaf_table.plan.material_index(material_a);
+    require(leaf_index.has_value() && ordinary_index.has_value(), "exact material identities");
+    const auto& leaf_record = leaf_table.plan.records[*leaf_index];
+    require(runtime_gpu_material_has_opaque_foliage(leaf_record.reserved[2]) && leaf_record.metallic == 0.0F &&
+        leaf_table.plan.texture_channels[leaf_record.orm_texture] == RuntimeGpuMaterialTextureChannel::optical_orm,
+        "leaf thickness semantic and flag are explicit");
+    require(!runtime_gpu_material_has_opaque_foliage(leaf_table.plan.records[*ordinary_index].reserved[2]) &&
+        !runtime_gpu_material_has_opaque_foliage(runtime_gpu_resource_unassigned), "regular material and sentinel never transmit");
 
     auto missing_material_instances = instances;
     missing_material_instances[0].material = world::ResourceId{

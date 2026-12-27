@@ -107,10 +107,12 @@ constexpr std::uint64_t fnv_prime = 1'099'511'628'211ULL;
 }
 
 [[nodiscard]] bool valid_gpu_scene_pbr_contract(const MaterialSource& source) {
-    if (source.version != render_material_source_format_version_v4) return true;
+    if (!render::render_material_uses_gpu_scene_pbr(source.version)) return true;
+    const bool leaf = render::render_material_uses_opaque_thin_foliage(source.version);
     return source.shader_source.generic_string() == gpu_scene_pbr_shader_source &&
         source.vertex_entry == gpu_scene_pbr_vertex_entry &&
-        source.fragment_entry == gpu_scene_pbr_fragment_entry;
+        source.fragment_entry == gpu_scene_pbr_fragment_entry &&
+        (!leaf || (source.metallic == 0.0F && source.base_color.alpha == 1.0F));
 }
 
 } // namespace
@@ -428,7 +430,7 @@ ParseResult parse_source_manifest(const std::string_view source_text) {
     }
     if (!valid_gpu_scene_pbr_contract(parsed)) {
         result.diagnostics =
-            "Render material v4 is reserved for the standard GPU-scene PBR shader contract: `" +
+            "Render material v4/v6 requires the standard GPU-scene PBR shader contract (v6 is opaque dielectric foliage): `" +
             std::string{gpu_scene_pbr_shader_source} + "` / `" +
             std::string{gpu_scene_pbr_vertex_entry} + "` / `" +
             std::string{gpu_scene_pbr_fragment_entry} + "`.";

@@ -20,7 +20,10 @@ inline constexpr std::uint32_t render_material_asset_format_version_v3 = 3U;
 inline constexpr std::uint32_t render_material_asset_format_version_v4 = 4U;
 // V5 uses the direct PBR bindings with straight-alpha color and read-only depth.
 inline constexpr std::uint32_t render_material_asset_format_version_v5 = 5U;
-inline constexpr std::uint32_t render_material_asset_format_version = render_material_asset_format_version_v5;
+// V6 retains the V4 indexed opaque pipeline and payload, but explicitly
+// interprets ORM blue as optical thickness for modeled thin foliage.
+inline constexpr std::uint32_t render_material_asset_format_version_v6 = 6U;
+inline constexpr std::uint32_t render_material_asset_format_version = render_material_asset_format_version_v6;
 inline constexpr std::uint32_t render_material_asset_min_supported_version =
     render_material_asset_format_version_v1;
 inline constexpr std::size_t render_material_asset_magic_size = 8U;
@@ -38,7 +41,14 @@ using RenderMaterialStableId = std::array<std::uint8_t, render_material_stable_i
 [[nodiscard]] constexpr bool render_material_uses_gpu_scene_pbr(
     const std::uint32_t version
 ) noexcept {
-    return version == render_material_asset_format_version_v4;
+    return version == render_material_asset_format_version_v4 ||
+        version == render_material_asset_format_version_v6;
+}
+
+[[nodiscard]] constexpr bool render_material_uses_opaque_thin_foliage(
+    const std::uint32_t version
+) noexcept {
+    return version == render_material_asset_format_version_v6;
 }
 
 [[nodiscard]] constexpr bool render_material_uses_alpha_blending(
