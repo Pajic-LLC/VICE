@@ -3735,7 +3735,7 @@ bool RuntimeSceneRenderer::render_legacy(
             set_diagnostics(diagnostics, ray_tracing_plan.diagnostics);
             return false;
         }
-        const auto ray_tracing_execution = state_->ray_tracing_scene.execute(
+        const auto ray_tracing_execution = state_->ray_tracing_scene.execute_synchronous_frame(
             *state_->device,
             *commands,
             ray_tracing_plan,
@@ -6174,6 +6174,11 @@ bool RuntimeSceneRenderer::render_legacy(
     const auto submission = state_->device->submit(std::move(commands));
     if (submission == render::invalid_submission || !state_->device->wait_for_submission(submission)) {
         set_diagnostics(diagnostics, "VICE Runtime scene submission failed.");
+        return false;
+    }
+    if (render_diagnostics_.build_ray_scene && state_->ray_tracing_scene.telemetry().supported &&
+        !state_->ray_tracing_scene.complete_synchronous_frame(*state_->device, submission)) {
+        set_diagnostics(diagnostics, "VICE Runtime could not confirm the completed ray-tracing frame.");
         return false;
     }
 

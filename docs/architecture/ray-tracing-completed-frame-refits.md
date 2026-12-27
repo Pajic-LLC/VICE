@@ -1,0 +1,13 @@
+# Completed-frame acceleration-structure refits
+
+VICE's scene renderer already waits for each submitted frame. Its ray-tracing executor can therefore use the completed-frame path without changing any geometry, shading, material, ray count, or scene membership. The existing replacement-oriented `execute` API remains unchanged for other callers.
+
+The renderer records using `execute_synchronous_frame` and acknowledges the **same successful frame submission** using `complete_synchronous_frame` after its wait. The executor verifies the current device, monotonic submission identity, and actual completed fence. An incomplete or failed recording cannot authorize another synchronous recording. A failed caller abandons its command list and resets only when no GPU work is in flight. Mixing ownership modes requires a reset. Device replacement starts with an empty cache.
+
+* An immutable static BLAS with an exact current binding and key is reused.
+* A deformed BLAS is eligible for in-place refit only with unchanged native buffer bindings, immutable nonzero bind fingerprint, stable mesh identity and exact counts, and matching queried allocation footprint. All other cases retain the full build fallback.
+* A stable TLAS requires the same ordered native BLAS handles and the same entity, custom instance ID, BLAS index, and mask sequence. Any in-place BLAS deformation refits that TLAS even if its instance transforms are unchanged. Changed membership/handles/topology or allocation footprint rebuilds the TLAS. After 60 consecutive refits, the next required update builds a fresh tree to bound deterioration of traversal efficiency. Truly unchanged frames can still reuse the TLAS without an update.
+
+The source and destination may be the same native structure on both supported backends; these are documented native behaviors, not a new compatibility assumption requiring a shader change: [Metal refit](https://developer.apple.com/documentation/metal/mtlaccelerationstructurecommandencoder/refit(sourceaccelerationstructure:descriptor:destinationaccelerationstructure:scratchbufferoffset:)), [D3D12 acceleration-structure update flags](https://learn.microsoft.com/en-us/windows/win32/api/d3d12/ne-d3d12-d3d12_raytracing_acceleration_structure_build_flags).
+
+The portable executor regression checks zero new AS allocations during repeated deformation and movement, identity-preserving refits, topology/device/layout fallbacks, periodic rebuild, and rejection of uncompleted submissions. The existing native inline-ray-query fixture also exercises hit → miss → hit after real in-place BLAS and TLAS updates on capable hardware. Native GPU timing and compatible run results must be measured separately; this change does not claim a frame-rate gain in advance.
