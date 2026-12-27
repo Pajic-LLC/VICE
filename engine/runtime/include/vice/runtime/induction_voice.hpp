@@ -1,0 +1,67 @@
+#pragma once
+#include <vice/runtime/motor_drivetrain.hpp>
+
+namespace vice::runtime::module::gameplay::vehicles {
+// Belt-driven induction has an audible bypass response separate from the
+// transmission torque cut. This opt-in control only changes presentation.
+struct InductionProfile {
+    float onset_rpm, full_rpm;
+    float opening_seconds, closing_seconds;
+    float shift_retention, free_rev_gain;
+    float rearm_pedal, trigger_pedal;
+    unsigned retrigger_ticks;
+};
+struct InductionFrame {
+    float gain = 0;
+    bool tip_in = false;
+};
+
+class InductionVoice {
+    InductionProfile profile_{};
+    float gain_ = 0;
+    unsigned cooldown_ = 0;
+    bool configured_ = false, armed_ = false;
+public:
+    bool configure(InductionProfile p) noexcept {
+        *this = {};
+        if (!(p.onset_rpm >= 0 && p.onset_rpm < p.full_rpm && p.full_rpm <= 30000 &&
+              p.opening_seconds > 0 && p.opening_seconds <= 2 &&
+              p.closing_seconds > 0 && p.closing_seconds <= 2 &&
+              p.shift_retention >= 0 && p.shift_retention <= 1 &&
+              p.free_rev_gain >= 0 && p.free_rev_gain <= 1 &&
+              p.rearm_pedal >= 0 && p.rearm_pedal < p.trigger_pedal && p.trigger_pedal <= 1 &&
+              p.retrigger_ticks <= 1200)) return false;
+        profile_ = p;
+        configured_ = true;
+        return true;
+    }
+
+    // Call at 120 Hz with the admitted absolute pedal before shift cut.
+    // Pass zero pedal for service braking and opposing input. A new tip-in
+    // needs a released sample, including after ignition or authority changes.
+    InductionFrame step(const LinkedDrive& drive, float pedal, bool running) noexcept {
+        if (!configured_ || !running || !drive.valid || !drive.force_authorized ||
+            !(drive.rpm >= 100 && drive.rpm <= 30000 && pedal >= 0 && pedal <= 1)) {
+            gain_ = 0;
+            cooldown_ = 0;
+            armed_ = false;
+            return {};
+        }
+        const auto& p = profile_;
+        if (cooldown_) --cooldown_;
+        if (pedal <= p.rearm_pedal) armed_ = true;
+        const bool edge = armed_ && pedal >= p.trigger_pedal;
+        const bool fire = edge && !cooldown_ && !drive.shift_cut;
+        if (edge) armed_ = false;
+        if (fire) cooldown_ = p.retrigger_ticks;
+        const float u = std::clamp((drive.rpm - p.onset_rpm) / (p.full_rpm - p.onset_rpm), 0.F, 1.F);
+        float target = pedal * pedal * u * u * (3.F - 2.F*u);
+        if (drive.neutral_rev) target *= p.free_rev_gain;
+        if (drive.shift_cut) target = std::min(gain_, target * p.shift_retention);
+        const float tau = target > gain_ ? p.opening_seconds : p.closing_seconds;
+        gain_ += (target - gain_) * -std::expm1(-1.F / (120.F * tau));
+        if (gain_ < 1.e-5F && target == 0) gain_ = 0;
+        return {gain_, fire};
+    }
+};
+} // namespace vice::runtime::module::gameplay::vehicles

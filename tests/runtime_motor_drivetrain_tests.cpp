@@ -1,4 +1,4 @@
-#include <vice/runtime/motor_drivetrain.hpp>
+#include <vice/runtime/induction_voice.hpp>
 #include <vice/runtime/standard_gameplay_controls.hpp>
 #include <cmath>
 #include <cstdlib>
@@ -11,6 +11,35 @@ g::CouplingProfile profile(){g::CouplingProfile p{};p.motor={};p.motor.induction
 sdk::VehicleSnapshot observation(float speed=0,bool contact=true){sdk::VehicleSnapshot v{};v.forward_speed=speed;for(auto& w:v.wheels)w.grounded=contact;return v;}
 constexpr double dt=1./120;
 int main(){
+ {
+    g::InductionVoice blower;
+    g::LinkedDrive driven{};
+    driven.valid = driven.force_authorized = true;
+    driven.rpm = 4000;
+    g::InductionProfile profile{1000,3200,.01F,.025F,.65F,.75F,.1F,.5F,9};
+    ck(blower.configure(profile), "configure induction");
+    ck(!blower.step(driven,1,true).tip_in, "no edge at startup on held input");
+    blower.step(driven,0,true);
+    ck(blower.step(driven,1,true).tip_in, "new pedal opens bypass voice");
+    blower.step(driven,0,true);
+    ck(!blower.step(driven,1,true).tip_in, "debounce");
+    for (int i=0;i<30;++i) ck(!blower.step(driven,1,true).tip_in, "no held retrigger");
+    driven.shift_cut = true;
+    for (int i=0;i<20;++i) ck(blower.step(driven,1,true).gain >= .64F, "retain loaded whine");
+    for (int i=0;i<20;++i) blower.step(driven,0,true);
+    ck(blower.step(driven,0,true).gain < .01F, "actual lift vents even in shift");
+    driven.shift_cut = false;
+    driven.neutral_rev = true;
+    for (int i=0;i<30;++i) blower.step(driven,1,true);
+    ck(std::abs(blower.step(driven,1,true).gain-.75F)<.001F, "free rev tuning");
+    driven.force_authorized = false;
+    ck(blower.step(driven,1,true).gain==0, "authority reset");
+    driven.force_authorized = true;
+    ck(!blower.step(driven,1,true).tip_in && !blower.step(driven,0,false).tip_in, "rearm");
+    profile.trigger_pedal = profile.rearm_pedal;
+    ck(!blower.configure(profile) && blower.step(driven,1,true).gain==0, "invalid profile clears state");
+ }
+
  {
     sdk::MotorTune tune{};
     auto v = observation(16);
