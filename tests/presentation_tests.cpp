@@ -124,6 +124,16 @@ void motor_test() {
             std::abs(mixer.render_audio(40).front()-.17678F)<.001F, "lift during sweep");
     require(sdk::Context(&host).motor_room({},1,.5F)==sdk::Result::unavailable,"pre-drive ABI");
     require(!mixer.motor_room(id,NAN,.5F)&&!mixer.motor_room(id,1,1),"room limits");
+    const std::array<float,4> bus{.2F,-.3F,1.F,0};
+    require(sdk::Context(&host).submit_stereo(bus.data(),2)==sdk::Result::unavailable,"old host stereo");
+    const auto base=mixer.render_audio(3);
+    require(mixer.submit_stereo(bus)&&!mixer.submit_stereo(std::array{NAN,0.F})&&
+            !mixer.submit_stereo(std::array{.1F}),"reject invalid blocks atomically");
+    const auto preview=mixer.render_audio(3);
+    require(preview==mixer.render_audio(3)&&std::abs(preview[0]-base[0]-.2F)<.0001F&&
+            std::abs(preview[1]-base[1]+.3F)<.0001F&&preview[2]<1.F&&preview[4]==base[4],
+            "stereo separation, headroom and padding");
+    require(mixer.advance(.01)&&std::abs(mixer.render_audio(1)[0]-base[0])<.0001F,"consume bus once");
     const auto dry=mixer.render_audio(4800);
     require(mixer.motor_room(id,.75F,.67F),"enter enclosure");
     const auto wet=mixer.render_audio(4800);
