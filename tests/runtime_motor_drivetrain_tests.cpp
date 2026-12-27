@@ -11,6 +11,26 @@ g::CouplingProfile profile(){g::CouplingProfile p{};p.motor={};p.motor.induction
 sdk::VehicleSnapshot observation(float speed=0,bool contact=true){sdk::VehicleSnapshot v{};v.forward_speed=speed;for(auto& w:v.wheels)w.grounded=contact;return v;}
 constexpr double dt=1./120;
 int main(){
+ {
+    sdk::MotorTune tune{};
+    auto v = observation(16);
+    v.brake = 1;
+    sdk::MotorDrive motor{};
+    motor.gear = 3;
+    ck(motor.update(tune,v,1.F/120) && motor.gear == 3, "unchanged coast threshold by default");
+    tune.brake_downshift_rpm = 2800;
+    v.brake = .1F;
+    ck(motor.update(tune,v,1.F/120) && motor.gear == 3, "light brake retains gear");
+    v.brake = 1;
+    ck(motor.update(tune,v,1.F/120) && motor.gear == 2 && motor.shift_left > 0 &&
+       motor.load == 0 && motor.boost == 0, "firm brake selects lower gear without power");
+    tune.brake_downshift_rpm = 5000;
+    v.forward_speed = 19;
+    ck(motor.update(tune,v,.6F) && motor.gear == 2, "reject projected over-rev in first");
+    tune.brake_downshift_rpm = std::numeric_limits<float>::quiet_NaN();
+    ck(!tune.valid(), "non-finite brake tune");
+ }
+
  g::MotorDrivetrain link;ck(link.configure(profile()),"explicit game tune");
  auto p=profile();
  auto out=link.step(observation(),{1,0,true},{0,.88F,false},false,false,dt);

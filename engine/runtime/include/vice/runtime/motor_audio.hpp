@@ -13,11 +13,15 @@ struct MotorTune {
     float stall = 2000, shift_seconds = .17F, induction_start = 2000, induction_full = 4200;
     std::array<float, 10> ratios{3.6F, 2.2F, 1.52F, 1.14F, .9F, .72F};
     unsigned gears = 6;
+    // Optional zero-pedal threshold at full brake. Zero keeps legacy coasting.
+    float brake_downshift_rpm = 0;
     bool valid() const noexcept {
         if (!(idle >= 100 && idle < stall && stall < limit && limit <= 30000 &&
               radius >= .05F && radius <= 5 && final_drive > 0 && final_drive <= 50 &&
               reverse > 0 && reverse <= 50 && shift_seconds >= .04F && shift_seconds <= 2 &&
               induction_start >= 0 && induction_start < induction_full && induction_full <= 30000 &&
+              (brake_downshift_rpm == 0 ||
+               (brake_downshift_rpm >= idle * 1.5F && brake_downshift_rpm < limit)) &&
               gears && gears <= ratios.size())) return false;
         float prev = 100;
         for (unsigned i = 0; i < gears; ++i) {
@@ -52,10 +56,17 @@ struct MotorDrive {
             hold = std::max(0.F, hold - dt);
             if (contact && gear > 0 && hold <= 0) {
                 const float up = std::lerp(t.stall * 1.1F, t.limit * .965F, pedal);
+                const float brake = t.brake_downshift_rpm > 0 && pedal <= .025F
+                    ? std::clamp(v.brake, 0.F, 1.F) : 0.F;
+                const float down = std::lerp(std::lerp(t.idle * 1.5F, t.limit * .53F, pedal),
+                                              t.brake_downshift_rpm, brake);
+                // Closed throttle cannot trigger the corresponding upshift.
+                // Check the lower gear against its projected shaft speed first.
+                const float ceiling = std::lerp(up, t.limit, brake) * .91F;
                 const int was = gear;
                 if (pedal > .025F && gear < static_cast<int>(t.gears) && shaft * ratio() > up) ++gear;
-                else if (gear > 1 && shaft * ratio() < std::lerp(t.idle * 1.5F, t.limit * .53F, pedal)
-                         && shaft * t.ratios[static_cast<unsigned>(gear - 2)] < up * .91F) --gear;
+                else if (gear > 1 && shaft * ratio() < down
+                         && shaft * t.ratios[static_cast<unsigned>(gear - 2)] < ceiling) --gear;
                 if (gear != was) {
                     shift_left = t.shift_seconds;
                     hold = t.shift_seconds + .18F;

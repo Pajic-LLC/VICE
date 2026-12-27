@@ -90,3 +90,13 @@ actual speed are authoritative solver readbacks. This remains a four-contact
 ray-suspended force model, not a detailed gearbox, physical crank sensor,
 individual driven axle simulation, or licensed real-vehicle calibration.
 No sound data or radio behavior changes.
+
+### Brake-sensitive automatic shifts
+
+An optional `MotorTune::brake_downshift_rpm` specifies the closed-throttle
+downshift point at full braking, from 1.5 times idle up to (exclusive) the
+RPM limit. Zero retains the original coast behavior. The threshold and
+permitted lower-gear shaft speed interpolate with brake pressure, with a
+ceiling of 91% of the limiter at full brake. The existing grounded check,
+hold timer and shift cut still apply. This changes the gear estimate without
+injecting throttle. A CombustionVoice can independently accent the shift.
