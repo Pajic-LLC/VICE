@@ -4,6 +4,8 @@
 #include <vice/presentation/assets.hpp>
 namespace vice::presentation {
 struct MotorLayer {
+    // OR into bank on the higher RPM layer of a decorrelated pair.
+    static constexpr std::uint32_t equal_power = 1U << 8;
     world::ResourceId sound;
     std::uint32_t turns, bank; // complete revolutions, 0 coast / 1 drive / 2 induction / 3 independent induction
     float gain;

@@ -150,3 +150,18 @@ opening of an automatic rev match. It follows positive crank acceleration
 during the lower-gear cut and fades when the shaft settles. Both controls
 default to zero. Drive one induction layer with the resulting gain. These
 settings never modify gear, torque, crank phase or pedal events.
+
+### Crossfading independent RPM recordings
+
+The default linear RPM fade preserves the level of matching waveforms.
+Two unrelated recordings at the same RMS lose about 3 dB halfway through
+that fade. For an independent pair, OR `MotorLayer::equal_power` into the
+higher layer's `bank` field. The mixer divides both linear weights by their
+Euclidean length so their squared sum stays at unity. The flag affects
+only the interval below that layer. It changes neither the coast/drive
+load fade nor the crank clock. Leave headroom for coincident peaks and
+keep phase-aligned pairs linear.
+
+The first layer of each bank must have no flags. Unsupported bits reject
+the binding. The layout is unchanged. Older engines reject flagged banks,
+so use the matching engine when opting in.
