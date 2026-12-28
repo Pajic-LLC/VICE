@@ -1,4 +1,5 @@
 #include <vice/runtime/directional_ray_shadow.hpp>
+#include <vice/render/constant_ring.hpp>
 
 #include <vice/render/shader_asset.hpp>
 
@@ -215,7 +216,11 @@ bool RuntimeDirectionalRayShadowPass::initialize(
     constants_desc.usage = render::BufferUsage::uniform;
     constants_desc.memory = render::MemoryLocation::cpu_to_gpu;
     constants_desc.debug_name = "VICE Runtime directional ray-shadow constants";
-    auto constants = device.create_buffer(constants_desc);
+    auto constants = render::create_frame_buffered_uniform(
+        device,
+        sizeof(RuntimeDirectionalRayShadowConstants),
+        "VICE Runtime directional ray-shadow constants"
+    );
 
     if (!pipeline || !constants) {
         set_diagnostics(

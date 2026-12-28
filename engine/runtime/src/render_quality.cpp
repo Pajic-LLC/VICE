@@ -1,7 +1,10 @@
 #include <vice/runtime/render_quality.hpp>
 
+#include <vice/render/dynamic_resolution.hpp>
 #include <vice/runtime/directional_shadow.hpp>
 #include <vice/runtime/scene.hpp>
+
+#include <cstdlib>
 
 namespace vice::runtime {
 
@@ -67,7 +70,38 @@ bool apply_render_quality_tier(
     if (cascaded_only) {
         gi.enabled = false;
     }
-    return renderer.set_ray_diffuse_gi_settings(gi, diagnostics);
+    if (!renderer.set_ray_diffuse_gi_settings(gi, diagnostics)) {
+        return false;
+    }
+
+    auto scale = render::default_dynamic_resolution_settings(
+        renderer.device_capabilities(),
+        full_ray_tracing
+    );
+    if (const char* requested_scale = std::getenv("VICE_RENDER_SCALE")) {
+        if (const auto mode = render::parse_render_scale_mode(requested_scale)) {
+            scale.mode = *mode;
+            scale.enabled = *mode == render::RenderScaleMode::dynamic;
+            if (const auto fixed = render::parse_render_scale(requested_scale)) {
+                scale.mode = render::RenderScaleMode::fixed;
+                scale.enabled = false;
+                scale.fixed_scale = *fixed;
+            }
+        } else if (diagnostics != nullptr) {
+            *diagnostics = "VICE_RENDER_SCALE is invalid.";
+            return false;
+        }
+    }
+    if (const char* requested_upscaler = std::getenv("VICE_UPSCALER")) {
+        const auto parsed = render::parse_upscaler_kind(requested_upscaler);
+        if (!parsed.has_value()) {
+            if (diagnostics != nullptr) *diagnostics = "VICE_UPSCALER is invalid.";
+            return false;
+        }
+        scale.upscaler = *parsed;
+    }
+    renderer.set_dynamic_resolution_settings(scale);
+    return true;
 }
 
 } // namespace vice::runtime

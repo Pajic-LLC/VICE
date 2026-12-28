@@ -22,7 +22,7 @@ Asynchronous submission matches the existing public contract and lets later CPU 
 
 ## Consequences
 
-The scene renderer waits for the previous swapchain frame at the start of the next frame instead of at the end of the current frame. Offscreen capture still waits before readback. Shared constant buffers remain single-buffered, so a later frames-in-flight constant allocator can increase overlap further.
+The scene renderer waits for the previous swapchain frame at the start of the next frame instead of at the end of the current frame. Offscreen capture still waits before readback. ADR 0043 later replaced the single-buffered constant uploads with a three-slot ring.
 
 The forward pass still rebuilds camera depth after the depth prepass. Independently compiled forward pipelines are not required to reproduce prepass depth bit-for-bit, and later temporal passes sample the stored depth.
 

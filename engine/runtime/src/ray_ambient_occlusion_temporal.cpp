@@ -1,4 +1,5 @@
 #include <vice/runtime/ray_ambient_occlusion_temporal.hpp>
+#include <vice/render/constant_ring.hpp>
 
 #include <vice/render/shader_asset.hpp>
 
@@ -225,7 +226,11 @@ bool RuntimeRayAmbientOcclusionTemporalPass::initialize(
     constants_desc.usage = render::BufferUsage::uniform;
     constants_desc.memory = render::MemoryLocation::cpu_to_gpu;
     constants_desc.debug_name = "VICE Runtime RTAO temporal constants";
-    auto constants = device.create_buffer(constants_desc);
+    auto constants = render::create_frame_buffered_uniform(
+        device,
+        sizeof(RuntimeRayAmbientOcclusionTemporalConstants),
+        "VICE Runtime RTAO temporal constants"
+    );
     if (!pipeline || !constants) {
         set_diagnostics(diagnostics, "Runtime could not create RTAO temporal compute resources.");
         return false;

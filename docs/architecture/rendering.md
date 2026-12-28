@@ -183,7 +183,7 @@ Textures are GPU-local for now. Texture uploads will use staging buffers and cop
 
 Metal and Direct3D 12 submit command lists asynchronously. `submit` returns after the backend queues the work. Callers that need finished GPU results use `wait_for_submission` or `wait_idle`. Each backend keeps at most `recommended_frames_in_flight` submissions alive and retains command-list resources until the matching submission completes.
 
-The runtime scene renderer waits for the previous swapchain frame at the start of the next frame. Offscreen and readback paths still wait before returning. Shared CPU-written buffers stay single-buffered, so the next frame does not rewrite them until the previous submission has completed.
+The runtime scene renderer keeps up to three swapchain frames in flight. Per-frame constant buffers are ring-allocated by frame slot, so the next frame waits only when it would reuse a slot whose submission is still running. Offscreen and readback paths still wait before returning.
 
 Resources and pipelines referenced by a command list must stay alive until its submission is complete.
 

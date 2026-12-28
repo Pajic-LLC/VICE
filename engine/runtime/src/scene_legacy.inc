@@ -1,4 +1,7 @@
 #include <vice/runtime/scene.hpp>
+#include <vice/render/constant_ring.hpp>
+#include <vice/render/dynamic_resolution.hpp>
+#include <vice/render/upscaler.hpp>
 #include <vice/runtime/directional_shadow.hpp>
 
 #include <vice/render/shader_asset.hpp>
@@ -947,34 +950,25 @@ fragment float4 vice_runtime_tonemap_fs(
 [[nodiscard]] std::unique_ptr<render::Buffer> create_gpu_default_frame_buffer(
     render::Device& device
 ) {
-    render::BufferDesc desc;
-    desc.size = sizeof(GpuFallbackFrame);
-    desc.usage = render::BufferUsage::uniform;
-    desc.memory = render::MemoryLocation::cpu_to_gpu;
-    desc.debug_name = "VICE Runtime GPU default frame constants";
-    return device.create_buffer(desc);
+    return render::create_frame_buffered_uniform(
+        device, sizeof(GpuFallbackFrame), "VICE Runtime GPU default frame constants"
+    );
 }
 
 [[nodiscard]] std::unique_ptr<render::Buffer> create_gpu_shadow_frame_buffer(
     render::Device& device
 ) {
-    render::BufferDesc desc;
-    desc.size = sizeof(GpuDefaultFrame);
-    desc.usage = render::BufferUsage::uniform;
-    desc.memory = render::MemoryLocation::cpu_to_gpu;
-    desc.debug_name = "VICE Runtime GPU directional shadow frame constants";
-    return device.create_buffer(desc);
+    return render::create_frame_buffered_uniform(
+        device, sizeof(GpuDefaultFrame), "VICE Runtime GPU directional shadow frame constants"
+    );
 }
 
 [[nodiscard]] std::unique_ptr<render::Buffer> create_gpu_pbr_frame_buffer(
     render::Device& device
 ) {
-    render::BufferDesc desc;
-    desc.size = sizeof(GpuPbrSceneConstants);
-    desc.usage = render::BufferUsage::uniform;
-    desc.memory = render::MemoryLocation::cpu_to_gpu;
-    desc.debug_name = "VICE Runtime GPU PBR scene constants";
-    return device.create_buffer(desc);
+    return render::create_frame_buffered_uniform(
+        device, sizeof(GpuPbrSceneConstants), "VICE Runtime GPU PBR scene constants"
+    );
 }
 
 class DirectSceneConstants final {
@@ -984,20 +978,19 @@ public:
         std::uint64_t offset = 0U;
     };
 
-    // Runtime frame submission waits for GPU completion. Slots still have to
-    // remain distinct across every pass in a command list until that submit.
+    // Each in-flight frame owns a distinct constant page. Draw slots still
+    // have to remain distinct across every pass in a command list.
     void begin_frame() noexcept { next_slot_ = 0U; }
 
     [[nodiscard]] Slice upload(render::Device& device, const SceneConstants& constants) {
         const auto page_index = next_slot_ / slots_per_page;
         const auto offset = (next_slot_ % slots_per_page) * stride;
         if (page_index == pages_.size()) {
-            auto page = device.create_buffer({
-                .size = stride * slots_per_page,
-                .usage = render::BufferUsage::uniform,
-                .memory = render::MemoryLocation::cpu_to_gpu,
-                .debug_name = "VICE Runtime direct scene constant page",
-            });
+            auto page = render::create_frame_buffered_uniform(
+                device,
+                stride * slots_per_page,
+                "VICE Runtime direct scene constant page"
+            );
             if (!page) return {};
             pages_.push_back(std::move(page));
         }
@@ -1020,34 +1013,25 @@ private:
 [[nodiscard]] std::unique_ptr<render::Buffer> create_motion_constant_buffer(
     render::Device& device
 ) {
-    render::BufferDesc desc;
-    desc.size = sizeof(MotionConstants);
-    desc.usage = render::BufferUsage::uniform;
-    desc.memory = render::MemoryLocation::cpu_to_gpu;
-    desc.debug_name = "VICE Runtime motion-vector constants";
-    return device.create_buffer(desc);
+    return render::create_frame_buffered_uniform(
+        device, sizeof(MotionConstants), "VICE Runtime motion-vector constants"
+    );
 }
 
 [[nodiscard]] std::unique_ptr<render::Buffer> create_taa_constant_buffer(
     render::Device& device
 ) {
-    render::BufferDesc desc;
-    desc.size = sizeof(TaaConstants);
-    desc.usage = render::BufferUsage::uniform;
-    desc.memory = render::MemoryLocation::cpu_to_gpu;
-    desc.debug_name = "VICE Runtime TAA constants";
-    return device.create_buffer(desc);
+    return render::create_frame_buffered_uniform(
+        device, sizeof(TaaConstants), "VICE Runtime TAA constants"
+    );
 }
 
 [[nodiscard]] std::unique_ptr<render::Buffer> create_bloom_constant_buffer(
     render::Device& device
 ) {
-    render::BufferDesc desc;
-    desc.size = sizeof(BloomConstants);
-    desc.usage = render::BufferUsage::uniform;
-    desc.memory = render::MemoryLocation::cpu_to_gpu;
-    desc.debug_name = "VICE Runtime bloom constants";
-    return device.create_buffer(desc);
+    return render::create_frame_buffered_uniform(
+        device, sizeof(BloomConstants), "VICE Runtime bloom constants"
+    );
 }
 
 [[nodiscard]] bool write_bloom_constants(
@@ -1076,23 +1060,17 @@ private:
 [[nodiscard]] std::unique_ptr<render::Buffer> create_sky_constant_buffer(
     render::Device& device
 ) {
-    render::BufferDesc desc;
-    desc.size = sizeof(detail::SkyConstants);
-    desc.usage = render::BufferUsage::uniform;
-    desc.memory = render::MemoryLocation::cpu_to_gpu;
-    desc.debug_name = "VICE Runtime sky constants";
-    return device.create_buffer(desc);
+    return render::create_frame_buffered_uniform(
+        device, sizeof(detail::SkyConstants), "VICE Runtime sky constants"
+    );
 }
 
 [[nodiscard]] std::unique_ptr<render::Buffer> create_tone_map_constant_buffer(
     render::Device& device
 ) {
-    render::BufferDesc desc;
-    desc.size = sizeof(ToneMapConstants);
-    desc.usage = render::BufferUsage::uniform;
-    desc.memory = render::MemoryLocation::cpu_to_gpu;
-    desc.debug_name = "VICE Runtime tone-map constants";
-    return device.create_buffer(desc);
+    return render::create_frame_buffered_uniform(
+        device, sizeof(ToneMapConstants), "VICE Runtime tone-map constants"
+    );
 }
 
 [[nodiscard]] float mesh_radius(const render::MeshAsset& mesh) noexcept {
@@ -2318,6 +2296,9 @@ struct RuntimeSceneRenderer::State {
     std::unique_ptr<render::Texture> bloom_extract;
     std::unique_ptr<render::Texture> bloom_blur;
     std::unique_ptr<render::Texture> bloom_composite;
+    std::unique_ptr<render::Texture> presentation_hdr;
+    std::unique_ptr<render::Upscaler> upscaler;
+    render::DynamicResolutionController dynamic_resolution;
     std::unordered_map<world::ResourceId, MeshGpu, world::ResourceIdHash> meshes;
     DirectSceneConstants direct_scene_constants;
     std::unordered_map<world::PersistentId, math::Mat4, world::PersistentIdHash> previous_models;
@@ -2342,12 +2323,18 @@ struct RuntimeSceneRenderer::State {
     float background_blur_pixels = 0.0F;
     float uploaded_blur_pixels = 0.0F;
     bool initialized = false;
-    render::SubmissionId pending_frame_submission = render::invalid_submission;
-    bool pending_complete_ray_scene = false;
-    bool pending_swap_cascades = false;
-    std::array<bool, runtime_point_shadow_light_count> pending_swap_point_slots{};
-    double pending_gpu_start = 0.0;
+    struct PendingSceneFrame {
+        render::SubmissionId submission = render::invalid_submission;
+        bool complete_ray_scene = false;
+        bool swap_cascades = false;
+        std::array<bool, runtime_point_shadow_light_count> swap_point_slots{};
+        double gpu_start = 0.0;
+    };
+    std::array<PendingSceneFrame, render::max_frames_in_flight> pending_frames{};
+    std::uint64_t scene_frame_index = 0U;
     double last_completed_gpu_seconds = 0.0;
+    double last_frame_seconds = 0.0;
+    std::chrono::steady_clock::time_point last_frame_time{};
 };
 
 RuntimeSceneRenderer::RuntimeSceneRenderer() : state_{std::make_unique<State>()} {}
@@ -2900,6 +2887,9 @@ bool RuntimeSceneRenderer::initialize(
         return false;
     }
 
+    state_->upscaler = render::create_upscaler(device, render::UpscalerKind::automatic);
+    state_->dynamic_resolution.configure(render::DynamicResolutionSettings{});
+
     render::ShaderModuleDesc gpu_shadow_vertex_desc;
     gpu_shadow_vertex_desc.stage = render::ShaderStage::vertex;
     gpu_shadow_vertex_desc.language = vertex_desc.language;
@@ -3022,36 +3012,45 @@ bool RuntimeSceneRenderer::initialize(
     return true;
 }
 
-bool RuntimeSceneRenderer::complete_pending_scene_frame(std::string* const diagnostics) {
-    if (state_ == nullptr || state_->pending_frame_submission == render::invalid_submission) {
+bool RuntimeSceneRenderer::complete_pending_scene_slot(
+    const std::uint32_t slot,
+    std::string* const diagnostics
+) {
+    if (state_ == nullptr || slot >= state_->pending_frames.size()) {
         return true;
     }
-    if (state_->device == nullptr ||
-        !state_->device->wait_for_submission(state_->pending_frame_submission)) {
+    auto& pending = state_->pending_frames[slot];
+    if (pending.submission == render::invalid_submission) {
+        return true;
+    }
+    if (state_->device == nullptr || !state_->device->wait_for_submission(pending.submission)) {
         set_diagnostics(diagnostics, "VICE Runtime scene submission failed.");
         return false;
     }
-    if (state_->pending_complete_ray_scene &&
-        !state_->ray_tracing_scene.complete_synchronous_frame(
-            *state_->device, state_->pending_frame_submission
-        )) {
+    if (pending.complete_ray_scene &&
+        !state_->ray_tracing_scene.complete_synchronous_frame(*state_->device, pending.submission)) {
         set_diagnostics(diagnostics, "VICE Runtime could not confirm the completed ray-tracing frame.");
         return false;
     }
-    for (std::size_t slot = 0; slot < state_->pending_swap_point_slots.size(); ++slot) {
-        if (!state_->pending_swap_point_slots[slot]) continue;
-        std::swap(state_->point_history[slot], state_->point_pending[slot]);
-        for (auto& face : state_->point_history[slot]) face.valid = true;
+    for (std::size_t point_slot = 0; point_slot < pending.swap_point_slots.size(); ++point_slot) {
+        if (!pending.swap_point_slots[point_slot]) continue;
+        std::swap(state_->point_history[point_slot], state_->point_pending[point_slot]);
+        for (auto& face : state_->point_history[point_slot]) face.valid = true;
     }
-    if (state_->pending_swap_cascades) {
+    if (pending.swap_cascades) {
         std::swap(state_->directional_shadow_snapshot, state_->next_directional_shadow_snapshot);
     }
     state_->last_completed_gpu_seconds =
-        state_->device->submitted_gpu_seconds() - state_->pending_gpu_start;
-    state_->pending_frame_submission = render::invalid_submission;
-    state_->pending_complete_ray_scene = false;
-    state_->pending_swap_cascades = false;
-    state_->pending_swap_point_slots = {};
+        state_->device->submitted_gpu_seconds() - pending.gpu_start;
+    pending = {};
+    return true;
+}
+
+bool RuntimeSceneRenderer::complete_pending_scene_frame(std::string* const diagnostics) {
+    if (state_ == nullptr) return true;
+    for (std::uint32_t slot = 0; slot < state_->pending_frames.size(); ++slot) {
+        if (!complete_pending_scene_slot(slot, diagnostics)) return false;
+    }
     return true;
 }
 
@@ -3349,7 +3348,9 @@ bool RuntimeSceneRenderer::render_legacy(
         set_diagnostics(diagnostics, "Runtime scene renderer is not initialized.");
         return false;
     }
-    if (!complete_pending_scene_frame(diagnostics)) {
+    const auto frame_slot = render::frame_upload_slot_for_index(state_->scene_frame_index);
+    render::set_frame_upload_slot(frame_slot);
+    if (!complete_pending_scene_slot(frame_slot, diagnostics)) {
         return false;
     }
     if (metrics.drawable_width == 0U || metrics.drawable_height == 0U) {
@@ -6212,6 +6213,47 @@ bool RuntimeSceneRenderer::render_legacy(
             }
             state_->exposure_tick = tick;
             state_->exposure_write_index = 1U-state_->exposure_write_index;
+            if (working_color != nullptr &&
+                (working_color->width() != output_metrics.drawable_width ||
+                    working_color->height() != output_metrics.drawable_height) &&
+                state_->upscaler != nullptr) {
+                if (!state_->presentation_hdr ||
+                    state_->presentation_hdr->width() != output_metrics.drawable_width ||
+                    state_->presentation_hdr->height() != output_metrics.drawable_height) {
+                    state_->presentation_hdr = state_->device->create_texture(render::TextureDesc{
+                        .width = output_metrics.drawable_width,
+                        .height = output_metrics.drawable_height,
+                        .format = render::TextureFormat::rgba16_float,
+                        .usage = render::TextureUsage::color_attachment |
+                            render::TextureUsage::sampled | render::TextureUsage::storage,
+                        .debug_name = "VICE Runtime presentation HDR",
+                    });
+                }
+                render::UpscalerDesc upscaler_desc{
+                    .kind = state_->upscaler->kind(),
+                    .color_format = render::TextureFormat::rgba16_float,
+                    .input_width = working_color->width(),
+                    .input_height = working_color->height(),
+                    .output_width = output_metrics.drawable_width,
+                    .output_height = output_metrics.drawable_height,
+                };
+                if (!state_->presentation_hdr ||
+                    !state_->upscaler->configure(upscaler_desc, diagnostics) ||
+                    !state_->upscaler->encode(
+                        *commands,
+                        render::UpscaleFrame{
+                            .color = working_color,
+                            .output = state_->presentation_hdr.get(),
+                            .content_width = working_color->width(),
+                            .content_height = working_color->height(),
+                        },
+                        diagnostics
+                    )) {
+                    set_diagnostics(diagnostics, "VICE Runtime could not upscale the HDR scene.");
+                    return false;
+                }
+                working_color = state_->presentation_hdr.get();
+            }
             render::RenderPassDesc presentation_pass;
             presentation_pass.clear_color = render::Color{0.0F, 0.0F, 0.0F, 1.0F};
             const bool began = target != nullptr
@@ -6297,15 +6339,17 @@ bool RuntimeSceneRenderer::render_legacy(
     }
     const bool defer_completion = swapchain != nullptr && target == nullptr && !capture_visibility;
     if (defer_completion) {
-        state_->pending_frame_submission = submission;
-        state_->pending_complete_ray_scene =
+        auto& pending = state_->pending_frames[frame_slot];
+        pending.submission = submission;
+        pending.complete_ray_scene =
             render_diagnostics_.build_ray_scene && state_->ray_tracing_scene.telemetry().supported;
-        state_->pending_swap_cascades = uses_shadow_cascades;
-        state_->pending_swap_point_slots = {};
+        pending.swap_cascades = uses_shadow_cascades;
+        pending.swap_point_slots = {};
         for (std::size_t slot = 0; slot < point_shadow_views.size(); ++slot) {
-            state_->pending_swap_point_slots[slot] = point_shadow_views[slot].has_value();
+            pending.swap_point_slots[slot] = point_shadow_views[slot].has_value();
         }
-        state_->pending_gpu_start = gpu_start;
+        pending.gpu_start = gpu_start;
+        ++state_->scene_frame_index;
         frame_profile_.submit_seconds = elapsed(submit_start, Clock::now());
         frame_profile_.gpu_seconds = state_->last_completed_gpu_seconds;
     } else {

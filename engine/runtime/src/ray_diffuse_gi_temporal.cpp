@@ -1,4 +1,5 @@
 #include <vice/runtime/ray_diffuse_gi_temporal.hpp>
+#include <vice/render/constant_ring.hpp>
 
 #include <vice/render/shader_asset.hpp>
 
@@ -222,7 +223,11 @@ bool RuntimeRayDiffuseGiTemporalPass::initialize(
     constants_desc.usage = render::BufferUsage::uniform;
     constants_desc.memory = render::MemoryLocation::cpu_to_gpu;
     constants_desc.debug_name = "VICE Runtime diffuse GI temporal constants";
-    auto constants = device.create_buffer(constants_desc);
+    auto constants = render::create_frame_buffered_uniform(
+        device,
+        sizeof(RuntimeRayDiffuseGiTemporalConstants),
+        "VICE Runtime diffuse GI temporal constants"
+    );
     if (!pipeline || !constants) {
         set_diagnostics(diagnostics, "Runtime could not create diffuse-GI temporal resources.");
         return false;

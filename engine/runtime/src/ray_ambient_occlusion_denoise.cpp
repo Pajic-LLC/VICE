@@ -1,4 +1,5 @@
 #include <vice/runtime/ray_ambient_occlusion_denoise.hpp>
+#include <vice/render/constant_ring.hpp>
 
 #include <vice/render/shader_asset.hpp>
 #include <vice/runtime/ray_ambient_occlusion.hpp>
@@ -192,7 +193,11 @@ bool RuntimeRayAmbientOcclusionDenoisePass::initialize(
     constants_desc.usage = render::BufferUsage::uniform;
     constants_desc.memory = render::MemoryLocation::cpu_to_gpu;
     constants_desc.debug_name = "VICE Runtime RTAO denoise constants";
-    auto constants = device.create_buffer(constants_desc);
+    auto constants = render::create_frame_buffered_uniform(
+        device,
+        sizeof(RuntimeRayAmbientOcclusionDenoiseConstants),
+        "VICE Runtime RTAO denoise constants"
+    );
     if (!pipeline || !constants) {
         set_diagnostics(diagnostics, "Runtime could not create RTAO denoise compute resources.");
         return false;
