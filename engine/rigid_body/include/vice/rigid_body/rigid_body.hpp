@@ -482,6 +482,11 @@ public:
 
     bool create_body(const BodyDesc& desc);
     bool create_box(const BoxBodyDesc& desc);
+    // Engine-owned transient kinematic projection. It can interact ONLY with the
+    // exact existing dynamic body generations in its allowlist. Invisible to
+    // normal ray/overlap queries and CharacterVirtual; destroy before reuse.
+    bool create_scoped_contact_box(const BoxBodyDesc&, std::span<const simulation::ParticipantId> allowed);
+
     bool destroy_body(simulation::ParticipantId participant);
     bool set_body_active(simulation::ParticipantId participant, bool active);
     // Dynamic and kinematic bodies only; wakes the body without changing domain fidelity.

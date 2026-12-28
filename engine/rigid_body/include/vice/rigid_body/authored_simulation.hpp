@@ -3,6 +3,7 @@
 #include <functional>
 
 #include <vice/rigid_body/debug.hpp>
+#include <vice/rigid_body/clip_contact.hpp>
 #include <vice/rigid_body/world_bridge.hpp>
 #include <vice/rigid_body/articulated_host_leases.hpp>
 
@@ -140,6 +141,13 @@ public:
     // Non-serializable generation of this actual World/physics reset, never a persistent actor handle.
     [[nodiscard]] std::uint64_t articulation_epoch()const noexcept;
     [[nodiscard]] bool articulation_checkpoint_allowed()const noexcept;
+    // Engine-side opt-in. Bind trusted prequalified geometry outside gameplay.
+    // The live client can request only a registered slot and a live actor
+    // target, never a solver ID, a world position or an impulse.
+    bool bind_clip_contact(world::PersistentId actor, unsigned slot, const ClipContactProfile&,const presentation::System&);
+    bool request_clip_contact(world::PersistentId actor,unsigned slot,world::PersistentId target,const presentation::System&);
+    void cancel_clip_contact(world::PersistentId actor)noexcept;
+    std::optional<ClipContactReceipt> clip_contact(world::PersistentId actor)const noexcept;
     [[nodiscard]] std::size_t character_count() const noexcept;
     [[nodiscard]] const simulation::Coordinator& coordinator() const noexcept;
     [[nodiscard]] std::size_t body_count() const noexcept;

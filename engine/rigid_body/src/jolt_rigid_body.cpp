@@ -522,12 +522,28 @@ public:
     }
     // Mutated only outside Update; concurrent solver callbacks perform read-only lookups.
     std::unordered_map<std::uint64_t, unsigned> excluded_contact_pairs_;
+    // Outside Update only; backend BodyID includes its reuse generation. A fixed
+    // array avoids allocating from solver callbacks. Outside this opt-in path
+    // the hot filter pays one empty-map check.
+    struct Scope { std::array<std::uint32_t,16> bodies{}; unsigned count=0; };
+    std::unordered_map<std::uint32_t, Scope> scoped_contacts_;
+    bool accepts_scoped(JPH::BodyID a,JPH::BodyID b)const noexcept {
+        if(scoped_contacts_.empty())return true;
+        auto allow=[&](JPH::BodyID first,JPH::BodyID second){
+            const auto i=scoped_contacts_.find(first.GetIndexAndSequenceNumber());
+            if(i==scoped_contacts_.end())return true;
+            const auto& s=i->second;
+            return std::find(s.bodies.begin(),s.bodies.begin()+s.count,second.GetIndexAndSequenceNumber())!=s.bodies.begin()+s.count;
+        };
+        return allow(a,b)&&allow(b,a);
+    }
+    bool scoped(JPH::BodyID b)const noexcept{return !scoped_contacts_.empty()&&scoped_contacts_.contains(b.GetIndexAndSequenceNumber());}
     class ContactListener final : public JPH::ContactListener {
     public:
         explicit ContactListener(Impl& owner) noexcept : owner_{owner} {}
         JPH::ValidateResult OnContactValidate(const JPH::Body &a, const JPH::Body &b, JPH::RVec3Arg,
                                               const JPH::CollideShapeResult &) override {
-            return owner_.excluded_contact_pairs_.contains(Impl::contact_pair(a.GetID(), b.GetID()))
+            return !owner_.accepts_scoped(a.GetID(),b.GetID()) || owner_.excluded_contact_pairs_.contains(Impl::contact_pair(a.GetID(), b.GetID()))
                        ? JPH::ValidateResult::RejectAllContactsForThisBodyPair
                        : JPH::ValidateResult::AcceptAllContactsForThisBodyPair;
         }
@@ -666,6 +682,7 @@ public:
         const BodyEntry& body,
         const QueryFilter& filter
     ) const noexcept {
+        if(scoped(body.body_id))return false;
         if(std::find(filter.excluded_participants.begin(),filter.excluded_participants.end(),body.participant)!=filter.excluded_participants.end()) return false;
         if (filter.exclude_participant.has_value() &&
             body.participant == *filter.exclude_participant) {
@@ -1219,6 +1236,23 @@ bool Domain::create_box(const BoxBodyDesc& desc) {
     return impl_->create_native_body(body, shape_result.Get(), ShapeId{});
 }
 
+bool Domain::create_scoped_contact_box(const BoxBodyDesc& desc, std::span<const simulation::ParticipantId> ids) {
+    if(desc.motion!=MotionType::kinematic_body||desc.motion_quality!=MotionQuality::discrete||desc.trigger||ids.empty()||ids.size()>16)return false;
+    Impl::Scope scope{};
+    for(auto id:ids){
+        const auto* other=impl_->find(id);
+        if(!other||other->motion!=MotionType::dynamic_body||other->trigger||impl_->scoped(other->body_id))return false;
+        const auto native=other->body_id.GetIndexAndSequenceNumber();
+        auto end=scope.bodies.begin()+scope.count;
+        if(std::find(scope.bodies.begin(),end,native)!=end)return false;
+        scope.bodies[scope.count++]=native;
+    }
+    if(!create_box(desc))return false;
+    const auto native=impl_->find(desc.participant)->body_id.GetIndexAndSequenceNumber();
+    try{if(impl_->scoped_contacts_.emplace(native,scope).second)return true;}catch(...){}
+    (void)destroy_body(desc.participant);return false;
+}
+
 bool Domain::destroy_body(const simulation::ParticipantId participant) {
     auto* body = impl_->find(participant);
     if (body == nullptr) {
@@ -1229,6 +1263,7 @@ bool Domain::destroy_body(const simulation::ParticipantId participant) {
     auto& body_interface = impl_->physics_system_.GetBodyInterface();
     body_interface.RemoveBody(body_id);
     body_interface.DestroyBody(body_id);
+    impl_->scoped_contacts_.erase(body_id.GetIndexAndSequenceNumber());
     const auto index = impl_->body_indices_.at(participant.value);
     impl_->body_indices_.erase(participant.value);
     impl_->native_body_indices_.erase(body_id.GetIndexAndSequenceNumber());

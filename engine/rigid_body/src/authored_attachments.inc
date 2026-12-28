@@ -28,6 +28,7 @@ AttachmentControlResult AuthoredSimulation::attach_character(world::PersistentId
     // All ordinary rejection checks precede either World or native mutation.
     if(!state_->bridge.remove_character(*state_->world,state_->coordinator,record.entity) ||
         !state_->world->set_character_attachment(record.entity,attachment)) {state_->unpublished_step=true;return R::reset_required;}
+    cancel_clip_contact(owner);
     record.attachment=attachment;record.expected=*state_->world->character(record.entity);record.expected_spatial=*state_->world->spatial_state(record.entity);
     state_->character_revision=state_->world->character_revision();state_->attachment_revision=state_->world->attachment_revision();return R::applied;
 }
@@ -79,6 +80,7 @@ AttachmentControlResult AuthoredSimulation::detach_character(world::PersistentId
     if(!state_->bridge.create_character(*state_->world,state_->coordinator,record.entity,desc)){state_->unpublished_step=true;return R::reset_required;}
     const auto native=state_->bridge.character_id(*state_->world,state_->coordinator,record.entity);
     if(!native || !target->set_character_position(*native,foot) || !target->set_character_velocity(*native,c.velocity)){state_->unpublished_step=true;return R::reset_required;}
+    cancel_clip_contact(owner);
     record.attachment.reset();record.expected=c;record.expected_spatial={destination,region->id};
     state_->character_revision=state_->world->character_revision();state_->attachment_revision=state_->world->attachment_revision();return R::applied;
 }
