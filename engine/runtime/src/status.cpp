@@ -230,6 +230,8 @@ void append_device_capabilities(
     output += capabilities.unified_memory ? "true" : "false";
     output += ",\"ray_tracing\":";
     output += capabilities.ray_tracing ? "true" : "false";
+    output += ",\"hardware_ray_tracing\":";
+    output += capabilities.hardware_ray_tracing ? "true" : "false";
     output += ",\"mesh_shaders\":";
     output += capabilities.mesh_shaders ? "true" : "false";
     output += ",\"max_sampler_anisotropy\":" + std::to_string(capabilities.max_sampler_anisotropy);

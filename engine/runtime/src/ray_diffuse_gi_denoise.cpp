@@ -1,4 +1,5 @@
 #include <vice/runtime/ray_diffuse_gi_denoise.hpp>
+#include <vice/render/constant_ring.hpp>
 
 #include <vice/render/shader_asset.hpp>
 #include <vice/runtime/ray_reflections.hpp>
@@ -208,7 +209,11 @@ bool RuntimeRayDiffuseGiDenoisePass::initialize(
     constants_desc.usage = render::BufferUsage::uniform;
     constants_desc.memory = render::MemoryLocation::cpu_to_gpu;
     constants_desc.debug_name = "VICE Runtime diffuse GI denoise constants";
-    auto constants = device.create_buffer(constants_desc);
+    auto constants = render::create_frame_buffered_uniform(
+        device,
+        sizeof(RuntimeRayDiffuseGiDenoiseConstants),
+        "VICE Runtime diffuse GI denoise constants"
+    );
     if (!pipeline || !constants) {
         set_diagnostics(diagnostics, "Runtime could not create diffuse-GI denoise resources.");
         return false;

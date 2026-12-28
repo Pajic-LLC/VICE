@@ -14,7 +14,8 @@ namespace vice::render {
 inline constexpr std::uint32_t environment_asset_format_version_v1 = 1U;
 inline constexpr std::uint32_t environment_asset_format_version_v2 = 2U;
 inline constexpr std::uint32_t environment_asset_format_version_v3 = 3U;
-inline constexpr std::uint32_t environment_asset_format_version = environment_asset_format_version_v3;
+inline constexpr std::uint32_t environment_asset_format_version_v4 = 4U;
+inline constexpr std::uint32_t environment_asset_format_version = environment_asset_format_version_v4;
 inline constexpr std::uint32_t environment_asset_min_supported_version = environment_asset_format_version_v1;
 inline constexpr std::size_t environment_asset_magic_size = 8U;
 inline constexpr std::size_t environment_stable_id_size = 16U;
@@ -51,6 +52,8 @@ struct EnvironmentAsset {
     std::uint32_t brdf_lut_size = 0U;
     EnvironmentScope scope = EnvironmentScope::global;
     float background_intensity = 0.0F;
+    // v4 only. A missing value leaves the engine's existing atmospheric transport intact.
+    std::optional<float> aerial_density_per_meter{};
     std::vector<std::byte> irradiance_rgba16f;
     std::vector<std::byte> specular_rgba16f;
     std::vector<std::byte> brdf_lut_rgba16f;

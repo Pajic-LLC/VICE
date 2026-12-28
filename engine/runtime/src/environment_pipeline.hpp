@@ -1,11 +1,16 @@
 #pragma once
 
+#include "procedural_sky_ibl.hpp"
+
 #include <vice/render/environment_asset.hpp>
 #include <vice/render/rhi.hpp>
+#include <vice/runtime/scene.hpp>
 #include <vice/world/resource.hpp>
 
+#include <cstdint>
 #include <filesystem>
 #include <memory>
+#include <optional>
 #include <string>
 
 namespace vice::runtime::detail {
@@ -19,9 +24,13 @@ struct RuntimeEnvironmentBinding {
     render::Sampler* sampler = nullptr;
     float intensity = 0.0F;
     float background_intensity = 0.0F;
+    std::optional<float> aerial_density_per_meter{};
     float rotation_radians = 0.0F;
     float max_specular_lod = 0.0F;
     bool available = false;
+    // Cooked `.venvc` skies own night lighting, aerial density, and panorama
+    // backgrounds. The runtime procedural fallback supplies IBL only.
+    bool authored = false;
 };
 
 class RuntimeEnvironment final {
@@ -43,9 +52,22 @@ public:
     [[nodiscard]] RuntimeEnvironmentBinding binding() const noexcept;
     [[nodiscard]] RuntimeEnvironmentBinding binding(world::ResourceId resource_id) const noexcept;
 
+    // Rebuilds the procedural sky IBL when no cooked global environment exists
+    // and the atmosphere lighting state has changed.
+    [[nodiscard]] bool sync_procedural_sky(
+        const RuntimeAtmosphereFrame& atmosphere,
+        std::string* diagnostics = nullptr
+    );
+
 private:
     struct State;
     std::unique_ptr<State> state_;
+
+    [[nodiscard]] bool install_procedural_sky(
+        const RuntimeAtmosphereFrame& atmosphere,
+        std::string* diagnostics
+    );
+    [[nodiscard]] bool upload_procedural_maps(const ProceduralSkyIblMaps& maps, bool create_textures);
 };
 
 } // namespace vice::runtime::detail

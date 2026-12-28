@@ -1,3 +1,5 @@
+#include <vice/runtime/combustion_voice.hpp>
+#include <vice/runtime/brake_contact.hpp>
 #include <vice/runtime/vehicle_cabin.hpp>
 #include <vice/runtime/induction_voice.hpp>
 #include <vice/runtime/drive_feedback.hpp>
@@ -14,6 +16,173 @@ sdk::VehicleSnapshot observation(float speed=0,bool contact=true){sdk::VehicleSn
 constexpr double dt=1./120;
 int main(){
     {
+        g::ShiftShaft shaft;
+        g::LinkedDrive d{};
+        d.valid = d.force_authorized = true;
+        d.rpm = 6000;
+        d.estimated_gear = 1;
+        auto sample = [&] { return shaft.step(d, .15F, 1.F / 120); };
+        ck(sample() == 6000, "shaft follows drive");
+        d.shift_cut = true;
+        d.rpm = 4150;
+        d.estimated_gear = 2;
+        float prev = sample();
+        ck(prev > 5950 && prev < 6000, "upshift inertia");
+        for (int i = 1; i < 18; ++i) {
+            d.rpm -= 2;
+            const float next = sample();
+            ck(next <= prev && next >= d.rpm, "bounded shift");
+            prev = next;
+        }
+        ck(std::abs(prev - d.rpm) < .01F, "recoupled");
+        d.estimated_gear = 1;
+        d.rpm = 5600;
+        ck(sample() == d.rpm, "downshift unchanged");
+        d.estimated_gear = 2;
+        d.rpm = 3900;
+        ck(sample() > d.rpm, "second shift");
+        d.shift_cut = false;
+        ck(sample() == d.rpm, "cancel shift");
+    }
+    {
+        g::SlipVoice left(11), right(43), replay(11);
+        for (int i = 0; i < 720; ++i) {
+            for (auto* v : {&left, &right, &replay}) v->step(-18, 1, .7F, 1.F / 120);
+            ck(left.pitch == replay.pitch && left.gain == replay.gain && left.pitch > .5F &&
+               left.pitch < 1.5F && left.gain <= 1, "bounded replayable contact");
+        }
+        ck(left.gain > .65F && left.pitch != right.pitch, "independent contacts");
+        for (int i = 0; i < 180; ++i) left.step(18, 0, 1, 1.F / 120);
+        ck(left.gain == 0, "unloaded tire releases");
+        right.step(NAN, 1, 0, 1.F / 120);
+        ck(right.pitch == 1 && right.gain == 0, "invalid contact resets");
+    }
+    {
+        g::BrakeSlip tire;
+        ck(!tire.step(.3F, 1, 32, 1) && !tire.step(1, .2F, 32, 1), "light braking");
+        ck(tire.step(.8F, .82F, -32, 1) && tire.level < .08F, "brake attack");
+        const float fast = tire.pitch;
+        for (int i = 0; i < 80; ++i)
+            ck(!tire.step(.95F, i % 3 ? 1.F : .64F, 12, 1), "no retrigger under modulation");
+        ck(tire.level > .7F && tire.pitch < fast, "loaded tire slows down");
+        for (int i = 0; i < 80; ++i) tire.step(1, 1, 0, 1);
+        ck(!tire.engaged && tire.level == 0 && !tire.step(1, 1, 21, 0), "stop and lift");
+        ck(tire.step(1, 1, 21, 1), "new stop");
+        ck(!tire.step(1, NAN, 10, 1) && !tire.engaged && tire.level == 0, "invalid contact");
+        const auto core = g::tire_plume(.2F, 1, 1, false);
+        const auto cloud = g::tire_plume(.2F, 1, 1, true);
+        ck(core.opacity > cloud.opacity && core.radius < cloud.radius, "dense core");
+        ck(g::tire_plume(.8F, 1, 1, true).rise > cloud.rise &&
+           g::tire_plume(1, 1, 1, false).opacity == 0 &&
+           g::tire_plume(0, 1, NAN, false).opacity == 0, "suspended fade");
+    }
+    {
+        g::CabinStereo seat;
+        seat.profile = {0, .12F, .14F, 1, true, .11F, 1, -.68F};
+        for (int i = 0; i < 18000; ++i) seat.step(0, 0, 1, 1);
+        const auto impulse = seat.step(.45F, 0, 1, 1);
+        ck(impulse[0] > .3F && impulse[1] == 0, "near door precedes crossfeed");
+        float far = 0;
+        for (int i = 1; i < 40; ++i) {
+            const auto p = seat.step(0, 0, 1, 1);
+            if (i < 16) ck(p[1] == 0, "head delay");
+            far += p[1];
+        }
+        ck(far > .05F && far < .11F, "opposite ear receives filtered speaker");
+        for (int i = 0; i < 18000; ++i) seat.step(0, 0, 0, 1);
+        const auto dry = seat.step(.43F, -.31F, 0, 1);
+        ck(std::abs(dry[0] - .43F) < .0001F && std::abs(dry[1] + .31F) < .0001F, "direct outside");
+    }
+    {
+        g::RoadTexture road;
+        auto v = observation(20);
+        for (auto& w : v.wheels) w.normal_force = 4200;
+        sdk::TireMotion rolling{};
+        for (int i = 0; i < 240; ++i) road.step(v, rolling);
+        ck(road.tread > .7F && road.air > .14F && road.breakaway == 0, "coasting contact");
+        rolling.spin_mps[2] = 15;
+        rolling.side_mps[3] = -9;
+        for (int i = 0; i < 80; ++i) road.step(v, rolling);
+        ck(road.breakaway > .99F, "rear spin and slip");
+        for (int i = 0; i < 320; ++i) road.step(observation(20, false), rolling);
+        ck(road.tread == 0 && road.air > .1F && road.breakaway == 0, "airborne");
+        road.step(observation(NAN), rolling);
+        ck(road.air == 0, "invalid speed reset");
+    }
+    {
+        auto v = observation(25);
+        for (auto& w : v.wheels) w.normal_force = 5000;
+        g::ServiceBrake service;
+        const auto first = service.step(v, 1, 20000, 1, .6F);
+        ck(first.pressure > 0 && first.pressure < .25F && first.grip_use == 0, "progressive bite");
+        for (int i = 0; i < 60; ++i) service.step(v, 1, 20000, 1, .6F);
+        const auto full = service.step(v, 1, 20000, 1, .6F);
+        ck(full.pressure > .99F, "full service effort");
+        for (auto& w : v.wheels) w.longitudinal_force = -4750;
+        const auto straight = service.step(v, 1, 20000, 1, .6F);
+        ck(std::abs(straight.grip_use - .95F) < .001F, "braking grip without wheelspin");
+        for (auto& w : v.wheels) { w.lateral_force = 4000; w.longitudinal_force = -3000; }
+        const auto corner = service.step(v, 1, 20000, 1, .6F);
+        ck(std::abs(corner.pressure - .6F) < .001F && corner.grip_use > .999F, "combined grip");
+        for (auto& w : v.wheels) w.lateral_force = 0;
+        v.wheels[0].normal_force = v.wheels[1].normal_force = 8000;
+        v.forward_speed = -.25F;
+        auto near = service.step(v, 1, 20000, 1, .6F);
+        ck(near.pressure < .5F && near.front_share > full.front_share, "settle and load transfer");
+        for (int i = 0; i < 40; ++i) service.step(v, 0, 20000, 1, .6F);
+        ck(service.step(v, 0, 20000, 1, .6F).pressure == 0, "pedal release");
+        ck(service.step(observation(12, false), 1, 20000, 1, .6F).pressure == 0 &&
+           service.step(v, NAN, 20000, 1, .6F).pressure == 0, "airborne and invalid");
+    }
+    {
+        g::ExhaustLoad slow, fast;
+        const float idle = slow.step(1, 750, false);
+        const float pull = fast.step(1, 5200, false);
+        ck(idle > 0 && idle < pull && pull < 1, "progressive load at idle and speed");
+        for (int i = 0; i < 60; ++i) slow.step(1, 750, false);
+        auto cut = slow;
+        ck(slow.step(1, 750, false) > .99F && cut.step(0, 3500, true) < slow.step(0, 3500, false),
+           "settled load and faster shift release");
+        ck(slow.step(1, 0, false) == 0 && fast.step(NAN, 900, false) == 0, "invalid load resets");
+
+        g::BrakePressure brake, light, reverse, airborne;
+        float last = 0;
+        for (int i = 0; i <= 100; ++i) {
+            const float speed = 20.F - i * .08F;
+            const float amount = brake.step(1, speed, 1);
+            ck(amount > last && amount <= 1 && (i > 0 || amount < .005F), "smooth pressure onset");
+            ck(amount == reverse.step(1, -speed, 1), "direction independent braking");
+            ck(light.step(.3F, speed, 1) < amount && airborne.step(1, speed, 0) == 0,
+               "effort and wheel contact");
+            last = amount;
+        }
+        ck(last > .9F && brake.step(0, 12, 1) > .5F, "sustained braking releases progressively");
+        for (int i = 0; i < 160; ++i) brake.step(0, 12, 1);
+        ck(brake.step(0, 12, 1) < .0001F && reverse.step(1, 0, 1) == 0, "release and stop");
+        ck(light.step(1, NAN, 1) == 0 && light.step(0, 10, 1) == 0, "invalid input resets contact");
+    }
+    {
+        g::BrakeContact left(42),right(143);
+        float energy=0,difference=0;
+        for(int i=0;i<24000;++i){
+            ck(left.step(0,30,.35F)==0 && right.step(1,0,.35F)==0,"rolling free or clamped at rest");
+        }
+        for(int i=0;i<24000;++i){
+            const float l=left.step(.8F,21,.35F),r=right.step(.8F,21,.35F);
+            ck(std::abs(l)<1 && std::abs(r)<1,"bounded friction");
+            energy+=l*l;
+            difference+=std::abs(l-r);
+        }
+        ck(energy>30 && difference>500,"decorrelated wheel contacts");
+        for(int i=0;i<18000;++i)left.step(0,0,.35F);
+        ck(left.step(0,1,.35F)==0 && left.step(1,1,0)==0,"release and invalid radius");
+        g::CabinStereo monitor;
+        monitor.profile.direct_outside=true;
+        monitor.profile.rear_fill=.2F;
+        for(int i=0;i<16000;++i)monitor.step(.3F,-.3F,1,1);
+        for(int i=0;i<16000;++i)monitor.step(0,0,0,1);
+        const auto pair=monitor.step(.94F,-.43F,0,1);
+        ck(std::abs(pair[0]-.94F)<.0001F && std::abs(pair[1]+.43F)<.0001F,"direct exterior stereo");
         g::RoadSteering slow,fast;
         for(int i=0;i<120;++i){
             slow.step(1,2,.008F);

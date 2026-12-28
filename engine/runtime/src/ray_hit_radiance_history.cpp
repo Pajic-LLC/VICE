@@ -1,4 +1,5 @@
 #include <vice/runtime/ray_hit_radiance_history.hpp>
+#include <vice/render/constant_ring.hpp>
 
 #include <vice/render/shader_asset.hpp>
 
@@ -232,7 +233,11 @@ bool RuntimeRayHitRadianceHistoryPass::initialize(
     constants_desc.usage = render::BufferUsage::uniform;
     constants_desc.memory = render::MemoryLocation::cpu_to_gpu;
     constants_desc.debug_name = "VICE Runtime ray-hit history constants";
-    auto constants = device.create_buffer(constants_desc);
+    auto constants = render::create_frame_buffered_uniform(
+        device,
+        sizeof(RuntimeRayHitRadianceHistoryConstants),
+        "VICE Runtime ray-hit history constants"
+    );
     if (!pipeline || !constants) {
         set_diagnostics(
             diagnostics,

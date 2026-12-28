@@ -8,7 +8,7 @@ class AudioOutput {
     AudioOutput();
     ~AudioOutput();
     AudioOutput(const AudioOutput &) = delete;
-    bool start();
+    bool start(bool synchronized);
     void stop();
     void push(std::span<const float> samples);
     bool active() const;

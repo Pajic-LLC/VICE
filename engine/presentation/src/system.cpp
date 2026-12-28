@@ -762,6 +762,9 @@ std::optional<AudioObservation> System::audio(world::PersistentId id) const {
         observation.duration = static_cast<double>(program->second.cycle()) / 48000.0;
     return observation;
 }
-bool System::start_audio() { return !impl_->emitters.empty() && impl_->output.start(); }
+bool System::start_audio() { return start_audio(false); }
+bool System::start_audio(bool synchronized) {
+    return !impl_->emitters.empty() && impl_->output.start(synchronized);
+}
 void System::stop_audio() { impl_->output.stop(); }
 } // namespace vice::presentation

@@ -46,6 +46,10 @@ public:
 
 struct CabinVoicing {
     float bass=.47F, presence=.14F, reflection=.12F, width=1.06F;
+    bool direct_outside=false;
+    float rear_fill=0;
+    // Optional driver seat path. Use a negative offset for left-hand drive.
+    float speaker_mix=0, seat_offset=0;
 };
 // Speaker pair plus a mono low-frequency path. Opposite door and
 // windshield reflections arrive after the direct path. Outside the
@@ -55,6 +59,8 @@ class CabinStereo {
     std::array<float,2> mid_{},shell_{};
     float woofer_=0,dc_=0,inside_=0,volume_=0;
     unsigned at_=0;
+    std::array<float,2> high_{}, low_{}, opposite_{};
+    float sub_=0, infrasonic_=0;
 public:
     CabinVoicing profile{};
     std::array<float,2> step(float l,float r,float cabin,float volume) noexcept {
@@ -73,15 +79,44 @@ public:
             const float glass=taps_[i][(at_-(i?143U:119U))&511U];
             const float door=taps_[1-i][(at_-(i?229U:281U))&511U];
             taps_[i][at_]=mid_[i];
+            const float rear=taps_[i][(at_-(i?457U:383U))&511U];
             const float direct=center+(i?-side:side)+std::clamp(profile.bass,0.F,1.F)*(woofer_-dc_)
                 +std::clamp(profile.presence,0.F,.5F)*(dry-mid_[i]);
-            out[i]=direct+std::clamp(profile.reflection,0.F,.35F)*(glass+.6F*door);
+            out[i]=direct+std::clamp(profile.reflection,0.F,.35F)*(glass+.6F*door)
+                +std::clamp(profile.rear_fill,0.F,.25F)*(rear-.5F*door);
+        }
+        if (profile.speaker_mix > 0 && std::isfinite(profile.seat_offset)) {
+            // 48 kHz. The near speaker reaches the opposite ear later,
+            // attenuated by the head. The rear pair arrives through trim.
+            const float offset = std::clamp(profile.seat_offset, -1.F, 1.F);
+            const float mix = std::min(profile.speaker_mix, 1.F);
+            sub_ += .013F * (woofer_ - sub_);
+            infrasonic_ += .0028F * (sub_ - infrasonic_);
+            const float bass = std::clamp(profile.bass, 0.F, 1.F);
+            const float sub = bass * (.96F * (woofer_ - dc_) + .59F * (sub_ - infrasonic_));
+            for (unsigned i = 0; i < 2; ++i) {
+                const float near = i ? offset : -offset;
+                const auto delay = static_cast<unsigned>(22.F + 6.F * near);
+                const float cross = taps_[1-i][(at_ - delay) & 511U];
+                opposite_[i] += .21F * (cross - opposite_[i]);
+                const float dry = i ? r : l;
+                high_[i] += .66F * (dry - high_[i]);
+                low_[i] += .021F * (dry - low_[i]);
+                const float glass = taps_[i][(at_ - (i ? 112U : 85U)) & 511U];
+                const float rear = taps_[i][(at_ - (i ? 324U : 367U)) & 511U];
+                const float door = taps_[1-i][(at_ - (i ? 198U : 254U)) & 511U];
+                const float front = .61F * dry + .39F * high_[i] + .11F * (mid_[i] - low_[i]);
+                const float seat = (.88F + .035F * near) * front + .19F * opposite_[i]
+                    + sub + std::clamp(profile.reflection, 0.F, .35F) * (glass + .48F * door)
+                    + std::clamp(profile.rear_fill, 0.F, .25F) * rear;
+                out[i] = std::lerp(out[i], seat, mix);
+            }
         }
         at_=(at_+1)&511U;
         for(unsigned i=0;i<2;++i){
-            const float outside=.28F*shell_[i]+.14F*shell_[1-i];
+            const float outside=profile.direct_outside?(i?r:l):.28F*shell_[i]+.14F*shell_[1-i];
             const float x=volume_*std::lerp(outside,out[i],inside_);
-            out[i]=std::abs(x)<.78F?x:std::copysign(.78F+.21F*std::tanh((std::abs(x)-.78F)/.21F),x);
+            out[i]=(profile.direct_outside && inside_<.00001F)?std::clamp(x,-1.F,1.F):std::abs(x)<.78F?x:std::copysign(.78F+.21F*std::tanh((std::abs(x)-.78F)/.21F),x);
         }
         return out;
     }
@@ -116,6 +151,20 @@ inline Plume plume(float age,float duration,float energy,float initial,float spr
     const float t=age/duration;
     const float fade=std::min(1.F,t*14.F)*(1.F-t)*(1.F-t);
     return {initial+spread*std::sqrt(t),std::clamp(energy,0.F,1.F)*fade,t*t*spread*.52F};
+}
+// A turbulent tire wake grows out of a dense contact patch. The core
+// clears sooner than the suspended fraction, which lifts as it dilutes.
+inline Plume tire_plume(float age, float duration, float energy, bool suspended) noexcept {
+    if (!(age >= 0 && age < duration && duration <= 10 && energy > 0 && std::isfinite(energy)))
+        return {};
+    const float t = age / duration;
+    const float hot = std::min(1.F, energy);
+    const float fade = (1 - t) * (1 - t) * (1 + 2 * t);
+    const float develop = std::min(1.F, age * (suspended ? 4.F : 26.F));
+    const float spread = (suspended ? 1.64F : .67F) * (.55F + .45F * hot);
+    return {(suspended ? .22F : .10F) + spread * std::sqrt(t),
+            hot * develop * fade * (suspended ? .66F : 1.F),
+            spread * t * t * (suspended ? .62F : .26F)};
 }
 struct TireHeat {
     float heat=0,travel=0;

@@ -1,4 +1,5 @@
 #include <vice/runtime/gpu_cluster_instance_remap.hpp>
+#include <vice/render/constant_ring.hpp>
 
 #include "gpu_cluster_instance_remap_shaders.hpp"
 
@@ -134,7 +135,11 @@ bool RuntimeGpuClusterInstanceRemap::initialize(
     constants_desc.usage = render::BufferUsage::uniform;
     constants_desc.memory = render::MemoryLocation::cpu_to_gpu;
     constants_desc.debug_name = "VICE Runtime cluster instance remap constants";
-    auto constants = device.create_buffer(constants_desc);
+    auto constants = render::create_frame_buffered_uniform(
+        device,
+        sizeof(GpuClusterInstanceRemapConstants),
+        "VICE Runtime cluster instance remap constants"
+    );
     if (!pipeline || !constants) {
         set_diagnostics(diagnostics, "VICE Runtime could not create cluster instance remap resources.");
         return false;

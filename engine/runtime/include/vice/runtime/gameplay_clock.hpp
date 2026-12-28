@@ -2,8 +2,16 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdint>
+#include <vice/core/time.hpp>
 
 namespace vice::runtime {
+// Call once after first presentation. Cold rendering and device setup
+// predate the playback timeline. Leave queued input and tick phase intact.
+inline void align_playback_clock(core::FrameClock& clock, bool synchronize,
+                                 bool started, core::TimePoint ready) noexcept {
+    if (synchronize && started) clock.reset(ready);
+}
+
 // Fractional ticks in billionths, so repeated slow frames retain their remainder.
 class GameplayClock {
 public:

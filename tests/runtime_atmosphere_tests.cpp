@@ -59,6 +59,9 @@ int main() {
     assert(finite_non_negative(below_horizon));
     assert(luminance(toward_sun) > luminance(away_from_sun));
     assert(luminance(horizon) > luminance(below_horizon));
+    const auto lighting = runtime::evaluate_runtime_sky_lighting_radiance(frame.sun_direction, frame);
+    assert(finite_non_negative(lighting));
+    assert(luminance(lighting) < luminance(toward_sun));
 
     const auto fallback = runtime::runtime_atmosphere_frame({});
     assert(finite_non_negative(fallback.sun_color));

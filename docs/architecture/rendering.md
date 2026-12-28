@@ -23,6 +23,8 @@ artwork in source control or the project's asset store.
 
 A global `.venv` can set `background_intensity` to a positive linear scale to display its HDR panorama. The background uses mip zero of the environment's specular map, so `specular_size` also sets its resolution. The background and reflections share `rotation_degrees`, while `intensity` controls the environment lighting separately. A missing or zero `background_intensity` selects the procedural atmosphere.
 
+An optional `aerial_density_per_meter` on the camera's **global** environment sets homogeneous aerial extinction (nonnegative inverse metres) for receivers that already support atmospheric transport. Omit it to retain the historical default (0.00045/m); `0` disables only that transport. It does not change material roughness, sky brightness, sky disk, exposure, local reflection probes, or add a post pass. Only authored overrides cook as V4: legacy V1–V3 environments remain readable and unchanged source still cooks identically. This is uniform distance-based layering, not a height-fog volume. A distant silhouette still needs distant geometry.
+
 For rough reflections, the cooker filters the input panorama over the solid angle represented by each sample. This lets bright sources such as the sun contribute to soft highlights while preserving the sharp background in mip zero.
 
 The environment cooker stores diffuse irradiance integrated over the hemisphere. Raster PBR divides those samples by π for the Lambert BRDF. The cosine-weighted ray path samples incoming radiance directly, which already gives the normalized factor. An opaque ray hit keeps a valid zero contribution until history can supply the radiance of the hit surface.
@@ -179,15 +181,19 @@ Textures are GPU-local for now. Texture uploads will use staging buffers and cop
 
 `Device::submit` returns a monotonically increasing submission value. `completed_submission`, `wait_for_submission`, and `wait_idle` define the first synchronization contract.
 
-The current Metal and Direct3D 12 implementations wait for submitted command lists before returning from `submit`. This keeps lifetime rules simple while the frame scheduler and deferred destruction system do not exist yet.
+Metal and Direct3D 12 submit command lists asynchronously. `submit` returns after the backend queues the work. Callers that need finished GPU results use `wait_for_submission` or `wait_idle`. Each backend keeps at most `recommended_frames_in_flight` submissions alive and retains command-list resources until the matching submission completes.
 
-The API does not promise synchronous submission. Higher-level code must treat the returned submission value as the lifetime boundary. Future work can make submission asynchronous without changing that rule.
+The runtime scene renderer keeps up to three swapchain frames in flight. Per-frame constant buffers are ring-allocated by frame slot, so the next frame waits only when it would reuse a slot whose submission is still running. Offscreen and readback paths still wait before returning.
 
 Resources and pipelines referenced by a command list must stay alive until its submission is complete.
 
 ## Capabilities
 
 Capabilities describe what the current VICE backend exposes, not every feature that the physical GPU may support.
+
+`ray_tracing` is true when VICE can build acceleration structures and run ray queries on the current backend. `hardware_ray_tracing` is true only when that path is hardware-accelerated. Apple GPUs before family 9 can report software ray tracing without hardware ray tracing. Direct3D 12 treats a supported ray-tracing tier as hardware ray tracing.
+
+The runtime selects a default graphics quality tier from these flags. Hardware ray tracing defaults to the high tier with ray shadows, ray AO, ray diffuse GI, and ray reflections. Devices without hardware ray tracing default to the medium cascaded tier. `VICE_GAMEPLAY_QUALITY_TIER` can override the automatic choice. An explicit `VICE_GAMEPLAY_RENDER_PROFILE` keeps the existing review-profile behavior.
 
 Ray tracing and mesh shaders remain false until VICE has working public contracts for them. This avoids advertising hardware features that engine code cannot use yet.
 
@@ -214,13 +220,22 @@ These APIs should continue to come from real renderer requirements instead of co
 
 ## Runtime meshes without a render material
 
-The native Runtime now shades vertex-colored meshes without an explicit render
-material using a built-in diffuse fallback. It reads the same bounded World
-light list as the material path: directional lights and range-limited point
-lights, with a fixed hemispheric ambient fill. The selected authored directional
-light receives the existing four cascaded shadow maps with 3x3 PCF. Point shadows,
-specular/metallic response, textures and image-based lighting still require an
-explicit render material; this fallback is a prototype presentation path.
+The native Runtime shades vertex-colored meshes without an explicit render
+material with a built-in opaque dielectric. Vertex color is the linear albedo,
+metallic is zero, roughness is 0.5, and the BRDF matches the indexed GPU PBR
+direct lobe: GGX distribution, height-correlated Smith visibility, and Schlick
+Fresnel with F0 0.04. The selected authored directional light receives the
+existing four cascaded shadow maps with 3x3 PCF. Point lights keep the same
+range window as the previous fallback. Textures, authored roughness, and
+metallic response still require an explicit render material.
+
+When the scene has no cooked global `.venvc`, Runtime builds split-sum IBL from
+the same procedural atmosphere the sky pass draws: cosine irradiance, GGX
+prefiltered specular mips, and a BRDF LUT. The solar disk is omitted from that
+bake so the directional light remains the only direct sun. The visible
+background stays the live procedural sky. An authored `.venvc` remains
+authoritative for intensity, rotation, panorama backgrounds, night lighting,
+and aerial density.
 
 Both ordinary instanced draws and streamed virtual-geometry cluster draws bind
 the full lighting frame. Depth-only draws retain the original matrix prefix.
@@ -232,8 +247,10 @@ xyz can change rounding enough to reject fragments against a depth prepass.
 `vice_runtime_fallback_lighting_tests` compiles the actual native fallback and
 depth shaders, renders through the depth prepass, and reads HDR pixels through
 compute. It covers directional orientation, inverse-transpose normals, sun
-occlusion, point-light range and surviving interior pixels. It runs on the
-host's native RHI; a local Metal pass is not evidence of Windows execution.
+occlusion, point-light range, default roughness, direct specular, and surviving
+interior pixels. `vice_runtime_procedural_sky_ibl_tests` checks that an empty
+content root still produces a usable sky IBL binding. Both run on the host's
+native RHI; a local Metal pass is not evidence of Windows execution.
 
 ## Texture filtering and lighting guides
 

@@ -375,14 +375,23 @@ bool configure_gameplay_renderer(RuntimeSceneRenderer& renderer, const Applicati
 
     const bool alternating = config.review_profile == Profile::interleaved;
     const bool quarter = config.review_profile == Profile::quarter;
-    renderer.set_directional_shadow_mode(RuntimeDirectionalShadowMode::automatic);
-    renderer.set_render_diagnostics(RuntimeRenderDiagnostics{
-        .interleaved_occlusion = alternating, .quarter_occlusion = quarter});
-    auto gi = renderer.ray_diffuse_gi_settings();
-    gi.enabled = true;
-    gi.interleaved_sampling = alternating;
-    gi.quarter_sampling = quarter;
-    return renderer.set_ray_diffuse_gi_settings(gi, diagnostics);
+    if (config.review_profile_explicit && (alternating || quarter ||
+            config.review_profile == Profile::standard)) {
+        renderer.set_directional_shadow_mode(RuntimeDirectionalShadowMode::automatic);
+        renderer.set_render_diagnostics(RuntimeRenderDiagnostics{
+            .interleaved_occlusion = alternating, .quarter_occlusion = quarter});
+        auto gi = renderer.ray_diffuse_gi_settings();
+        gi.enabled = true;
+        gi.interleaved_sampling = alternating;
+        gi.quarter_sampling = quarter;
+        return renderer.set_ray_diffuse_gi_settings(gi, diagnostics);
+    }
+
+    const auto tier = resolve_render_quality_tier(
+        config.quality_tier,
+        renderer.device_capabilities()
+    );
+    return apply_render_quality_tier(renderer, tier, diagnostics);
 }
 
 int run_native_game(
@@ -487,6 +496,14 @@ int run_native_game(
         return 1;
     }
     log(LogLevel::info, "Presentation profile: " + std::string{review_profile_name(config.review_profile)});
+    if (!config.review_profile_explicit) {
+        log(
+            LogLevel::info,
+            "Quality tier: " + std::string{render_quality_tier_name(
+                resolve_render_quality_tier(config.quality_tier, scene_renderer.device_capabilities())
+            )}
+        );
+    }
 
     log(
         LogLevel::info,
@@ -855,7 +872,13 @@ int run_native_game(
         }
         if(drawable&&running&&!audio_start_attempted){
             audio_start_attempted=true;
-            if(presentation_service.enabled()&&!presentation_service.start_audio())log(LogLevel::info,"Native audio output is inactive; World presentation continues.");
+            if (presentation_service.enabled()) {
+                const auto* setting = std::getenv("VICE_GAMEPLAY_AUDIO_SYNC");
+                const bool sync = fixed && setting && setting[0] == '1' && setting[1] == '\0';
+                const bool started = presentation_service.start_audio(sync);
+                align_playback_clock(clock, sync, started, core::monotonic_now());
+                if (!started) log(LogLevel::info,"Native audio output is inactive; World presentation continues.");
+            }
         }
         const auto render_end = std::chrono::steady_clock::now();
         last_render_seconds = std::chrono::duration<double>(render_end - render_begin).count();

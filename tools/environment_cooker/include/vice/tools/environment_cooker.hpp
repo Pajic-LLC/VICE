@@ -29,6 +29,7 @@ struct EnvironmentSource {
     render::EnvironmentScope scope = render::EnvironmentScope::global;
     float intensity = 1.0F;
     float background_intensity = 0.0F;
+    std::optional<float> aerial_density_per_meter{};
     float rotation_degrees = 0.0F;
     std::optional<EnvironmentSunDisk> lighting_sun_disk;
     std::uint32_t irradiance_width = 32U;

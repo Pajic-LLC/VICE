@@ -184,6 +184,17 @@ uint4 vice_virtual_record(uint table_texture_index, uint record_index) {
     );
 }
 
+
+float4 vice_virtual_read_tile(uint slot, uint2 local_texel) {
+    return material_textures[NonUniformResourceIndex(slot)].Load(int3(local_texel, 0));
+}
+
+void vice_virtual_mark_demand(uint page_index) {
+    uint previous;
+    InterlockedOr(virtual_texture_feedback[page_index], 1u, previous);
+}
+
+// VICE_VIRTUAL_SAMPLER_BEGIN: resource-independent address and filtering code.
 uint vice_next_mip_extent(uint extent) {
     return extent > 1u ? (extent + 1u) / 2u : 1u;
 }
@@ -197,21 +208,18 @@ uint2 vice_virtual_mip_extent(uint width, uint height, uint mip_level) {
     return extent;
 }
 
-uint vice_virtual_page_index(uint4 descriptor, uint mip_level, uint tile_x, uint tile_y) {
-    uint page = descriptor.w;
-    uint2 extent = descriptor.xy;
+// Return the exact level extent and the level's first page-table record once
+// per bilinear footprint. Stored mip extents round up for odd dimensions.
+uint vice_virtual_mip_layout(uint4 descriptor, uint mip_level, out uint2 extent) {
+    uint base = descriptor.w;
+    extent = descriptor.xy;
     for (uint mip = 0u; mip < mip_level; ++mip) {
-        const uint columns = (extent.x + VICE_VIRTUAL_TEXTURE_TILE_EXTENT - 1u) /
-            VICE_VIRTUAL_TEXTURE_TILE_EXTENT;
-        const uint rows = (extent.y + VICE_VIRTUAL_TEXTURE_TILE_EXTENT - 1u) /
-            VICE_VIRTUAL_TEXTURE_TILE_EXTENT;
-        page += columns * rows;
-        extent.x = vice_next_mip_extent(extent.x);
-        extent.y = vice_next_mip_extent(extent.y);
+        const uint2 tiles = (extent + VICE_VIRTUAL_TEXTURE_TILE_EXTENT - 1u) /
+                            VICE_VIRTUAL_TEXTURE_TILE_EXTENT;
+        base += tiles.x * tiles.y;
+        extent = uint2(vice_next_mip_extent(extent.x), vice_next_mip_extent(extent.y));
     }
-    const uint columns = (extent.x + VICE_VIRTUAL_TEXTURE_TILE_EXTENT - 1u) /
-        VICE_VIRTUAL_TEXTURE_TILE_EXTENT;
-    return page + tile_y * columns + tile_x;
+    return base;
 }
 
 uint vice_wrap_virtual_texel(int coordinate, uint extent) {
@@ -221,27 +229,16 @@ uint vice_wrap_virtual_texel(int coordinate, uint extent) {
     return (uint)wrapped;
 }
 
-float4 vice_load_virtual_texel(
-    uint4 descriptor,
-    uint page_table_texture,
-    uint desired_mip,
-    int2 desired_texel
-) {
-    const uint2 desired_extent = vice_virtual_mip_extent(descriptor.x, descriptor.y, desired_mip);
-    const uint2 wrapped_texel = uint2(
-        vice_wrap_virtual_texel(desired_texel.x, desired_extent.x),
-        vice_wrap_virtual_texel(desired_texel.y, desired_extent.y)
-    );
-    const uint2 desired_tile = wrapped_texel / VICE_VIRTUAL_TEXTURE_TILE_EXTENT;
-    const uint page_index = vice_virtual_page_index(
-        descriptor, desired_mip, desired_tile.x, desired_tile.y
-    );
+uint4 vice_virtual_lookup_page(uint page_table_texture, uint desired_mip, uint page_index) {
     const uint4 page = vice_virtual_record(page_table_texture, page_index);
     if (page.y > desired_mip) {
-        uint previous;
-        InterlockedOr(virtual_texture_feedback[page_index], 1u, previous);
+        vice_virtual_mark_demand(page_index);
     }
-    const uint2 resolved_extent = vice_virtual_mip_extent(descriptor.x, descriptor.y, page.y);
+    return page;
+}
+
+float4 vice_load_virtual_page_texel(uint4 page, uint2 wrapped_texel,
+                                    uint2 desired_extent, uint2 resolved_extent) {
     const float2 normalized_center =
         (float2(wrapped_texel) + 0.5) / float2(desired_extent);
     const uint2 resolved_texel = min(
@@ -250,42 +247,54 @@ float4 vice_load_virtual_texel(
     );
     const uint2 resolved_origin = page.zw * VICE_VIRTUAL_TEXTURE_TILE_EXTENT;
     const uint2 local_texel = resolved_texel - resolved_origin;
-    return material_textures[
-        NonUniformResourceIndex(page.x)
-    ].Load(int3(local_texel, 0));
+    return vice_virtual_read_tile(page.x, local_texel);
 }
 
 float4 vice_sample_virtual_mip(uint4 descriptor, uint page_table_texture,
-                              uint desired_mip, float2 uv, bool linear_filter) {
-    const uint2 desired_extent = vice_virtual_mip_extent(
-        descriptor.x, descriptor.y, desired_mip
-    );
-    const float2 texel_position = uv * float2(desired_extent) - 0.5;
-    if (!linear_filter) {
-        return vice_load_virtual_texel(descriptor, page_table_texture, desired_mip,
-            (int2)floor(texel_position + 0.5));
-    }
-    const int2 first_texel = (int2)floor(texel_position);
-    const float2 blend = frac(texel_position);
+                               uint desired_mip, float2 uv, bool linear_filter) {
+    uint2 extent;
+    const uint base = vice_virtual_mip_layout(descriptor, desired_mip, extent);
+    const uint columns = (extent.x + VICE_VIRTUAL_TEXTURE_TILE_EXTENT - 1u) /
+                         VICE_VIRTUAL_TEXTURE_TILE_EXTENT;
+    const float2 pos = uv * float2(extent) - 0.5;
+    const int2 first = linear_filter ? (int2)floor(pos) : (int2)floor(pos + 0.5);
+    const uint2 lo = uint2(vice_wrap_virtual_texel(first.x, extent.x),
+                           vice_wrap_virtual_texel(first.y, extent.y));
+    const uint2 tile0 = lo / VICE_VIRTUAL_TEXTURE_TILE_EXTENT;
+    const uint4 p00 = vice_virtual_lookup_page(page_table_texture, desired_mip,
+                                               base + tile0.y * columns + tile0.x);
+    const uint2 ext00 = p00.y == desired_mip ? extent : vice_virtual_mip_extent(descriptor.x, descriptor.y, p00.y);
+    const float4 a = vice_load_virtual_page_texel(p00, lo, extent, ext00);
+    if (!linear_filter) return a;
 
-    const float4 top_left = vice_load_virtual_texel(
-        descriptor, page_table_texture, desired_mip, first_texel
-    );
-    const float4 top_right = vice_load_virtual_texel(
-        descriptor, page_table_texture, desired_mip, first_texel + int2(1, 0)
-    );
-    const float4 bottom_left = vice_load_virtual_texel(
-        descriptor, page_table_texture, desired_mip, first_texel + int2(0, 1)
-    );
-    const float4 bottom_right = vice_load_virtual_texel(
-        descriptor, page_table_texture, desired_mip, first_texel + int2(1, 1)
-    );
-    return lerp(
-        lerp(top_left, top_right, blend.x),
-        lerp(bottom_left, bottom_right, blend.x),
-        blend.y
-    );
+    // Resolve each distinct page in the four-tap footprint once. Check the
+    // endpoints *after* wrapping: a border tap can wrap even inside one tile.
+    const uint2 hi = uint2(vice_wrap_virtual_texel(first.x + 1, extent.x),
+                           vice_wrap_virtual_texel(first.y + 1, extent.y));
+    const uint2 tile1 = hi / VICE_VIRTUAL_TEXTURE_TILE_EXTENT;
+    const bool cross_x = tile0.x != tile1.x;
+    const bool cross_y = tile0.y != tile1.y;
+    uint4 p10 = p00, p01 = p00, p11;
+    [branch] if (cross_x) p10 = vice_virtual_lookup_page(page_table_texture, desired_mip,
+                                                         base + tile0.y * columns + tile1.x);
+    [branch] if (cross_y) p01 = vice_virtual_lookup_page(page_table_texture, desired_mip,
+                                                         base + tile1.y * columns + tile0.x);
+    [branch] if (cross_x && cross_y) {
+        p11 = vice_virtual_lookup_page(page_table_texture, desired_mip, base + tile1.y * columns + tile1.x);
+    } else {
+        p11 = cross_x ? p10 : p01;
+    }
+    const uint2 ext10 = p10.y == p00.y ? ext00 : vice_virtual_mip_extent(descriptor.x, descriptor.y, p10.y);
+    const uint2 ext01 = p01.y == p00.y ? ext00 : vice_virtual_mip_extent(descriptor.x, descriptor.y, p01.y);
+    const uint2 ext11 = p11.y == p00.y ? ext00 : vice_virtual_mip_extent(descriptor.x, descriptor.y, p11.y);
+    const float4 b = vice_load_virtual_page_texel(p10, uint2(hi.x, lo.y), extent, ext10);
+    const float4 c = vice_load_virtual_page_texel(p01, uint2(lo.x, hi.y), extent, ext01);
+    const float4 d = vice_load_virtual_page_texel(p11, hi, extent, ext11);
+    const float2 blend = frac(pos);
+    return lerp(lerp(a, b, blend.x), lerp(c, d, blend.x), blend.y);
 }
+
+// VICE_VIRTUAL_SAMPLER_END
 
 float4 vice_sample_material_texture(
     uint encoded_texture_index,

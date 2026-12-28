@@ -1,4 +1,5 @@
 #include <vice/runtime/hiz.hpp>
+#include <vice/render/constant_ring.hpp>
 
 #include "hiz_shaders.hpp"
 
@@ -184,12 +185,11 @@ bool RuntimeHiZPyramid::resize(
         texture_desc.debug_name = "VICE Runtime Hi-Z level";
         auto texture = state_->device->create_texture(texture_desc);
 
-        render::BufferDesc constants_desc;
-        constants_desc.size = sizeof(HiZConstants);
-        constants_desc.usage = render::BufferUsage::uniform;
-        constants_desc.memory = render::MemoryLocation::cpu_to_gpu;
-        constants_desc.debug_name = "VICE Runtime Hi-Z dispatch constants";
-        auto dispatch_constants = state_->device->create_buffer(constants_desc);
+        auto dispatch_constants = render::create_frame_buffered_uniform(
+            *state_->device,
+            sizeof(HiZConstants),
+            "VICE Runtime Hi-Z dispatch constants"
+        );
 
         if (!texture || !dispatch_constants) {
             set_diagnostics(diagnostics, "VICE Runtime could not allocate Hi-Z pyramid resources.");

@@ -17,6 +17,8 @@ target_sources(
   vice_render
   PRIVATE
     src/compute.cpp
+    src/constant_ring.cpp
+    src/dynamic_resolution.cpp
     src/environment_asset.cpp
     src/material_asset.cpp
     src/mesh_asset.cpp
@@ -26,6 +28,7 @@ target_sources(
     src/shader_asset.cpp
     src/telemetry.cpp
     src/texture_asset.cpp
+    src/upscaler.cpp
     src/virtual_geometry_proxy.cpp
     src/virtual_texture_archive.cpp
 )
@@ -41,6 +44,7 @@ if(APPLE)
       src/metal/compute_pipeline.mm
       src/metal/ray_tracing.mm
       src/metal/rhi.mm
+      src/metal/upscaler.mm
   )
   set_target_properties(
     vice_render
@@ -53,11 +57,13 @@ if(APPLE)
     src/metal/compute_pipeline.mm
     src/metal/ray_tracing.mm
     src/metal/rhi.mm
+    src/metal/upscaler.mm
     PROPERTIES COMPILE_OPTIONS "-fobjc-arc"
   )
 
   find_library(APPKIT_FRAMEWORK_RENDER AppKit REQUIRED)
   find_library(METAL_FRAMEWORK Metal REQUIRED)
+  find_library(METALFX_FRAMEWORK MetalFX REQUIRED)
   find_library(QUARTZCORE_FRAMEWORK QuartzCore REQUIRED)
   find_library(COREGRAPHICS_FRAMEWORK_RENDER CoreGraphics REQUIRED)
   target_link_libraries(
@@ -65,6 +71,7 @@ if(APPLE)
     PRIVATE
       ${APPKIT_FRAMEWORK_RENDER}
       ${METAL_FRAMEWORK}
+      ${METALFX_FRAMEWORK}
       ${QUARTZCORE_FRAMEWORK}
       ${COREGRAPHICS_FRAMEWORK_RENDER}
   )
@@ -76,6 +83,7 @@ elseif(WIN32)
       src/d3d12/ray_tracing.cpp
       src/d3d12/rhi.cpp
       src/d3d12/root_signature.cpp
+      src/d3d12/upscaler.cpp
   )
   target_compile_definitions(vice_render PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE)
   target_link_libraries(vice_render PRIVATE d3d12 d3dcompiler dxgi dxguid)

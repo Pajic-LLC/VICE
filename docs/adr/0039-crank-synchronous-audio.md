@@ -150,3 +150,33 @@ opening of an automatic rev match. It follows positive crank acceleration
 during the lower-gear cut and fades when the shaft settles. Both controls
 default to zero. Drive one induction layer with the resulting gain. These
 settings never modify gear, torque, crank phase or pedal events.
+
+### Crossfading independent RPM recordings
+
+The default linear RPM fade preserves the level of matching waveforms.
+Two unrelated recordings at the same RMS lose about 3 dB halfway through
+that fade. For an independent pair, OR `MotorLayer::equal_power` into the
+higher layer's `bank` field. The mixer divides both linear weights by their
+Euclidean length so their squared sum stays at unity. The flag affects
+only the interval below that layer. It changes neither the coast/drive
+load fade nor the crank clock. Leave headroom for coincident peaks and
+keep phase-aligned pairs linear.
+
+The first layer of each bank must have no flags. Unsupported bits reject
+the binding. The layout is unchanged. Older engines reject flagged banks,
+so use the matching engine when opting in.
+
+### Native playback start
+
+A fixed-step host can set `VICE_GAMEPLAY_AUDIO_SYNC=1` to exclude cold
+first-frame rendering and device setup from the next simulation interval.
+Previously a long first draw could enqueue 30 ticks of obsolete sound
+before the device consumed a single gameplay block. On successful device
+start only, rebase the wall clock once and prime 6,144 silent stereo frames
+(128 ms at 48 kHz) instead of 2,048. The reserve covers initial update
+jitter. It is a queue target, not a measurement of speaker latency.
+
+Pending input is delivered on its next eligible tick. No samples are
+dropped to catch up. Subsequent stalls and the completion-to-completion
+frame trace remain observable. Variable-step, unavailable-device, offline
+and default launches keep their previous timing.

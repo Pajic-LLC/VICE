@@ -147,7 +147,9 @@ Vec3& operator+=(Vec3& left, const Vec3 right) noexcept {
         std::isfinite(disk->v) && std::isfinite(disk->radius_degrees) &&
         disk->u >= 0.0F && disk->u <= 1.0F && disk->v >= 0.0F && disk->v <= 1.0F &&
         disk->radius_degrees >= 0.1F && disk->radius_degrees <= 15.0F);
-    return valid_disk && render::valid_environment_id(source.stable_id) && source.manifest_fingerprint != 0U &&
+    const bool valid_density = !source.aerial_density_per_meter || (source.scope == render::EnvironmentScope::global &&
+        std::isfinite(*source.aerial_density_per_meter) && *source.aerial_density_per_meter >= 0.0F);
+    return valid_disk && valid_density && render::valid_environment_id(source.stable_id) && source.manifest_fingerprint != 0U &&
         safe_image_path(source.image_source) && render::valid(source.scope) &&
         (!hdr_source || source.color_space == render::TextureColorSpace::linear) &&
         std::isfinite(source.intensity) && source.intensity >= 0.0F &&
@@ -756,6 +758,13 @@ ParseResult parse_source_manifest(const std::string_view source_text) {
                 return result;
             }
             intensity_seen = true;
+        } else if (keyword == "aerial_density_per_meter") {
+            float density = 0.0F;
+            if (parsed.aerial_density_per_meter || !(values >> density) || !std::isfinite(density) || density < 0.0F) {
+                fail("aerial density must be one finite nonnegative inverse-metre value.");
+                return result;
+            }
+            parsed.aerial_density_per_meter = density;
         } else if (keyword == "background_intensity") {
             if (background_intensity_seen || !(values >> parsed.background_intensity)) {
                 fail(background_intensity_seen ? "background intensity is duplicated." :
@@ -868,6 +877,8 @@ CookResult cook(
     asset.intensity = source.intensity;
     asset.background_intensity = source.background_intensity;
     if (asset.background_intensity > 0.0F) asset.version = render::environment_asset_format_version_v3;
+    asset.aerial_density_per_meter = source.aerial_density_per_meter;
+    if (asset.aerial_density_per_meter) asset.version = render::environment_asset_format_version_v4;
     asset.rotation_radians = source.rotation_degrees * pi / 180.0F;
     asset.scope = source.scope;
     asset.irradiance_width = source.irradiance_width;

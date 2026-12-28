@@ -1,0 +1,112 @@
+// Procedural page/texel storage with per-lane readback for two independent
+// paths. Compare the exact physical (slot, x, y) of each tap, not just color.
+static const uint VICE_VIRTUAL_TEXTURE_TILE_EXTENT = 128u;
+RWStructuredBuffer<uint> Result : register(u0);
+static uint lane, offset, tap_count;
+static uint4 description;
+
+uint hash_value(uint x) {
+    x ^= x >> 16; x *= 0x7feb352du; x ^= x >> 15; x *= 0x846ca68bu;
+    return x ^ (x >> 16);
+}
+uint2 half_ceil(uint2 e) { return max((e + 1u) / 2u, 1u); }
+uint4 vice_virtual_record(uint table, uint index) {
+    uint2 size = description.xy;
+    uint level = 0u, rem = index - description.w;
+    for (;;) {
+        const uint2 tiles = (size + 127u) / 128u;
+        if (rem < tiles.x * tiles.y) break;
+        rem -= tiles.x * tiles.y;
+        size = half_ceil(size);
+        ++level;
+    }
+    const uint cols = (size.x + 127u) / 128u;
+    const uint extra = min(hash_value(lane / 32u + index) % 4u, description.z - level - 1u);
+    const uint2 parent = uint2(rem % cols, rem / cols) >> extra;
+    return uint4(hash_value((level + extra) * 31u + parent.x + parent.y * 131u),
+                 level + extra, parent);
+}
+void vice_virtual_mark_demand(uint index) {
+    uint unused;
+    InterlockedOr(Result[offset + 4u + index / 32u], 1u << (index % 32u), unused);
+}
+float4 vice_virtual_read_tile(uint slot, uint2 texel) {
+    const uint ix = offset + 8u + 3u * tap_count++;
+    Result[ix] = slot; Result[ix + 1u] = texel.x; Result[ix + 2u] = texel.y;
+    const uint v = hash_value(slot ^ hash_value(texel.x) ^ hash_value(texel.y + 241u));
+    return float4(v & 255u, (v >> 8) & 255u, (v >> 16) & 255u, v >> 24) / 255.0;
+}
+
+@PRODUCTION_SAMPLER@
+
+// Brute-force scalar reference: wrap, find level/page, resolve fallback and
+// report demand independently on every tap.
+float4 reference_texel(int2 coord, uint level) {
+    uint base = description.w;
+    uint2 size = description.xy;
+    for (uint m = 0; m < level; ++m) {
+        base += ((size.x + 127u) / 128u) * ((size.y + 127u) / 128u);
+        size = half_ceil(size);
+    }
+    const uint2 wrapped = uint2((coord % int2(size) + int2(size)) % int2(size));
+    const uint index = base + (wrapped.y / 128u) * ((size.x + 127u) / 128u) + wrapped.x / 128u;
+    const uint4 page = vice_virtual_record(0, index);
+    if (@REF_REQUESTS@ && page.y > level) vice_virtual_mark_demand(index);
+    uint2 resolved = size;
+    for (uint m = level; m < page.y; ++m) resolved = half_ceil(resolved);
+    const float2 center = (float2(wrapped) + 0.5) / float2(size);
+    const uint2 address = min(uint2(floor(center * float2(resolved))), resolved - 1u);
+    return vice_virtual_read_tile(page.x, address - page.zw * 128u);
+}
+float4 reference_mip(uint level, float2 uv, bool linear_filter) {
+    uint2 size = description.xy;
+    for (uint m = 0; m < level; ++m) size = half_ceil(size);
+    const float2 pos = uv * float2(size) - 0.5;
+    if (!linear_filter) return reference_texel(int2(floor(pos + 0.5)), level);
+    const int2 p = int2(floor(pos));
+    const float4 a = reference_texel(p, level);
+    const float4 b = reference_texel(p + int2(1, 0), level);
+    const float4 c = reference_texel(p + int2(0, 1), level);
+    const float4 d = reference_texel(p + int2(1, 1), level);
+    return lerp(lerp(a, b, frac(pos.x)), lerp(c, d, frac(pos.x)), frac(pos.y));
+}
+
+[numthreads(32,1,1)]
+void vt_probe(uint3 dispatch : SV_DispatchThreadID) {
+    lane = dispatch.x;
+    const uint k = hash_value(lane);
+    const uint2 dims[] = {uint2(1,1),uint2(1,257),uint2(257,1),uint2(127,129),
+        uint2(128,128),uint2(129,127),uint2(256,512),uint2(511,347),
+        uint2(641,513),uint2(193,239),uint2(2,3),uint2(512,512)};
+    const uint2 d = dims[lane % 12u];
+    uint2 e = d; uint count = 1u;
+    while (any(e > 1u)) { e = half_ceil(e); ++count; }
+    const uint m = (k & 2u) ? 0u : ((k >> 2) % count);
+    description = uint4(d, count, 1u);
+    e = d; for (uint t = 0; t < m; ++t) e = half_ceil(e);
+    int2 q = int2(int((k >> 5) % (e.x * 5u)) - int(e.x * 2u),
+                  int((k >> 13) % (e.y * 5u)) - int(e.y * 2u));
+    const uint n = (k >> 20) % 9u;
+    if (n < 4u) q = int2((n & 1u) ? 127 : -1, (n & 2u) ? 127 : -1);
+    if (n == 4u) q = int2(e) - 1;
+    if (n == 5u) q = int2(-129, 256);
+    const float2 blend = float2(k & 15u, (k >> 8) & 15u) / 16.0;
+    const float2 uv = (float2(q) + 0.5 + blend) / float2(e);
+    const bool linear_filter = (lane & 4u) != 0;
+    for (uint path = 0; path < 2u; ++path) {
+        offset = lane * 64u + path * 32u; tap_count = 0u;
+        Result[offset+4] = 0; Result[offset+5] = 0;
+        for (uint j = 8; j < 32; ++j) Result[offset+j] = 0xababababu;
+        DeviceMemoryBarrier();
+        float4 value = path ? vice_sample_virtual_mip(description, 0, m, uv, linear_filter)
+                            : reference_mip(m, uv, linear_filter);
+        if ((lane & 8u) && m + 1u < count) {
+            const float4 upper = path ? vice_sample_virtual_mip(description, 0, m+1u, uv, linear_filter)
+                                      : reference_mip(m+1u, uv, linear_filter);
+            value = lerp(value, upper, 0.375);
+        }
+        Result[offset] = asuint(value.x); Result[offset+1] = asuint(value.y);
+        Result[offset+2] = asuint(value.z); Result[offset+3] = asuint(value.w);
+        Result[offset+6] = lane; Result[offset+7] = tap_count;
+    }
+}

@@ -13,7 +13,9 @@ struct MotorRoom {
     struct Delay {
         std::array<float,4096> line{};
         unsigned cursor=0;
-        float low=0,wet=0,feedback=0;
+        float wet=0,feedback=0;
+        std::array<std::array<float,4096>,4> diffuse{};
+        std::array<float,4> damp{};
     };
     Delay current{},scratch{};
     float send=0,decay=0;
@@ -24,10 +26,24 @@ struct MotorRoom {
         d.feedback+=.001F*(decay-d.feedback);
         auto tap=[&](unsigned frames){return d.line[(d.cursor-frames)&4095U];};
         const float a=tap(859),b=tap(1279),c=tap(2617),e=tap(3943);
-        d.low+=.32F*((c+e)*.5F-d.low);
-        d.line[d.cursor]=input*d.wet+d.feedback*d.low;
+        // Four mutually coupled wall paths. The Householder reflection
+        // preserves energy before damping and bounded feedback. Keep the
+        // early returns separate so successive transients stay distinct.
+        constexpr std::array<unsigned,4> length{1499,2081,2999,3911};
+        float sum=0;
+        for(unsigned i=0;i<4;++i){
+            const float past=d.diffuse[i][(d.cursor-length[i])&4095U];
+            d.damp[i]+=.49F*(past-d.damp[i]);
+            sum+=d.damp[i];
+        }
+        const float drive=input*d.wet;
+        d.line[d.cursor]=drive;
+        for(unsigned i=0;i<4;++i)
+            d.diffuse[i][d.cursor]=drive*.5F+d.feedback*(d.damp[i]-.5F*sum);
         d.cursor=(d.cursor+1)&4095U;
-        return {.39F*a+.17F*b+.3F*c,.39F*b+.17F*a+.3F*e};
+        const auto& f=d.damp;
+        return {.49F*a+.11F*b+.23F*c+.32F*(f[0]+f[1]-f[2]+f[3]),
+                .49F*b+.11F*a+.23F*e+.32F*(f[0]-f[1]+f[2]+f[3])};
     }
 };
 // One clock for the entire bank. World emitter time is seconds at 3600 rpm.
@@ -37,19 +53,23 @@ struct Powertrain {
         const Sound* sound;
         double turns;
         float rpm, gain;
+        bool equal_power;
     };
     std::array<std::vector<Layer>, 4> banks;
     struct State { float rpm, load, boost, gain; };
     State from{}, to{};
 
     bool add(const Sound& sound, const MotorLayer& layer) {
-        if (layer.bank >= banks.size() || !std::isfinite(layer.gain) ||
+        const auto index = layer.bank & ~MotorLayer::equal_power;
+        const bool power = (layer.bank & MotorLayer::equal_power) != 0;
+        if (index >= banks.size() || !std::isfinite(layer.gain) ||
             layer.gain < 0 || layer.gain > 1 || !layer.turns || sound.samples.empty()) return false;
         const double turns = layer.turns;
         const float rpm = static_cast<float>(turns * 2880000.0 / static_cast<double>(sound.samples.size()));
-        auto& bank = banks[layer.bank];
+        auto& bank = banks[index];
+        if (power && bank.empty()) return false;
         if (rpm < 100 || rpm > 30000 || (!bank.empty() && bank.back().rpm >= rpm)) return false;
-        bank.push_back({&sound, turns, rpm, layer.gain});
+        bank.push_back({&sound, turns, rpm, layer.gain, power});
         return true;
     }
     static float sample(const Layer& layer, double turns) {
@@ -68,8 +88,11 @@ struct Powertrain {
         if (hi == bank.begin()) return sample(*hi, phase);
         const auto& lo = *(hi - 1);
         const float t = (rpm - lo.rpm) / (hi->rpm - lo.rpm);
-        // Linear fade for crank-aligned harmonics. Avoid doubling coherent tones.
-        return std::lerp(sample(lo, phase), sample(*hi, phase), t);
+        // Preserve the linear ratio. For unrelated recordings normalize
+        // the sum of squared weights, leaving phase and endpoints intact.
+        const float mix = std::lerp(sample(lo, phase), sample(*hi, phase), t);
+        if (!hi->equal_power) return mix;
+        return mix / std::sqrt(t*t + (1.F-t)*(1.F-t));
     }
     struct Path {
         float doppler = 1, cabin = 0, alpha = 1;
