@@ -1,4 +1,5 @@
 #include <vice/runtime/hiz_occlusion.hpp>
+#include <vice/render/constant_ring.hpp>
 
 #include "hiz_occlusion_shaders.hpp"
 
@@ -179,7 +180,9 @@ bool RuntimeHiZOcclusionCuller::initialize(
     constants_desc.usage = render::BufferUsage::uniform;
     constants_desc.memory = render::MemoryLocation::cpu_to_gpu;
     constants_desc.debug_name = "VICE Runtime Hi-Z occlusion constants";
-    auto constants = device.create_buffer(constants_desc);
+    auto constants = render::create_frame_buffered_uniform(
+        device, sizeof(HiZOcclusionConstants), "VICE Runtime Hi-Z occlusion constants"
+    );
 
     render::BufferDesc zero_desc;
     zero_desc.size = sizeof(std::uint32_t);

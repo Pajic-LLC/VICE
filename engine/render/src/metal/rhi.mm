@@ -1,4 +1,5 @@
 #import "compute_pipeline.hpp"
+#import "native_access.hpp"
 #import "ray_tracing.hpp"
 #import "pass_profile.hpp"
 
@@ -1242,21 +1243,24 @@ public:
         const std::uint64_t offset,
         const std::uint64_t size
     ) override {
-        auto* metal_buffer = dynamic_cast<MetalBuffer*>(&buffer);
+        Buffer& resolved = buffer.binding_buffer();
+        const std::uint64_t resolved_offset = buffer.binding_offset() + offset;
+        auto* metal_buffer = dynamic_cast<MetalBuffer*>(&resolved);
         if (!binding_allowed(binding, ShaderRegisterClass::constant_buffer) ||
-            metal_buffer == nullptr || !has_usage(buffer.usage(), BufferUsage::uniform) ||
-            offset > buffer.size() || (size != 0U && size > buffer.size() - offset)) {
+            metal_buffer == nullptr || !has_usage(resolved.usage(), BufferUsage::uniform) ||
+            offset > buffer.size() || (size != 0U && size > buffer.size() - offset) ||
+            resolved_offset > resolved.size()) {
             return false;
         }
         const std::uint64_t resolved_size = size == 0U ? buffer.size() - offset : size;
-        if (resolved_size == 0U) {
+        if (resolved_size == 0U || resolved_size > resolved.size() - resolved_offset) {
             return false;
         }
         upsert_bound(MetalBoundResource{
             .key = binding,
             .kind = MetalBoundKind::constant_buffer,
             .buffer = metal_buffer,
-            .offset = offset,
+            .offset = resolved_offset,
             .size = resolved_size,
         });
         return true;
@@ -1372,21 +1376,24 @@ public:
         const std::uint64_t offset,
         const std::uint64_t size
     ) override {
-        auto* metal_buffer = dynamic_cast<MetalBuffer*>(&buffer);
+        Buffer& resolved = buffer.binding_buffer();
+        const std::uint64_t resolved_offset = buffer.binding_offset() + offset;
+        auto* metal_buffer = dynamic_cast<MetalBuffer*>(&resolved);
         if (!compute_binding_allowed(binding, ShaderRegisterClass::constant_buffer) ||
-            metal_buffer == nullptr || !has_usage(buffer.usage(), BufferUsage::uniform) ||
-            offset > buffer.size() || (size != 0U && size > buffer.size() - offset)) {
+            metal_buffer == nullptr || !has_usage(resolved.usage(), BufferUsage::uniform) ||
+            offset > buffer.size() || (size != 0U && size > buffer.size() - offset) ||
+            resolved_offset > resolved.size()) {
             return false;
         }
         const std::uint64_t resolved_size = size == 0U ? buffer.size() - offset : size;
-        if (resolved_size == 0U) {
+        if (resolved_size == 0U || resolved_size > resolved.size() - resolved_offset) {
             return false;
         }
         upsert_compute_bound(MetalBoundResource{
             .key = binding,
             .kind = MetalBoundKind::constant_buffer,
             .buffer = metal_buffer,
-            .offset = offset,
+            .offset = resolved_offset,
             .size = resolved_size,
         });
         return true;
@@ -1727,6 +1734,12 @@ public:
     }
 
     [[nodiscard]] id<MTLCommandBuffer> native() const noexcept { return command_buffer_; }
+    bool end_active_encoder() {
+        if (render_encoder_ != nil) {
+            return end_render_pass();
+        }
+        return command_buffer_ != nil;
+    }
     void begin_profile() { profile_.sample_start(); }
     void report_profile(std::uint64_t submission) const { profile_.report(submission); }
 
@@ -2766,6 +2779,7 @@ public:
     }
 
     [[nodiscard]] bool valid() const noexcept { return device_ != nil && command_queue_ != nil; }
+    [[nodiscard]] id<MTLDevice> native_device() const noexcept { return device_; }
     [[nodiscard]] Backend backend() const noexcept override { return Backend::metal; }
     [[nodiscard]] std::uint64_t allocated_memory_bytes() const noexcept override {
         return device_.currentAllocatedSize;
@@ -3391,6 +3405,30 @@ private:
 };
 
 } // namespace
+
+namespace metal_detail {
+
+id<MTLDevice> native_device(Device& device) noexcept {
+    auto* metal = dynamic_cast<MetalDevice*>(&device);
+    return metal != nullptr ? metal->native_device() : nil;
+}
+
+id<MTLCommandBuffer> native_command_buffer(CommandList& commands) noexcept {
+    auto* metal = dynamic_cast<MetalCommandList*>(&commands);
+    return metal != nullptr ? metal->native() : nil;
+}
+
+id<MTLTexture> native_texture(Texture& texture) noexcept {
+    auto* metal = dynamic_cast<MetalTexture*>(&texture);
+    return metal != nullptr ? metal->native() : nil;
+}
+
+bool end_encoders(CommandList& commands) noexcept {
+    auto* metal = dynamic_cast<MetalCommandList*>(&commands);
+    return metal != nullptr && metal->end_active_encoder();
+}
+
+} // namespace metal_detail
 
 std::unique_ptr<Device> Device::create() {
     @autoreleasepool {

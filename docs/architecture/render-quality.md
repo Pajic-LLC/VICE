@@ -21,6 +21,12 @@ An explicit `VICE_GAMEPLAY_RENDER_PROFILE` keeps the existing review-profile pat
 
 Lighting reference captures that are not gameplay keep the historical full-fidelity defaults unless a quality tier is set.
 
+## Render scale and upscaling
+
+High and ultra keep a 1.0 scene scale. Medium on devices without hardware ray tracing enables dynamic resolution from 0.67 to 1.0 and targets 60 fps. `VICE_RENDER_SCALE` accepts `dynamic` or a fixed scale in `(0, 1]`. `VICE_UPSCALER` accepts `automatic`, `none`, `bilinear`, `spatial`, or `temporal`.
+
+The runtime upscaler interface is vendor-neutral. Apple devices use MetalFX spatial scaling when it is available. Other devices use bilinear upscaling. Temporal requests currently use the spatial path.
+
 ## Follow-up
 
-MetalFX, dynamic resolution scaling, and a multi-frame constant-buffer allocator are separate work. Empty indirect meshlet draws remain until the renderer can skip them without a CPU readback.
+Empty indirect meshlet draws remain until the renderer can skip them without a CPU readback. A temporal upscaler can replace the current spatial path later.

@@ -1,4 +1,5 @@
 #include <vice/runtime/ray_ambient_occlusion.hpp>
+#include <vice/render/constant_ring.hpp>
 
 #include <vice/render/shader_asset.hpp>
 
@@ -354,7 +355,11 @@ bool RuntimeRayAmbientOcclusionPass::initialize(
     constants_desc.usage = render::BufferUsage::uniform;
     constants_desc.memory = render::MemoryLocation::cpu_to_gpu;
     constants_desc.debug_name = "VICE Runtime ray ambient-occlusion constants";
-    auto constants = device.create_buffer(constants_desc);
+    auto constants = render::create_frame_buffered_uniform(
+        device,
+        sizeof(RuntimeRayAmbientOcclusionConstants),
+        "VICE Runtime ray ambient-occlusion constants"
+    );
     if (!pipeline || !constants) {
         set_diagnostics(diagnostics, "VICE Runtime could not create ray ambient-occlusion compute resources.");
         return false;

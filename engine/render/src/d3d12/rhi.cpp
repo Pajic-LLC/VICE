@@ -1448,17 +1448,20 @@ public:
         const std::uint64_t offset,
         const std::uint64_t size
     ) override {
-        auto* native_buffer = dynamic_cast<D3D12Buffer*>(&buffer);
+        Buffer& resolved = buffer.binding_buffer();
+        auto* native_buffer = dynamic_cast<D3D12Buffer*>(&resolved);
+        const std::uint64_t resolved_offset = buffer.binding_offset() + offset;
         if (!binding_allowed(binding, ShaderRegisterClass::constant_buffer) ||
-            native_buffer == nullptr || !has_usage(buffer.usage(), BufferUsage::uniform) ||
-            offset > buffer.size() || (size != 0U && size > buffer.size() - offset)) {
+            native_buffer == nullptr || !has_usage(resolved.usage(), BufferUsage::uniform) ||
+            offset > buffer.size() || (size != 0U && size > buffer.size() - offset) ||
+            resolved_offset > resolved.size()) {
             return false;
         }
         PendingBinding pending;
         pending.key = binding;
         pending.kind = PendingBindingKind::constant_buffer;
         pending.buffer = native_buffer;
-        pending.constant_offset = offset;
+        pending.constant_offset = resolved_offset;
         pending.constant_size = size;
         upsert_binding(pending_bindings_, bindings_dirty_, std::move(pending));
         return true;
@@ -1574,17 +1577,20 @@ public:
         const std::uint64_t offset,
         const std::uint64_t size
     ) override {
-        auto* native_buffer = dynamic_cast<D3D12Buffer*>(&buffer);
+        Buffer& resolved = buffer.binding_buffer();
+        auto* native_buffer = dynamic_cast<D3D12Buffer*>(&resolved);
+        const std::uint64_t resolved_offset = buffer.binding_offset() + offset;
         if (!compute_binding_allowed(binding, ShaderRegisterClass::constant_buffer) ||
-            native_buffer == nullptr || !has_usage(buffer.usage(), BufferUsage::uniform) ||
-            offset > buffer.size() || (size != 0U && size > buffer.size() - offset)) {
+            native_buffer == nullptr || !has_usage(resolved.usage(), BufferUsage::uniform) ||
+            offset > buffer.size() || (size != 0U && size > buffer.size() - offset) ||
+            resolved_offset > resolved.size()) {
             return false;
         }
         PendingBinding pending;
         pending.key = binding;
         pending.kind = PendingBindingKind::constant_buffer;
         pending.buffer = native_buffer;
-        pending.constant_offset = offset;
+        pending.constant_offset = resolved_offset;
         pending.constant_size = size;
         upsert_binding(pending_compute_bindings_, compute_bindings_dirty_, std::move(pending));
         return true;
