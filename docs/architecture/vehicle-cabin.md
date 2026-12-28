@@ -38,3 +38,22 @@ of wheels touching the road. Continue updates when coasting. The returned
 gain follows pressure and measured slowing, releases progressively and fades
 to zero at rest. Apply it to the additional friction layers. Keep ordinary
 road noise separate. Neither envelope changes vehicle controls or physics.
+
+## Service braking
+
+Call `ServiceBrake::step` from `drive_feedback.hpp` once per 120 Hz update
+with the latest vehicle observation, normalized pedal travel, configured
+brake force in newtons, estimated tire friction coefficient and front bias.
+Pass the resulting pressure and front share to the tire controls. Keep
+parking, reverse admission and the stationary hold under driver policy.
+
+Pressure builds progressively, responds to load transfer and tapers at
+walking speed. The controller estimates remaining longitudinal grip from
+the previous lateral forces. It cannot predict a surface change or detect
+individual wheel lock. The tire solver still enforces the contact limits.
+
+Use `grip_use` to blend tire recordings under braking or cornering. It
+measures the fraction of the estimated force capacity in use by grounded
+wheels, including longitudinal forces when wheel spin is zero. Gate friction
+audio separately with speed and pedal effort. Coast and release updates
+are required even when the service brake is disengaged.

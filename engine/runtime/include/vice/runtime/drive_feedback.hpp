@@ -20,6 +20,54 @@ inline DrivingPad driving_pad(const GamepadSnapshot& p,bool modal) noexcept {
             held(B::right_shoulder),!modal&&held(B::right_thumb),!modal&&held(B::left_thumb),
             tap(B::view),tap(B::dpad_right)};
 }
+// Opt-in 120 Hz service brake. Keep parking, interlocks and stationary
+// holds separate. Brake force is the chassis full-pedal force in newtons.
+struct BrakeResponse {
+    float pressure = 0, front_share = 0, grip_use = 0;
+};
+
+class ServiceBrake {
+    float hydraulic_ = 0;
+
+public:
+    BrakeResponse step(const VehicleSnapshot& v, float pedal, float force_n,
+                       float friction, float front_bias) noexcept {
+        if (!std::isfinite(pedal) || !std::isfinite(v.forward_speed) ||
+            !(force_n > 0 && std::isfinite(force_n) && friction > 0 && friction <= 10 &&
+              front_bias >= 0 && front_bias <= 1)) {
+            hydraulic_ = 0;
+            return {};
+        }
+        pedal = std::clamp(pedal, 0.F, 1.F);
+        // Soft first travel with full authority at the end of the stroke.
+        const float target = pedal * (.62F + .38F * pedal);
+        hydraulic_ += (target - hydraulic_) * (target > hydraulic_ ? .205F : .31F);
+        if (hydraulic_ < .0001F && target == 0) hydraulic_ = 0;
+
+        float normal = 0, front = 0, used = 0, room = 0;
+        for (unsigned i = 0; i < 4; ++i) {
+            const auto& w = v.wheels[i];
+            if (!w.grounded || !(w.normal_force > 0 && std::isfinite(w.normal_force)) ||
+                !std::isfinite(w.longitudinal_force) || !std::isfinite(w.lateral_force)) continue;
+            normal += w.normal_force;
+            if (i < 2) front += w.normal_force;
+            const float capacity = w.normal_force * friction;
+            const float side = std::min(1.F, std::abs(w.lateral_force) / capacity);
+            room += capacity * std::sqrt(1.F - side * side);
+            used += std::min(capacity, std::hypot(w.longitudinal_force, w.lateral_force));
+        }
+        if (!(normal * friction > 0 && std::isfinite(normal * friction)))
+            return {0, front_bias, 0};
+        // Follow longitudinal load transfer while retaining the authored
+        // bias. Ease the final metres to reduce rebound at standstill.
+        const float bias = std::lerp(front_bias, front / normal, .65F);
+        const float travel = std::clamp(std::abs(v.forward_speed) / 3.F, 0.F, 1.F);
+        const float effort = hydraulic_ * std::lerp(.42F, 1.F, travel);
+        return {std::min(effort, room / force_n), bias,
+                std::clamp(used / (normal * friction), 0.F, 1.F)};
+    }
+};
+
 struct RoadFeedback {
     float driven_spin=0, scrub=0, radio=0;
     void observe(const TireMotion& motion,float front_drive,float dt) noexcept {
