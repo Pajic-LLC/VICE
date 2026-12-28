@@ -39,7 +39,7 @@ RuntimeRendererDiagnostics runtime_renderer_diagnostics(
             .submit_seconds = profile.submit_seconds,
             // Unsupported/default backend timing and absent GPU timestamps
             // must not be presented as a measured zero-duration frame.
-            .gpu_seconds = std::isfinite(profile.gpu_seconds) && profile.gpu_seconds > 0.0
+            .gpu_seconds = profile.gpu_time_measured
                 ? std::optional<double>{profile.gpu_seconds} : std::nullopt,
             .geometry_resident_logical_bytes = profile.geometry_bytes,
             .conventional_texture_resident_logical_bytes = profile.texture_bytes,

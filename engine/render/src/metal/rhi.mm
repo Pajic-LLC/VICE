@@ -13,6 +13,7 @@
 #include <vice/platform/native_window.hpp>
 #include <vice/render/pipeline_layout.hpp>
 #include <vice/render/rhi.hpp>
+#include <vice/render/submission_timings.hpp>
 #include <vice/render/texture_startup_memory_ledger.hpp>
 
 #include <algorithm>
@@ -3273,6 +3274,12 @@ public:
         return submitted_gpu_seconds_;
     }
 
+    [[nodiscard]] std::optional<double> completed_gpu_seconds(SubmissionId id) const noexcept override {
+        retire_completed_locked();
+        std::lock_guard lock{submission_mutex_};
+        return submission_timings_.seconds(id);
+    }
+
     [[nodiscard]] SubmissionId completed_submission() const noexcept override {
         retire_completed_locked();
         return completed_submission_.load(std::memory_order_acquire);
@@ -3381,9 +3388,8 @@ private:
             } else {
                 const auto start = command_buffer.GPUStartTime;
                 const auto end = command_buffer.GPUEndTime;
-                if (start > 0.0 && end >= start) {
-                    submitted_gpu_seconds_ += end - start;
-                }
+                submission_timings_.record(front.id, start, end);
+                submitted_gpu_seconds_ += submission_timings_.seconds(front.id).value_or(0.0);
                 if (auto* metal_commands = dynamic_cast<MetalCommandList*>(front.commands.get())) {
                     metal_commands->report_profile(front.id);
                 }
@@ -3398,6 +3404,7 @@ private:
     DeviceCapabilities capabilities_{};
     mutable std::mutex submission_mutex_;
     mutable std::deque<InFlightSubmission> in_flight_;
+    mutable SubmissionTimings submission_timings_;
     mutable double submitted_gpu_seconds_ = 0.0;
     SubmissionId submitted_submission_ = invalid_submission;
     mutable std::atomic<SubmissionId> completed_submission_{invalid_submission};

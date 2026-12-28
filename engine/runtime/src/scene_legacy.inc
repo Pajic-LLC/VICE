@@ -2328,10 +2328,10 @@ struct RuntimeSceneRenderer::State {
         bool complete_ray_scene = false;
         bool swap_cascades = false;
         std::array<bool, runtime_point_shadow_light_count> swap_point_slots{};
-        double gpu_start = 0.0;
     };
     std::array<PendingSceneFrame, render::max_frames_in_flight> pending_frames{};
     std::uint64_t scene_frame_index = 0U;
+    render::SubmissionId last_timed_submission = render::invalid_submission;
     double last_completed_gpu_seconds = 0.0;
     double last_frame_seconds = 0.0;
     std::chrono::steady_clock::time_point last_frame_time{};
@@ -3040,8 +3040,12 @@ bool RuntimeSceneRenderer::complete_pending_scene_slot(
     if (pending.swap_cascades) {
         std::swap(state_->directional_shadow_snapshot, state_->next_directional_shadow_snapshot);
     }
-    state_->last_completed_gpu_seconds =
-        state_->device->submitted_gpu_seconds() - pending.gpu_start;
+    // Slot order during a resize/drain need not be submission order.
+    if (pending.submission > state_->last_timed_submission) {
+        state_->last_timed_submission = pending.submission;
+        state_->last_completed_gpu_seconds =
+            state_->device->completed_gpu_seconds(pending.submission).value_or(0.0);
+    }
     pending = {};
     return true;
 }
@@ -3384,7 +3388,6 @@ bool RuntimeSceneRenderer::render_legacy(
         return std::chrono::duration<double>(end - start).count();
     };
     const auto residency_start = Clock::now();
-    const double gpu_start = state_->device->submitted_gpu_seconds();
     legacy_forward_profile_.clear();
     state_->direct_scene_constants.begin_frame();
 
@@ -6337,6 +6340,7 @@ bool RuntimeSceneRenderer::render_legacy(
         set_diagnostics(diagnostics, "VICE Runtime scene submission failed.");
         return false;
     }
+    frame_profile_.scene_submission = submission;
     const bool defer_completion = swapchain != nullptr && target == nullptr && !capture_visibility;
     if (defer_completion) {
         auto& pending = state_->pending_frames[frame_slot];
@@ -6348,10 +6352,12 @@ bool RuntimeSceneRenderer::render_legacy(
         for (std::size_t slot = 0; slot < point_shadow_views.size(); ++slot) {
             pending.swap_point_slots[slot] = point_shadow_views[slot].has_value();
         }
-        pending.gpu_start = gpu_start;
         ++state_->scene_frame_index;
         frame_profile_.submit_seconds = elapsed(submit_start, Clock::now());
-        frame_profile_.gpu_seconds = state_->last_completed_gpu_seconds;
+        // Do not label an older completed frame as the newly submitted frame.
+        const auto measured = state_->device->completed_gpu_seconds(submission);
+        frame_profile_.gpu_seconds = measured.value_or(0.0);
+        frame_profile_.gpu_time_measured = measured.has_value();
     } else {
         if (!state_->device->wait_for_submission(submission)) {
             set_diagnostics(diagnostics, "VICE Runtime scene submission failed.");
@@ -6370,7 +6376,10 @@ bool RuntimeSceneRenderer::render_legacy(
         }
         if (uses_shadow_cascades) std::swap(state_->directional_shadow_snapshot, next_shadows);
         frame_profile_.submit_seconds = elapsed(submit_start, Clock::now());
-        frame_profile_.gpu_seconds = state_->device->submitted_gpu_seconds() - gpu_start;
+        const auto measured = state_->device->completed_gpu_seconds(submission);
+        frame_profile_.gpu_seconds = measured.value_or(0.0);
+        frame_profile_.gpu_time_measured = measured.has_value();
+        state_->last_timed_submission = submission;
         state_->last_completed_gpu_seconds = frame_profile_.gpu_seconds;
     }
     if (capture_visibility) {

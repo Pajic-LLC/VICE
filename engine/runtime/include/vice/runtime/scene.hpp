@@ -356,7 +356,7 @@ struct RuntimeRenderFrameProfile {
     double prepare_seconds = 0.0;   // Visibility, frame constants and ray scene preparation.
     double encode_seconds = 0.0;    // Command encoding before the main submit.
     double submit_seconds = 0.0;    // Main submit and completion wait.
-    double gpu_seconds = 0.0;       // Completed submissions across the frame.
+    double gpu_seconds = 0.0;       // Only this scene submission, if already measured.
     std::uint64_t geometry_bytes = 0U;
     std::uint64_t texture_bytes = 0U;
     std::size_t geometry_resources = 0U;
@@ -380,6 +380,8 @@ struct RuntimeRenderFrameProfile {
     bool virtual_instances_sampled = false;
     std::uint64_t conventional_texture_residency_generation = 0U;
     RuntimeMaterialCacheTelemetry material_cache{};
+    render::SubmissionId scene_submission = render::invalid_submission;
+    bool gpu_time_measured = false;
 };
 
 struct RuntimeLegacyForwardSubmission {

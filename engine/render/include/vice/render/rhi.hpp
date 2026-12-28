@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string_view>
 
@@ -884,6 +885,11 @@ public:
     virtual bool wait_idle() = 0;
 
     [[nodiscard]] virtual std::unique_ptr<Swapchain> create_swapchain(platform::Window& window) = 0;
+    // Nonblocking. A duration belongs only to this device's exact completed
+    // submission. Unsupported, pending, failed, invalid and expired IDs return null.
+    [[nodiscard]] virtual std::optional<double> completed_gpu_seconds(SubmissionId) const noexcept {
+        return std::nullopt;
+    }
 };
 
 } // namespace vice::render
