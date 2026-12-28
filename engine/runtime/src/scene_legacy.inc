@@ -3542,19 +3542,19 @@ bool RuntimeSceneRenderer::render_legacy(
         return true;
     }
     if (!resize(metrics, diagnostics)) return false;
-    if (state_->uploaded_blur_pixels != state_->background_blur_pixels) {
-        const ToneMapConstants constants = make_tone_map_constants(
-            state_->exposure,
-            state_->vignette_intensity,
-            state_->background_blur_pixels,
-            state_->color_grade
-        );
-        if (!state_->tone_map_constants->write(0U, std::as_bytes(std::span{&constants, 1}))) {
-            set_diagnostics(diagnostics, "VICE Runtime could not update scene focus blur.");
-            return false;
-        }
-        state_->uploaded_blur_pixels = state_->background_blur_pixels;
+    // Ring slots start empty. Write the current grade, exposure, and blur into
+    // the active slot so every in-flight frame sees the same tone-map state.
+    const ToneMapConstants constants = make_tone_map_constants(
+        state_->exposure,
+        state_->vignette_intensity,
+        state_->background_blur_pixels,
+        state_->color_grade
+    );
+    if (!state_->tone_map_constants->write(0U, std::as_bytes(std::span{&constants, 1}))) {
+        set_diagnostics(diagnostics, "VICE Runtime could not update tone-map constants.");
+        return false;
     }
+    state_->uploaded_blur_pixels = state_->background_blur_pixels;
     if (!state_->scene_color || !state_->temporal_color_history[0] ||
         !state_->temporal_color_history[1] || !state_->depth_history[0] ||
         !state_->depth_history[1] || !state_->motion_vectors || !state_->bloom_extract ||
