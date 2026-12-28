@@ -338,7 +338,7 @@ and diffuse GI history and creates no additional GI image or ray dispatch
 when that path is already active. It is not a free or global quality toggle.
 Qualify both appearance and frame cost in the actual consumer before adoption.
 
-Neutral native test (same Metal/DX12 host for stock and opted in, linear HDR):
+Neutral native test (same Metal host for stock and opted in, linear HDR). The current reference host requires Metal; a Windows build or shader cook is not a D3D12 pixel comparison:
 
 ```sh
 python tools/render_reference/opaque_forward_bounce_gate.py --phase cook --tools build/tools --work /tmp/vice-forward-bounce

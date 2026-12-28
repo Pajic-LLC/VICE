@@ -1,4 +1,4 @@
-"""Qualify opt-in ordinary forward diffuse-bounce without game content (Metal/DX12).
+"""Qualify opt-in ordinary forward diffuse-bounce without game content on the native Metal reference host.
 
 Run --phase cook first; the staged projects can then be captured in a separate
 GPU window. The stock and candidate materials use the same binary and ordinary
