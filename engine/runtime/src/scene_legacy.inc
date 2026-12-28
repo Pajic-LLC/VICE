@@ -428,11 +428,18 @@ static constexpr std::array tone_map_fragment_resources{
 
 struct ToneMapConstants {
     float exposure = 1.0F;
-    float vignette_intensity = 0.12F;
+    float vignette_intensity = runtime_default_vignette_intensity;
     float vignette_inner = 0.35F;
     float vignette_outer = 1.50F;
     float background_blur_pixels = 0.0F;
-    float padding[3]{};
+    float blur_padding[3]{};
+    float contrast = 1.06F;
+    float saturation = 0.94F;
+    float temperature = 0.035F;
+    float tint = 0.0F;
+    float lift[4]{0.0F, 0.0F, 0.0F, 0.0F};
+    float gamma[4]{1.0F, 1.0F, 1.0F, 0.0F};
+    float gain[4]{1.0F, 1.0F, 1.0F, 0.0F};
 };
 
 struct BloomConstants {
@@ -552,7 +559,7 @@ struct TaaConstants {
 };
 
 static_assert(sizeof(GpuDefaultFrame) == 64U);
-static_assert(sizeof(ToneMapConstants) == 32U);
+static_assert(sizeof(ToneMapConstants) == 96U);
 static_assert(sizeof(BloomConstants) == 32U);
 static_assert(sizeof(SceneLightConstants) == 48U);
 static_assert(sizeof(SceneReflectionProjectionConstants) == 96U);
@@ -665,6 +672,10 @@ constexpr std::string_view tone_map_hlsl_source = R"(
 cbuffer ToneMapFrame : register(b0) {
     float4 tone_map_data;
     float4 focus_blur;
+    float4 grade_control;
+    float4 grade_lift;
+    float4 grade_gamma;
+    float4 grade_gain;
 };
 Texture2D<float4> scene_color : register(t0);
 Texture2D<float4> exposure_history : register(t1);
@@ -696,6 +707,28 @@ float3 vice_aces_fitted(float3 color) {
     const float d = 0.59;
     const float e = 0.14;
     return saturate((color * (a * color + b)) / (color * (c * color + d) + e));
+}
+float3 vice_apply_color_grade(float3 color) {
+    const float temperature = clamp(grade_control.z, -1.0, 1.0);
+    const float tint = clamp(grade_control.w, -1.0, 1.0);
+    color.r *= 1.0 + temperature * 0.18 + tint * 0.06;
+    color.g *= 1.0 - tint * 0.12;
+    color.b *= 1.0 - temperature * 0.18 + tint * 0.06;
+    color = pow(max(color * max(grade_gain.rgb, 0.0) + grade_lift.rgb, 0.0),
+        1.0 / max(grade_gamma.rgb, 0.0001));
+    const float contrast = max(grade_control.x, 0.0);
+    color = (color - 0.18) * contrast + 0.18;
+    color = max(color, 0.0);
+    const float luma = dot(color, float3(0.2126, 0.7152, 0.0722));
+    color = luma + (color - luma) * max(grade_control.y, 0.0);
+    return max(color, 0.0);
+}
+float3 vice_filmic_tonemap(float3 color) {
+    float3 mapped = vice_aces_fitted(color);
+    const float luma = dot(mapped, float3(0.2126, 0.7152, 0.0722));
+    const float highlight = saturate((luma - 0.65) / 0.35);
+    const float desaturate = highlight * highlight * (3.0 - 2.0 * highlight) * 0.42;
+    return saturate(luma + (mapped - luma) * (1.0 - desaturate));
 }
 float vice_linear_to_srgb_channel(float value) {
     value = saturate(value);
@@ -746,7 +779,7 @@ float4 vice_runtime_tonemap_fs(ToneMapVertexOut input) : SV_Target0 {
     const float vignette = 1.0 - saturate(tone_map_data.y) *
         smoothstep(tone_map_data.z, tone_map_data.w, radius_squared);
     hdr *= vignette;
-    const float3 mapped = vice_aces_fitted(hdr);
+    const float3 mapped = vice_filmic_tonemap(vice_apply_color_grade(hdr));
     return float4(
         vice_linear_to_srgb_channel(mapped.r),
         vice_linear_to_srgb_channel(mapped.g),
@@ -762,6 +795,10 @@ using namespace metal;
 struct ToneMapFrame {
     float4 tone_map_data;
     float4 focus_blur;
+    float4 grade_control;
+    float4 grade_lift;
+    float4 grade_gamma;
+    float4 grade_gain;
 };
 struct ToneMapVertexOut {
     float4 position [[position]];
@@ -790,6 +827,28 @@ float3 vice_aces_fitted(float3 color) {
     constexpr float d = 0.59;
     constexpr float e = 0.14;
     return clamp((color * (a * color + b)) / (color * (c * color + d) + e), 0.0, 1.0);
+}
+float3 vice_apply_color_grade(float3 color, constant ToneMapFrame& frame) {
+    const float temperature = clamp(frame.grade_control.z, -1.0f, 1.0f);
+    const float tint = clamp(frame.grade_control.w, -1.0f, 1.0f);
+    color.r *= 1.0f + temperature * 0.18f + tint * 0.06f;
+    color.g *= 1.0f - tint * 0.12f;
+    color.b *= 1.0f - temperature * 0.18f + tint * 0.06f;
+    color = pow(max(color * max(frame.grade_gain.rgb, float3(0.0f)) + frame.grade_lift.rgb, float3(0.0f)),
+        1.0f / max(frame.grade_gamma.rgb, float3(0.0001f)));
+    const float contrast = max(frame.grade_control.x, 0.0f);
+    color = (color - 0.18f) * contrast + 0.18f;
+    color = max(color, float3(0.0f));
+    const float luma = dot(color, float3(0.2126f, 0.7152f, 0.0722f));
+    color = luma + (color - luma) * max(frame.grade_control.y, 0.0f);
+    return max(color, float3(0.0f));
+}
+float3 vice_filmic_tonemap(float3 color) {
+    float3 mapped = vice_aces_fitted(color);
+    const float luma = dot(mapped, float3(0.2126f, 0.7152f, 0.0722f));
+    const float highlight = clamp((luma - 0.65f) / 0.35f, 0.0f, 1.0f);
+    const float desaturate = highlight * highlight * (3.0f - 2.0f * highlight) * 0.42f;
+    return clamp(luma + (mapped - luma) * (1.0f - desaturate), 0.0f, 1.0f);
 }
 float vice_linear_to_srgb_channel(float value) {
     value = clamp(value, 0.0, 1.0);
@@ -845,7 +904,7 @@ fragment float4 vice_runtime_tonemap_fs(
     const float vignette = 1.0 - clamp(frame.tone_map_data.y, 0.0, 1.0) *
         smoothstep(frame.tone_map_data.z, frame.tone_map_data.w, radius_squared);
     hdr *= vignette;
-    const float3 mapped = vice_aces_fitted(hdr);
+    const float3 mapped = vice_filmic_tonemap(vice_apply_color_grade(hdr, frame));
     return float4(
         vice_linear_to_srgb_channel(mapped.r),
         vice_linear_to_srgb_channel(mapped.g),
@@ -1404,15 +1463,55 @@ RuntimeAtmosphereFrame runtime_atmosphere_frame(
     return frame;
 }
 
+float runtime_atmosphere_optical_depth(
+    const float camera_height,
+    const float surface_height,
+    const float distance,
+    const RuntimeAtmosphereSettings& settings
+) noexcept {
+    if (!std::isfinite(distance) || distance <= 0.0F) return 0.0F;
+    const float density = std::isfinite(settings.aerial_density)
+        ? std::max(settings.aerial_density, 0.0F)
+        : 0.0F;
+    if (density <= 0.0F) return 0.0F;
+    const float falloff = std::isfinite(settings.height_falloff)
+        ? std::max(settings.height_falloff, 0.0F)
+        : 0.0F;
+    if (falloff <= 0.000001F || !std::isfinite(camera_height) || !std::isfinite(surface_height)) {
+        return density * distance;
+    }
+    const float base = std::isfinite(settings.fog_base_height) ? settings.fog_base_height : 0.0F;
+    const float camera_relative_height = camera_height - base;
+    const float delta_height = surface_height - camera_height;
+    const float scaled = falloff * delta_height;
+    if (std::abs(scaled) < 0.0001F) {
+        return density * std::exp(-falloff * camera_relative_height) * distance;
+    }
+    return density * std::exp(-falloff * camera_relative_height) *
+        (1.0F - std::exp(-scaled)) / scaled * distance;
+}
+
+float runtime_atmosphere_height_transmittance(
+    const float camera_height,
+    const float surface_height,
+    const float distance,
+    const RuntimeAtmosphereSettings& settings
+) noexcept {
+    return std::clamp(
+        std::exp(-runtime_atmosphere_optical_depth(
+            camera_height, surface_height, distance, settings
+        )),
+        0.0F,
+        1.0F
+    );
+}
+
 float runtime_atmosphere_transmittance(
     const float distance,
     const RuntimeAtmosphereSettings& settings
 ) noexcept {
-    if (!std::isfinite(distance) || distance <= 0.0F) return 1.0F;
-    const float density = std::isfinite(settings.aerial_density)
-        ? std::max(settings.aerial_density, 0.0F)
-        : 0.0F;
-    return std::clamp(std::exp(-density * distance), 0.0F, 1.0F);
+    const float base = std::isfinite(settings.fog_base_height) ? settings.fog_base_height : 0.0F;
+    return runtime_atmosphere_height_transmittance(base, base, distance, settings);
 }
 
 math::Vec3 evaluate_runtime_sky_radiance(
@@ -2102,7 +2201,7 @@ math::Mat4 runtime_model_matrix(const RenderMeshInstance& instance) noexcept {
     constants.atmosphere_sun_color[0] = atmosphere.sun_color.x;
     constants.atmosphere_sun_color[1] = atmosphere.sun_color.y;
     constants.atmosphere_sun_color[2] = atmosphere.sun_color.z;
-    constants.atmosphere_sun_color[3] = 1.0F;
+    constants.atmosphere_sun_color[3] = atmosphere.settings.fog_base_height;
     constants.atmosphere_parameters[0] = atmosphere.settings.rayleigh_strength;
     constants.atmosphere_parameters[1] = atmosphere.settings.mie_strength;
     constants.atmosphere_parameters[2] = atmosphere.settings.mie_anisotropy;
@@ -2113,7 +2212,7 @@ math::Mat4 runtime_model_matrix(const RenderMeshInstance& instance) noexcept {
     constants.atmosphere_ground_albedo[0] = atmosphere.settings.ground_albedo.x;
     constants.atmosphere_ground_albedo[1] = atmosphere.settings.ground_albedo.y;
     constants.atmosphere_ground_albedo[2] = atmosphere.settings.ground_albedo.z;
-    constants.atmosphere_ground_albedo[3] = 1.0F;
+    constants.atmosphere_ground_albedo[3] = atmosphere.settings.height_falloff;
 
     for (std::size_t light_slot = 0U; light_slot < point_shadow_views.size(); ++light_slot) {
         if (!point_shadow_views[light_slot].has_value()) continue;
@@ -2316,10 +2415,13 @@ struct RuntimeSceneRenderer::State {
     std::uint64_t gpu_material_texture_generation = 0U;
     std::size_t history_write_index = 0U;
     float exposure = 1.0F;
-    float bloom_threshold = 1.0F;
-    float bloom_soft_knee = 0.5F;
-    float bloom_strength = 0.08F;
-    float vignette_intensity = 0.12F;
+    float bloom_threshold = runtime_default_bloom_threshold;
+    float bloom_soft_knee = runtime_default_bloom_soft_knee;
+    float bloom_strength = runtime_default_bloom_strength;
+    float vignette_intensity = runtime_default_vignette_intensity;
+    RuntimeColorGradeSettings color_grade = default_runtime_color_grade();
+    RuntimeVisualQualitySettings visual_quality =
+        runtime_visual_quality_settings(RuntimeVisualQualityTier::medium);
     float background_blur_pixels = 0.0F;
     float uploaded_blur_pixels = 0.0F;
     bool initialized = false;
@@ -2336,6 +2438,26 @@ struct RuntimeSceneRenderer::State {
     double last_frame_seconds = 0.0;
     std::chrono::steady_clock::time_point last_frame_time{};
 };
+
+[[nodiscard]] ToneMapConstants make_tone_map_constants(
+    const float exposure,
+    const float vignette_intensity,
+    const float background_blur_pixels,
+    const RuntimeColorGradeSettings& grade
+) noexcept {
+    return ToneMapConstants{
+        .exposure = exposure,
+        .vignette_intensity = vignette_intensity,
+        .background_blur_pixels = background_blur_pixels,
+        .contrast = grade.contrast,
+        .saturation = grade.saturation,
+        .temperature = grade.temperature,
+        .tint = grade.tint,
+        .lift = {grade.lift.x, grade.lift.y, grade.lift.z, 0.0F},
+        .gamma = {grade.gamma.x, grade.gamma.y, grade.gamma.z, 0.0F},
+        .gain = {grade.gain.x, grade.gain.y, grade.gain.z, 0.0F},
+    };
+}
 
 RuntimeSceneRenderer::RuntimeSceneRenderer() : state_{std::make_unique<State>()} {}
 RuntimeSceneRenderer::~RuntimeSceneRenderer() {
@@ -2849,11 +2971,12 @@ bool RuntimeSceneRenderer::initialize(
         set_diagnostics(diagnostics, "VICE Runtime could not create tone-map resources.");
         return false;
     }
-    const ToneMapConstants default_tone_map_constants{
-        .exposure = state_->exposure,
-        .vignette_intensity = state_->vignette_intensity,
-        .background_blur_pixels = state_->uploaded_blur_pixels,
-    };
+    const ToneMapConstants default_tone_map_constants = make_tone_map_constants(
+        state_->exposure,
+        state_->vignette_intensity,
+        state_->uploaded_blur_pixels,
+        state_->color_grade
+    );
     if (!state_->tone_map_constants->write(
             0U,
             std::as_bytes(std::span{&default_tone_map_constants, 1})
@@ -3008,6 +3131,9 @@ bool RuntimeSceneRenderer::initialize(
 
 
     state_->initialized = true;
+    state_->visual_quality = runtime_visual_quality_settings(
+        runtime_default_visual_quality_tier(device.capabilities().ray_tracing)
+    );
     if (diagnostics != nullptr) diagnostics->clear();
     return true;
 }
@@ -3232,11 +3358,12 @@ bool RuntimeSceneRenderer::set_exposure(
         set_diagnostics(diagnostics, "Runtime exposure must be finite and greater than zero.");
         return false;
     }
-    const ToneMapConstants constants{
-        .exposure = exposure,
-        .vignette_intensity = state_->vignette_intensity,
-        .background_blur_pixels = state_->uploaded_blur_pixels,
-    };
+    const ToneMapConstants constants = make_tone_map_constants(
+        exposure,
+        state_->vignette_intensity,
+        state_->uploaded_blur_pixels,
+        state_->color_grade
+    );
     if (!state_->tone_map_constants->write(0U, std::as_bytes(std::span{&constants, 1}))) {
         set_diagnostics(diagnostics, "VICE Runtime could not update tone-map exposure.");
         return false;
@@ -3290,6 +3417,56 @@ bool RuntimeSceneRenderer::set_bloom(
     return true;
 }
 
+bool RuntimeSceneRenderer::set_color_grade(
+    const RuntimeColorGradeSettings settings,
+    std::string* const diagnostics
+) {
+    if (state_ == nullptr || !state_->initialized || state_->tone_map_constants == nullptr) {
+        set_diagnostics(diagnostics, "Runtime scene renderer is not initialized.");
+        return false;
+    }
+    if (!runtime_color_grade_settings_valid(settings)) {
+        set_diagnostics(diagnostics, "Runtime color grade settings must be finite and physically usable.");
+        return false;
+    }
+    const ToneMapConstants constants = make_tone_map_constants(
+        state_->exposure,
+        state_->vignette_intensity,
+        state_->uploaded_blur_pixels,
+        settings
+    );
+    if (!state_->tone_map_constants->write(0U, std::as_bytes(std::span{&constants, 1}))) {
+        set_diagnostics(diagnostics, "VICE Runtime could not update color grade.");
+        return false;
+    }
+    state_->color_grade = settings;
+    if (diagnostics != nullptr) diagnostics->clear();
+    return true;
+}
+
+RuntimeColorGradeSettings RuntimeSceneRenderer::color_grade() const noexcept {
+    return state_ == nullptr ? default_runtime_color_grade() : state_->color_grade;
+}
+
+bool RuntimeSceneRenderer::set_visual_quality_tier(
+    const RuntimeVisualQualityTier tier,
+    std::string* const diagnostics
+) {
+    if (state_ == nullptr || !state_->initialized) {
+        set_diagnostics(diagnostics, "Runtime scene renderer is not initialized.");
+        return false;
+    }
+    state_->visual_quality = runtime_visual_quality_settings(tier);
+    if (diagnostics != nullptr) diagnostics->clear();
+    return true;
+}
+
+RuntimeVisualQualitySettings RuntimeSceneRenderer::visual_quality() const noexcept {
+    return state_ == nullptr
+        ? runtime_visual_quality_settings(RuntimeVisualQualityTier::medium)
+        : state_->visual_quality;
+}
+
 bool RuntimeSceneRenderer::set_vignette(
     const float intensity,
     std::string* const diagnostics
@@ -3302,11 +3479,12 @@ bool RuntimeSceneRenderer::set_vignette(
         set_diagnostics(diagnostics, "Runtime vignette intensity must be finite and in [0, 1].");
         return false;
     }
-    const ToneMapConstants constants{
-        .exposure = state_->exposure,
-        .vignette_intensity = intensity,
-        .background_blur_pixels = state_->uploaded_blur_pixels,
-    };
+    const ToneMapConstants constants = make_tone_map_constants(
+        state_->exposure,
+        intensity,
+        state_->uploaded_blur_pixels,
+        state_->color_grade
+    );
     if (!state_->tone_map_constants->write(0U, std::as_bytes(std::span{&constants, 1}))) {
         set_diagnostics(diagnostics, "VICE Runtime could not update vignette intensity.");
         return false;
@@ -3360,11 +3538,12 @@ bool RuntimeSceneRenderer::render_legacy(
     }
     if (!resize(metrics, diagnostics)) return false;
     if (state_->uploaded_blur_pixels != state_->background_blur_pixels) {
-        const ToneMapConstants constants{
-            .exposure = state_->exposure,
-            .vignette_intensity = state_->vignette_intensity,
-            .background_blur_pixels = state_->background_blur_pixels,
-        };
+        const ToneMapConstants constants = make_tone_map_constants(
+            state_->exposure,
+            state_->vignette_intensity,
+            state_->background_blur_pixels,
+            state_->color_grade
+        );
         if (!state_->tone_map_constants->write(0U, std::as_bytes(std::span{&constants, 1}))) {
             set_diagnostics(diagnostics, "VICE Runtime could not update scene focus blur.");
             return false;
@@ -5096,6 +5275,8 @@ bool RuntimeSceneRenderer::render_legacy(
     fallback_frame.environment_metadata[1] = global_environment.rotation_radians;
     fallback_frame.environment_metadata[2] = global_environment.max_specular_lod;
     fallback_frame.environment_metadata[3] = global_environment.available ? 1.0F : 0.0F;
+    fallback_frame.light_metadata[1] = atmosphere.settings.aerial_density;
+    fallback_frame.light_metadata[2] = atmosphere.settings.height_falloff;
     fallback_frame.lights = lit_constants.lights;
     if (shadow_view) {
         for (std::size_t i = 0; i < runtime_shadow_cascade_count; ++i) {
@@ -5619,7 +5800,7 @@ bool RuntimeSceneRenderer::render_legacy(
     legacy_frame.atmosphere_sun_color[0] = atmosphere.sun_color.x;
     legacy_frame.atmosphere_sun_color[1] = atmosphere.sun_color.y;
     legacy_frame.atmosphere_sun_color[2] = atmosphere.sun_color.z;
-    legacy_frame.atmosphere_sun_color[3] = 1.0F;
+    legacy_frame.atmosphere_sun_color[3] = atmosphere.settings.fog_base_height;
     legacy_frame.atmosphere_parameters[0] = atmosphere.settings.rayleigh_strength;
     legacy_frame.atmosphere_parameters[1] = atmosphere.settings.mie_strength;
     legacy_frame.atmosphere_parameters[2] = atmosphere.settings.mie_anisotropy;
@@ -5634,7 +5815,7 @@ bool RuntimeSceneRenderer::render_legacy(
     legacy_frame.atmosphere_ground_albedo[0] = atmosphere.settings.ground_albedo.x;
     legacy_frame.atmosphere_ground_albedo[1] = atmosphere.settings.ground_albedo.y;
     legacy_frame.atmosphere_ground_albedo[2] = atmosphere.settings.ground_albedo.z;
-    legacy_frame.atmosphere_ground_albedo[3] = 1.0F;
+    legacy_frame.atmosphere_ground_albedo[3] = atmosphere.settings.height_falloff;
     for (std::size_t light_slot = 0U; light_slot < point_shadow_views.size(); ++light_slot) {
         if (!point_shadow_views[light_slot].has_value()) continue;
         const auto& point_view = *point_shadow_views[light_slot];

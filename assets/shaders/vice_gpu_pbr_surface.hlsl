@@ -402,10 +402,29 @@ float3 vice_aerial_radiance(float3 view_direction) {
     sky *= 0.35 + 0.65 * (1.0 - extinction);
     const float horizon = exp(-altitude / horizon_falloff);
     sky += sun_color * sun_intensity * horizon * float3(0.018, 0.011, 0.006);
+    const float sun_glow = pow(saturate(mu), 8.0) * mie_strength;
+    sky += sun_color * sun_intensity * sun_glow * float3(0.045, 0.028, 0.012);
     const float sun_height = saturate(sun_direction.y * 0.5 + 0.5);
     const float3 ground = max(atmosphere_ground_albedo.rgb, 0.0) *
         sun_color * (0.12 + sun_intensity * 0.07 * sun_height);
     return max(lerp(ground, sky, smoothstep(-0.08, 0.025, view_direction.y)), 0.0);
+}
+
+float vice_height_fog_optical_depth(float camera_height, float surface_height, float distance) {
+    const float density = max(atmosphere_parameters.w, 0.0);
+    if (density <= 0.0 || distance <= 0.0001) return 0.0;
+    const float falloff = atmosphere_ground_albedo.w;
+    if (falloff <= 0.000001) return density * distance;
+    const float camera_relative_height = camera_height - atmosphere_sun_color.w;
+    const float scaled = falloff * (surface_height - camera_height);
+    if (abs(scaled) < 0.0001) return density * exp(-falloff * camera_relative_height) * distance;
+    return density * exp(-falloff * camera_relative_height) * (1.0 - exp(-scaled)) / scaled * distance;
+}
+
+float vice_specular_occlusion(float visibility, float normal_view, float roughness) {
+    return saturate(
+        pow(max(normal_view + visibility, 0.0), exp2(-16.0 * roughness - 1.0)) - 1.0 + visibility
+    );
 }
 
 float3 vice_box_project_direction(
@@ -787,7 +806,9 @@ float3 vice_environment_source_0(
     const float3 raster_specular = environment_specular_0.SampleLevel(
         environment_sampler, vice_environment_uv(projected, metadata.y),
         saturate(roughness_value) * metadata.z
-    ).rgb * metadata.x * ray_ambient_occlusion;
+    ).rgb * metadata.x * vice_specular_occlusion(
+        ray_ambient_occlusion, normal_view, roughness_value
+    );
     float traced_weight;
     const float3 specular = vice_runtime_reflection_specular(pixel_position, raster_specular, traced_weight);
     fallback_weights = 1.0 - float2(gi_reliability, traced_weight);
@@ -1047,8 +1068,10 @@ float4 vice_gpu_pbr_fs(VertexOut input, bool front_face : SV_IsFrontFace) : SV_T
         const float3 camera_relative = input.world_position - camera_position.xyz;
         const float distance_to_camera = length(camera_relative);
         if (distance_to_camera > 0.0001) {
-            const float density = max(atmosphere_parameters.w, 0.0);
-            const float transmittance = exp(-density * distance_to_camera);
+            const float optical_depth = vice_height_fog_optical_depth(
+                camera_position.y, input.world_position.y, distance_to_camera
+            );
+            const float transmittance = exp(-optical_depth);
             const float3 aerial_radiance = vice_aerial_radiance(normalize(camera_relative));
             surface = surface * transmittance + aerial_radiance * (1.0 - transmittance);
         }

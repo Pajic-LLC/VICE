@@ -27,7 +27,10 @@ add_library(
     src/module_loader.cpp
     src/module_paths.cpp
     src/package_metadata.cpp
+    src/color_grade.cpp
     src/post_process.cpp
+    src/screen_space_ambient_occlusion.cpp
+    src/visual_quality.cpp
     src/ray_diffuse_gi.cpp
     src/ray_diffuse_gi_bridge.cpp
     src/ray_diffuse_gi_denoise.cpp

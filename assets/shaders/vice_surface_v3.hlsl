@@ -188,10 +188,29 @@ float3 vice_aerial_radiance(float3 view_direction) {
     sky *= 0.35 + 0.65 * (1.0 - extinction);
     const float horizon = exp(-altitude / horizon_falloff);
     sky += sun_color * sun_intensity * horizon * float3(0.018, 0.011, 0.006);
+    const float sun_glow = pow(saturate(mu), 8.0) * mie_strength;
+    sky += sun_color * sun_intensity * sun_glow * float3(0.045, 0.028, 0.012);
     const float sun_height = saturate(sun_direction.y * 0.5 + 0.5);
     const float3 ground = max(atmosphere_ground_albedo.rgb, 0.0) *
         sun_color * (0.12 + sun_intensity * 0.07 * sun_height);
     return max(lerp(ground, sky, smoothstep(-0.08, 0.025, view_direction.y)), 0.0);
+}
+
+float vice_height_fog_optical_depth(float camera_height, float surface_height, float distance) {
+    const float density = max(atmosphere_parameters.w, 0.0);
+    if (density <= 0.0 || distance <= 0.0001) return 0.0;
+    const float falloff = atmosphere_ground_albedo.w;
+    if (falloff <= 0.000001) return density * distance;
+    const float camera_relative_height = camera_height - atmosphere_sun_color.w;
+    const float scaled = falloff * (surface_height - camera_height);
+    if (abs(scaled) < 0.0001) return density * exp(-falloff * camera_relative_height) * distance;
+    return density * exp(-falloff * camera_relative_height) * (1.0 - exp(-scaled)) / scaled * distance;
+}
+
+float vice_specular_occlusion(float visibility, float normal_view, float roughness) {
+    return saturate(
+        pow(max(normal_view + visibility, 0.0), exp2(-16.0 * roughness - 1.0)) - 1.0 + visibility
+    );
 }
 
 float3 vice_box_project_direction(
@@ -913,8 +932,10 @@ float4 vice_shade_coated_surface(VertexOut input, float4 base_sample, float4 orm
         ).xyz;
         const float distance_to_camera = length(camera_relative);
         if (distance_to_camera > 0.0001) {
-            const float density = max(atmosphere_parameters.w, 0.0);
-            const float transmittance = exp(-density * distance_to_camera);
+            const float optical_depth = vice_height_fog_optical_depth(
+                camera_position.y, input.world_position.y, distance_to_camera
+            );
+            const float transmittance = exp(-optical_depth);
             const float3 aerial_radiance = vice_aerial_radiance(
                 normalize(camera_relative)
             );
@@ -996,7 +1017,9 @@ float4 vice_skin_fs(VertexOut input) : SV_Target0 {
     if (atmosphere_secondary.z >= .5) {
         const float3 camera_relative = mul(atmosphere_camera_from_model, float4(input.model_position, 1.0)).xyz;
         const float density = max(atmosphere_parameters.w, 0.0);
-        transmittance = exp(-density * length(camera_relative));
+        transmittance = exp(-vice_height_fog_optical_depth(
+            camera_position.y, input.world_position.y, length(camera_relative)
+        ));
     }
     return float4(max(0.0, shaded.rgb + (reflected_bounce - replaced) * transmittance), base.a);
 }

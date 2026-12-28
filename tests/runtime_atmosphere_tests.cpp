@@ -1,4 +1,7 @@
+#include <vice/runtime/color_grade.hpp>
 #include <vice/runtime/scene.hpp>
+#include <vice/runtime/screen_space_ambient_occlusion.hpp>
+#include <vice/runtime/visual_quality.hpp>
 
 #include <cassert>
 #include <cmath>
@@ -42,6 +45,7 @@ int main() {
     assert(nearly_equal(frame.sun_color.y, 0.8F));
     assert(nearly_equal(frame.sun_color.z, 0.6F));
     assert(nearly_equal(frame.sun_intensity, 5.0F));
+    assert(frame.settings.height_falloff > 0.0F);
 
     const auto toward_sun = runtime::evaluate_runtime_sky_radiance(frame.sun_direction, frame);
     const auto away_from_sun = runtime::evaluate_runtime_sky_radiance(
@@ -74,6 +78,63 @@ int main() {
     assert(nearly_equal(t0, 1.0F));
     assert(t100 < t0 && t100 > 0.0F);
     assert(t1000 < t100 && t1000 >= 0.0F);
+
+    const float ground = runtime::runtime_atmosphere_height_transmittance(
+        0.0F, 0.0F, 150.0F, frame.settings
+    );
+    const float elevated = runtime::runtime_atmosphere_height_transmittance(
+        40.0F, 40.0F, 150.0F, frame.settings
+    );
+    assert(elevated > ground);
+    const float looking_up = runtime::runtime_atmosphere_optical_depth(
+        0.0F, 30.0F, 80.0F, frame.settings
+    );
+    const float looking_level = runtime::runtime_atmosphere_optical_depth(
+        0.0F, 0.0F, 80.0F, frame.settings
+    );
+    assert(looking_up < looking_level);
+
+    runtime::RuntimeAtmosphereSettings uniform = frame.settings;
+    uniform.height_falloff = 0.0F;
+    const float uniform_ground = runtime::runtime_atmosphere_height_transmittance(
+        0.0F, 0.0F, 150.0F, uniform
+    );
+    const float uniform_elevated = runtime::runtime_atmosphere_height_transmittance(
+        40.0F, 40.0F, 150.0F, uniform
+    );
+    assert(nearly_equal(uniform_ground, uniform_elevated));
+
+    const auto grade = runtime::default_runtime_color_grade();
+    assert(runtime::runtime_color_grade_settings_valid(grade));
+    assert(grade.contrast > 1.0F);
+    assert(grade.saturation < 1.0F);
+    assert(grade.temperature > 0.0F);
+    assert(!grade.lut_enabled);
+    const auto graded = runtime::apply_runtime_color_grade({0.18F, 0.18F, 0.18F}, grade);
+    assert(finite_non_negative(graded));
+    const auto mapped = runtime::apply_runtime_filmic_tonemap({4.0F, 0.2F, 0.1F});
+    assert(mapped.x <= 1.0F && mapped.y <= 1.0F && mapped.z <= 1.0F);
+    const float mapped_luma = luminance(mapped);
+    assert(mapped.x - mapped_luma < 4.0F - 0.2F);
+    runtime::RuntimeColorGradeSettings invalid = grade;
+    invalid.gamma.x = 0.0F;
+    assert(!runtime::runtime_color_grade_settings_valid(invalid));
+
+    const auto medium = runtime::runtime_visual_quality_settings(runtime::RuntimeVisualQualityTier::medium);
+    const auto high = runtime::runtime_visual_quality_settings(runtime::RuntimeVisualQualityTier::high);
+    assert(medium.screen_space_ambient_occlusion);
+    assert(!medium.prefer_ray_ambient_occlusion);
+    assert(medium.specular_occlusion);
+    assert(high.prefer_ray_ambient_occlusion);
+    assert(runtime::runtime_default_visual_quality_tier(false) == runtime::RuntimeVisualQualityTier::medium);
+    assert(runtime::runtime_default_visual_quality_tier(true) == runtime::RuntimeVisualQualityTier::high);
+    assert(runtime::runtime_screen_space_ambient_occlusion_needed(false, true));
+    assert(!runtime::runtime_screen_space_ambient_occlusion_needed(true, true));
+    assert(runtime::runtime_screen_space_ambient_occlusion_horizon(8.0F, 7.4F, 0.4F, 0.85F) > 0.0F);
+    assert(nearly_equal(
+        runtime::runtime_screen_space_ambient_occlusion_horizon(8.0F, 8.2F, 0.4F, 0.85F),
+        0.0F
+    ));
 
     runtime::RenderMeshInstance far_instance;
     far_instance.spatial.global_position = {

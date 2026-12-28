@@ -7,12 +7,14 @@
 #include <vice/render/dynamic_resolution.hpp>
 #include <vice/render/rhi.hpp>
 #include <vice/render/upscaler.hpp>
+#include <vice/runtime/color_grade.hpp>
 #include <vice/runtime/directional_shadow.hpp>
 #include <vice/runtime/material_cache_telemetry.hpp>
 #include <vice/runtime/render_resolution.hpp>
 #include <vice/runtime/ray_diffuse_gi_settings.hpp>
 #include <vice/runtime/ray_tracing_telemetry.hpp>
 #include <vice/runtime/visibility.hpp>
+#include <vice/runtime/visual_quality.hpp>
 #include <vice/world/world.hpp>
 
 #include <array>
@@ -151,6 +153,9 @@ struct RuntimeAtmosphereSettings {
     float sun_angular_radius = 0.004675F;
     float aerial_density = 0.00045F;
     float horizon_falloff = 0.18F;
+    // Exponential height fog. Zero falloff keeps the historical uniform haze.
+    float height_falloff = 0.035F;
+    float fog_base_height = 0.0F;
     math::Vec3 ground_albedo{0.025F, 0.03F, 0.04F};
 };
 
@@ -233,6 +238,20 @@ struct RuntimePointShadowView {
 ) noexcept;
 
 [[nodiscard]] float runtime_atmosphere_transmittance(
+    float distance,
+    const RuntimeAtmosphereSettings& settings
+) noexcept;
+
+[[nodiscard]] float runtime_atmosphere_optical_depth(
+    float camera_height,
+    float surface_height,
+    float distance,
+    const RuntimeAtmosphereSettings& settings
+) noexcept;
+
+[[nodiscard]] float runtime_atmosphere_height_transmittance(
+    float camera_height,
+    float surface_height,
     float distance,
     const RuntimeAtmosphereSettings& settings
 ) noexcept;
@@ -341,6 +360,7 @@ struct RuntimeRenderDiagnostics {
     bool ray_reflections = true;
     bool reflection_hit_history = true;
     bool ray_ambient_occlusion = true;
+    bool screen_space_ambient_occlusion = true;
     bool temporal_antialiasing = true;
     bool reactive_transparency = true;
     bool local_reflection_probes = true;
@@ -429,6 +449,18 @@ public:
         float strength,
         std::string* diagnostics = nullptr
     );
+
+    [[nodiscard]] bool set_color_grade(
+        RuntimeColorGradeSettings settings,
+        std::string* diagnostics = nullptr
+    );
+    [[nodiscard]] RuntimeColorGradeSettings color_grade() const noexcept;
+
+    [[nodiscard]] bool set_visual_quality_tier(
+        RuntimeVisualQualityTier tier,
+        std::string* diagnostics = nullptr
+    );
+    [[nodiscard]] RuntimeVisualQualitySettings visual_quality() const noexcept;
 
     [[nodiscard]] bool set_vignette(
         float intensity,
