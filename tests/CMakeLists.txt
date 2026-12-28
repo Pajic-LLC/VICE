@@ -592,3 +592,5 @@ vice_enable_warnings(vice_upscaler_decorator_tests)
 add_test(NAME vice_upscaler_decorator_tests COMMAND vice_upscaler_decorator_tests)
 
 add_subdirectory(virtual_texture_filter)
+
+add_subdirectory(compute_skinning)
