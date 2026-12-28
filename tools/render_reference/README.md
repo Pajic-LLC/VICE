@@ -319,3 +319,17 @@ The [December 27 Metal measurements](evidence/ground-contact/metal-balanced-2026
 The stock VICE Lab world binds the older V2 `vice_lab_surface.vmat`. Its former depth bias was a fixed normalized offset, so the equivalent receiver displacement increased with the cascade span. The V2 directional receiver now uses the same metric, receiver-plane-corrected 3×3 PCF as the V3/V4 materials. It does not change those newer materials, their AO, the ray-shadow path, or any world's authored lighting.
 
 For a local A/B, supply the original V2 shader from base revision `ec2019d32979d8db9b15df10ec2b0e449675c19e` to `legacy_contact_bias_gate.py --baseline-shader <original.hlsl> --cli <vice> --capture <vice_render_reference> --work <fresh-output>`. The test cooks the shipped Lab material and checker texture in a neutral receiver scene. Open-floor and zero-sun captures isolate direct visibility at the same pixels; the measured grounded, raised and open controls must all pass. This is not a zoo beauty capture.
+
+### Unused reflection surface guide
+
+The interactive player need not render a surface guide when both ray reflections
+and diffuse GI are off. The raw renderer and reference captures retain it by
+default. To qualify this on a backend that can produce the control guide, build
+`vice` and `vice_render_reference`, then run:
+
+```sh
+python3 tools/render_reference/unused_surface_guide_gate.py --tools build/tools --out /tmp/vice-guide-qualification
+```
+
+This compares eight moving-camera frames of raw scene color, resolved history,
+display output and motion. It must not pass if the control cannot produce a guide.

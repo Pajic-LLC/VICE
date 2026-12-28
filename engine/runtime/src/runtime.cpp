@@ -495,6 +495,11 @@ int run_native_game(
         log(LogLevel::error, "VICE Runtime could not configure gameplay rendering: " + scene_diagnostics);
         return 1;
     }
+    // The interactive player never reads unused intermediate guide buffers.
+    // Keep the diagnostic renderer and offline capture contracts unchanged.
+    auto player_passes = scene_renderer.render_diagnostics();
+    player_passes.retain_unused_reflection_surface_guide = false;
+    scene_renderer.set_render_diagnostics(player_passes);
     log(LogLevel::info, "Presentation profile: " + std::string{review_profile_name(config.review_profile)});
     if (!config.review_profile_explicit) {
         log(

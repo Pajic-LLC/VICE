@@ -35,6 +35,8 @@ struct RuntimeRayDiffuseGiGpuPbrFrame final {
 
 inline thread_local RuntimeRayDiffuseGiGpuPbrFrame runtime_ray_diffuse_gi_gpu_pbr_frame{};
 
+void runtime_reflection_surface_guide_begin_frame(const RuntimeSceneRenderer* owner) noexcept;
+
 [[nodiscard]] inline bool runtime_ray_diffuse_gi_begin_gpu_pbr_frame(
     const RuntimeSceneRenderer* const owner
 ) noexcept {
