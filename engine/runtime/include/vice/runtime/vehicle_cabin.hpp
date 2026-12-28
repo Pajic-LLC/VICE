@@ -46,6 +46,8 @@ public:
 
 struct CabinVoicing {
     float bass=.47F, presence=.14F, reflection=.12F, width=1.06F;
+    bool direct_outside=false;
+    float rear_fill=0;
 };
 // Speaker pair plus a mono low-frequency path. Opposite door and
 // windshield reflections arrive after the direct path. Outside the
@@ -73,15 +75,17 @@ public:
             const float glass=taps_[i][(at_-(i?143U:119U))&511U];
             const float door=taps_[1-i][(at_-(i?229U:281U))&511U];
             taps_[i][at_]=mid_[i];
+            const float rear=taps_[i][(at_-(i?457U:383U))&511U];
             const float direct=center+(i?-side:side)+std::clamp(profile.bass,0.F,1.F)*(woofer_-dc_)
                 +std::clamp(profile.presence,0.F,.5F)*(dry-mid_[i]);
-            out[i]=direct+std::clamp(profile.reflection,0.F,.35F)*(glass+.6F*door);
+            out[i]=direct+std::clamp(profile.reflection,0.F,.35F)*(glass+.6F*door)
+                +std::clamp(profile.rear_fill,0.F,.25F)*(rear-.5F*door);
         }
         at_=(at_+1)&511U;
         for(unsigned i=0;i<2;++i){
-            const float outside=.28F*shell_[i]+.14F*shell_[1-i];
+            const float outside=profile.direct_outside?(i?r:l):.28F*shell_[i]+.14F*shell_[1-i];
             const float x=volume_*std::lerp(outside,out[i],inside_);
-            out[i]=std::abs(x)<.78F?x:std::copysign(.78F+.21F*std::tanh((std::abs(x)-.78F)/.21F),x);
+            out[i]=(profile.direct_outside && inside_<.00001F)?std::clamp(x,-1.F,1.F):std::abs(x)<.78F?x:std::copysign(.78F+.21F*std::tanh((std::abs(x)-.78F)/.21F),x);
         }
         return out;
     }

@@ -1,3 +1,4 @@
+#include <vice/runtime/brake_contact.hpp>
 #include <vice/runtime/vehicle_cabin.hpp>
 #include <vice/runtime/induction_voice.hpp>
 #include <vice/runtime/drive_feedback.hpp>
@@ -14,6 +15,27 @@ sdk::VehicleSnapshot observation(float speed=0,bool contact=true){sdk::VehicleSn
 constexpr double dt=1./120;
 int main(){
     {
+        g::BrakeContact left(42),right(143);
+        float energy=0,difference=0;
+        for(int i=0;i<24000;++i){
+            ck(left.step(0,30,.35F)==0 && right.step(1,0,.35F)==0,"rolling free or clamped at rest");
+        }
+        for(int i=0;i<24000;++i){
+            const float l=left.step(.8F,21,.35F),r=right.step(.8F,21,.35F);
+            ck(std::abs(l)<1 && std::abs(r)<1,"bounded friction");
+            energy+=l*l;
+            difference+=std::abs(l-r);
+        }
+        ck(energy>30 && difference>500,"decorrelated wheel contacts");
+        for(int i=0;i<18000;++i)left.step(0,0,.35F);
+        ck(left.step(0,1,.35F)==0 && left.step(1,1,0)==0,"release and invalid radius");
+        g::CabinStereo monitor;
+        monitor.profile.direct_outside=true;
+        monitor.profile.rear_fill=.2F;
+        for(int i=0;i<16000;++i)monitor.step(.3F,-.3F,1,1);
+        for(int i=0;i<16000;++i)monitor.step(0,0,0,1);
+        const auto pair=monitor.step(.94F,-.43F,0,1);
+        ck(std::abs(pair[0]-.94F)<.0001F && std::abs(pair[1]+.43F)<.0001F,"direct exterior stereo");
         g::RoadSteering slow,fast;
         for(int i=0;i<120;++i){
             slow.step(1,2,.008F);
