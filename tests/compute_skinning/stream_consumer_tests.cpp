@@ -16,17 +16,10 @@ int main() {
       metal ? ShaderSourceLanguage::metal : ShaderSourceLanguage::hlsl;
   auto vs = load_cooked_shader(gpu, VICE_SKIN_VS_MANIFEST);
   require(bool(vs), "position stream shader");
-  auto fs = gpu.create_shader_module(
-      {.stage = ShaderStage::fragment,
-       .language = language,
-       .source =
-           metal ? R"(
-#include <metal_stdlib>
-using namespace metal;
-fragment float4 skin_fs(){return float4(1,0,0,1);}
-)"
-                 : R"(float4 skin_fs():SV_Target0{return float4(1,0,0,1);})",
-       .entry_point = "skin_fs"});
+  // Match the cooked vertex stage's shader model. D3D12 rejects a graphics
+  // PSO combining a DXIL SM6.6 vertex stage with an FXC SM5.1 fragment stage.
+  auto fs = load_cooked_shader(gpu, VICE_SKIN_FS_MANIFEST);
+  require(bool(fs), "coverage fragment shader");
   const std::array attrs{VertexAttributeDesc{.semantic = "POSITION",
                                              .shader_location = 0,
                                              .format = VertexFormat::float32x3,
@@ -35,7 +28,7 @@ fragment float4 skin_fs(){return float4(1,0,0,1);}
                                                   .attributes = attrs}};
   GraphicsPipelineDesc desc;
   desc.vertex_shader = vs.module.get();
-  desc.fragment_shader = fs.get();
+  desc.fragment_shader = fs.module.get();
   desc.vertex_buffers = layouts;
   desc.color_format = TextureFormat::rgba16_float;
   desc.cull_mode = CullMode::none;
