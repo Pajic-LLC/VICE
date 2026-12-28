@@ -75,6 +75,8 @@ class System {
     // Deterministic stereo mixer, no device required; does not advance World time.
     [[nodiscard]] std::vector<float> render_audio(std::size_t frames) const;
     bool start_audio();
+    // Select a 12-period reserve for hosts rebasing at device start.
+    bool start_audio(bool synchronized);
     void stop_audio();
     [[nodiscard]] bool enabled() const noexcept;
 

@@ -43,7 +43,8 @@ AudioOutput::~AudioOutput() {
     if (impl_->initialized)
         ma_device_uninit(&impl_->device);
 }
-bool AudioOutput::start() {
+bool AudioOutput::start(bool synchronized) {
+    constexpr std::uint32_t period_frames = 512;
     if (impl_->running)
         return true;
     if (!impl_->initialized) {
@@ -53,13 +54,15 @@ bool AudioOutput::start() {
         config.sampleRate = 48000;
         config.dataCallback = &Impl::callback;
         config.pUserData = impl_.get();
-        config.periodSizeInFrames = 512;
+        config.periodSizeInFrames = period_frames;
         if (ma_device_init(nullptr, &config, &impl_->device) != MA_SUCCESS)
             return false;
         impl_->initialized = true;
     }
     impl_->read = 0;
-    impl_->write = 4096;
+    // Interleaved samples. When the runtime excludes cold frame setup
+    // from the first update, this is the only initial queue reserve.
+    impl_->write = 2 * period_frames * (synchronized ? 12U : 4U);
     std::fill(impl_->ring.begin(), impl_->ring.end(), 0.0F);
     impl_->running = ma_device_start(&impl_->device) == MA_SUCCESS;
     return impl_->running;

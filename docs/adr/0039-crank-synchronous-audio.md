@@ -165,3 +165,18 @@ keep phase-aligned pairs linear.
 The first layer of each bank must have no flags. Unsupported bits reject
 the binding. The layout is unchanged. Older engines reject flagged banks,
 so use the matching engine when opting in.
+
+### Native playback start
+
+A fixed-step host can set `VICE_GAMEPLAY_AUDIO_SYNC=1` to exclude cold
+first-frame rendering and device setup from the next simulation interval.
+Previously a long first draw could enqueue 30 ticks of obsolete sound
+before the device consumed a single gameplay block. On successful device
+start only, rebase the wall clock once and prime 6,144 silent stereo frames
+(128 ms at 48 kHz) instead of 2,048. The reserve covers initial update
+jitter. It is a queue target, not a measurement of speaker latency.
+
+Pending input is delivered on its next eligible tick. No samples are
+dropped to catch up. Subsequent stalls and the completion-to-completion
+frame trace remain observable. Variable-step, unavailable-device, offline
+and default launches keep their previous timing.

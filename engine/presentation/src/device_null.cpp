@@ -3,7 +3,7 @@ namespace vice::presentation {
 struct AudioOutput::Impl {};
 AudioOutput::AudioOutput() : impl_(std::make_unique<Impl>()) {}
 AudioOutput::~AudioOutput() = default;
-bool AudioOutput::start() { return false; }
+bool AudioOutput::start(bool) { return false; }
 void AudioOutput::stop() {}
 void AudioOutput::push(std::span<const float>) {}
 bool AudioOutput::active() const { return false; }
