@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string_view>
 
@@ -890,6 +891,12 @@ public:
     // Optional native backend facility. Device decorators forward this operation;
     // fallback upscalers continue to allocate through the caller's device.
     [[nodiscard]] virtual std::unique_ptr<Upscaler> create_native_spatial_upscaler();
+
+    // Nonblocking. A duration belongs only to this device's exact completed
+    // submission. Unsupported, pending, failed, invalid and expired IDs return null.
+    [[nodiscard]] virtual std::optional<double> completed_gpu_seconds(SubmissionId) const noexcept {
+        return std::nullopt;
+    }
 };
 
 } // namespace vice::render

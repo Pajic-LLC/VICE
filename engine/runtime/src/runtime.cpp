@@ -1,5 +1,6 @@
 #include <vice/runtime/gameplay_clock.hpp>
 #include <vice/runtime/gameplay_input.hpp>
+#include "frame_timing_queue.hpp"
 #include <vice/runtime/gamepad_input.hpp>
 #include <vice/runtime/runtime.hpp>
 #include <vice/presentation/system.hpp>
@@ -637,8 +638,36 @@ int run_native_game(
     if (const char* path = std::getenv("VICE_RUNTIME_TRACE"); path && *path) {
         trace.open(path, std::ios::out | std::ios::noreplace);
         if (!trace) log(LogLevel::error, "Cannot create a new runtime trace file.");
-        else trace << "frame,profile,width,height,wall_ms,sim_ms,update_ms,render_wall_ms,gpu_ms,device_bytes,fixed_ticks,discarded_ms,clock_ms,render_width,render_height,resolution\n";
+        else trace << "frame,profile,width,height,wall_ms,sim_ms,update_ms,render_wall_ms,gpu_ms,device_bytes,fixed_ticks,discarded_ms,clock_ms,render_width,render_height,resolution,scene_submission\n";
     }
+    struct FrameTimingRow {
+        render::SubmissionId submission{};
+        std::uint64_t frame{};
+        std::string_view profile{}, resolution{};
+        std::uint32_t width{}, height{}, render_width{}, render_height{};
+        double wall_ms{}, sim_ms{}, update_ms{}, render_wall_ms{};
+        std::uint64_t bytes{};
+        unsigned ticks{};
+        double discarded_ms{}, clock_ms{};
+    };
+    detail::FrameTimingQueue<FrameTimingRow> timing_queue;
+    std::optional<double> last_gpu_ms;
+    const auto emit_timing = [&](const FrameTimingRow& row, std::optional<double> seconds) {
+        last_gpu_ms = seconds ? std::optional{1000.0 * *seconds} : std::nullopt;
+        if (!trace.is_open()) return;
+        trace << row.frame << ',' << row.profile << ',' << row.width << ',' << row.height
+              << ',' << row.wall_ms << ',' << row.sim_ms << ',' << row.update_ms
+              << ',' << row.render_wall_ms << ',';
+        if (last_gpu_ms) trace << *last_gpu_ms; // Blank = not measured, not zero milliseconds.
+        trace << ',' << row.bytes << ',' << row.ticks << ',' << row.discarded_ms
+              << ',' << row.clock_ms << ',' << row.render_width << ',' << row.render_height
+              << ',' << row.resolution << ',' << row.submission << '\n';
+    };
+    const auto poll_timings = [&](bool finish = false) {
+        timing_queue.poll(render_device->completed_submission(), [&](render::SubmissionId id) {
+            return render_device->completed_gpu_seconds(id);
+        }, emit_timing, finish);
+    };
     double hud_elapsed = 0;
     auto previous_end = core::monotonic_now();
     bool continuous = false;
@@ -857,7 +886,6 @@ int run_native_game(
         last_update_seconds = std::chrono::duration<double>(render_begin - update_begin).count();
 
         const bool instrument = hud || trace.is_open();
-        const double gpu_start = instrument ? render_device->submitted_gpu_seconds() : 0;
         const auto render_frame=[&] {
             const auto view=lifecycle.resolve_local_view();
             const ScopedLocalFirstPerson presented(*runtime_project.world,view);
@@ -888,7 +916,7 @@ int run_native_game(
             const auto end = core::monotonic_now();
             const double interval = std::chrono::duration<double>(end - previous_end).count();
             previous_end = end;
-            const double gpu_ms = 1000 * (render_device->submitted_gpu_seconds() - gpu_start);
+            poll_timings();
             const auto bytes = render_device->allocated_memory_bytes();
             const auto profile = review_profile_name(config.review_profile);
             // Completion-to-completion intervals include event handling, sleep and stalls.
@@ -896,18 +924,20 @@ int run_native_game(
             if (continuous) {
                 history.push({frame_index, interval, last_update_seconds, last_render_seconds});
                 hud_elapsed += interval;
-                if (trace.is_open()) {
-                    trace << frame_index << ',' << profile << ',' << metrics.drawable_width << ','
-                          << metrics.drawable_height << ',' << interval * 1000 << ',' << simulated_seconds * 1000
-                          << ',' << last_update_seconds * 1000 << ',' << last_render_seconds * 1000
-                          << ',' << gpu_ms << ',' << bytes << ',' << (fixed ? simulated_ticks : 0)
-                          << ',' << (last_frame_seconds - delta_seconds) * 1000
-                          << ',' << last_frame_seconds * 1000;
-                    const auto* rendered = scene_renderer.raw_scene_color();
-                    trace << ',' << (rendered ? rendered->width() : 0U)
-                          << ',' << (rendered ? rendered->height() : 0U)
-                          << ',' << render_resolution_name(selected_render_resolution) << '\n';
-                }
+                const auto* rendered = scene_renderer.raw_scene_color();
+                timing_queue.push(FrameTimingRow{
+                    .submission = scene_renderer.frame_profile().scene_submission,
+                    .frame = frame_index, .profile = profile,
+                    .resolution = render_resolution_name(selected_render_resolution),
+                    .width = metrics.drawable_width, .height = metrics.drawable_height,
+                    .render_width = rendered ? rendered->width() : 0U,
+                    .render_height = rendered ? rendered->height() : 0U,
+                    .wall_ms = interval * 1000, .sim_ms = simulated_seconds * 1000,
+                    .update_ms = last_update_seconds * 1000, .render_wall_ms = last_render_seconds * 1000,
+                    .bytes = bytes, .ticks = fixed ? simulated_ticks : 0U,
+                    .discarded_ms = (last_frame_seconds - delta_seconds) * 1000,
+                    .clock_ms = last_frame_seconds * 1000,
+                }, emit_timing);
                 if (hud_elapsed >= 0.5) {
                     hud_elapsed = 0;
                     if (trace.is_open()) trace.flush();
@@ -918,7 +948,7 @@ int run_native_game(
                         hud_snapshot.p95_ms=cadence.p95_seconds*1000;
                         hud_snapshot.update_ms=last_update_seconds*1000;
                         hud_snapshot.render_wall_ms=last_render_seconds*1000;
-                        hud_snapshot.gpu_completed_ms=gpu_ms>0?std::optional{gpu_ms}:std::nullopt;
+                        hud_snapshot.gpu_completed_ms=last_gpu_ms;
                         hud_snapshot.device_allocated_bytes=bytes?std::optional{bytes}:std::nullopt;
                         refresh_hud();
                     }
@@ -942,6 +972,7 @@ int run_native_game(
         last_render_seconds
     );
     (void)render_device->wait_idle();
+    if (hud || trace.is_open()) poll_timings(true);
     lifecycle.stop();
     return exit_code;
 }
