@@ -562,3 +562,5 @@ vice_enable_warnings(vice_dynamic_resolution_tests)
 add_test(NAME vice_dynamic_resolution_tests COMMAND vice_dynamic_resolution_tests)
 
 add_subdirectory(virtual_texture_filter)
+
+add_subdirectory(compute_skinning)
