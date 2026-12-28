@@ -457,7 +457,7 @@ public:
     [[nodiscard]] RuntimeColorGradeSettings color_grade() const noexcept;
 
     [[nodiscard]] bool set_visual_quality_tier(
-        RuntimeVisualQualityTier tier,
+        RenderQualityTier tier,
         std::string* diagnostics = nullptr
     );
     [[nodiscard]] RuntimeVisualQualitySettings visual_quality() const noexcept;

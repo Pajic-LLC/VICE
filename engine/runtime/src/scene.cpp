@@ -75,7 +75,7 @@ struct RuntimeRayAmbientOcclusionRenderContext {
     bool enabled = false;
     bool screen_space = false;
     RuntimeVisualQualitySettings quality =
-        runtime_visual_quality_settings(RuntimeVisualQualityTier::medium);
+        runtime_visual_quality_settings(RenderQualityTier::medium);
     bool camera_depth_active = false;
     bool constants_ready = false;
     bool visibility_ready = false;

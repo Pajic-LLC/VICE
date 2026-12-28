@@ -21,11 +21,12 @@ The terminal pass applies an engine-owned color grade, then a tuned ACES
 filmic curve that desaturates bright highlights, then the existing sRGB OETF.
 Bloom defaults use a higher threshold and lower strength.
 
-When ray ambient occlusion is unavailable or disabled by quality tier,
-Runtime runs a screen-space horizon occlusion pass and binds that visibility
-through the existing ambient-occlusion path. Specular IBL uses a
-Lagarde-style specular occlusion term. Medium is the default tier on devices
-without hardware ray tracing.
+When ray ambient occlusion is unavailable or disabled by the ADR 0041
+quality tier, Runtime runs a screen-space horizon occlusion pass and binds
+that visibility through the existing ambient-occlusion path. Specular IBL
+uses a Lagarde-style specular occlusion term. SSAO sample counts follow
+`RenderQualityTier`. Medium remains the default on devices without
+`hardware_ray_tracing`.
 
 ## Rejected alternatives
 

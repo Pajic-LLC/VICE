@@ -2421,7 +2421,7 @@ struct RuntimeSceneRenderer::State {
     float vignette_intensity = runtime_default_vignette_intensity;
     RuntimeColorGradeSettings color_grade = default_runtime_color_grade();
     RuntimeVisualQualitySettings visual_quality =
-        runtime_visual_quality_settings(RuntimeVisualQualityTier::medium);
+        runtime_visual_quality_settings(RenderQualityTier::medium);
     float background_blur_pixels = 0.0F;
     float uploaded_blur_pixels = 0.0F;
     bool initialized = false;
@@ -3132,7 +3132,7 @@ bool RuntimeSceneRenderer::initialize(
 
     state_->initialized = true;
     state_->visual_quality = runtime_visual_quality_settings(
-        runtime_default_visual_quality_tier(device.capabilities().ray_tracing)
+        select_default_render_quality_tier(device.capabilities())
     );
     if (diagnostics != nullptr) diagnostics->clear();
     return true;
@@ -3449,21 +3449,26 @@ RuntimeColorGradeSettings RuntimeSceneRenderer::color_grade() const noexcept {
 }
 
 bool RuntimeSceneRenderer::set_visual_quality_tier(
-    const RuntimeVisualQualityTier tier,
+    const RenderQualityTier tier,
     std::string* const diagnostics
 ) {
-    if (state_ == nullptr || !state_->initialized) {
+    if (state_ == nullptr) {
         set_diagnostics(diagnostics, "Runtime scene renderer is not initialized.");
         return false;
     }
-    state_->visual_quality = runtime_visual_quality_settings(tier);
+    const RenderQualityTier resolved = tier == RenderQualityTier::automatic
+        ? (state_->device != nullptr
+            ? select_default_render_quality_tier(state_->device->capabilities())
+            : RenderQualityTier::medium)
+        : tier;
+    state_->visual_quality = runtime_visual_quality_settings(resolved);
     if (diagnostics != nullptr) diagnostics->clear();
     return true;
 }
 
 RuntimeVisualQualitySettings RuntimeSceneRenderer::visual_quality() const noexcept {
     return state_ == nullptr
-        ? runtime_visual_quality_settings(RuntimeVisualQualityTier::medium)
+        ? runtime_visual_quality_settings(RenderQualityTier::medium)
         : state_->visual_quality;
 }
 

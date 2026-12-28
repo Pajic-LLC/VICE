@@ -1,6 +1,7 @@
 #include <vice/runtime/color_grade.hpp>
 #include <vice/runtime/scene.hpp>
 #include <vice/runtime/screen_space_ambient_occlusion.hpp>
+#include <vice/runtime/render_quality.hpp>
 #include <vice/runtime/visual_quality.hpp>
 
 #include <cassert>
@@ -120,14 +121,21 @@ int main() {
     invalid.gamma.x = 0.0F;
     assert(!runtime::runtime_color_grade_settings_valid(invalid));
 
-    const auto medium = runtime::runtime_visual_quality_settings(runtime::RuntimeVisualQualityTier::medium);
-    const auto high = runtime::runtime_visual_quality_settings(runtime::RuntimeVisualQualityTier::high);
+    const auto medium = runtime::runtime_visual_quality_settings(runtime::RenderQualityTier::medium);
+    const auto high = runtime::runtime_visual_quality_settings(runtime::RenderQualityTier::high);
+    assert(medium.tier == runtime::RenderQualityTier::medium);
     assert(medium.screen_space_ambient_occlusion);
     assert(!medium.prefer_ray_ambient_occlusion);
     assert(medium.specular_occlusion);
     assert(high.prefer_ray_ambient_occlusion);
-    assert(runtime::runtime_default_visual_quality_tier(false) == runtime::RuntimeVisualQualityTier::medium);
-    assert(runtime::runtime_default_visual_quality_tier(true) == runtime::RuntimeVisualQualityTier::high);
+    vice::render::DeviceCapabilities software_rt{};
+    software_rt.ray_tracing = true;
+    software_rt.hardware_ray_tracing = false;
+    vice::render::DeviceCapabilities hardware_rt{};
+    hardware_rt.ray_tracing = true;
+    hardware_rt.hardware_ray_tracing = true;
+    assert(runtime::select_default_render_quality_tier(software_rt) == runtime::RenderQualityTier::medium);
+    assert(runtime::select_default_render_quality_tier(hardware_rt) == runtime::RenderQualityTier::high);
     assert(runtime::runtime_screen_space_ambient_occlusion_needed(false, true));
     assert(!runtime::runtime_screen_space_ambient_occlusion_needed(true, true));
     assert(runtime::runtime_screen_space_ambient_occlusion_horizon(8.0F, 7.4F, 0.4F, 0.85F) > 0.0F);

@@ -56,12 +56,16 @@ bool apply_render_quality_tier(
     RuntimeRenderDiagnostics options = renderer.render_diagnostics();
     options.ray_reflections = full_ray_tracing;
     options.ray_ambient_occlusion = full_ray_tracing;
+    options.screen_space_ambient_occlusion = true;
     options.build_ray_scene = full_ray_tracing;
     options.temporal_antialiasing = tier != RenderQualityTier::low;
     options.local_reflection_probes = tier != RenderQualityTier::low;
     options.interleaved_occlusion = false;
     options.quarter_occlusion = false;
     renderer.set_render_diagnostics(options);
+    if (!renderer.set_visual_quality_tier(tier, diagnostics)) {
+        return false;
+    }
 
     auto gi = renderer.ray_diffuse_gi_settings();
     gi.enabled = full_ray_tracing;
