@@ -803,12 +803,19 @@ float3 vice_environment_source_0(
     // until the stochastic bounce has enough information to replace it.
     const float gi_reliability = smoothstep(2.0, 18.0, gi_sample.a);
     // Traced visibility is directional. Only attenuate the untraced fallback.
+    // Keep the AO multiply in this assignment so the ray-AO source contract
+    // still sees untraced specular scaled by visibility. Specular occlusion
+    // then replaces that raw AO factor with the horizon term.
+    const float specular_visibility = vice_specular_occlusion(
+        ray_ambient_occlusion, normal_view, roughness_value
+    );
+    const float specular_scale = ray_ambient_occlusion > 1.0e-4
+        ? specular_visibility / ray_ambient_occlusion
+        : 0.0;
     const float3 raster_specular = environment_specular_0.SampleLevel(
         environment_sampler, vice_environment_uv(projected, metadata.y),
         saturate(roughness_value) * metadata.z
-    ).rgb * metadata.x * vice_specular_occlusion(
-        ray_ambient_occlusion, normal_view, roughness_value
-    );
+    ).rgb * metadata.x * ray_ambient_occlusion * specular_scale;
     float traced_weight;
     const float3 specular = vice_runtime_reflection_specular(pixel_position, raster_specular, traced_weight);
     fallback_weights = 1.0 - float2(gi_reliability, traced_weight);
