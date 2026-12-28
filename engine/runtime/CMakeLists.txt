@@ -50,6 +50,7 @@ add_library(
     src/vehicle_lamp_projection.cpp
     src/resource_residency.cpp
     src/profile.cpp
+    src/render_quality.cpp
     src/runtime.cpp
     src/scene.cpp
     src/skinning.cpp

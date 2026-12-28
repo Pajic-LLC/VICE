@@ -71,6 +71,7 @@ int main() {
     const DeviceCapabilities capabilities{};
     assert(!capabilities.unified_memory);
     assert(!capabilities.ray_tracing);
+    assert(!capabilities.hardware_ray_tracing);
     assert(!capabilities.mesh_shaders);
     assert(!supports_acceleration_structures(capabilities));
     assert(capabilities.max_sampler_anisotropy == 16U);

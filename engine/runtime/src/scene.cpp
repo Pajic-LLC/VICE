@@ -1548,6 +1548,11 @@ RuntimeRayTracingTelemetry RuntimeSceneRenderer::ray_tracing_telemetry() const n
     return state_->ray_tracing_scene.telemetry();
 }
 
+render::DeviceCapabilities RuntimeSceneRenderer::device_capabilities() const noexcept {
+    if (state_ == nullptr || state_->device == nullptr) return {};
+    return state_->device->capabilities();
+}
+
 ProxyMeshCatalogueView RuntimeSceneRenderer::presentation_proxy_mesh_catalogue() const noexcept {
     return state_?presentation_proxy_catalogue(state_->catalog):ProxyMeshCatalogueView{};
 }

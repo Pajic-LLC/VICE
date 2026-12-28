@@ -62,6 +62,7 @@ struct AccelerationStructureResources {
 };
 
 [[nodiscard]] bool supports_ray_tracing(ID3D12Device& device) noexcept;
+[[nodiscard]] bool supports_hardware_ray_tracing(ID3D12Device& device) noexcept;
 
 [[nodiscard]] AccelerationStructureBuildPlan build_acceleration_structure_plan(
     const AccelerationStructureBuildDesc& desc,

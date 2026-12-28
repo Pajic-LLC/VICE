@@ -2324,10 +2324,20 @@ struct RuntimeSceneRenderer::State {
     float background_blur_pixels = 0.0F;
     float uploaded_blur_pixels = 0.0F;
     bool initialized = false;
+    render::SubmissionId pending_frame_submission = render::invalid_submission;
+    bool pending_complete_ray_scene = false;
+    bool pending_swap_cascades = false;
+    std::array<bool, runtime_point_shadow_light_count> pending_swap_point_slots{};
+    double pending_gpu_start = 0.0;
+    double last_completed_gpu_seconds = 0.0;
 };
 
 RuntimeSceneRenderer::RuntimeSceneRenderer() : state_{std::make_unique<State>()} {}
-RuntimeSceneRenderer::~RuntimeSceneRenderer() = default;
+RuntimeSceneRenderer::~RuntimeSceneRenderer() {
+    if (state_ != nullptr && state_->device != nullptr) {
+        (void)state_->device->wait_idle();
+    }
+}
 RuntimeSceneRenderer::RuntimeSceneRenderer(RuntimeSceneRenderer&&) noexcept = default;
 RuntimeSceneRenderer& RuntimeSceneRenderer::operator=(RuntimeSceneRenderer&&) noexcept = default;
 
@@ -3002,12 +3012,52 @@ bool RuntimeSceneRenderer::initialize(
     return true;
 }
 
+bool RuntimeSceneRenderer::complete_pending_scene_frame(std::string* const diagnostics) {
+    if (state_ == nullptr || state_->pending_frame_submission == render::invalid_submission) {
+        return true;
+    }
+    if (state_->device == nullptr ||
+        !state_->device->wait_for_submission(state_->pending_frame_submission)) {
+        set_diagnostics(diagnostics, "VICE Runtime scene submission failed.");
+        return false;
+    }
+    if (state_->pending_complete_ray_scene &&
+        !state_->ray_tracing_scene.complete_synchronous_frame(
+            *state_->device, state_->pending_frame_submission
+        )) {
+        set_diagnostics(diagnostics, "VICE Runtime could not confirm the completed ray-tracing frame.");
+        return false;
+    }
+    for (std::size_t slot = 0; slot < state_->pending_swap_point_slots.size(); ++slot) {
+        if (!state_->pending_swap_point_slots[slot]) continue;
+        std::swap(state_->point_history[slot], state_->point_pending[slot]);
+        for (auto& face : state_->point_history[slot]) face.valid = true;
+    }
+    if (state_->pending_swap_cascades) {
+        std::swap(state_->directional_shadow_snapshot, state_->next_directional_shadow_snapshot);
+    }
+    state_->last_completed_gpu_seconds =
+        state_->device->submitted_gpu_seconds() - state_->pending_gpu_start;
+    state_->pending_frame_submission = render::invalid_submission;
+    state_->pending_complete_ray_scene = false;
+    state_->pending_swap_cascades = false;
+    state_->pending_swap_point_slots = {};
+    return true;
+}
+
 bool RuntimeSceneRenderer::resize(
     const platform::WindowMetrics metrics,
     std::string* const diagnostics
 ) {
     if (state_ == nullptr || !state_->initialized || state_->device == nullptr) {
         set_diagnostics(diagnostics, "Runtime scene renderer is not initialized.");
+        return false;
+    }
+    if (!complete_pending_scene_frame(diagnostics)) {
+        return false;
+    }
+    if (!state_->device->wait_idle()) {
+        set_diagnostics(diagnostics, "VICE Runtime could not synchronize the device before resize.");
         return false;
     }
     if (metrics.drawable_width == 0U || metrics.drawable_height == 0U) {
@@ -3287,6 +3337,9 @@ bool RuntimeSceneRenderer::render_legacy(
         !state_->bloom_composite_pipeline || !state_->bloom_sampler ||
         !state_->tone_map_pipeline || !state_->tone_map_sampler || !state_->tone_map_constants) {
         set_diagnostics(diagnostics, "Runtime scene renderer is not initialized.");
+        return false;
+    }
+    if (!complete_pending_scene_frame(diagnostics)) {
         return false;
     }
     if (metrics.drawable_width == 0U || metrics.drawable_height == 0U) {
@@ -6210,24 +6263,44 @@ bool RuntimeSceneRenderer::render_legacy(
     const auto submit_start = Clock::now();
     frame_profile_.encode_seconds = elapsed(encode_start, submit_start);
     const auto submission = state_->device->submit(std::move(commands));
-    if (submission == render::invalid_submission || !state_->device->wait_for_submission(submission)) {
+    if (submission == render::invalid_submission) {
         set_diagnostics(diagnostics, "VICE Runtime scene submission failed.");
         return false;
     }
-    if (render_diagnostics_.build_ray_scene && state_->ray_tracing_scene.telemetry().supported &&
-        !state_->ray_tracing_scene.complete_synchronous_frame(*state_->device, submission)) {
-        set_diagnostics(diagnostics, "VICE Runtime could not confirm the completed ray-tracing frame.");
-        return false;
-    }
+    const bool defer_completion = swapchain != nullptr && target == nullptr && !capture_visibility;
+    if (defer_completion) {
+        state_->pending_frame_submission = submission;
+        state_->pending_complete_ray_scene =
+            render_diagnostics_.build_ray_scene && state_->ray_tracing_scene.telemetry().supported;
+        state_->pending_swap_cascades = uses_shadow_cascades;
+        state_->pending_swap_point_slots = {};
+        for (std::size_t slot = 0; slot < point_shadow_views.size(); ++slot) {
+            state_->pending_swap_point_slots[slot] = point_shadow_views[slot].has_value();
+        }
+        state_->pending_gpu_start = gpu_start;
+        frame_profile_.submit_seconds = elapsed(submit_start, Clock::now());
+        frame_profile_.gpu_seconds = state_->last_completed_gpu_seconds;
+    } else {
+        if (!state_->device->wait_for_submission(submission)) {
+            set_diagnostics(diagnostics, "VICE Runtime scene submission failed.");
+            return false;
+        }
+        if (render_diagnostics_.build_ray_scene && state_->ray_tracing_scene.telemetry().supported &&
+            !state_->ray_tracing_scene.complete_synchronous_frame(*state_->device, submission)) {
+            set_diagnostics(diagnostics, "VICE Runtime could not confirm the completed ray-tracing frame.");
+            return false;
+        }
 
-    for (std::size_t slot = 0; slot < point_shadow_views.size(); ++slot) {
-        if (!point_shadow_views[slot]) continue;
-        std::swap(state_->point_history[slot], state_->point_pending[slot]);
-        for (auto& face : state_->point_history[slot]) face.valid = true;
+        for (std::size_t slot = 0; slot < point_shadow_views.size(); ++slot) {
+            if (!point_shadow_views[slot]) continue;
+            std::swap(state_->point_history[slot], state_->point_pending[slot]);
+            for (auto& face : state_->point_history[slot]) face.valid = true;
+        }
+        if (uses_shadow_cascades) std::swap(state_->directional_shadow_snapshot, next_shadows);
+        frame_profile_.submit_seconds = elapsed(submit_start, Clock::now());
+        frame_profile_.gpu_seconds = state_->device->submitted_gpu_seconds() - gpu_start;
+        state_->last_completed_gpu_seconds = frame_profile_.gpu_seconds;
     }
-    if (uses_shadow_cascades) std::swap(state_->directional_shadow_snapshot, next_shadows);
-    frame_profile_.submit_seconds = elapsed(submit_start, Clock::now());
-    frame_profile_.gpu_seconds = state_->device->submitted_gpu_seconds() - gpu_start;
     if (capture_visibility) {
         auto& readback = *state_->visibility_profile_readback;
         std::array<std::uint32_t, 2> counters{};

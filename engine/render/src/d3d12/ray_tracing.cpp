@@ -157,6 +157,12 @@ bool supports_ray_tracing(ID3D12Device& device) noexcept {
     return options.RaytracingTier != D3D12_RAYTRACING_TIER_NOT_SUPPORTED;
 }
 
+bool supports_hardware_ray_tracing(ID3D12Device& device) noexcept {
+    // DirectX Raytracing is a hardware feature on desktop GPUs. Software
+    // adapters are not treated as a hardware ray-tracing path.
+    return supports_ray_tracing(device);
+}
+
 AccelerationStructureBuildPlan build_acceleration_structure_plan(
     const AccelerationStructureBuildDesc& desc,
     const BufferGpuAddressResolver& buffer_address,

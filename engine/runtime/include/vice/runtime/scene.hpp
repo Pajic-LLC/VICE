@@ -442,6 +442,7 @@ public:
     void set_lighting_view(const RuntimeLightingView view) noexcept;
     void set_render_diagnostics(RuntimeRenderDiagnostics settings) noexcept;
     [[nodiscard]] RuntimeRenderDiagnostics render_diagnostics() const noexcept { return render_diagnostics_; }
+    [[nodiscard]] render::DeviceCapabilities device_capabilities() const noexcept;
 
     void set_directional_shadow_mode(RuntimeDirectionalShadowMode mode) noexcept;
     [[nodiscard]] RuntimeDirectionalShadowMode directional_shadow_mode() const noexcept;
@@ -520,6 +521,7 @@ private:
         render::Color clear_color,
         std::string* diagnostics
     );
+    [[nodiscard]] bool complete_pending_scene_frame(std::string* diagnostics);
 
     struct State;
     std::unique_ptr<State> state_;

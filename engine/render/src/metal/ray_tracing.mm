@@ -77,6 +77,29 @@ bool supports_ray_tracing(id<MTLDevice> device) noexcept {
     return device != nil && device.supportsRaytracing;
 }
 
+bool supports_hardware_ray_tracing(id<MTLDevice> device) noexcept {
+    if (!supports_ray_tracing(device)) {
+        return false;
+    }
+    // Apple GPU family 9 is the first Apple Silicon generation with hardware
+    // ray tracing (M3 / A17 Pro and later). Earlier Apple GPUs expose
+    // supportsRaytracing through a software path.
+    if (@available(macOS 13.0, iOS 16.0, *)) {
+        if ([device supportsFamily:MTLGPUFamilyApple9]) {
+            return true;
+        }
+    }
+    // Discrete Mac GPUs that advertise Metal ray tracing do so in hardware.
+    // Apple Silicon before family 9 remains a software path even when Mac2 is set.
+    if (@available(macOS 10.15, *)) {
+        if ([device supportsFamily:MTLGPUFamilyMac2] &&
+            ![device supportsFamily:MTLGPUFamilyApple7]) {
+            return true;
+        }
+    }
+    return false;
+}
+
 AccelerationStructureBuildPlan build_acceleration_structure_plan(
     id<MTLDevice> device,
     const AccelerationStructureBuildDesc& desc,

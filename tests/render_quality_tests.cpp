@@ -1,0 +1,61 @@
+#include <vice/render/rhi.hpp>
+#include <vice/runtime/directional_shadow.hpp>
+#include <vice/runtime/render_quality.hpp>
+#include <vice/runtime/scene.hpp>
+
+#include <cassert>
+#include <string>
+
+int main() {
+    using namespace vice::runtime;
+    using vice::render::DeviceCapabilities;
+
+    assert(parse_render_quality_tier("auto") == RenderQualityTier::automatic);
+    assert(parse_render_quality_tier("automatic") == RenderQualityTier::automatic);
+    assert(parse_render_quality_tier("low") == RenderQualityTier::low);
+    assert(parse_render_quality_tier("medium") == RenderQualityTier::medium);
+    assert(parse_render_quality_tier("high") == RenderQualityTier::high);
+    assert(parse_render_quality_tier("ultra") == RenderQualityTier::ultra);
+    assert(!parse_render_quality_tier("standard").has_value());
+    assert(render_quality_tier_name(RenderQualityTier::medium) == "medium");
+
+    DeviceCapabilities software_rt{};
+    software_rt.ray_tracing = true;
+    software_rt.hardware_ray_tracing = false;
+    assert(select_default_render_quality_tier(software_rt) == RenderQualityTier::medium);
+    assert(resolve_render_quality_tier(RenderQualityTier::automatic, software_rt) ==
+        RenderQualityTier::medium);
+    assert(resolve_render_quality_tier(RenderQualityTier::ultra, software_rt) ==
+        RenderQualityTier::ultra);
+
+    DeviceCapabilities hardware_rt{};
+    hardware_rt.ray_tracing = true;
+    hardware_rt.hardware_ray_tracing = true;
+    assert(select_default_render_quality_tier(hardware_rt) == RenderQualityTier::high);
+
+    DeviceCapabilities no_rt{};
+    assert(select_default_render_quality_tier(no_rt) == RenderQualityTier::medium);
+
+    RuntimeSceneRenderer renderer;
+    std::string diagnostics;
+    assert(apply_render_quality_tier(renderer, RenderQualityTier::medium, &diagnostics));
+    assert(renderer.directional_shadow_mode() == RuntimeDirectionalShadowMode::cascaded);
+    assert(!renderer.render_diagnostics().ray_reflections);
+    assert(!renderer.render_diagnostics().ray_ambient_occlusion);
+    assert(!renderer.render_diagnostics().build_ray_scene);
+    assert(!renderer.ray_diffuse_gi_settings().enabled);
+    assert(renderer.render_diagnostics().temporal_antialiasing);
+
+    assert(apply_render_quality_tier(renderer, RenderQualityTier::low, &diagnostics));
+    assert(!renderer.render_diagnostics().temporal_antialiasing);
+    assert(!renderer.render_diagnostics().local_reflection_probes);
+
+    assert(apply_render_quality_tier(renderer, RenderQualityTier::high, &diagnostics));
+    assert(renderer.directional_shadow_mode() == RuntimeDirectionalShadowMode::automatic);
+    assert(renderer.render_diagnostics().ray_reflections);
+    assert(renderer.render_diagnostics().ray_ambient_occlusion);
+    assert(renderer.render_diagnostics().build_ray_scene);
+    assert(renderer.ray_diffuse_gi_settings().enabled);
+
+    return 0;
+}

@@ -72,6 +72,7 @@ int main() {
     status.render_device.capabilities = render::DeviceCapabilities{
         .unified_memory = false,
         .ray_tracing = true,
+        .hardware_ray_tracing = true,
         .mesh_shaders = true,
         .max_sampler_anisotropy = 16U,
         .max_texture_dimension_1d = 16384U,
@@ -160,6 +161,7 @@ int main() {
     require(json.find("\"render\":0.008") != std::string::npos, "profile render timing");
     require(json.find("\"backend\":\"direct3d12\"") != std::string::npos, "portable backend name");
     require(json.find("\"ray_tracing\":true") != std::string::npos, "portable RT capability");
+    require(json.find("\"hardware_ray_tracing\":true") != std::string::npos, "portable hardware RT capability");
     require(json.find("\"mesh_shaders\":true") != std::string::npos, "portable mesh shader capability");
     require(json.find("\"max_texture_dimension_2d\":16384") != std::string::npos,
         "portable texture capability");
