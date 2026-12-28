@@ -147,6 +147,9 @@ void active_faults(){
     auto p=profile();p.active_balance=control();
     {Backend d;rd::Session s(d);CHECK(s.begin(p,capsule(),poses(),1,initial_clear,true)==rd::Result::unavailable);
      CHECK(!d.writes&&d.character&&d.shapes.empty());}
+    {MotorFaultBackend d;rd::Session s(d);auto unsupported=p;unsupported.active_balance->clipped_support=true;
+     CHECK(s.begin(unsupported,capsule(),poses(),1,initial_clear,true)==rd::Result::unavailable);
+     CHECK(!d.writes&&d.character&&d.shapes.empty());}
     for(unsigned fault=0;fault<4;++fault){
         MotorFaultBackend d;rd::Session s(d);CHECK(s.begin(p,capsule(),poses(),1,initial_clear,true)==rd::Result::applied);
         for(auto& [id,body]:d.bodies){(void)id;body.mass=1;}

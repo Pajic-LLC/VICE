@@ -58,4 +58,5 @@ void actual(bool mismatch,const char* module_path=VICE_ACTIVE_PUPPET_TEST_DYLIB,
     m.on_stop(c);std::cout<<"native module + current pose / solver / presentation, mismatched="<<mismatch<<" acquired="<<acquired<<" measured="<<measured<<" recovered="<<done<<" refused="<<refused<<'\n';
 }
 }
-int main(){try{CK(runtime::load_game_module(VICE_PRIOR_CABIN_DYLIB));actual(false);actual(true);actual(false,VICE_PHYSICAL_PUPPET_TEST_DYLIB);actual(true,VICE_PHYSICAL_PUPPET_TEST_DYLIB);actual(false,VICE_ALIGNMENT_PUPPET_TEST_DYLIB,true);actual(true,VICE_ALIGNMENT_PUPPET_TEST_DYLIB,true);return 0;}catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}
+int main(){try{CK(runtime::load_game_module(VICE_PRIOR_CABIN_DYLIB));actual(false);actual(true);actual(false,VICE_PHYSICAL_PUPPET_TEST_DYLIB);actual(true,VICE_PHYSICAL_PUPPET_TEST_DYLIB);actual(false,VICE_ALIGNMENT_PUPPET_TEST_DYLIB,true);actual(true,VICE_ALIGNMENT_PUPPET_TEST_DYLIB,true);
+    actual(false,VICE_CLIPPED_PUPPET_TEST_DYLIB,true);actual(true,VICE_CLIPPED_PUPPET_TEST_DYLIB,true);return 0;}catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

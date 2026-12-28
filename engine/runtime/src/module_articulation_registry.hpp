@@ -92,6 +92,12 @@ public:
         }
         return R::capacity_exceeded;
     }
+    R use_clipped_support(GameContext& c,world::PersistentId actor){
+        auto* s=entry(c,actor);if(!s)return R::not_found;
+        if(s->activation || !s->profile.active_balance || s->profile.active_balance->clipped_support)return R::blocked;
+        s->profile.active_balance->clipped_support=true;
+        return R::success;
+    }
     R bind_returns(GameContext& c,world::PersistentId actor,const module::PuppetReturnCatalog& a){
         if(a.size!=sizeof(a)||!a.count||a.count>4||a.max_steps<2||a.max_steps>1200||!a.confirmation_steps||a.confirmation_steps>=a.max_steps||
            !rd::detail::bounded(a.max_target_radians_per_step,.001F,.05F)||!rd::detail::bounded(a.torque_fraction,.01F,1.F))return R::invalid_argument;

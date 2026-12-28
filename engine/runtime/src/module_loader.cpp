@@ -93,6 +93,10 @@ module::Result bind_physical_puppet(void* h,module::EntityId id,const module::Pu
             ? r.bind(c,articulation_module::actor_id(id),*p,spring) : module::Result::invalid_argument;
     });
 }
+module::Result use_clipped_puppet_support(void* h,module::EntityId id) noexcept {
+    return with_puppet(h,HostBridge::PuppetStage::bind,[&](auto& r,auto& c){
+        return r.use_clipped_support(c,articulation_module::actor_id(id));});
+}
 module::Result puppet_begin(void* h,module::EntityId id) noexcept {
     return with_puppet(h,HostBridge::PuppetStage::update,[&](auto& r,auto& c){return r.begin(c,articulation_module::actor_id(id));});
 }
@@ -2172,6 +2176,10 @@ public:
             if(library_->symbol(module::puppet_alignment_v1_opt_in,nullptr)!=0U){
                 host_.size=module::host_api_v1_puppet_alignment_extent;
                 host_.puppet_alignment=&align_api;
+            }
+            if(library_->symbol(module::puppet_clipped_support_v1_opt_in,nullptr)!=0U){
+                host_.size=module::host_api_v1_puppet_support_extent;
+                host_.use_clipped_puppet_support=&use_clipped_puppet_support;
             }
         }
 #else

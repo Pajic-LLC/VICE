@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <limits>
 #include <vice/rigid_body/rigid_body.hpp>
+#include <vice/rigid_body/contact_footprint.hpp>
 
 namespace vice::rigid_body::ragdoll {
 enum class BalancePhase { inactive, balancing, stumbling, fallen, return_ready };
@@ -23,12 +24,26 @@ struct BalanceProfile {
     float support_radius = 0, fall_radius = 0, upright_min_dot = 0, fall_min_dot = 0;
     float prediction_seconds = 0, brace_strength = 0;
     unsigned no_support_grace_ticks = 0, continuous_recovery_ticks = 0;
+    // Opt in per actor: use only its currently measured support surfaces.
+    bool clipped_support = false;
 };
 namespace balance_detail {
 inline math::Vec3 plus(math::Vec3 a, math::Vec3 b) noexcept { return {a.x + b.x, a.y + b.y, a.z + b.z}; }
 inline math::Vec3 scaled(math::Vec3 a, float v) noexcept { return {a.x * v, a.y * v, a.z * v}; }
 inline bool finite3(math::Vec3 v) noexcept {
     return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z);
+}
+// Horizontal reference only. A sole may project inside the measured footprint
+// or past its edge; an empty, steep, or invalid contact must never count.
+inline std::optional<math::Vec3> clipped_support_xz(std::span<const QueryHit> hits,
+                                                   math::Vec3 support_com) noexcept {
+    support::ContactFootprint patch;
+    for (const auto& hit : hits)
+        if (hit.participant && !hit.trigger && finite3(hit.normal) && finite3(hit.point) && hit.normal.y >= .65F)
+            patch.add(hit.point);
+    if (const auto measured = patch.evaluate(support_com))
+        return math::Vec3{support_com.x - measured->outside.x, 0, support_com.z - measured->outside.z};
+    return std::nullopt;
 }
 inline float norm3(math::Vec3 v) noexcept { return std::hypot(v.x, v.y, v.z); }
 inline bool between(float v, float lo, float hi) noexcept { return std::isfinite(v) && v >= lo && v <= hi; }
@@ -119,6 +134,20 @@ class ActiveBalance {
             mass += body->mass;
             if ((b.support_parts & (1U << i)) == 0)
                 continue;
+            if (b.clipped_support) {
+                // The single penetration witness can jump between extremities of a
+                // planted foot as the supporting collider's origin or size changes.
+                // Project this support body's COM onto the *measured* patch. Its
+                // projection cannot invent support past a ledge or after liftoff.
+                if constexpr (requires { domain.body_contact_patch(p.parts[i].body, .005F, filter); }) {
+                    const auto hits = domain.body_contact_patch(p.parts[i].body, .005F, filter);
+                    if (const auto point = clipped_support_xz(hits, body->position)) {
+                        feet = plus(feet, *point);
+                        ++grounded;
+                    }
+                } else return false;
+                continue;
+            }
             math::Vec3 center{};
             unsigned count = 0;
             for (const auto &h : domain.body_contacts(p.parts[i].body, .005F, filter)) {

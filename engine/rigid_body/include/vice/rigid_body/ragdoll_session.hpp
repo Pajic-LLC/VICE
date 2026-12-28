@@ -175,6 +175,8 @@ public:
         if(!exclusive_owner||!activation||activation<=last_activation_||domain_->fidelity()!=simulation::Fidelity::full||
             !valid(profile)||!valid(authored)||body_poses.size()!=profile.count)return Result::invalid;
         if constexpr(!motor_capable) {if(profile.active_balance)return Result::unavailable;}
+        if constexpr (!requires { domain_->body_contact_patch(profile.parts[0].body, .005F, QueryFilter{}); })
+            if (profile.active_balance && profile.active_balance->clipped_support) return Result::unavailable;
         const auto origin=domain_->character_state(authored.id);
         if(!origin||!finite(origin->position)||!finite(origin->velocity)||origin->pending_jump_speed)return Result::invalid;
         for(unsigned i=0;i<profile.count;++i){

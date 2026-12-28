@@ -1,4 +1,5 @@
 #include <vice/rigid_body/rigid_body.hpp>
+#include <vice/rigid_body/active_balance.hpp>
 #include <vice/rigid_body/contact_footprint.hpp>
 #include <algorithm>
 #include <stdexcept>
@@ -20,6 +21,15 @@ void native_patch(float center,float half,bool ledge){
     QueryFilter q;q.include_dynamic=false;q.include_triggers=false;
     auto old=d->body_contacts(foot.participant,.005F,q);auto h=d->body_contact_patch(foot.participant,.005F,q);
     CK(old.size()==1&&h.size()>=3);
+    const auto projected = ragdoll::balance_detail::clipped_support_xz(h,foot.position);
+    CK(projected && std::abs(projected->z)<.0001F);
+    if (ledge) CK(projected->x<-.06F && projected->x>-.16F);
+    else CK(std::abs(projected->x)<.0001F);
+    auto invalid=h;for(auto& hit:invalid)hit.trigger=true;
+    CK(!ragdoll::balance_detail::clipped_support_xz(invalid,foot.position));
+    for(auto& hit:invalid){hit.trigger=false;hit.normal={1,0,0};}
+    CK(!ragdoll::balance_detail::clipped_support_xz(invalid,foot.position));
+    CK(!ragdoll::balance_detail::clipped_support_xz({},foot.position));
     const auto zero=outside(h,{0,0,0}),left=outside(h,{-.15F,0,.03F}),far=outside(h,{1,0,0});
     std::cout<<"ledge="<<ledge<<" old="<<old.size()<<" manifold="<<h.size()<<" centerError="<<zero.x<<","<<zero.z<<" far="<<far.x<<std::endl;
     if(ledge){CK(zero.x>.06F&&zero.x<.16F);CK(std::hypot(left.x,left.z)<.015F);}
@@ -43,4 +53,4 @@ void bounded(){
     }
 }
 }
-int main(){try{bounded();native_patch(0,2,false);native_patch(-.17F,.07F,true);return 0;}catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}
+int main(){try{bounded();native_patch(0,2,false);native_patch(68,160,false);native_patch(-.17F,.07F,true);return 0;}catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}
