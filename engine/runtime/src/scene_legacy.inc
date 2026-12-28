@@ -477,8 +477,9 @@ struct GpuFallbackFrame {
     float shadow_metadata[4]{};
     float shadow_splits[4]{};
     float camera_forward[4]{};
+    float environment_metadata[4]{};
 };
-static_assert(sizeof(GpuFallbackFrame) == 784U);
+static_assert(sizeof(GpuFallbackFrame) == 800U);
 
 struct SceneConstants {
     math::Mat4 view_projection{};
@@ -1438,7 +1439,8 @@ float runtime_atmosphere_transmittance(
 
 math::Vec3 evaluate_runtime_sky_radiance(
     math::Vec3 view_direction,
-    const RuntimeAtmosphereFrame& atmosphere
+    const RuntimeAtmosphereFrame& atmosphere,
+    const bool include_sun_disk
 ) noexcept {
     constexpr float pi = 3.14159265358979323846F;
     view_direction = math::normalize(view_direction);
@@ -1502,7 +1504,9 @@ math::Vec3 evaluate_runtime_sky_radiance(
         float sky = sun_color[channel] * sun_intensity * scatter;
         const float horizon_tint = channel == 0U ? 0.018F : (channel == 1U ? 0.011F : 0.006F);
         sky += sun_color[channel] * sun_intensity * horizon * horizon_tint;
-        sky += sun_color[channel] * sun_intensity * sun_disk * 7.5F;
+        if (include_sun_disk) {
+            sky += sun_color[channel] * sun_intensity * sun_disk * 7.5F;
+        }
         const float ground_radiance = ground[channel] * sun_color[channel] *
             (0.12F + sun_intensity * 0.07F * sun_height);
         output[channel] = std::max(
@@ -1511,6 +1515,20 @@ math::Vec3 evaluate_runtime_sky_radiance(
         );
     }
     return {output[0], output[1], output[2]};
+}
+
+math::Vec3 evaluate_runtime_sky_radiance(
+    math::Vec3 view_direction,
+    const RuntimeAtmosphereFrame& atmosphere
+) noexcept {
+    return evaluate_runtime_sky_radiance(view_direction, atmosphere, true);
+}
+
+math::Vec3 evaluate_runtime_sky_lighting_radiance(
+    math::Vec3 view_direction,
+    const RuntimeAtmosphereFrame& atmosphere
+) noexcept {
+    return evaluate_runtime_sky_radiance(view_direction, atmosphere, false);
 }
 
 std::vector<RuntimeReflectionProbe> collect_runtime_reflection_probes(const world::World& world) {
@@ -2467,16 +2485,8 @@ bool RuntimeSceneRenderer::initialize(
     fragment_desc.language = vertex_desc.language;
     fragment_desc.source = vertex_desc.source;
     fragment_desc.entry_point = "vice_runtime_mesh_fs";
-    fragment_desc.resources = detail::fallback_fragment_resources;
+    fragment_desc.resources = detail::fallback_environment_fragment_resources;
     fragment_desc.debug_name = "VICE Runtime mesh fragment fallback";
-
-    std::string environment_fallback_source;
-    if (state_->environment.binding().available) {
-        environment_fallback_source = "#define VICE_FALLBACK_ENVIRONMENT 1\n";
-        environment_fallback_source.append(fragment_desc.source);
-        fragment_desc.source = environment_fallback_source;
-        fragment_desc.resources = detail::fallback_environment_fragment_resources;
-    }
     state_->vertex_shader = device.create_shader_module(vertex_desc);
     state_->fragment_shader = device.create_shader_module(fragment_desc);
     if (!state_->vertex_shader || !state_->fragment_shader) {
@@ -2586,7 +2596,7 @@ bool RuntimeSceneRenderer::initialize(
     sky_pipeline_desc.cull_mode = render::CullMode::none;
     sky_pipeline_desc.debug_name = "VICE Runtime sky/atmosphere pipeline";
     state_->sky_pipeline = device.create_graphics_pipeline(sky_pipeline_desc);
-    if (state_->environment.binding().available) {
+    if (state_->environment.binding().authored) {
         sky_fragment_desc.resources = detail::sky_background_fragment_resources;
         sky_fragment_desc.entry_point = "vice_runtime_panorama_fs";
         sky_fragment_desc.debug_name = "VICE Runtime panorama fragment";
@@ -3622,7 +3632,7 @@ bool RuntimeSceneRenderer::render_legacy(
     auto runtime_lights = authored_lights;
     // An authored HDR environment can intentionally be the only light source.
     // Do not inject an unshadowed demo sun into those worlds.
-    if (runtime_lights.empty() && !global_environment.available) {
+    if (runtime_lights.empty() && !global_environment.authored) {
         runtime_lights.push_back(RuntimeLight{
             .light = world::Light{
                 .type = world::LightType::directional,
@@ -3636,9 +3646,9 @@ bool RuntimeSceneRenderer::render_legacy(
     }
     auto atmosphere = runtime_atmosphere_frame(runtime_lights);
     // The camera's resolved global sky, never a local reflection volume, owns transport.
-    if (global_environment.available && global_environment.aerial_density_per_meter)
+    if (global_environment.authored && global_environment.aerial_density_per_meter)
         atmosphere.settings.aerial_density = *global_environment.aerial_density_per_meter;
-    if (global_environment.available && std::none_of(runtime_lights.begin(), runtime_lights.end(),
+    if (global_environment.authored && std::none_of(runtime_lights.begin(), runtime_lights.end(),
             [](const RuntimeLight& light) {
                 return light.light.enabled && light.light.type == world::LightType::directional &&
                        light.light.intensity > 0.0F;
@@ -3646,6 +3656,12 @@ bool RuntimeSceneRenderer::render_legacy(
         // A panorama is authoritative at night. The procedural fallback sun
         // is reserved for worlds without an authored sky.
         atmosphere.sun_intensity = 0.0F;
+    }
+    if (!state_->environment.sync_procedural_sky(atmosphere, diagnostics)) {
+        return false;
+    }
+    if (!global_environment.authored) {
+        global_environment = state_->environment.binding();
     }
     const auto point_receivers = runtime_visibility_frustum(
         runtime_camera.forward, runtime_camera.up, runtime_camera.camera.vertical_fov_radians,
@@ -5021,9 +5037,11 @@ bool RuntimeSceneRenderer::render_legacy(
     std::copy_n(lit_constants.camera_position, 4, fallback_frame.camera_position);
     std::copy_n(lit_constants.light_metadata, 4, fallback_frame.light_metadata);
     // x remains light count. Use existing spare lanes to keep the frame ABI stable.
-    fallback_frame.light_metadata[1] = global_environment.intensity;
-    fallback_frame.light_metadata[2] = global_environment.rotation_radians;
     fallback_frame.light_metadata[3] = static_cast<float>(lighting_view_);
+    fallback_frame.environment_metadata[0] = global_environment.intensity;
+    fallback_frame.environment_metadata[1] = global_environment.rotation_radians;
+    fallback_frame.environment_metadata[2] = global_environment.max_specular_lod;
+    fallback_frame.environment_metadata[3] = global_environment.available ? 1.0F : 0.0F;
     fallback_frame.lights = lit_constants.lights;
     if (shadow_view) {
         for (std::size_t i = 0; i < runtime_shadow_cascade_count; ++i) {
@@ -5168,13 +5186,18 @@ bool RuntimeSceneRenderer::render_legacy(
                 return false;
             }
         }
-        constexpr render::ShaderBindingKey fallback_sky_texture{.register_class=render::ShaderRegisterClass::shader_resource,.binding=7};
+        constexpr render::ShaderBindingKey fallback_sky_irradiance{.register_class=render::ShaderRegisterClass::shader_resource,.binding=7};
+        constexpr render::ShaderBindingKey fallback_sky_specular{.register_class=render::ShaderRegisterClass::shader_resource,.binding=8};
+        constexpr render::ShaderBindingKey fallback_sky_brdf{.register_class=render::ShaderRegisterClass::shader_resource,.binding=9};
         constexpr render::ShaderBindingKey fallback_sky_sampler{.register_class=render::ShaderRegisterClass::sampler,.binding=2};
-        if (global_environment.available &&
-            (!global_environment.irradiance || !global_environment.sampler ||
-             !commands->set_graphics_texture(fallback_sky_texture, *global_environment.irradiance) ||
-             !commands->set_graphics_sampler(fallback_sky_sampler, *global_environment.sampler))) {
-            set_diagnostics(diagnostics, "VICE Runtime could not bind fallback diffuse environment.");
+        if (!global_environment.available ||
+            !global_environment.irradiance || !global_environment.specular ||
+            !global_environment.brdf_lut || !global_environment.sampler ||
+            !commands->set_graphics_texture(fallback_sky_irradiance, *global_environment.irradiance) ||
+            !commands->set_graphics_texture(fallback_sky_specular, *global_environment.specular) ||
+            !commands->set_graphics_texture(fallback_sky_brdf, *global_environment.brdf_lut) ||
+            !commands->set_graphics_sampler(fallback_sky_sampler, *global_environment.sampler)) {
+            set_diagnostics(diagnostics, "VICE Runtime could not bind fallback environment lighting.");
             return false;
         }
         if (!commands->set_graphics_sampler(shadow_sampler_binding, *state_->shadow_sampler)) {
@@ -5245,13 +5268,18 @@ bool RuntimeSceneRenderer::render_legacy(
                 return false;
             }
         }
-        constexpr render::ShaderBindingKey fallback_sky_texture{.register_class=render::ShaderRegisterClass::shader_resource,.binding=7};
+        constexpr render::ShaderBindingKey fallback_sky_irradiance{.register_class=render::ShaderRegisterClass::shader_resource,.binding=7};
+        constexpr render::ShaderBindingKey fallback_sky_specular{.register_class=render::ShaderRegisterClass::shader_resource,.binding=8};
+        constexpr render::ShaderBindingKey fallback_sky_brdf{.register_class=render::ShaderRegisterClass::shader_resource,.binding=9};
         constexpr render::ShaderBindingKey fallback_sky_sampler{.register_class=render::ShaderRegisterClass::sampler,.binding=2};
-        if (global_environment.available &&
-            (!global_environment.irradiance || !global_environment.sampler ||
-             !commands->set_graphics_texture(fallback_sky_texture, *global_environment.irradiance) ||
-             !commands->set_graphics_sampler(fallback_sky_sampler, *global_environment.sampler))) {
-            set_diagnostics(diagnostics, "VICE Runtime could not bind fallback diffuse environment.");
+        if (!global_environment.available ||
+            !global_environment.irradiance || !global_environment.specular ||
+            !global_environment.brdf_lut || !global_environment.sampler ||
+            !commands->set_graphics_texture(fallback_sky_irradiance, *global_environment.irradiance) ||
+            !commands->set_graphics_texture(fallback_sky_specular, *global_environment.specular) ||
+            !commands->set_graphics_texture(fallback_sky_brdf, *global_environment.brdf_lut) ||
+            !commands->set_graphics_sampler(fallback_sky_sampler, *global_environment.sampler)) {
+            set_diagnostics(diagnostics, "VICE Runtime could not bind fallback environment lighting.");
             return false;
         }
         if (!commands->set_graphics_sampler(shadow_sampler_binding, *state_->shadow_sampler)) {

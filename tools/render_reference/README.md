@@ -8,7 +8,8 @@ For a quick scene-linear check, run `fallback_irradiance_gate.py` and
 `foliage_irradiance_gate.py` here with `--vice`, `--capture`, and a fresh
 `--output` directory for each. Both use small synthetic scenes and the ordinary
 native cook/render path. The first compares GPU PBR, traditional surfaces, and
-vertex colors under full, dim, black, and unauthored skies. The second checks
+vertex colors under full, dim, black, and unauthored skies. Unauthored skies
+use the runtime procedural atmosphere IBL rather than a constant hemisphere. The second checks
 thin leaves transmit sky light from the back without glowing in the dark or
 gaining diffuse energy under uniform illumination. Neither gate measures a
 particular game's character, materials, or level.
