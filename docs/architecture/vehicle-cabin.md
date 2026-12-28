@@ -21,3 +21,20 @@ Set CabinVoicing::direct_outside to crossfade back to the original stereo progra
 Include vice/runtime/brake_contact.hpp and use a BrakeContact with a distinct seed per wheel. Call step once per 48 kHz sample with normalized applied effort, tread speed in metres per second and wheel radius in metres. Feed zero effort for unloaded wheels. Mix the returned signal with other stereo sources before submitting one block. Tire slide is a separate source. The model excites damped resonances with speed-modulated friction and releases on stopping.
 
 Motor room sends use two early wall paths and four damped feedback delays. Keep updating the spatial voice after leaving an enclosure with zero send and nonzero decay to hear the remaining tail.
+
+## Recorded engine and brake layers
+
+For a softer transition between idle and load, keep an `ExhaustLoad` from
+`combustion_voice.hpp` per motor. At 120 Hz pass normalized demand, shaft
+RPM and the shift cut flag to `step`. Use its output for the load crossfade
+only. Preserve the actual RPM and independent induction gain. The response
+builds faster at high RPM and releases quickly during a shift. Author both
+banks down to idle with a common firing phase so the first pedal movement
+does not switch to an unrelated recording.
+
+For recorded friction, keep one `BrakePressure` from `brake_contact.hpp`
+per vehicle. At 120 Hz pass normalized effort, speed in m/s and the fraction
+of wheels touching the road. Continue updates when coasting. The returned
+gain follows pressure and measured slowing, releases progressively and fades
+to zero at rest. Apply it to the additional friction layers. Keep ordinary
+road noise separate. Neither envelope changes vehicle controls or physics.

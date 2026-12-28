@@ -5,6 +5,30 @@
 #include <cstdint>
 
 namespace vice::runtime::module::gameplay::vehicles {
+// Amplitude control for recorded friction layers. Update once per
+// 120 Hz tick, including off-pedal ticks, to track unsigned road speed.
+class BrakePressure {
+    float prior_speed_ = 0, deceleration_ = 0, pressure_ = 0, contact_ = 0;
+
+public:
+    float step(float effort, float speed, float grounded_fraction) noexcept {
+        if (!std::isfinite(effort) || !std::isfinite(speed) || !std::isfinite(grounded_fraction)) {
+            *this = {};
+            return 0;
+        }
+        speed = std::abs(speed);
+        const float applied = std::clamp(effort, 0.F, 1.F) * std::clamp(grounded_fraction, 0.F, 1.F);
+        const float slowing = std::clamp((prior_speed_ - speed) * 120.F, 0.F, 15.F);
+        prior_speed_ = speed;
+        deceleration_ += .081F * (slowing - deceleration_);
+        pressure_ += (applied - pressure_) * (applied > pressure_ ? .073F : .114F);
+        const float traction = std::clamp(deceleration_ / 10.F, 0.F, 1.F);
+        const float target = pressure_ * (.24F + .76F * traction);
+        contact_ += (target - contact_) * (target > contact_ ? .065F : .095F);
+        return contact_ * std::clamp((speed - .25F) / 2.7F, 0.F, 1.F);
+    }
+};
+
 // One independent 48 kHz contact per wheel. Drive with actual, grounded
 // brake effort, wheel peripheral speed and loaded rolling radius (SI).
 class BrakeContact {

@@ -1,3 +1,4 @@
+#include <vice/runtime/combustion_voice.hpp>
 #include <vice/runtime/brake_contact.hpp>
 #include <vice/runtime/vehicle_cabin.hpp>
 #include <vice/runtime/induction_voice.hpp>
@@ -14,6 +15,33 @@ g::CouplingProfile profile(){g::CouplingProfile p{};p.motor={};p.motor.induction
 sdk::VehicleSnapshot observation(float speed=0,bool contact=true){sdk::VehicleSnapshot v{};v.forward_speed=speed;for(auto& w:v.wheels)w.grounded=contact;return v;}
 constexpr double dt=1./120;
 int main(){
+    {
+        g::ExhaustLoad slow, fast;
+        const float idle = slow.step(1, 750, false);
+        const float pull = fast.step(1, 5200, false);
+        ck(idle > 0 && idle < pull && pull < 1, "progressive load at idle and speed");
+        for (int i = 0; i < 60; ++i) slow.step(1, 750, false);
+        auto cut = slow;
+        ck(slow.step(1, 750, false) > .99F && cut.step(0, 3500, true) < slow.step(0, 3500, false),
+           "settled load and faster shift release");
+        ck(slow.step(1, 0, false) == 0 && fast.step(NAN, 900, false) == 0, "invalid load resets");
+
+        g::BrakePressure brake, light, reverse, airborne;
+        float last = 0;
+        for (int i = 0; i <= 100; ++i) {
+            const float speed = 20.F - i * .08F;
+            const float amount = brake.step(1, speed, 1);
+            ck(amount > last && amount <= 1 && (i > 0 || amount < .005F), "smooth pressure onset");
+            ck(amount == reverse.step(1, -speed, 1), "direction independent braking");
+            ck(light.step(.3F, speed, 1) < amount && airborne.step(1, speed, 0) == 0,
+               "effort and wheel contact");
+            last = amount;
+        }
+        ck(last > .9F && brake.step(0, 12, 1) > .5F, "sustained braking releases progressively");
+        for (int i = 0; i < 160; ++i) brake.step(0, 12, 1);
+        ck(brake.step(0, 12, 1) < .0001F && reverse.step(1, 0, 1) == 0, "release and stop");
+        ck(light.step(1, NAN, 1) == 0 && light.step(0, 10, 1) == 0, "invalid input resets contact");
+    }
     {
         g::BrakeContact left(42),right(143);
         float energy=0,difference=0;
