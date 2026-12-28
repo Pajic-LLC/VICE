@@ -23,6 +23,13 @@ def cook(tools, work, scenario, enabled):
     project = author(directory, shader, ordinary=True, hood=scenario == "dark",
                      sky=scenario == "sky", direct=scenario == "sun",
                      bounce=scenario == "red")
+    if scenario == "dark":
+        # This control isolates surface lighting. Default atmospheric ground
+        # airlight remains nonzero even with a black HDR sky and no lamps;
+        # it can travel through the traced floor as well as the beauty pass.
+        env = directory / "assets/environment/sky.venv"
+        with env.open("a") as stream:
+            stream.write("aerial_density_per_meter 0\n")
     if scenario == "red":
         floor = directory / "assets/materials/floor.vmat"
         text = floor.read_text().splitlines()
@@ -78,11 +85,14 @@ def check(tools, work):
         for view in (0, 7, 12):
             a, b = both(scenario, view, False)
             np.testing.assert_array_equal(a, b, err_msg=f"GI-off changed {scenario}/{view}")
+    dark_max = {}
     for view in (0, 7):
         a, b = both("dark", view)
+        dark_max[str(view)] = [float(np.max(x[mask])) for x in (a, b)]
         assert np.max(a[mask]) < .00001 and np.max(b[mask]) < .00001, "Created energy in darkness"
     report = dict(schema=1, width=WIDTH, height=HEIGHT, masked_pixels=int(mask.sum()),
-                  warm_frames=48, bounce_p75_rgb=rgb.tolist(), lower_red=low, upper_red=high)
+                  warm_frames=48, bounce_p75_rgb=rgb.tolist(), lower_red=low, upper_red=high,
+                  dark_stock_receiver_max=dark_max)
     (work / "measurements.json").write_text(json.dumps(report, indent=2) + "\n")
     print(json.dumps(report))
 
@@ -117,28 +127,36 @@ def verify_rejections(tools, work):
         assert not response["ok"] and "paired t30/t31 receiver inputs" in proc.stdout, (kind, response)
 
 
-def profile(tools, work):
+def profile(tools, work, width=WIDTH, height=HEIGHT, samples=21, cycles=1):
     """Bounded reference-scene timing. Not a game FPS claim."""
     env = {**os.environ, "VICE_GAMEPLAY_RENDER_PROFILE": "balanced", "VICE_REFERENCE_DISABLE": "taa"}
     runs = []
-    for iteration, variant in enumerate(("stock", "receiver", "receiver", "stock")):
+    assert 1 <= width <= 3840 and 1 <= height <= 2160 and 1 <= samples <= 256 and 1 <= cycles <= 4
+    # Complement the order of each ABBA block to balance warm-up and drift.
+    order = ("stock", "receiver", "receiver", "stock")
+    variants = [v if block % 2 == 0 else ("stock" if v == "receiver" else "receiver")
+                for block in range(cycles) for v in order]
+    for iteration, variant in enumerate(variants):
         case = work / ("red-" + variant)
         stage = json.loads((case / "cook.json").read_text())["data"]
-        out = work / f"timing-{iteration}-{variant}"
+        out = work / f"timing-{width}x{height}-{samples}f-{iteration}-{variant}"
         out.mkdir()
         result = subprocess.run([tools / "render_reference/vice_render_reference",
                                  stage["runtime_manifest"], stage["runtime_content_root"], out,
-                                 str(WIDTH), str(HEIGHT), "48", "21", "0", "1", "0", "--timing-only"],
+                                 str(width), str(height), "48", str(samples), "0", "1", "0", "--timing-only"],
                                 env=env, capture_output=True, text=True, check=True)
         (out / "capture.log").write_text(result.stdout + result.stderr)
         with (out / "frames.csv").open() as f:
             rows = list(csv.DictReader(f))
-        assert len(rows) == 21 and all(r["presentation_profile"] == "balanced" and r["gi_active"] == "1" for r in rows)
+        assert len(rows) == samples and all(r["presentation_profile"] == "balanced" and r["gi_active"] == "1" for r in rows)
         run = {"variant": variant}
         for k in ("gpu_ms", "render_ms", "encode_ms", "metal_allocated_bytes"):
-            run[k] = statistics.median(float(r[k]) for r in rows)
+            values = [float(r[k]) for r in rows]
+            assert all(np.isfinite(v) and v > 0 for v in values), (k, values)
+            run[k] = statistics.median(values)
         runs.append(run)
-    (work / "timing.json").write_text(json.dumps(runs, indent=2) + "\n")
+    (work / f"timing-{width}x{height}-{samples}f-{cycles}blocks.json").write_text(
+        json.dumps(runs, indent=2) + "\n")
     print(json.dumps(runs))
 
 
@@ -147,6 +165,9 @@ def main():
     p.add_argument("--tools", type=Path, required=True)
     p.add_argument("--work", type=Path, required=True)
     p.add_argument("--phase", choices=("cook", "capture", "timing"), required=True)
+    p.add_argument("--timing-size", nargs=2, type=int, default=(WIDTH, HEIGHT), metavar=("WIDTH","HEIGHT"))
+    p.add_argument("--timing-frames", type=int, default=21)
+    p.add_argument("--timing-blocks", type=int, default=1)
     a = p.parse_args()
     if a.phase == "cook":
         a.work.mkdir(parents=True, exist_ok=False)
@@ -155,7 +176,7 @@ def main():
                 cook(a.tools, a.work, case, receiver)
         verify_rejections(a.tools, a.work)
     elif a.phase == "timing":
-        profile(a.tools, a.work)
+        profile(a.tools, a.work, *a.timing_size, a.timing_frames, a.timing_blocks)
     else:
         check(a.tools, a.work)
 

@@ -345,3 +345,12 @@ python tools/render_reference/opaque_forward_bounce_gate.py --phase cook --tools
 python tools/render_reference/opaque_forward_bounce_gate.py --phase capture --tools build/tools --work /tmp/vice-forward-bounce
 python tools/render_reference/opaque_forward_bounce_gate.py --phase timing --tools build/tools --work /tmp/vice-forward-bounce
 ```
+
+For a longer paired cost check, set `--timing-size 1280 720 --timing-frames 64 --timing-blocks 2`
+on a fresh timing run. This alternates ABBA/BAAB blocks with 48 warm-up frames per run.
+The no-light control explicitly disables airlight on its own global sky: a black panorama
+alone does not remove the downward atmospheric ground term. Both stock and receiver
+were exactly black across 3,224 receiver pixels on the M2 Pro. With an emissive red floor,
+the receiver's 75th-percentile linear HDR RGB was (0.1761, 0.00176, 0.00176); the
+stock traced diffuse view stayed black. These are neutral fixture results, not game FPS
+or an asset recommendation.
