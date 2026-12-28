@@ -70,6 +70,8 @@ class System {
     [[nodiscard]] std::optional<AnimationObservation> animation(world::PersistentId entity) const;
     // Validate a reviewed authored animation against this actual loaded rig,
     // without sampling a physical overlay or changing playback/ownership.
+    // Read authored model-space target pose without the live physical overlay.
+    [[nodiscard]] bool sample_animation_intent(world::PersistentId,const world::AnimationPlayer&,std::vector<Pose>&) const;
     [[nodiscard]] bool can_sample_animation(world::PersistentId,const world::AnimationPlayer&) const;
     [[nodiscard]] std::optional<AudioObservation> audio(world::PersistentId entity) const;
     // Deterministic stereo mixer, no device required; does not advance World time.
