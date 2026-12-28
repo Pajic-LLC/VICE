@@ -34,6 +34,12 @@ target_compile_features(vice_render_tests PRIVATE cxx_std_23)
 vice_enable_warnings(vice_render_tests)
 add_test(NAME vice_render_tests COMMAND vice_render_tests)
 
+add_executable(vice_skin_influence_bounds_tests skin_influence_bounds_tests.cpp)
+target_link_libraries(vice_skin_influence_bounds_tests PRIVATE VICE::Presentation)
+target_compile_features(vice_skin_influence_bounds_tests PRIVATE cxx_std_23)
+vice_enable_warnings(vice_skin_influence_bounds_tests)
+add_test(NAME vice_skin_influence_bounds_tests COMMAND vice_skin_influence_bounds_tests)
+
 add_executable(vice_compute_rhi_smoke_tests compute_rhi_smoke_tests.cpp)
 target_link_libraries(vice_compute_rhi_smoke_tests PRIVATE VICE::Render)
 target_compile_features(vice_compute_rhi_smoke_tests PRIVATE cxx_std_23)
