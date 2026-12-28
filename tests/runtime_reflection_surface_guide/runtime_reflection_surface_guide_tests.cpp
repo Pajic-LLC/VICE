@@ -92,6 +92,29 @@ void test_public_default_state() {
         "uninitialized Runtime renderer must expose no reflection surface guide");
 }
 
+void test_guide_consumer_contract() {
+    vice::runtime::RuntimeSceneRenderer renderer;
+    auto options = renderer.render_diagnostics();
+    auto gi = renderer.ray_diffuse_gi_settings();
+    std::string diagnostics;
+    options.ray_reflections = false;
+    gi.enabled = false;
+    require(renderer.set_ray_diffuse_gi_settings(gi, &diagnostics), "disable GI for consumer truth table");
+    renderer.set_render_diagnostics(options);
+    require(renderer.needs_reflection_surface_guide(), "raw clients retain the guide by default");
+    options.retain_unused_reflection_surface_guide = false;
+    renderer.set_render_diagnostics(options);
+    require(!renderer.needs_reflection_surface_guide(), "no diagnostic or lighting readers");
+    options.ray_reflections = true;
+    renderer.set_render_diagnostics(options);
+    require(renderer.needs_reflection_surface_guide(), "reflections always retain the guide");
+    options.ray_reflections = false;
+    renderer.set_render_diagnostics(options);
+    gi.enabled = true;
+    require(renderer.set_ray_diffuse_gi_settings(gi, &diagnostics), "enable GI for consumer truth table");
+    require(renderer.needs_reflection_surface_guide(), "GI and its skinned receivers always retain the guide");
+}
+
 void test_shader_material_parity_contract() {
     const auto shader = read_text(VICE_REFLECTION_SURFACE_GUIDE_SHADER_SOURCE);
     require(!shader.empty(), "reflection surface-guide shader source must be readable");
@@ -175,6 +198,7 @@ void test_depth_and_order_contract() {
 int main() {
     test_encoding_contract();
     test_public_default_state();
+    test_guide_consumer_contract();
     test_shader_material_parity_contract();
     test_depth_and_order_contract();
 

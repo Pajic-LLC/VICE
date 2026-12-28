@@ -470,6 +470,7 @@ struct RuntimeReflectionSurfaceGuideSceneState {
     const RuntimeSceneRenderer* owner = nullptr;
     render::Device* device = nullptr;
     std::unique_ptr<RuntimeReflectionSurfaceGuidePass> pass;
+    bool published = false;
 };
 
 thread_local RuntimeReflectionSurfaceGuideSceneState reflection_surface_guide_scene_state;
@@ -507,6 +508,11 @@ thread_local RuntimeReflectionSurfaceGuideSceneState reflection_surface_guide_sc
 
 } // namespace
 
+void runtime_reflection_surface_guide_begin_frame(const RuntimeSceneRenderer* const owner) noexcept {
+    auto& state = reflection_surface_guide_scene_state;
+    if (owner == state.owner) state.published = false;
+}
+
 bool runtime_reflection_surface_guide_after_motion_vectors(
     const RuntimeSceneRenderer* const owner,
     render::Device& device,
@@ -532,6 +538,11 @@ bool runtime_reflection_surface_guide_after_motion_vectors(
         set_diagnostics(diagnostics, "Runtime reflection surface-guide owner is unavailable.");
         return false;
     }
+    if (!owner->needs_reflection_surface_guide()) {
+        // Keep old GPU allocations alive; a preceding submission can still reference them.
+        if (diagnostics != nullptr) diagnostics->clear();
+        return true;
+    }
     if (!ensure_reflection_surface_guide_pass(owner, device, diagnostics)) return false;
     auto& state = reflection_surface_guide_scene_state;
     if (state.pass == nullptr || !state.pass->available()) {
@@ -541,11 +552,12 @@ bool runtime_reflection_surface_guide_after_motion_vectors(
     if (!state.pass->resize(current_depth->width(), current_depth->height(), diagnostics)) return false;
 
     if (direct_meshes.empty() && cluster_meshes.empty()) {
-        return state.pass->encode(
+        state.published = state.pass->encode(
             commands,
             RuntimeReflectionSurfaceGuideFrame{.depth = current_depth},
             diagnostics
         );
+        return state.published;
     }
 
     if (frame_constants == nullptr || instance_table.models == nullptr ||
@@ -622,14 +634,15 @@ bool runtime_reflection_surface_guide_after_motion_vectors(
         .material_samplers = material_scene.resources.samplers,
         .draws = draws,
     };
-    return state.pass->encode(commands, frame, diagnostics);
+    state.published = state.pass->encode(commands, frame, diagnostics);
+    return state.published;
 }
 
 render::Texture* runtime_reflection_surface_guide_texture(
     const RuntimeSceneRenderer* const owner
 ) noexcept {
     const auto& state = reflection_surface_guide_scene_state;
-    if (owner == nullptr || state.owner != owner || state.pass == nullptr) return nullptr;
+    if (owner == nullptr || state.owner != owner || !state.published || state.pass == nullptr) return nullptr;
     return state.pass->texture();
 }
 

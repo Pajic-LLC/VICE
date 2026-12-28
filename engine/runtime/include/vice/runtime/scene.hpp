@@ -349,6 +349,8 @@ struct RuntimeRenderDiagnostics {
     bool interleaved_occlusion = false;
     bool quarter_occlusion = false;
     bool point_shadow_cache = true;
+    // Offscreen capture and renderer clients retain the diagnostic guide by default.
+    bool retain_unused_reflection_surface_guide = true;
 };
 
 struct RuntimeRenderFrameProfile {
@@ -470,6 +472,12 @@ public:
     [[nodiscard]] ProxyMeshCatalogueView presentation_proxy_mesh_catalogue() const noexcept;
     [[nodiscard]] std::vector<SkinningObservation>
     skinning_observations(world::PersistentId endpoint) const;
+    // Diagnostic capture and lighting are independent consumers.
+    [[nodiscard]] bool needs_reflection_surface_guide() const noexcept {
+        return render_diagnostics().retain_unused_reflection_surface_guide ||
+            render_diagnostics().ray_reflections || ray_diffuse_gi_settings().enabled;
+    }
+    // The last frame's guide, or null if that frame did not produce one.
     [[nodiscard]] render::Texture* reflection_surface_guide() const noexcept;
     [[nodiscard]] render::Texture* motion_vector_buffer() const noexcept;
     [[nodiscard]] render::Texture* diffuse_gi_buffer() const noexcept;
