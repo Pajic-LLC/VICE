@@ -16,6 +16,31 @@ sdk::VehicleSnapshot observation(float speed=0,bool contact=true){sdk::VehicleSn
 constexpr double dt=1./120;
 int main(){
     {
+        auto v = observation(25);
+        for (auto& w : v.wheels) w.normal_force = 5000;
+        g::ServiceBrake service;
+        const auto first = service.step(v, 1, 20000, 1, .6F);
+        ck(first.pressure > 0 && first.pressure < .25F && first.grip_use == 0, "progressive bite");
+        for (int i = 0; i < 60; ++i) service.step(v, 1, 20000, 1, .6F);
+        const auto full = service.step(v, 1, 20000, 1, .6F);
+        ck(full.pressure > .99F, "full service effort");
+        for (auto& w : v.wheels) w.longitudinal_force = -4750;
+        const auto straight = service.step(v, 1, 20000, 1, .6F);
+        ck(std::abs(straight.grip_use - .95F) < .001F, "braking grip without wheelspin");
+        for (auto& w : v.wheels) { w.lateral_force = 4000; w.longitudinal_force = -3000; }
+        const auto corner = service.step(v, 1, 20000, 1, .6F);
+        ck(std::abs(corner.pressure - .6F) < .001F && corner.grip_use > .999F, "combined grip");
+        for (auto& w : v.wheels) w.lateral_force = 0;
+        v.wheels[0].normal_force = v.wheels[1].normal_force = 8000;
+        v.forward_speed = -.25F;
+        auto near = service.step(v, 1, 20000, 1, .6F);
+        ck(near.pressure < .5F && near.front_share > full.front_share, "settle and load transfer");
+        for (int i = 0; i < 40; ++i) service.step(v, 0, 20000, 1, .6F);
+        ck(service.step(v, 0, 20000, 1, .6F).pressure == 0, "pedal release");
+        ck(service.step(observation(12, false), 1, 20000, 1, .6F).pressure == 0 &&
+           service.step(v, NAN, 20000, 1, .6F).pressure == 0, "airborne and invalid");
+    }
+    {
         g::ExhaustLoad slow, fast;
         const float idle = slow.step(1, 750, false);
         const float pull = fast.step(1, 5200, false);
