@@ -29,6 +29,33 @@ public:
     }
 };
 
+// Gate a speed-tracked tire recording once per hard stop. Fixed 120 Hz.
+// Effort is normalized hydraulic pressure, grip is solved tire utilization.
+// Arm again only after release or a genuine loss of rolling contact.
+struct BrakeSlip {
+    float level = 0, pitch = 1;
+    bool engaged = false;
+    bool step(float effort, float grip, float speed, float contact) noexcept {
+        if (!std::isfinite(effort) || !std::isfinite(grip) ||
+            !std::isfinite(speed) || !std::isfinite(contact)) {
+            *this = {};
+            return false;
+        }
+        speed = std::abs(speed);
+        const bool start = !engaged && effort >= .62F && grip >= .72F && speed > 5 && contact > .25F;
+        if (start) engaged = true;
+        if (effort < .32F || speed < 1 || contact <= 0) engaged = false;
+        const auto ramp = [](float x) { return std::clamp(x, 0.F, 1.F); };
+        const float target = engaged ? ramp((grip - .49F) / .42F) * ramp((effort - .32F) / .57F)
+            * ramp((speed - 1) / 6) * ramp(contact) : 0;
+        level += (target - level) * (target > level ? .067F : engaged ? .048F : .19F);
+        if (level < .00001F) level = 0;
+        const float desired = .74F + .32F * std::sqrt(ramp(speed / 42));
+        pitch += (desired - pitch) * (start ? 1.F : .061F);
+        return start;
+    }
+};
+
 // One independent 48 kHz contact per wheel. Drive with actual, grounded
 // brake effort, wheel peripheral speed and loaded rolling radius (SI).
 class BrakeContact {
