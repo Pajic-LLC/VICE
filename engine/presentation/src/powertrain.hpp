@@ -53,19 +53,23 @@ struct Powertrain {
         const Sound* sound;
         double turns;
         float rpm, gain;
+        bool equal_power;
     };
     std::array<std::vector<Layer>, 4> banks;
     struct State { float rpm, load, boost, gain; };
     State from{}, to{};
 
     bool add(const Sound& sound, const MotorLayer& layer) {
-        if (layer.bank >= banks.size() || !std::isfinite(layer.gain) ||
+        const auto index = layer.bank & ~MotorLayer::equal_power;
+        const bool power = (layer.bank & MotorLayer::equal_power) != 0;
+        if (index >= banks.size() || !std::isfinite(layer.gain) ||
             layer.gain < 0 || layer.gain > 1 || !layer.turns || sound.samples.empty()) return false;
         const double turns = layer.turns;
         const float rpm = static_cast<float>(turns * 2880000.0 / static_cast<double>(sound.samples.size()));
-        auto& bank = banks[layer.bank];
+        auto& bank = banks[index];
+        if (power && bank.empty()) return false;
         if (rpm < 100 || rpm > 30000 || (!bank.empty() && bank.back().rpm >= rpm)) return false;
-        bank.push_back({&sound, turns, rpm, layer.gain});
+        bank.push_back({&sound, turns, rpm, layer.gain, power});
         return true;
     }
     static float sample(const Layer& layer, double turns) {
@@ -84,8 +88,11 @@ struct Powertrain {
         if (hi == bank.begin()) return sample(*hi, phase);
         const auto& lo = *(hi - 1);
         const float t = (rpm - lo.rpm) / (hi->rpm - lo.rpm);
-        // Linear fade for crank-aligned harmonics. Avoid doubling coherent tones.
-        return std::lerp(sample(lo, phase), sample(*hi, phase), t);
+        // Preserve the linear ratio. For unrelated recordings normalize
+        // the sum of squared weights, leaving phase and endpoints intact.
+        const float mix = std::lerp(sample(lo, phase), sample(*hi, phase), t);
+        if (!hi->equal_power) return mix;
+        return mix / std::sqrt(t*t + (1.F-t)*(1.F-t));
     }
     struct Path {
         float doppler = 1, cabin = 0, alpha = 1;
