@@ -249,18 +249,24 @@ std::unique_ptr<Upscaler> create_d3d12_spatial_upscaler(Device& device);
 
 namespace vice::render {
 
+std::unique_ptr<Upscaler> Device::create_native_spatial_upscaler() {
+#if defined(__APPLE__)
+    return create_metal_spatial_upscaler(*this);
+#else
+    return nullptr;
+#endif
+}
+
 std::unique_ptr<Upscaler> create_upscaler(Device& device, const UpscalerKind requested) {
     const auto resolved = resolve_upscaler_kind(requested, device.capabilities());
     if (resolved == UpscalerKind::none) {
         return nullptr;
     }
-#if defined(__APPLE__)
     if (resolved == UpscalerKind::spatial || resolved == UpscalerKind::temporal) {
-        if (auto spatial = create_metal_spatial_upscaler(device)) {
+        if (auto spatial = device.create_native_spatial_upscaler()) {
             return spatial;
         }
     }
-#endif
     return create_bilinear_upscaler(device);
 }
 

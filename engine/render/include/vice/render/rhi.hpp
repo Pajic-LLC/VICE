@@ -16,6 +16,8 @@
 
 namespace vice::render {
 
+class Upscaler;
+
 enum class Backend {
     metal,
     direct3d12,
@@ -884,6 +886,10 @@ public:
     virtual bool wait_idle() = 0;
 
     [[nodiscard]] virtual std::unique_ptr<Swapchain> create_swapchain(platform::Window& window) = 0;
+
+    // Optional native backend facility. Device decorators forward this operation;
+    // fallback upscalers continue to allocate through the caller's device.
+    [[nodiscard]] virtual std::unique_ptr<Upscaler> create_native_spatial_upscaler();
 };
 
 } // namespace vice::render
