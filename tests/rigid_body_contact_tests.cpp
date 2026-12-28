@@ -1,4 +1,6 @@
 #include <vice/rigid_body/rigid_body.hpp>
+#include <vice/rigid_body/detail/scoped_contact_step.hpp>
+#include <new>
 #include <vice/simulation/simulation.hpp>
 
 #include <cassert>
@@ -84,6 +86,20 @@ int main() {
         c.step();found=false;for(const auto& e:d->contact_events())
             if((e.first==a&&e.second==projection)||(e.second==a&&e.first==projection))found|=e.phase!=rigid_body::ContactPhase::ended;
         assert(found);assert(d->destroy_body(projection));assert(d->body_count()==2U);
+        // Fault the second slot after the first native Jolt body exists.
+        bool dirty=false,stepped=false,published=false;bool caught=false;
+        try{(void)rigid_body::detail::scoped_contact_step(dirty,[&]()->bool{
+            assert(d->create_scoped_contact_box(shot,targets));throw std::bad_alloc{};
+        },[&]{stepped=true;c.step();},[&](bool p)noexcept{
+            published=p;return d->destroy_body(projection);
+        });}catch(const std::bad_alloc&){caught=true;}
+        assert(caught&&dirty&&!stepped&&!published&&d->body_count()==2U);
+        assert(!rigid_body::detail::scoped_contact_step(dirty,[]{return true;},[&]{stepped=true;},
+            [](bool)noexcept{return true;}));assert(!stepped);
+        // An unsuccessful normal teardown also prevents any next solve.
+        dirty=false;assert(!rigid_body::detail::scoped_contact_step(dirty,[]{return true;},
+            []{},[](bool)noexcept{return false;}));assert(dirty);
+
     }
 
     {

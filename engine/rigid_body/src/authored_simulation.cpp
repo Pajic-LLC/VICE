@@ -1,5 +1,6 @@
 #include <vice/rigid_body/authored_simulation.hpp>
 #include <vice/presentation/system.hpp>
+#include <vice/rigid_body/detail/scoped_contact_step.hpp>
 
 #include <algorithm>
 #include <cmath>
@@ -623,10 +624,10 @@ bool AuthoredSimulation::step(std::string* diagnostics) {
         region.domain->set_fidelity(fidelity(current->fidelity));
     }
     if(!state_->drive_vehicles()) {state_->unpublished_step=true;return fail(diagnostics,"Could not apply vehicle forces; reset the simulation.");}
-    if(!state_->prepare_clip_contacts()){state_->unpublished_step=true;return fail(diagnostics,"Clip contact staging could not be safely retired.");}
-    try { state_->coordinator.step(); }
-    catch(...){(void)state_->retire_clip_contacts(false);state_->unpublished_step=true;throw;}
-    if(!state_->retire_clip_contacts(true)){state_->unpublished_step=true;return fail(diagnostics,"Clip contact cleanup failed.");}
+    if(!detail::scoped_contact_step(state_->unpublished_step,
+        [&]{return state_->prepare_clip_contacts();},[&]{state_->coordinator.step();},
+        [&](bool publish)noexcept{return state_->retire_clip_contacts(publish);}))
+        return fail(diagnostics,"Contact staging or teardown failed; reset the simulation.");
     state_->unpublished_step=true;
     if(!state_->post_articulation())return fail(diagnostics,"Articulated solver pose ownership quarantined; cannot safely publish.");
     // Publish broken identity/state before handoff can move the released endpoints.
