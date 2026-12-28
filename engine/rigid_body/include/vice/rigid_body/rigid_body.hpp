@@ -172,6 +172,13 @@ struct HingeConstraintDesc {
     bool collide_connected = true;
 };
 
+// Physical torque per angular deflection and speed, not a pair-inertia-normalized frequency spring.
+// Set on a native drive only when its load actually warrants this interpretation.
+struct AngularDriveSpring {
+    float stiffness_nm_per_rad = 0;
+    float damping_nm_s_per_rad = 0;
+};
+
 struct SwingTwistMotorDesc {
     ConstraintMotorMode swing_mode = ConstraintMotorMode::position,
                         twist_mode = ConstraintMotorMode::position;
@@ -179,6 +186,8 @@ struct SwingTwistMotorDesc {
     math::Vec3 target_velocity{};
     ConstraintSpring drive_spring{4, 1};
     float max_swing_axis_torque = 100, max_twist_torque = 100;
+    // When absent the frequency and damping ratio above retain their exact original meaning.
+    std::optional<AngularDriveSpring> physical_spring;
 };
 struct SwingTwistConstraintDesc {
     ConstraintId id{};
