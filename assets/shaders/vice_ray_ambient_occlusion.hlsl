@@ -45,21 +45,21 @@ float vice_ao_linear_depth(float device_depth) {
     return denominator <= 0.000001 ? 0.0 : (near_plane * far_plane) / denominator;
 }
 
-bool vice_ao_reconstruct_world_position(
+bool vice_ao_read_axial_depth(
     int2 pixel,
     uint2 target_size,
-    out float3 world_position,
     out float axial_depth
 ) {
-    world_position = float3(0.0, 0.0, 0.0);
     axial_depth = 0.0;
     if (!vice_ao_valid_pixel(pixel, target_size)) return false;
 
     const float device_depth = CameraDepth.Load(int3(pixel, 0));
     if (!vice_ao_valid_depth(device_depth)) return false;
     axial_depth = vice_ao_linear_depth(device_depth);
-    if (axial_depth <= 0.0) return false;
+    return !(axial_depth <= 0.0);
+}
 
+float3 vice_ao_world_position(int2 pixel, float axial_depth) {
     const float2 uv = (float2(pixel) + 0.5) / target_size_jitter.xy;
     float2 ndc = float2(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
     ndc -= target_size_jitter.zw;
@@ -70,7 +70,18 @@ bool vice_ao_reconstruct_world_position(
         camera_forward_far.xyz +
         camera_right_tan_half_fov.xyz * (ndc.x * aspect * tan_half_fov) +
         camera_up_aspect.xyz * (ndc.y * tan_half_fov);
-    world_position = camera_position_near.xyz + camera_ray * axial_depth;
+    return camera_position_near.xyz + camera_ray * axial_depth;
+}
+
+bool vice_ao_reconstruct_world_position(
+    int2 pixel,
+    uint2 target_size,
+    out float3 world_position,
+    out float axial_depth
+) {
+    world_position = float3(0.0, 0.0, 0.0);
+    if (!vice_ao_read_axial_depth(pixel, target_size, axial_depth)) return false;
+    world_position = vice_ao_world_position(pixel, axial_depth);
     return true;
 }
 
@@ -82,38 +93,29 @@ bool vice_ao_preferred_neighbor(
     out float3 neighbor_position,
     out int direction_sign
 ) {
-    float3 negative_position;
     float negative_depth;
-    const bool negative_valid = vice_ao_reconstruct_world_position(
-        negative_pixel, target_size, negative_position, negative_depth
-    );
-    float3 positive_position;
     float positive_depth;
-    const bool positive_valid = vice_ao_reconstruct_world_position(
-        positive_pixel, target_size, positive_position, positive_depth
+    const bool negative_valid = vice_ao_read_axial_depth(
+        negative_pixel, target_size, negative_depth
+    );
+    const bool positive_valid = vice_ao_read_axial_depth(
+        positive_pixel, target_size, positive_depth
     );
 
     neighbor_position = float3(0.0, 0.0, 0.0);
     direction_sign = 0;
     if (!negative_valid && !positive_valid) return false;
-    if (!negative_valid) {
-        neighbor_position = positive_position;
-        direction_sign = 1;
-        return true;
-    }
-    if (!positive_valid) {
-        neighbor_position = negative_position;
-        direction_sign = -1;
-        return true;
-    }
 
-    if (abs(negative_depth - center_depth) <= abs(positive_depth - center_depth)) {
-        neighbor_position = negative_position;
-        direction_sign = -1;
-    } else {
-        neighbor_position = positive_position;
-        direction_sign = 1;
-    }
+    // Selection depends only on axial depth, not the world-space positions.
+    // Preserve the original <= tie break and one valid neighbor at edges.
+    // Reconstruct only the winner instead of computing both and discarding one.
+    const bool choose_negative = negative_valid &&
+        (!positive_valid || abs(negative_depth - center_depth) <= abs(positive_depth - center_depth));
+    direction_sign = choose_negative ? -1 : 1;
+    neighbor_position = vice_ao_world_position(
+        choose_negative ? negative_pixel : positive_pixel,
+        choose_negative ? negative_depth : positive_depth
+    );
     return true;
 }
 

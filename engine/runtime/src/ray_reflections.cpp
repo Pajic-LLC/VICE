@@ -1,5 +1,6 @@
 #include "builtin_shader_paths.hpp"
 #include <vice/runtime/ray_reflections.hpp>
+#include <vice/render/constant_ring.hpp>
 
 #include <vice/render/shader_asset.hpp>
 #include <vice/runtime/ray_tracing_scene_executor.hpp>
@@ -342,7 +343,9 @@ bool RuntimeRayReflectionsPass::initialize(
     constants_desc.usage = render::BufferUsage::uniform;
     constants_desc.memory = render::MemoryLocation::cpu_to_gpu;
     constants_desc.debug_name = "VICE Runtime ray-reflection constants";
-    auto constants = device.create_buffer(constants_desc);
+    auto constants = render::create_frame_buffered_uniform(
+        device, sizeof(RuntimeRayReflectionsConstants), "VICE Runtime ray-reflection constants"
+    );
     if (!pipeline || !constants) {
         set_diagnostics(diagnostics, "VICE Runtime could not create ray-reflection compute resources.");
         return false;

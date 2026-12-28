@@ -1,4 +1,5 @@
 #include <vice/runtime/gpu_draw_batches.hpp>
+#include <vice/render/constant_ring.hpp>
 
 #include "gpu_draw_batch_shaders.hpp"
 
@@ -239,12 +240,9 @@ bool RuntimeGpuDrawBatcher::initialize(
     finalize_pipeline_desc.debug_name = "VICE Runtime GPU batch finalize pipeline";
     auto finalize_pipeline = device.create_compute_pipeline(finalize_pipeline_desc);
 
-    render::BufferDesc constants_desc;
-    constants_desc.size = sizeof(GpuBatchConstants);
-    constants_desc.usage = render::BufferUsage::uniform;
-    constants_desc.memory = render::MemoryLocation::cpu_to_gpu;
-    constants_desc.debug_name = "VICE Runtime GPU batch constants";
-    auto constants = device.create_buffer(constants_desc);
+    auto constants = render::create_frame_buffered_uniform(
+        device, sizeof(GpuBatchConstants), "VICE Runtime GPU batch constants"
+    );
 
     if (!compact_pipeline || !finalize_pipeline || !constants) {
         set_diagnostics(diagnostics, "VICE Runtime could not create GPU draw batch execution state.");

@@ -1,4 +1,5 @@
 #include <vice/runtime/visibility.hpp>
+#include <vice/render/constant_ring.hpp>
 
 #include "visibility_shaders.hpp"
 
@@ -305,7 +306,9 @@ bool RuntimeVisibilityCuller::initialize(
     constants_desc.usage = render::BufferUsage::uniform;
     constants_desc.memory = render::MemoryLocation::cpu_to_gpu;
     constants_desc.debug_name = "VICE Runtime visibility constants";
-    auto constants = device.create_buffer(constants_desc);
+    auto constants = render::create_frame_buffered_uniform(
+        device, sizeof(GpuVisibilityConstants), "VICE Runtime visibility constants"
+    );
 
     render::BufferDesc zero_desc;
     zero_desc.size = sizeof(std::uint32_t);

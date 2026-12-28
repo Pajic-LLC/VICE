@@ -4,7 +4,9 @@
 #include <vice/platform/window.hpp>
 #include <vice/render/material_asset.hpp>
 #include <vice/render/mesh_asset.hpp>
+#include <vice/render/dynamic_resolution.hpp>
 #include <vice/render/rhi.hpp>
+#include <vice/render/upscaler.hpp>
 #include <vice/runtime/directional_shadow.hpp>
 #include <vice/runtime/material_cache_telemetry.hpp>
 #include <vice/runtime/render_resolution.hpp>
@@ -219,6 +221,13 @@ struct RuntimePointShadowView {
 ) noexcept;
 
 [[nodiscard]] math::Vec3 evaluate_runtime_sky_radiance(
+    math::Vec3 view_direction,
+    const RuntimeAtmosphereFrame& atmosphere
+) noexcept;
+
+// Same atmosphere as the visible sky, without the solar disk. Surface IBL uses
+// this so the directional light remains the only direct sun source.
+[[nodiscard]] math::Vec3 evaluate_runtime_sky_lighting_radiance(
     math::Vec3 view_direction,
     const RuntimeAtmosphereFrame& atmosphere
 ) noexcept;
@@ -442,6 +451,10 @@ public:
     void set_lighting_view(const RuntimeLightingView view) noexcept;
     void set_render_diagnostics(RuntimeRenderDiagnostics settings) noexcept;
     [[nodiscard]] RuntimeRenderDiagnostics render_diagnostics() const noexcept { return render_diagnostics_; }
+    [[nodiscard]] render::DeviceCapabilities device_capabilities() const noexcept;
+    void set_dynamic_resolution_settings(render::DynamicResolutionSettings settings) noexcept;
+    [[nodiscard]] render::DynamicResolutionSettings dynamic_resolution_settings() const noexcept;
+    [[nodiscard]] float render_scale() const noexcept;
 
     void set_directional_shadow_mode(RuntimeDirectionalShadowMode mode) noexcept;
     [[nodiscard]] RuntimeDirectionalShadowMode directional_shadow_mode() const noexcept;
@@ -520,6 +533,11 @@ private:
         render::Color clear_color,
         std::string* diagnostics
     );
+    [[nodiscard]] bool complete_pending_scene_slot(
+        std::uint32_t slot,
+        std::string* diagnostics
+    );
+    [[nodiscard]] bool complete_pending_scene_frame(std::string* diagnostics);
 
     struct State;
     std::unique_ptr<State> state_;

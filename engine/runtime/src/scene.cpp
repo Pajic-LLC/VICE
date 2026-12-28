@@ -25,6 +25,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
@@ -1548,6 +1549,31 @@ RuntimeRayTracingTelemetry RuntimeSceneRenderer::ray_tracing_telemetry() const n
     return state_->ray_tracing_scene.telemetry();
 }
 
+render::DeviceCapabilities RuntimeSceneRenderer::device_capabilities() const noexcept {
+    if (state_ == nullptr || state_->device == nullptr) return {};
+    return state_->device->capabilities();
+}
+
+void RuntimeSceneRenderer::set_dynamic_resolution_settings(
+    const render::DynamicResolutionSettings settings
+) noexcept {
+    if (state_ == nullptr) return;
+    state_->dynamic_resolution.configure(settings);
+    if (state_->device != nullptr) {
+        state_->upscaler = render::create_upscaler(*state_->device, settings.upscaler);
+    }
+}
+
+render::DynamicResolutionSettings RuntimeSceneRenderer::dynamic_resolution_settings() const noexcept {
+    if (state_ == nullptr) return {};
+    return state_->dynamic_resolution.settings();
+}
+
+float RuntimeSceneRenderer::render_scale() const noexcept {
+    if (state_ == nullptr) return 1.0F;
+    return state_->dynamic_resolution.scale();
+}
+
 ProxyMeshCatalogueView RuntimeSceneRenderer::presentation_proxy_mesh_catalogue() const noexcept {
     return state_?presentation_proxy_catalogue(state_->catalog):ProxyMeshCatalogueView{};
 }
@@ -1620,7 +1646,7 @@ bool RuntimeSceneRenderer::render_frame(
     const world::World& world,
     render::Swapchain* const swapchain,
     render::Texture* const target,
-    const platform::WindowMetrics metrics,
+    platform::WindowMetrics metrics,
     const platform::WindowMetrics output_metrics,
     const render::Color clear_color,
     std::string* const diagnostics
@@ -1635,6 +1661,18 @@ bool RuntimeSceneRenderer::render_frame(
     if (state_ == nullptr) {
         return render_legacy(world, swapchain, target, metrics, output_metrics, clear_color, diagnostics);
     }
+    const auto now = std::chrono::steady_clock::now();
+    if (state_->last_frame_time.time_since_epoch().count() != 0) {
+        state_->last_frame_seconds = std::chrono::duration<double>(now - state_->last_frame_time).count();
+    }
+    state_->last_frame_time = now;
+    state_->dynamic_resolution.update(
+        state_->last_completed_gpu_seconds > 0.0
+            ? static_cast<float>(state_->last_completed_gpu_seconds)
+            : static_cast<float>(state_->last_frame_seconds)
+    );
+    metrics.drawable_width = state_->dynamic_resolution.content_width(metrics.drawable_width);
+    metrics.drawable_height = state_->dynamic_resolution.content_height(metrics.drawable_height);
     const auto install_packed = [](
         void* const opaque_state,
         const std::span<const RuntimeVirtualGeometrySubmissionGeometry> geometry,

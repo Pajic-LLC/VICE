@@ -13,9 +13,11 @@ never supersample a smaller window. For example, a 3840 × 2160 native
 fullscreen uses actual 1920 × 1080 scene targets at 1080p (25% of its native
 scene pixels). A 2560 × 1600 output uses 1728 × 1080. The perspective uses the
 exact native aspect; every scene-space pass uses the actual internal pixel
-extent. The existing terminal linear HDR tone-map sampling fills the full
-native output, without extra pass, letterbox or window resize. This is
-ordinary spatial filtering, not a new temporal or AI upscaler.
+extent. When the scene extent already matches the native output, tone-map sampling
+fills the drawable directly. When dynamic resolution or a scene pixel budget
+makes the scene smaller than the output, the vendor-neutral upscaler writes a
+presentation HDR target first. Apple devices use MetalFX spatial scaling when
+it is available. Other devices use bilinear upscaling.
 
 Resize or preset changes that alter internal dimensions recreate size-dependent
 scene/depth/motion/bloom resources and invalidate their temporal/Hi-Z history.

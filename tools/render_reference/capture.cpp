@@ -279,6 +279,16 @@ int capture(char** argv, bool timing_only, bool gameplay) {
         const auto selected = runtime::parse_review_profile(profile);
         require(selected.has_value(), "Invalid VICE gameplay rendering profile");
         presentation.review_profile = *selected;
+        presentation.review_profile_explicit = true;
+    }
+    if (const char* tier = std::getenv("VICE_GAMEPLAY_QUALITY_TIER")) {
+        const auto selected = runtime::parse_render_quality_tier(tier);
+        require(selected.has_value(), "Invalid VICE gameplay quality tier");
+        presentation.quality_tier = *selected;
+    } else if (!gameplay) {
+        // Lighting reference captures keep the historical full-fidelity defaults.
+        presentation.quality_tier = runtime::RenderQualityTier::ultra;
+        presentation.review_profile_explicit = true;
     }
     if (!renderer.initialize(*device, target->format(), loaded.project->cooked_content_root, &diagnostics) ||
         !runtime::configure_gameplay_renderer(renderer, presentation, &diagnostics)) {

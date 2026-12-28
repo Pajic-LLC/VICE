@@ -4,6 +4,8 @@
 #include <vice/presentation/assets.hpp>
 namespace vice::presentation {
 struct MotorLayer {
+    // OR into bank on the higher RPM layer of a decorrelated pair.
+    static constexpr std::uint32_t equal_power = 1U << 8;
     world::ResourceId sound;
     std::uint32_t turns, bank; // complete revolutions, 0 coast / 1 drive / 2 induction / 3 independent induction
     float gain;
@@ -73,6 +75,8 @@ class System {
     // Deterministic stereo mixer, no device required; does not advance World time.
     [[nodiscard]] std::vector<float> render_audio(std::size_t frames) const;
     bool start_audio();
+    // Select a 12-period reserve for hosts rebasing at device start.
+    bool start_audio(bool synchronized);
     void stop_audio();
     [[nodiscard]] bool enabled() const noexcept;
 

@@ -58,6 +58,7 @@ struct AccelerationStructureResources {
 };
 
 [[nodiscard]] bool supports_ray_tracing(id<MTLDevice> device) noexcept;
+[[nodiscard]] bool supports_hardware_ray_tracing(id<MTLDevice> device) noexcept;
 
 [[nodiscard]] AccelerationStructureBuildPlan build_acceleration_structure_plan(
     id<MTLDevice> device,

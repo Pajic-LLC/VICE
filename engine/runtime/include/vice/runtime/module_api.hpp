@@ -449,6 +449,8 @@ struct AudioSnapshot {
     double time=0,duration=0;std::uint64_t delivered_frames=0,underrun_frames=0;
 };
 struct MotorLayer {
+    // OR into bank on the higher RPM layer of a decorrelated pair.
+    static constexpr std::uint32_t equal_power = 1U << 8;
     EntityId sound{}; // Sound resource ID, not an emitter entity.
     std::uint32_t turns = 0, bank = 0; // revolutions per loop, 0 coast / 1 drive / 2 induction / 3 independent induction
     float gain = 1;

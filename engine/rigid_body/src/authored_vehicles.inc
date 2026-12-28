@@ -34,7 +34,9 @@ bool AuthoredSimulation::State::drive_vehicles() {
                 {(wheel%2==0?-0.5F:0.5F)*v.track,v.mount_height,(wheel<2?0.5F:-0.5F)*v.wheelbase}));
             const auto hit=target->raycast({mount,vehicle_scale(up,-1),v.suspension_travel+v.wheel_radius},
                 {.include_static=true,.include_dynamic=true,.include_triggers=false,.exclude_participant=*participant});
-            if(!hit || math::dot(hit->normal,up)<0.2F)continue;
+            if(!hit)continue;
+            const float alignment=math::dot(hit->normal,up);
+            if(alignment<0.2F)continue;
             const auto other=participant_bodies.find(hit->participant.value);
             if(other==participant_bodies.end())continue;
             const auto& road=bodies[other->second];
@@ -43,7 +45,13 @@ bool AuthoredSimulation::State::drive_vehicles() {
             if(!road_body || !surface)return false;
             const auto relative=vehicle_point_velocity(*body,hit->point)-vehicle_point_velocity(*road_body,hit->point);
             const float length=std::clamp(hit->distance-v.wheel_radius,0.0F,v.suspension_travel);
-            const float load=std::clamp(v.spring*(v.suspension_travel-length)-v.damping*math::dot(relative,up),0.0F,v.spring*v.suspension_travel*2);
+            // Differentiate the ray/road intersection along the support
+            // normal. Relative velocity at the hit already includes both
+            // bodies' rotation. Tangential travel must not pump the damper
+            // when the chassis pitches or rolls relative to the road.
+            const float extension_rate=math::dot(relative,hit->normal)/alignment;
+            const float load=std::clamp(v.spring*(v.suspension_travel-length)-v.damping*extension_rate,
+                                        0.0F,v.spring*v.suspension_travel*2);
             const float angle=wheel<2?v.steering*v.max_steer:0;
             auto direction=vehicle_rotate(body->orientation,{std::sin(angle),0,std::cos(angle)});
             direction=math::normalize(direction-vehicle_scale(hit->normal,math::dot(direction,hit->normal)));

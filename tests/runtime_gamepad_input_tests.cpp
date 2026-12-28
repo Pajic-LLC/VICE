@@ -104,6 +104,24 @@ int main(){
     CHECK(snap.buttons==A&&snap.left_x==1.F&&snap.left_y==-1.F&&snap.right_trigger==1.F);
     CHECK(!input.push(t(50ms),raw()));CHECK(!input.held_only().connected&&!input.held_only().armed);
 
+    // Device-ready time must exclude the cold frame without discarding
+    // input, muting a real stall later, or changing the no-device path.
+    for (bool sync : {false, true}) for (bool started : {false, true}) {
+        core::FrameClock wall{t(0ms)};
+        GameplayClock fixed;
+        GameplayInput pending;
+        pending.push(platform::Event{platform::KeyEvent{.window=1,.key=platform::Key::w,.pressed=true},t(20ms)});
+        align_playback_clock(wall, sync, started, t(650ms));
+        wall.tick(t(660ms));
+        CHECK(fixed.consume(std::chrono::duration_cast<std::chrono::nanoseconds>(wall.delta())) ==
+              (sync && started ? 1U : 30U));
+        unsigned delivered = 0;
+        pending.deliver_through(t(660ms)-fixed.tick_age(0),[&](const auto&){ ++delivered; });
+        CHECK(delivered == 1);
+        wall.tick(t(760ms));
+        CHECK(fixed.consume(std::chrono::duration_cast<std::chrono::nanoseconds>(wall.delta())) == 12);
+    }
+
     // Existing keyboard ordering coexists with the new sample timeline and
     // receives exactly one key event on its authored boundary.
     GameplayInput keys;

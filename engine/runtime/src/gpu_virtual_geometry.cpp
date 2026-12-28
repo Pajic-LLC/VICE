@@ -1,4 +1,5 @@
 #include <vice/runtime/gpu_virtual_geometry.hpp>
+#include <vice/render/constant_ring.hpp>
 
 #include <vice/runtime/virtual_geometry.hpp>
 
@@ -486,7 +487,9 @@ bool RuntimeGpuVirtualGeometrySelector::initialize(
     constants_desc.usage = render::BufferUsage::uniform;
     constants_desc.memory = render::MemoryLocation::cpu_to_gpu;
     constants_desc.debug_name = "VICE Runtime GPU virtual geometry constants";
-    auto constants = device.create_buffer(constants_desc);
+    auto constants = render::create_frame_buffered_uniform(
+        device, sizeof(GpuVirtualGeometryConstants), "VICE Runtime GPU virtual geometry constants"
+    );
 
     render::BufferDesc zero_desc;
     zero_desc.size = sizeof(std::uint32_t);

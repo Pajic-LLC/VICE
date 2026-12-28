@@ -1,4 +1,5 @@
 #include <vice/runtime/gpu_cluster_visibility.hpp>
+#include <vice/render/constant_ring.hpp>
 
 #include "gpu_cluster_visibility_shaders.hpp"
 
@@ -390,7 +391,9 @@ bool RuntimeGpuClusterVisibility::initialize(
     constants_desc.usage = render::BufferUsage::uniform;
     constants_desc.memory = render::MemoryLocation::cpu_to_gpu;
     constants_desc.debug_name = "VICE Runtime GPU cluster visibility constants";
-    auto constants = device.create_buffer(constants_desc);
+    auto constants = render::create_frame_buffered_uniform(
+        device, sizeof(GpuClusterVisibilityConstants), "VICE Runtime GPU cluster visibility constants"
+    );
 
     render::BufferDesc zero_desc;
     zero_desc.size = sizeof(std::uint32_t);

@@ -20,6 +20,147 @@ inline DrivingPad driving_pad(const GamepadSnapshot& p,bool modal) noexcept {
             held(B::right_shoulder),!modal&&held(B::right_thumb),!modal&&held(B::left_thumb),
             tap(B::view),tap(B::dpad_right)};
 }
+// Opt-in 120 Hz service brake. Keep parking, interlocks and stationary
+// holds separate. Brake force is the chassis full-pedal force in newtons.
+struct BrakeResponse {
+    float pressure = 0, front_share = 0, grip_use = 0;
+};
+
+class ServiceBrake {
+    float hydraulic_ = 0;
+
+public:
+    BrakeResponse step(const VehicleSnapshot& v, float pedal, float force_n,
+                       float friction, float front_bias) noexcept {
+        if (!std::isfinite(pedal) || !std::isfinite(v.forward_speed) ||
+            !(force_n > 0 && std::isfinite(force_n) && friction > 0 && friction <= 10 &&
+              front_bias >= 0 && front_bias <= 1)) {
+            hydraulic_ = 0;
+            return {};
+        }
+        pedal = std::clamp(pedal, 0.F, 1.F);
+        // Soft first travel with full authority at the end of the stroke.
+        const float target = pedal * (.62F + .38F * pedal);
+        hydraulic_ += (target - hydraulic_) * (target > hydraulic_ ? .205F : .31F);
+        if (hydraulic_ < .0001F && target == 0) hydraulic_ = 0;
+
+        float normal = 0, front = 0, used = 0, room = 0;
+        for (unsigned i = 0; i < 4; ++i) {
+            const auto& w = v.wheels[i];
+            if (!w.grounded || !(w.normal_force > 0 && std::isfinite(w.normal_force)) ||
+                !std::isfinite(w.longitudinal_force) || !std::isfinite(w.lateral_force)) continue;
+            normal += w.normal_force;
+            if (i < 2) front += w.normal_force;
+            const float capacity = w.normal_force * friction;
+            const float side = std::min(1.F, std::abs(w.lateral_force) / capacity);
+            room += capacity * std::sqrt(1.F - side * side);
+            used += std::min(capacity, std::hypot(w.longitudinal_force, w.lateral_force));
+        }
+        if (!(normal * friction > 0 && std::isfinite(normal * friction)))
+            return {0, front_bias, 0};
+        // Follow longitudinal load transfer while retaining the authored
+        // bias. Ease the final metres to reduce rebound at standstill.
+        const float bias = std::lerp(front_bias, front / normal, .65F);
+        const float travel = std::clamp(std::abs(v.forward_speed) / 3.F, 0.F, 1.F);
+        const float effort = hydraulic_ * std::lerp(.42F, 1.F, travel);
+        return {std::min(effort, room / force_n), bias,
+                std::clamp(used / (normal * friction), 0.F, 1.F)};
+    }
+};
+
+// 120 Hz contact feedback. Tread and airflow continue off throttle.
+// Use rear breakaway to blend authored sliding grip, never to impose yaw.
+struct RoadTexture {
+    float tread = 0, air = 0, breakaway = 0;
+    void step(const VehicleSnapshot& v, const TireMotion& motion) noexcept {
+        if (!std::isfinite(v.forward_speed)) {
+            *this = {};
+            return;
+        }
+        float contact = 0, slip = 0;
+        for (unsigned i = 0; i < 4; ++i) {
+            if (!v.wheels[i].grounded || !(v.wheels[i].normal_force > 0)) continue;
+            contact += .25F;
+            if (i >= 2 && std::isfinite(motion.spin_mps[i]) && std::isfinite(motion.side_mps[i])) {
+                const float speed = std::hypot(motion.spin_mps[i], motion.side_mps[i]);
+                slip += .5F * std::clamp((speed - 1.5F) / 7.F, 0.F, 1.F);
+            }
+        }
+        const float speed = std::abs(v.forward_speed);
+        const float roll = contact * std::sqrt(std::clamp((speed - .35F) / 32.F, 0.F, 1.F));
+        const float wind = std::clamp(speed / 52.F, 0.F, 1.F);
+        tread += (roll - tread) * (roll > tread ? .063F : .16F);
+        air += (wind * wind - air) * .042F;
+        breakaway += (slip - breakaway) * (slip > breakaway ? .105F : .044F);
+        if (tread < .00001F) tread = 0;
+        if (air < .00001F) air = 0;
+        if (breakaway < .00001F) breakaway = 0;
+    }
+};
+
+// Optional sound control after wheel overspeed coupling. Ease the audible
+// crank into a moving target on a powered upshift. Both combustion and
+// induction should read the result. Physics and the shift cut are unchanged.
+class ShiftShaft {
+    float last_ = 0, start_ = 0, elapsed_ = 0;
+    int gear_ = 0;
+public:
+    float step(const LinkedDrive& d, float duration, float dt) noexcept {
+        if (!d.valid || !d.force_authorized || d.neutral_rev || d.estimated_gear < 1 ||
+            !(d.rpm >= 100 && d.rpm <= 30000 && dt > 0 && dt <= 1 &&
+              duration >= .04F && duration <= 2)) {
+            *this = {};
+            return d.rpm;
+        }
+        if (!d.shift_cut || gear_ != d.estimated_gear) {
+            start_ = d.shift_cut && gear_ > 0 && d.estimated_gear > gear_ && last_ > d.rpm ? last_ : 0;
+            elapsed_ = 0;
+        }
+        gear_ = d.estimated_gear;
+        last_ = d.rpm;
+        if (start_ > 0) {
+            elapsed_ += dt;
+            const float u = std::clamp(elapsed_ / duration, 0.F, 1.F);
+            last_ = std::lerp(start_, d.rpm, u * u * (3.F - 2.F * u));
+            if (u >= 1) start_ = 0;
+        }
+        return last_;
+    }
+};
+
+// Continuous control for independent rolling-contact recordings. Tune the
+// pitch from slip speed and soften heated rubber. Two relaxation times keep
+// a sustained skid moving without a periodic oscillator or sample restart.
+class SlipVoice {
+    std::uint32_t seed_;
+    float drift_ = 0, chatter_ = 0;
+    float noise() noexcept {
+        seed_ = seed_ * 1664525U + 1013904223U;
+        return float(seed_ >> 8) * 0x1p-23F - 1.F;
+    }
+public:
+    float pitch = 1, gain = 0;
+    explicit SlipVoice(std::uint32_t seed = 1) noexcept : seed_(seed) {}
+    void step(float slip, float load, float heat, float dt) noexcept {
+        if (!(dt > 0 && dt <= .25F && std::isfinite(slip) && load >= 0 && load <= 1 &&
+              heat >= 0 && heat <= 1)) {
+            gain = drift_ = chatter_ = 0;
+            pitch = 1;
+            return;
+        }
+        drift_ += (noise() - drift_) * -std::expm1(-dt * 6.F);
+        chatter_ += (noise() - chatter_) * -std::expm1(-dt * 39.F);
+        const float speed = std::abs(slip);
+        const float level = std::clamp((speed - 1.5F) / 10.F, 0.F, 1.F) * load;
+        const float target = level * (.85F + .15F * std::tanh(4.F * drift_ + chatter_));
+        gain += (target - gain) * -std::expm1(-dt * (target > gain ? 35.F : 11.F));
+        if (!level && gain < .0001F) gain = 0;
+        const float ratio = .82F + .38F * (speed / (speed + 12.F)) - .084F * heat
+                            + .11F * drift_ + .045F * chatter_;
+        pitch += (ratio - pitch) * -std::expm1(-dt * 22.F);
+    }
+};
+
 struct RoadFeedback {
     float driven_spin=0, scrub=0, radio=0;
     void observe(const TireMotion& motion,float front_drive,float dt) noexcept {
