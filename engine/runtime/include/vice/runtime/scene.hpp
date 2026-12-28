@@ -223,6 +223,13 @@ struct RuntimePointShadowView {
     const RuntimeAtmosphereFrame& atmosphere
 ) noexcept;
 
+// Same atmosphere as the visible sky, without the solar disk. Surface IBL uses
+// this so the directional light remains the only direct sun source.
+[[nodiscard]] math::Vec3 evaluate_runtime_sky_lighting_radiance(
+    math::Vec3 view_direction,
+    const RuntimeAtmosphereFrame& atmosphere
+) noexcept;
+
 [[nodiscard]] float runtime_atmosphere_transmittance(
     float distance,
     const RuntimeAtmosphereSettings& settings

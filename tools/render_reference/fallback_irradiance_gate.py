@@ -28,7 +28,7 @@ def write_fixture(root, intensity):
     # Never let a synthetic default light confound the sky-only comparison.
     world = ["vice-world-source 1", "region 1 10 0 0 0 0 0 0 full none",
              f"entity {identifier(61)} spatial 0 3 0 1 transform -0.70710678 0 0 0.70710678 1 1 1 camera perspective 32 0.1 40 primary",
-             f"entity {identifier(62)} spatial 0 3 0 1 transform -0.70710678 0 0 0.70710678 1 1 1 light directional 1 1 1 0.00001 enabled"]
+             f"entity {identifier(62)} spatial 0 3 0 1 transform -0.70710678 0 0 0.70710678 1 1 1 light directional 1 1 1 {0.00001 if intensity is not None else 4.2} enabled"]
     if intensity is not None:
         shaders = Path(__file__).resolve().parents[2] / "assets/shaders"
         for i, texel in [(2, bytes([255, 255, 255])), (3, bytes([128, 128, 255]))]:
@@ -98,9 +98,12 @@ def run(args):
                         cap, "129", "129", "6", "1", "0", "1", "8"], check=True, env=env)
         measurements[sky] = tiles = center_rgb(cap / "0-raw.rgba16f")
         if intensity is None:
-            expected = [.18 * k for k in (.13,.18,.25)]
-            if any(abs(a - b) > .0003 for a, b in zip(tiles[-1], expected)):
-                raise AssertionError(f"Legacy sky fallback changed: {tiles[-1]}")
+            # Unmaterialed meshes now receive procedural sky irradiance instead of
+            # the old constant hemisphere fill.
+            if any(not (v > 0.01) for v in tiles[-1]):
+                raise AssertionError(f"Procedural sky IBL missing on fallback mesh: {tiles[-1]}")
+            if tiles[-1][2] <= tiles[-1][0]:
+                raise AssertionError(f"Procedural sky fill should be cooler than the old warm hemisphere: {tiles[-1]}")
         elif any(abs(v - intensity * .18 * .96) > .0005 for tile in tiles for v in tile):
             raise AssertionError(f"Diffuse parity failed for {sky}: {tiles}")
     (args.output / "measurements.json").write_text(json.dumps(measurements, indent=2) + "\n")

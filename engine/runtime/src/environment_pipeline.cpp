@@ -1,4 +1,5 @@
 #include "environment_pipeline.hpp"
+#include "procedural_sky_ibl.hpp"
 
 #include <vice/render/environment_asset.hpp>
 #include <vice/world/persistent_id.hpp>
@@ -67,11 +68,16 @@ struct RuntimeEnvironment::State {
         std::optional<float> aerial_density_per_meter{};
         float rotation_radians = 0.0F;
         float max_specular_lod = 0.0F;
+        bool authored = true;
     };
 
     std::vector<EnvironmentGpu> environments;
     std::unique_ptr<render::Sampler> sampler;
     std::optional<std::size_t> global_index;
+    render::Device* device = nullptr;
+    bool procedural_global = false;
+    std::uint64_t procedural_fingerprint = 0U;
+    ProceduralSkyIblDesc procedural_desc{};
 
     [[nodiscard]] RuntimeEnvironmentBinding make_binding(const EnvironmentGpu& environment) const noexcept {
         return RuntimeEnvironmentBinding{
@@ -87,9 +93,112 @@ struct RuntimeEnvironment::State {
             .rotation_radians = environment.rotation_radians,
             .max_specular_lod = environment.max_specular_lod,
             .available = true,
+            .authored = environment.authored,
         };
     }
 };
+
+[[nodiscard]] world::ResourceId procedural_sky_resource_id() noexcept {
+    return world::ResourceId{world::PersistentId{world::PersistentId::Bytes{
+        0x56U, 0x49U, 0x43U, 0x45U, 0x53U, 0x4bU, 0x59U, 0x49U,
+        0x42U, 0x4cU, 0x00U, 0x01U, 0x00U, 0x00U, 0x00U, 0x01U,
+    }}};
+}
+
+[[nodiscard]] bool upload_specular_mips(
+    render::Texture& texture,
+    const std::span<const std::byte> bytes,
+    const std::uint32_t width,
+    const std::uint32_t height,
+    const std::uint32_t mip_levels
+) {
+    std::size_t offset = 0U;
+    for (std::uint32_t mip = 0U; mip < mip_levels; ++mip) {
+        const std::uint32_t mip_width = mip_extent(width, mip);
+        const std::uint32_t mip_height = mip_extent(height, mip);
+        const std::size_t level_bytes = static_cast<std::size_t>(mip_width) * mip_height * 8U;
+        if (offset > bytes.size() || level_bytes > bytes.size() - offset ||
+            !upload_single_mip(texture, bytes.subspan(offset, level_bytes), mip_width, mip)) {
+            return false;
+        }
+        offset += level_bytes;
+        static_cast<void>(mip_height);
+    }
+    return offset == bytes.size();
+}
+
+bool RuntimeEnvironment::upload_procedural_maps(
+    const ProceduralSkyIblMaps& maps,
+    const bool create_textures
+) {
+    if (state_ == nullptr || state_->device == nullptr || !state_->global_index.has_value()) return false;
+    auto& gpu = state_->environments[*state_->global_index];
+    if (create_textures) {
+        gpu.irradiance = create_rgba16f_texture(
+            *state_->device, maps.desc.irradiance_width, maps.desc.irradiance_height, 1U,
+            "VICE Runtime procedural sky irradiance"
+        );
+        gpu.specular = create_rgba16f_texture(
+            *state_->device, maps.desc.specular_width, maps.desc.specular_height,
+            maps.desc.specular_mip_levels, "VICE Runtime procedural sky specular"
+        );
+        gpu.brdf_lut = create_rgba16f_texture(
+            *state_->device, maps.desc.brdf_lut_size, maps.desc.brdf_lut_size, 1U,
+            "VICE Runtime procedural sky BRDF LUT"
+        );
+        if (!gpu.irradiance || !gpu.specular || !gpu.brdf_lut) return false;
+    }
+    return gpu.irradiance && gpu.specular && gpu.brdf_lut &&
+        upload_single_mip(*gpu.irradiance, maps.irradiance_rgba16f, maps.desc.irradiance_width, 0U) &&
+        upload_single_mip(*gpu.brdf_lut, maps.brdf_lut_rgba16f, maps.desc.brdf_lut_size, 0U) &&
+        upload_specular_mips(
+            *gpu.specular, maps.specular_rgba16f, maps.desc.specular_width,
+            maps.desc.specular_height, maps.desc.specular_mip_levels
+        );
+}
+
+bool RuntimeEnvironment::install_procedural_sky(
+    const RuntimeAtmosphereFrame& atmosphere,
+    std::string* const diagnostics
+) {
+    const auto fail = [&](std::string message) {
+        if (diagnostics != nullptr) *diagnostics = std::move(message);
+        return false;
+    };
+    if (state_ == nullptr || state_->device == nullptr) {
+        return fail("Runtime environment state is unavailable.");
+    }
+    if (!state_->sampler) {
+        render::SamplerDesc sampler_desc;
+        sampler_desc.min_filter = render::Filter::linear;
+        sampler_desc.mag_filter = render::Filter::linear;
+        sampler_desc.mip_filter = render::Filter::linear;
+        sampler_desc.address_u = render::AddressMode::repeat;
+        sampler_desc.address_v = render::AddressMode::clamp_to_edge;
+        sampler_desc.address_w = render::AddressMode::clamp_to_edge;
+        sampler_desc.max_anisotropy = 1U;
+        sampler_desc.debug_name = "VICE Runtime environment sampler";
+        state_->sampler = state_->device->create_sampler(sampler_desc);
+        if (!state_->sampler) return fail("Could not create Runtime environment sampler.");
+    }
+    const auto maps = build_procedural_sky_ibl(atmosphere, state_->procedural_desc);
+    State::EnvironmentGpu gpu;
+    gpu.resource_id = procedural_sky_resource_id();
+    gpu.scope = render::EnvironmentScope::global;
+    gpu.intensity = 1.0F;
+    gpu.background_intensity = 0.0F;
+    gpu.rotation_radians = 0.0F;
+    gpu.max_specular_lod = static_cast<float>(maps.desc.specular_mip_levels - 1U);
+    gpu.authored = false;
+    state_->environments.push_back(std::move(gpu));
+    state_->global_index = state_->environments.size() - 1U;
+    state_->procedural_global = true;
+    if (!upload_procedural_maps(maps, true)) {
+        return fail("Could not upload Runtime procedural sky IBL.");
+    }
+    state_->procedural_fingerprint = procedural_sky_ibl_fingerprint(atmosphere);
+    return true;
+}
 
 RuntimeEnvironment::RuntimeEnvironment() : state_{std::make_unique<State>()} {}
 RuntimeEnvironment::~RuntimeEnvironment() = default;
@@ -108,6 +217,7 @@ bool RuntimeEnvironment::initialize(
     if (state_ == nullptr) return fail("Runtime environment state is unavailable.");
 
     *state_ = State{};
+    state_->device = &device;
     std::error_code error;
     if (content_root.empty() || !std::filesystem::is_directory(content_root, error)) {
         return fail(error
@@ -131,6 +241,9 @@ bool RuntimeEnvironment::initialize(
     }
     std::sort(environment_paths.begin(), environment_paths.end());
     if (environment_paths.empty()) {
+        if (!install_procedural_sky(RuntimeAtmosphereFrame{}, diagnostics)) {
+            return false;
+        }
         if (diagnostics != nullptr) diagnostics->clear();
         return true;
     }
@@ -198,9 +311,15 @@ bool RuntimeEnvironment::initialize(
         gpu.aerial_density_per_meter = asset.aerial_density_per_meter;
         gpu.rotation_radians = asset.rotation_radians;
         gpu.max_specular_lod = static_cast<float>(asset.specular_mip_levels - 1U);
+        gpu.authored = true;
         if (gpu.scope == render::EnvironmentScope::global && !state_->global_index)
             state_->global_index = state_->environments.size();
         state_->environments.push_back(std::move(gpu));
+    }
+
+    if (!state_->global_index.has_value() &&
+        !install_procedural_sky(RuntimeAtmosphereFrame{}, diagnostics)) {
+        return false;
     }
 
     if (diagnostics != nullptr) diagnostics->clear();
@@ -217,6 +336,33 @@ RuntimeEnvironmentBinding RuntimeEnvironment::binding(const world::ResourceId re
     const auto found = std::find_if(state_->environments.begin(), state_->environments.end(),
         [resource_id](const auto& environment) { return environment.resource_id == resource_id; });
     return found == state_->environments.end() ? RuntimeEnvironmentBinding{} : state_->make_binding(*found);
+}
+
+bool RuntimeEnvironment::sync_procedural_sky(
+    const RuntimeAtmosphereFrame& atmosphere,
+    std::string* const diagnostics
+) {
+    const auto fail = [&](std::string message) {
+        if (diagnostics != nullptr) *diagnostics = std::move(message);
+        return false;
+    };
+    if (state_ == nullptr) return fail("Runtime environment state is unavailable.");
+    if (!state_->procedural_global) {
+        if (diagnostics != nullptr) diagnostics->clear();
+        return true;
+    }
+    const auto fingerprint = procedural_sky_ibl_fingerprint(atmosphere);
+    if (fingerprint == state_->procedural_fingerprint) {
+        if (diagnostics != nullptr) diagnostics->clear();
+        return true;
+    }
+    const auto maps = build_procedural_sky_ibl(atmosphere, state_->procedural_desc);
+    if (!upload_procedural_maps(maps, false)) {
+        return fail("Could not refresh Runtime procedural sky IBL.");
+    }
+    state_->procedural_fingerprint = fingerprint;
+    if (diagnostics != nullptr) diagnostics->clear();
+    return true;
 }
 
 } // namespace vice::runtime::detail
