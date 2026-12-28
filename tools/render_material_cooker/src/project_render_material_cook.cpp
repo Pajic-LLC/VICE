@@ -194,12 +194,12 @@ namespace {
 }
 
 [[nodiscard]] bool supported_v3_fragment_reflection(
-    const shader_cooker::ShaderReflection& reflection, const bool is_skin
+    const shader_cooker::ShaderReflection& reflection, const bool allows_forward_bounce
 ) noexcept {
     const bool has_gi = has_binding(reflection, shader_cooker::ShaderRegisterClass::shader_resource, 30U);
     const bool has_guide = has_binding(reflection, shader_cooker::ShaderRegisterClass::shader_resource, 31U);
     return has_gi == has_guide && supported_textured_fragment_reflection(
-        reflection, 4U, 4U, true, 18U, is_skin && has_gi);
+        reflection, 4U, 4U, true, 18U, allows_forward_bounce && has_gi);
 }
 
 [[nodiscard]] bool supported_v4_vertex_reflection(
@@ -441,10 +441,18 @@ ProjectRenderMaterialCookResult cook_project_render_materials(
                 return result;
             }
         } else {
+            const bool opaque_bounce = parsed.source->fragment_entry == "vice_opaque_bounce_fs";
+            if (opaque_bounce && (parsed.source->version != render_material_cooker::render_material_source_format_version_v3 ||
+                parsed.source->vertex_entry != "vice_surface_vs" ||
+                !has_binding(fragment.reflection, shader_cooker::ShaderRegisterClass::shader_resource, 30U) ||
+                !has_binding(fragment.reflection, shader_cooker::ShaderRegisterClass::shader_resource, 31U))) {
+                result.diagnostics = "Opaque bounce requires the stock V3 forward vertex stream and paired t30/t31 receiver inputs.";
+                return result;
+            }
             const bool fragment_supported = extended_pbr
                 ? supported_v3_fragment_reflection(fragment.reflection,
                     parsed.source->version == render_material_cooker::render_material_source_format_version_v3 &&
-                    parsed.source->fragment_entry == "vice_skin_fs")
+                    (parsed.source->fragment_entry == "vice_skin_fs" || opaque_bounce))
                 : textured ? supported_v2_fragment_reflection(fragment.reflection)
                            : supported_v1_reflection(fragment.reflection);
             bool fragment_required = has_binding(
@@ -471,7 +479,7 @@ ProjectRenderMaterialCookResult cook_project_render_materials(
                     ? "Render material v3 fragment shader `" + path_text(shader_source) +
                         "` must use b1 material constants, t0-t3 PBR textures, and s0 sampler in space0; "
                         "optional IBL requires irradiance and reflection textures with s2 and optional point shadows "
-                        "must provide t18-t29/s1; only V3 skin may additionally declare the paired t30/t31 receiver inputs."
+                        "must provide t18-t29/s1; only explicit V3 skin and opaque bounce may additionally declare the paired t30/t31 receiver inputs."
                     : textured
                         ? "Render material v2 fragment shader `" + path_text(shader_source) +
                             "` must use b1 material constants, t0 base-color texture, and s0 sampler in space0; "

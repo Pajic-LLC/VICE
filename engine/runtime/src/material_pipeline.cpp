@@ -140,7 +140,7 @@ struct FragmentResourceContract {
 }
 
 [[nodiscard]] FragmentResourceContract v3_fragment_resource_contract(
-    const render::ShaderModule& module, const bool allow_skin_gi
+    const render::ShaderModule& module, const bool allow_forward_gi
 ) noexcept {
     bool material_constants = false;
     std::array<bool, 4U> material_textures{};
@@ -167,8 +167,8 @@ struct FragmentResourceContract {
                 environment_textures[resource.binding - 8U] = true;
             } else if (resource.binding == 17U) {
                 // Optional direct-material ambient-occlusion visibility.
-            } else if (allow_skin_gi && (resource.binding == 30U || resource.binding == 31U)) {
-                // Opt-in V3 skin inputs, never inferred for other materials.
+            } else if (allow_forward_gi && (resource.binding == 30U || resource.binding == 31U)) {
+                // Paired opt-in V3 forward GI inputs; never inferred for other materials.
             } else if (resource.binding >= point_shadow_base &&
                        resource.binding - point_shadow_base < point_shadow_textures.size()) {
                 point_shadow_textures[resource.binding - point_shadow_base] = true;
@@ -482,15 +482,21 @@ bool RuntimeMaterialLibrary::initialize(
         std::uint32_t environment_source_count = 0U;
         std::uint32_t environment_brdf_mask = 0U;
         bool resources_valid = false;
-        const bool skin_entry = record.asset.version == render::render_material_asset_format_version_v3 &&
-            fragment.entry_point == "vice_skin_fs";
-        const auto has_skin_binding = [&](const std::uint32_t n) {
+        const bool v3 = record.asset.version == render::render_material_asset_format_version_v3;
+        const bool opaque_bounce_entry = v3 && fragment.entry_point == "vice_opaque_bounce_fs";
+        const bool forward_receiver_entry = v3 && (fragment.entry_point == "vice_skin_fs" || opaque_bounce_entry);
+        const auto has_receiver_binding = [&](const std::uint32_t n) {
             return std::ranges::any_of(fragment.module->resources(), [n](const auto& r) {
                 return r.register_class == render::ShaderRegisterClass::shader_resource && r.binding == n &&
                     r.space == 0U && r.count == 1U && !r.unbounded;
             });
         };
-        const bool skin_gi_bindings = skin_entry && has_skin_binding(30U) && has_skin_binding(31U);
+        const bool skin_gi_bindings = forward_receiver_entry && has_receiver_binding(30U) && has_receiver_binding(31U);
+        if (fragment.entry_point == "vice_opaque_bounce_fs" && (!skin_gi_bindings ||
+            vertex.entry_point != "vice_surface_vs")) {
+            set_diagnostics(diagnostics, "Opaque bounce requires the stock V3 forward vertex stream and paired t30/t31 receiver inputs.");
+            return false;
+        }
         if (extended_pbr) {
             const auto fragment_contract = v3_fragment_resource_contract(*fragment.module, skin_gi_bindings);
             resources_valid = valid_v2_vertex_resources(*vertex.module) && fragment_contract.valid;
