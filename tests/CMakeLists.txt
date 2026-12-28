@@ -585,4 +585,10 @@ target_compile_features(vice_dynamic_resolution_tests PRIVATE cxx_std_23)
 vice_enable_warnings(vice_dynamic_resolution_tests)
 add_test(NAME vice_dynamic_resolution_tests COMMAND vice_dynamic_resolution_tests)
 
+add_executable(vice_upscaler_decorator_tests upscaler_decorator_tests.cpp)
+target_link_libraries(vice_upscaler_decorator_tests PRIVATE VICE::Render)
+target_compile_features(vice_upscaler_decorator_tests PRIVATE cxx_std_23)
+vice_enable_warnings(vice_upscaler_decorator_tests)
+add_test(NAME vice_upscaler_decorator_tests COMMAND vice_upscaler_decorator_tests)
+
 add_subdirectory(virtual_texture_filter)
