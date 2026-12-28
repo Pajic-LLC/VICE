@@ -16,11 +16,14 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <deque>
 #include <limits>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -60,6 +63,16 @@ void log_error(const char* prefix, NSError* error) {
         message += error.localizedDescription.UTF8String;
     }
     core::log(core::LogLevel::error, message);
+}
+
+[[nodiscard]] bool texture_needs_store(const TextureUsage usage) noexcept {
+    return has_usage(usage, TextureUsage::sampled) ||
+        has_usage(usage, TextureUsage::storage) ||
+        has_usage(usage, TextureUsage::copy_source);
+}
+
+[[nodiscard]] MTLStoreAction texture_store_action(const TextureUsage usage) noexcept {
+    return texture_needs_store(usage) ? MTLStoreActionStore : MTLStoreActionDontCare;
 }
 
 [[nodiscard]] MTLResourceOptions resource_options(const MemoryLocation memory) noexcept {
@@ -956,7 +969,7 @@ public:
             pass.depthAttachment.loadAction = desc.clear_depth_attachment
                 ? MTLLoadActionClear
                 : MTLLoadActionLoad;
-            pass.depthAttachment.storeAction = MTLStoreActionStore;
+            pass.depthAttachment.storeAction = texture_store_action(depth_texture->usage());
             pass.depthAttachment.clearDepth = desc.clear_depth;
         }
 
@@ -1006,7 +1019,7 @@ public:
         pass.colorAttachments[0].loadAction = desc.clear_color_attachment
             ? MTLLoadActionClear
             : MTLLoadActionLoad;
-        pass.colorAttachments[0].storeAction = MTLStoreActionStore;
+        pass.colorAttachments[0].storeAction = texture_store_action(color_texture->usage());
         pass.colorAttachments[0].clearColor = MTLClearColorMake(
             desc.clear_color.red,
             desc.clear_color.green,
@@ -1018,7 +1031,7 @@ public:
             pass.depthAttachment.loadAction = desc.clear_depth_attachment
                 ? MTLLoadActionClear
                 : MTLLoadActionLoad;
-            pass.depthAttachment.storeAction = MTLStoreActionStore;
+            pass.depthAttachment.storeAction = texture_store_action(depth_texture->usage());
             pass.depthAttachment.clearDepth = desc.clear_depth;
         }
 
@@ -1078,7 +1091,7 @@ public:
             pass.depthAttachment.loadAction = clear_depth_attachment
                 ? MTLLoadActionClear
                 : MTLLoadActionLoad;
-            pass.depthAttachment.storeAction = MTLStoreActionStore;
+            pass.depthAttachment.storeAction = texture_store_action(depth_texture->usage());
             pass.depthAttachment.clearDepth = clear_depth;
             NSString* label = depth_texture->native().label;
             profile_.begin_render(pass, label);
@@ -2744,6 +2757,12 @@ public:
             capabilities_.unified_memory = [device_ hasUnifiedMemory];
         }
         capabilities_.ray_tracing = metal::supports_ray_tracing(device_);
+        capabilities_.hardware_ray_tracing = metal::supports_hardware_ray_tracing(device_);
+        capabilities_.recommended_frames_in_flight = 3U;
+    }
+
+    ~MetalDevice() override {
+        (void)wait_idle();
     }
 
     [[nodiscard]] bool valid() const noexcept { return device_ != nil && command_queue_ != nil; }
@@ -3214,36 +3233,72 @@ public:
             if (metal_commands == nullptr || !metal_commands->valid()) {
                 return invalid_submission;
             }
+            if (!throttle_in_flight()) {
+                return invalid_submission;
+            }
             id<MTLCommandBuffer> command_buffer = metal_commands->native();
             metal_commands->begin_profile();
             [command_buffer commit];
-            [command_buffer waitUntilCompleted];
-            if ([command_buffer status] == MTLCommandBufferStatusError) {
-                core::log(core::LogLevel::error, "Metal command submission failed.");
-                return invalid_submission;
+            const SubmissionId submission = ++submitted_submission_;
+            {
+                std::lock_guard lock{submission_mutex_};
+                in_flight_.push_back(InFlightSubmission{
+                    .id = submission,
+                    .command_buffer = (__bridge void*)command_buffer,
+                    .commands = std::move(command_list),
+                });
             }
-            const auto start = command_buffer.GPUStartTime;
-            const auto end = command_buffer.GPUEndTime;
-            if (start > 0.0 && end >= start) submitted_gpu_seconds_ += end - start;
-            completed_submission_ = ++submitted_submission_;
-            metal_commands->report_profile(completed_submission_);
-            return completed_submission_;
+            retire_completed_locked();
+            return submission;
         }
     }
 
     [[nodiscard]] double submitted_gpu_seconds() const noexcept override {
+        retire_completed_locked();
+        std::lock_guard lock{submission_mutex_};
         return submitted_gpu_seconds_;
     }
 
     [[nodiscard]] SubmissionId completed_submission() const noexcept override {
-        return completed_submission_;
+        retire_completed_locked();
+        return completed_submission_.load(std::memory_order_acquire);
     }
 
     bool wait_for_submission(const SubmissionId submission) override {
-        return submission != invalid_submission && submission <= completed_submission_;
+        if (submission == invalid_submission) {
+            return false;
+        }
+        id<MTLCommandBuffer> command_buffer = nil;
+        {
+            std::lock_guard lock{submission_mutex_};
+            if (submission <= completed_submission_.load(std::memory_order_relaxed)) {
+                return !failed_submission(submission);
+            }
+            for (const auto& in_flight : in_flight_) {
+                if (in_flight.id == submission) {
+                    command_buffer = (__bridge id<MTLCommandBuffer>)in_flight.command_buffer;
+                    break;
+                }
+            }
+        }
+        if (command_buffer == nil) {
+            return submission <= completed_submission_.load(std::memory_order_acquire);
+        }
+        [command_buffer waitUntilCompleted];
+        retire_completed_locked();
+        return submission <= completed_submission_.load(std::memory_order_acquire) &&
+            !failed_submission(submission);
     }
 
     bool wait_idle() override {
+        SubmissionId latest = invalid_submission;
+        {
+            std::lock_guard lock{submission_mutex_};
+            latest = submitted_submission_;
+        }
+        if (latest != invalid_submission && !wait_for_submission(latest)) {
+            return false;
+        }
         @autoreleasepool {
             id<MTLCommandBuffer> command_buffer = [command_queue_ commandBuffer];
             if (command_buffer == nil) {
@@ -3251,6 +3306,7 @@ public:
             }
             [command_buffer commit];
             [command_buffer waitUntilCompleted];
+            retire_completed_locked();
             return [command_buffer status] == MTLCommandBufferStatusCompleted;
         }
     }
@@ -3265,12 +3321,73 @@ public:
     }
 
 private:
+    struct InFlightSubmission {
+        SubmissionId id = invalid_submission;
+        void* command_buffer = nullptr;
+        std::unique_ptr<CommandList> commands;
+    };
+
+    [[nodiscard]] bool failed_submission(const SubmissionId submission) const noexcept {
+        return failed_submission_ != invalid_submission && submission >= failed_submission_;
+    }
+
+    bool throttle_in_flight() {
+        const auto limit = std::max(1U, capabilities_.recommended_frames_in_flight);
+        while (true) {
+            SubmissionId oldest = invalid_submission;
+            {
+                std::lock_guard lock{submission_mutex_};
+                if (in_flight_.size() < limit) {
+                    return true;
+                }
+                oldest = in_flight_.front().id;
+            }
+            if (!wait_for_submission(oldest)) {
+                return false;
+            }
+        }
+    }
+
+    void retire_completed_locked() const {
+        std::lock_guard lock{submission_mutex_};
+        while (!in_flight_.empty()) {
+            auto& front = in_flight_.front();
+            id<MTLCommandBuffer> command_buffer =
+                (__bridge id<MTLCommandBuffer>)front.command_buffer;
+            const auto status = command_buffer.status;
+            if (status != MTLCommandBufferStatusCompleted &&
+                status != MTLCommandBufferStatusError) {
+                break;
+            }
+            if (status == MTLCommandBufferStatusError) {
+                core::log(core::LogLevel::error, "Metal command submission failed.");
+                if (failed_submission_ == invalid_submission) {
+                    failed_submission_ = front.id;
+                }
+            } else {
+                const auto start = command_buffer.GPUStartTime;
+                const auto end = command_buffer.GPUEndTime;
+                if (start > 0.0 && end >= start) {
+                    submitted_gpu_seconds_ += end - start;
+                }
+                if (auto* metal_commands = dynamic_cast<MetalCommandList*>(front.commands.get())) {
+                    metal_commands->report_profile(front.id);
+                }
+            }
+            completed_submission_.store(front.id, std::memory_order_release);
+            in_flight_.pop_front();
+        }
+    }
+
     id<MTLDevice> device_ = nil;
     id<MTLCommandQueue> command_queue_ = nil;
     DeviceCapabilities capabilities_{};
-    double submitted_gpu_seconds_ = 0.0;
+    mutable std::mutex submission_mutex_;
+    mutable std::deque<InFlightSubmission> in_flight_;
+    mutable double submitted_gpu_seconds_ = 0.0;
     SubmissionId submitted_submission_ = invalid_submission;
-    SubmissionId completed_submission_ = invalid_submission;
+    mutable std::atomic<SubmissionId> completed_submission_{invalid_submission};
+    mutable SubmissionId failed_submission_ = invalid_submission;
 };
 
 } // namespace

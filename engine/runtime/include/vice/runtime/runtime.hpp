@@ -8,6 +8,7 @@
 #include <vice/runtime/module_api.hpp>
 #include <vice/runtime/local_first_person.hpp>
 #include <vice/runtime/offline_focus.hpp>
+#include <vice/runtime/render_quality.hpp>
 #include <vice/runtime/render_resolution.hpp>
 #include <vice/world/world.hpp>
 
@@ -159,6 +160,8 @@ struct ApplicationConfig {
     bool adapt_exposure = true;
     enum class ReviewProfile { standard, balanced, probes, interleaved, quarter };
     ReviewProfile review_profile = ReviewProfile::standard;
+    RenderQualityTier quality_tier = RenderQualityTier::automatic;
+    bool review_profile_explicit = false;
     bool size_in_pixels = false;
     bool development_debug_hud = false; // Explicit dev player sessions only; retail remains off.
     SessionAuthority session_authority = SessionAuthority::unknown;

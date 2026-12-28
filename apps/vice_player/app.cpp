@@ -320,6 +320,15 @@ int main(const int argc, char** argv) {
             return 1;
         }
         configuration.review_profile = *requested;
+        configuration.review_profile_explicit = true;
+    }
+    if (const char* tier = std::getenv("VICE_GAMEPLAY_QUALITY_TIER")) {
+        const auto requested = vice::runtime::parse_render_quality_tier(tier);
+        if (!requested) {
+            std::cerr << "Invalid VICE gameplay quality tier: " << tier << '\n';
+            return 1;
+        }
+        configuration.quality_tier = *requested;
     }
     if (const char* size = std::getenv("VICE_GAMEPLAY_WINDOW")) {
         if (std::string_view{size} == "1080p") {

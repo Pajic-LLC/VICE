@@ -567,6 +567,9 @@ struct RenderPassDesc {
 struct DeviceCapabilities {
     bool unified_memory = false;
     bool ray_tracing = false;
+    // True when ray tracing is hardware-accelerated. Software fallback paths
+    // may still set ray_tracing without setting this flag.
+    bool hardware_ray_tracing = false;
     bool mesh_shaders = false;
     std::uint32_t max_sampler_anisotropy = 16;
     std::uint32_t max_texture_dimension_1d = 0;

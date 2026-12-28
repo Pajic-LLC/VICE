@@ -375,14 +375,23 @@ bool configure_gameplay_renderer(RuntimeSceneRenderer& renderer, const Applicati
 
     const bool alternating = config.review_profile == Profile::interleaved;
     const bool quarter = config.review_profile == Profile::quarter;
-    renderer.set_directional_shadow_mode(RuntimeDirectionalShadowMode::automatic);
-    renderer.set_render_diagnostics(RuntimeRenderDiagnostics{
-        .interleaved_occlusion = alternating, .quarter_occlusion = quarter});
-    auto gi = renderer.ray_diffuse_gi_settings();
-    gi.enabled = true;
-    gi.interleaved_sampling = alternating;
-    gi.quarter_sampling = quarter;
-    return renderer.set_ray_diffuse_gi_settings(gi, diagnostics);
+    if (config.review_profile_explicit && (alternating || quarter ||
+            config.review_profile == Profile::standard)) {
+        renderer.set_directional_shadow_mode(RuntimeDirectionalShadowMode::automatic);
+        renderer.set_render_diagnostics(RuntimeRenderDiagnostics{
+            .interleaved_occlusion = alternating, .quarter_occlusion = quarter});
+        auto gi = renderer.ray_diffuse_gi_settings();
+        gi.enabled = true;
+        gi.interleaved_sampling = alternating;
+        gi.quarter_sampling = quarter;
+        return renderer.set_ray_diffuse_gi_settings(gi, diagnostics);
+    }
+
+    const auto tier = resolve_render_quality_tier(
+        config.quality_tier,
+        renderer.device_capabilities()
+    );
+    return apply_render_quality_tier(renderer, tier, diagnostics);
 }
 
 int run_native_game(
@@ -487,6 +496,14 @@ int run_native_game(
         return 1;
     }
     log(LogLevel::info, "Presentation profile: " + std::string{review_profile_name(config.review_profile)});
+    if (!config.review_profile_explicit) {
+        log(
+            LogLevel::info,
+            "Quality tier: " + std::string{render_quality_tier_name(
+                resolve_render_quality_tier(config.quality_tier, scene_renderer.device_capabilities())
+            )}
+        );
+    }
 
     log(
         LogLevel::info,

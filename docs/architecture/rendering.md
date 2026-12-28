@@ -181,15 +181,19 @@ Textures are GPU-local for now. Texture uploads will use staging buffers and cop
 
 `Device::submit` returns a monotonically increasing submission value. `completed_submission`, `wait_for_submission`, and `wait_idle` define the first synchronization contract.
 
-The current Metal and Direct3D 12 implementations wait for submitted command lists before returning from `submit`. This keeps lifetime rules simple while the frame scheduler and deferred destruction system do not exist yet.
+Metal and Direct3D 12 submit command lists asynchronously. `submit` returns after the backend queues the work. Callers that need finished GPU results use `wait_for_submission` or `wait_idle`. Each backend keeps at most `recommended_frames_in_flight` submissions alive and retains command-list resources until the matching submission completes.
 
-The API does not promise synchronous submission. Higher-level code must treat the returned submission value as the lifetime boundary. Future work can make submission asynchronous without changing that rule.
+The runtime scene renderer waits for the previous swapchain frame at the start of the next frame. Offscreen and readback paths still wait before returning. Shared CPU-written buffers stay single-buffered, so the next frame does not rewrite them until the previous submission has completed.
 
 Resources and pipelines referenced by a command list must stay alive until its submission is complete.
 
 ## Capabilities
 
 Capabilities describe what the current VICE backend exposes, not every feature that the physical GPU may support.
+
+`ray_tracing` is true when VICE can build acceleration structures and run ray queries on the current backend. `hardware_ray_tracing` is true only when that path is hardware-accelerated. Apple GPUs before family 9 can report software ray tracing without hardware ray tracing. Direct3D 12 treats a supported ray-tracing tier as hardware ray tracing.
+
+The runtime selects a default graphics quality tier from these flags. Hardware ray tracing defaults to the high tier with ray shadows, ray AO, ray diffuse GI, and ray reflections. Devices without hardware ray tracing default to the medium cascaded tier. `VICE_GAMEPLAY_QUALITY_TIER` can override the automatic choice. An explicit `VICE_GAMEPLAY_RENDER_PROFILE` keeps the existing review-profile behavior.
 
 Ray tracing and mesh shaders remain false until VICE has working public contracts for them. This avoids advertising hardware features that engine code cannot use yet.
 

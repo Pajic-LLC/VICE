@@ -536,4 +536,16 @@ target_compile_features(vice_runtime_developer_hud_tests PRIVATE cxx_std_23)
 vice_enable_warnings(vice_runtime_developer_hud_tests)
 add_test(NAME vice_runtime_developer_hud_tests COMMAND vice_runtime_developer_hud_tests)
 
+add_executable(vice_render_quality_tests render_quality_tests.cpp)
+target_link_libraries(vice_render_quality_tests PRIVATE VICE::Runtime)
+target_compile_features(vice_render_quality_tests PRIVATE cxx_std_23)
+vice_enable_warnings(vice_render_quality_tests)
+add_test(NAME vice_render_quality_tests COMMAND vice_render_quality_tests)
+
+add_executable(vice_async_submission_tests async_submission_tests.cpp)
+target_link_libraries(vice_async_submission_tests PRIVATE VICE::Render)
+target_compile_features(vice_async_submission_tests PRIVATE cxx_std_23)
+vice_enable_warnings(vice_async_submission_tests)
+add_test(NAME vice_async_submission_tests COMMAND vice_async_submission_tests)
+
 add_subdirectory(virtual_texture_filter)

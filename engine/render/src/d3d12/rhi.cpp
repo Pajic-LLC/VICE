@@ -22,6 +22,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <deque>
 #include <limits>
 #include <memory>
 #include <optional>
@@ -2676,6 +2677,8 @@ public:
         capabilities_.max_texture_dimension_3d = D3D12_REQ_TEXTURE3D_U_V_OR_W_DIMENSION;
         capabilities_.max_texture_array_layers = D3D12_REQ_TEXTURE2D_ARRAY_AXIS_DIMENSION;
         capabilities_.ray_tracing = d3d12::supports_ray_tracing(*device_.Get());
+        capabilities_.hardware_ray_tracing = d3d12::supports_hardware_ray_tracing(*device_.Get());
+        capabilities_.recommended_frames_in_flight = 3U;
         D3D12_FEATURE_DATA_ARCHITECTURE1 architecture{};
         architecture.NodeIndex = 0;
         if (SUCCEEDED(device_->CheckFeatureSupport(
@@ -3255,6 +3258,9 @@ public:
         if (d3d_commands == nullptr || !d3d_commands->close()) {
             return invalid_submission;
         }
+        if (!throttle_in_flight()) {
+            return invalid_submission;
+        }
         ID3D12CommandList* command_lists[] = {d3d_commands->native()};
         command_queue_->ExecuteCommandLists(1, command_lists);
         if (auto* swapchain = d3d_commands->present_swapchain(); swapchain != nullptr) {
@@ -3269,13 +3275,16 @@ public:
         )) {
             return invalid_submission;
         }
-        if (!wait_for_submission(submission)) {
-            return invalid_submission;
-        }
+        in_flight_.push_back(InFlightSubmission{
+            .id = submission,
+            .commands = std::move(command_list),
+        });
+        retire_completed();
         return submission;
     }
 
     [[nodiscard]] SubmissionId completed_submission() const noexcept override {
+        retire_completed();
         return submission_fence_ != nullptr
             ? submission_fence_->GetCompletedValue()
             : invalid_submission;
@@ -3286,12 +3295,15 @@ public:
             return false;
         }
         if (submission_fence_->GetCompletedValue() >= submission) {
+            retire_completed();
             return true;
         }
         if (FAILED(submission_fence_->SetEventOnCompletion(submission, submission_event_))) {
             return false;
         }
-        return WaitForSingleObject(submission_event_, INFINITE) == WAIT_OBJECT_0;
+        const bool waited = WaitForSingleObject(submission_event_, INFINITE) == WAIT_OBJECT_0;
+        retire_completed();
+        return waited;
     }
 
     bool wait_idle() override {
@@ -3315,12 +3327,39 @@ public:
     }
 
 private:
+    struct InFlightSubmission {
+        SubmissionId id = invalid_submission;
+        std::unique_ptr<CommandList> commands;
+    };
+
+    bool throttle_in_flight() {
+        const auto limit = std::max(1U, capabilities_.recommended_frames_in_flight);
+        retire_completed();
+        while (in_flight_.size() >= limit) {
+            if (!wait_for_submission(in_flight_.front().id)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    void retire_completed() const {
+        if (submission_fence_ == nullptr) {
+            return;
+        }
+        const auto completed = submission_fence_->GetCompletedValue();
+        while (!in_flight_.empty() && in_flight_.front().id <= completed) {
+            in_flight_.pop_front();
+        }
+    }
+
     ComPtr<ID3D12Device> device_;
     ComPtr<ID3D12CommandQueue> command_queue_;
     ComPtr<ID3D12Fence> submission_fence_;
     HANDLE submission_event_ = nullptr;
     DeviceCapabilities capabilities_{};
     SubmissionId submitted_submission_ = invalid_submission;
+    mutable std::deque<InFlightSubmission> in_flight_;
 };
 
 } // namespace
