@@ -98,6 +98,69 @@ struct RoadTexture {
     }
 };
 
+// Optional sound control after wheel overspeed coupling. Ease the audible
+// crank into a moving target on a powered upshift. Both combustion and
+// induction should read the result. Physics and the shift cut are unchanged.
+class ShiftShaft {
+    float last_ = 0, start_ = 0, elapsed_ = 0;
+    int gear_ = 0;
+public:
+    float step(const LinkedDrive& d, float duration, float dt) noexcept {
+        if (!d.valid || !d.force_authorized || d.neutral_rev || d.estimated_gear < 1 ||
+            !(d.rpm >= 100 && d.rpm <= 30000 && dt > 0 && dt <= 1 &&
+              duration >= .04F && duration <= 2)) {
+            *this = {};
+            return d.rpm;
+        }
+        if (!d.shift_cut || gear_ != d.estimated_gear) {
+            start_ = d.shift_cut && gear_ > 0 && d.estimated_gear > gear_ && last_ > d.rpm ? last_ : 0;
+            elapsed_ = 0;
+        }
+        gear_ = d.estimated_gear;
+        last_ = d.rpm;
+        if (start_ > 0) {
+            elapsed_ += dt;
+            const float u = std::clamp(elapsed_ / duration, 0.F, 1.F);
+            last_ = std::lerp(start_, d.rpm, u * u * (3.F - 2.F * u));
+            if (u >= 1) start_ = 0;
+        }
+        return last_;
+    }
+};
+
+// Continuous control for independent rolling-contact recordings. Tune the
+// pitch from slip speed and soften heated rubber. Two relaxation times keep
+// a sustained skid moving without a periodic oscillator or sample restart.
+class SlipVoice {
+    std::uint32_t seed_;
+    float drift_ = 0, chatter_ = 0;
+    float noise() noexcept {
+        seed_ = seed_ * 1664525U + 1013904223U;
+        return float(seed_ >> 8) * 0x1p-23F - 1.F;
+    }
+public:
+    float pitch = 1, gain = 0;
+    explicit SlipVoice(std::uint32_t seed = 1) noexcept : seed_(seed) {}
+    void step(float slip, float load, float heat, float dt) noexcept {
+        if (!(dt > 0 && dt <= .25F && std::isfinite(slip) && load >= 0 && load <= 1 &&
+              heat >= 0 && heat <= 1)) {
+            gain = drift_ = chatter_ = 0;
+            pitch = 1;
+            return;
+        }
+        drift_ += (noise() - drift_) * -std::expm1(-dt * 6.F);
+        chatter_ += (noise() - chatter_) * -std::expm1(-dt * 39.F);
+        const float speed = std::abs(slip);
+        const float level = std::clamp((speed - 1.5F) / 10.F, 0.F, 1.F) * load;
+        const float target = level * (.85F + .15F * std::tanh(4.F * drift_ + chatter_));
+        gain += (target - gain) * -std::expm1(-dt * (target > gain ? 35.F : 11.F));
+        if (!level && gain < .0001F) gain = 0;
+        const float ratio = .82F + .38F * (speed / (speed + 12.F)) - .084F * heat
+                            + .11F * drift_ + .045F * chatter_;
+        pitch += (ratio - pitch) * -std::expm1(-dt * 22.F);
+    }
+};
+
 struct RoadFeedback {
     float driven_spin=0, scrub=0, radio=0;
     void observe(const TireMotion& motion,float front_drive,float dt) noexcept {

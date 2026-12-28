@@ -70,6 +70,31 @@ int main(){
     using C=rigid_body::VehicleControlResult;
     jobs::Scheduler jobs{jobs::SchedulerConfig{.worker_count=1}};rigid_body::AuthoredSimulation physics;
     require(physics.reset(w,jobs) && physics.vehicle_count()==1,"shared vehicle bootstrap");ticks(physics,240);
+    // The same tilted chassis at the same height has the same spring
+    // velocity at rest and when moving parallel to a stationary floor.
+    auto front_load = [&](float speed, float angle, float vertical) {
+        auto road = load();
+        const auto owner = *road.find(id(2));
+        world::AuthoredTransform pose;
+        pose.rotation = {std::sin(angle / 2), 0, 0, std::cos(angle / 2)};
+        auto body = *road.rigid_box(owner);
+        body.linear_velocity = {0, vertical, speed};
+        require(road.set_spatial_state(owner, {{1e12, 50.68, 0}, {1}}) &&
+                road.set_authored_transform(owner, pose) && road.set_rigid_box(owner, body), "pitched chassis");
+        rigid_body::AuthoredSimulation test;
+        require(test.reset(road, jobs), "pitched bootstrap");
+        ticks(test, 1);
+        const auto sample = test.vehicle(id(2));
+        require(sample && sample->wheels[0].grounded, "pitched contact");
+        return sample->wheels[0].normal_force;
+    };
+    for (float angle : {-.025F, .025F}) {
+        const auto rest = front_load(0, angle, 0);
+        require(std::abs(rest - front_load(36, angle, 0)) < 1 &&
+                std::abs(rest - front_load(-18, angle, 0)) < 1, "travel damping ignores tangential speed");
+        require(front_load(0, angle, -.2F) > rest && front_load(0, angle, .2F) < rest,
+                "compression and rebound retain damping");
+    }
     const auto settled=physics.vehicle(id(2));
     require(settled && std::all_of(settled->wheels.begin(),settled->wheels.end(),[](const auto& wheel){return wheel.grounded && wheel.supporting_entity==id(1) && wheel.material==id(100) && wheel.normal_force>1000;}),"four real suspension contacts with persistent road/material identities");
     const auto height=w.spatial_state(car)->global_position.y;require(height>50.6 && height<50.85 && std::abs(w.rigid_box(car)->linear_velocity.y)<0.05F,"suspension holds physical chassis at large origin");
