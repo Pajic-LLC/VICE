@@ -21,6 +21,13 @@ public:
         PuppetReturnCatalog a;a.count=2;a.clips[0]=0;a.clips[1]=1;a.max_steps=360;a.confirmation_steps=10;a.max_target_radians_per_step=.032F;a.torque_fraction=.8F;
         auto p=profile();PuppetPhysicalSprings drive;drive.link_mask=1;drive.links[0]={800,16};
         good_ &= c.bind_puppet_return_catalog(id(1),a)==Result::not_found&&c.bind_puppet(id(1),p,drive)==Result::success;
+#ifdef VICE_CHECK_CLIPPED_SUPPORT
+        good_ &= c.use_clipped_puppet_support(id(99))==Result::not_found;
+        good_ &= c.use_clipped_puppet_support(id(1))==Result::success;
+        good_ &= c.use_clipped_puppet_support(id(1))==Result::blocked;
+#else
+        good_ &= c.use_clipped_puppet_support(id(1))==Result::unavailable;
+#endif
         auto bad=a;bad.clips[1]=bad.clips[0];good_ &= c.bind_puppet_return_catalog(id(1),bad)==Result::duplicate_id;
         bad=a;bad.clips[2]=1;good_ &= c.bind_puppet_return_catalog(id(1),bad)==Result::invalid_argument;
         bad=a;bad.clips[1]=999;good_ &= c.bind_puppet_return_catalog(id(1),bad)==Result::invalid_argument;
@@ -34,6 +41,9 @@ public:
         if(dt<=0){good_ &= c.align_puppet(id(1),{},1)==Result::wrong_phase;return;}
         PuppetObservation o;if(done_){stale_=c.observe_puppet(id(1),o)==Result::not_found;return;}
         good_ &= c.bind_puppet_return_catalog(id(1),{})==Result::wrong_phase;
+#ifdef VICE_CHECK_CLIPPED_SUPPORT
+        good_ &= c.use_clipped_puppet_support(id(1))==Result::wrong_phase;
+#endif
         if(!begun_){good_ &= c.begin_puppet(id(1))==Result::success;begun_=true;}
         good_ &= c.observe_puppet(id(1),o)==Result::success&&o.activation;
         saw_fall_ |= o.phase==PuppetState::fallen;
@@ -68,8 +78,17 @@ public:
 extern "C" VICE_GAME_MODULE_EXPORT void vice_enable_active_articulation_v1() noexcept {}
 extern "C" VICE_GAME_MODULE_EXPORT void vice_enable_articulation_physical_springs_v1() noexcept {}
 extern "C" VICE_GAME_MODULE_EXPORT void vice_enable_grounded_articulation_alignment_v1() noexcept {}
+#ifdef VICE_CHECK_CLIPPED_SUPPORT
+extern "C" VICE_GAME_MODULE_EXPORT void vice_enable_clipped_puppet_support_v1() noexcept {}
+#endif
 extern "C" VICE_GAME_MODULE_EXPORT bool vice_game_module_load(std::uint32_t v,const HostApi* host,ModuleApi* out) noexcept{
-    if(!host||host->size!=host_api_v1_puppet_alignment_extent||!host->puppet||!host->bind_physical_puppet||!host->puppet_alignment||
+#ifdef VICE_CHECK_CLIPPED_SUPPORT
+    constexpr auto extent=host_api_v1_puppet_support_extent;
+    if(!host||host->size!=extent||!host->use_clipped_puppet_support)return false;
+#else
+    constexpr auto extent=host_api_v1_puppet_alignment_extent;
+#endif
+    if(!host||host->size!=extent||!host->puppet||!host->bind_physical_puppet||!host->puppet_alignment||
        host->submit_stereo||host->scaled_pose||host->motor_take||host->read_gamepad)return false;
     return detail::load<Check>(v,host,out);
 }

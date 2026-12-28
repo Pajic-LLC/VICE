@@ -915,6 +915,7 @@ struct HostApi {
     const PuppetApi* puppet=nullptr;
     Result (*bind_physical_puppet)(void*,EntityId,const PuppetProfile*,const PuppetPhysicalSprings*) noexcept=nullptr;
     const PuppetAlignmentApi* puppet_alignment=nullptr;
+    Result (*use_clipped_puppet_support)(void*, EntityId) noexcept=nullptr;
 };
 
 inline constexpr std::size_t host_api_v1_size = offsetof(HostApi, read_entity);
@@ -962,6 +963,9 @@ static_assert(offsetof(HostApi,bind_physical_puppet)==host_api_v1_puppet_extent)
 inline constexpr const char* puppet_alignment_v1_opt_in="vice_enable_grounded_articulation_alignment_v1";
 inline constexpr std::size_t host_api_v1_puppet_alignment_extent=offsetof(HostApi,puppet_alignment)+sizeof(decltype(HostApi::puppet_alignment));
 static_assert(offsetof(HostApi,puppet_alignment)==host_api_v1_puppet_springs_extent);
+inline constexpr const char* puppet_clipped_support_v1_opt_in="vice_enable_clipped_puppet_support_v1";
+inline constexpr std::size_t host_api_v1_puppet_support_extent=offsetof(HostApi,use_clipped_puppet_support)+sizeof(decltype(HostApi::use_clipped_puppet_support));
+static_assert(offsetof(HostApi,use_clipped_puppet_support)==host_api_v1_puppet_alignment_extent);
 
 struct ModuleApi {
     std::uint32_t abi_version = module::abi_version;
@@ -995,6 +999,11 @@ public:
     [[nodiscard]] Result bind_puppet(EntityId actor,const PuppetProfile& profile,const PuppetPhysicalSprings& springs) const noexcept {
         if(!puppet()||host_->size<host_api_v1_puppet_springs_extent||!host_->bind_physical_puppet)return Result::unavailable;
         return host_->bind_physical_puppet(host_->context,actor,&profile,&springs);
+    }
+    // Startup only, after registering this actor's physical profile.
+    [[nodiscard]] Result use_clipped_puppet_support(EntityId actor) const noexcept {
+        return puppet() && host_->size >= host_api_v1_puppet_support_extent && host_->use_clipped_puppet_support
+            ? host_->use_clipped_puppet_support(host_->context,actor) : Result::unavailable;
     }
     [[nodiscard]] const PuppetAlignmentApi* puppet_alignment() const noexcept {
         return puppet()&&host_->size>=host_api_v1_puppet_alignment_extent&&host_->puppet_alignment&&

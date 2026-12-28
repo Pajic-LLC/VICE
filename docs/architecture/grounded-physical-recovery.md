@@ -16,3 +16,16 @@ A module which exports both `vice_enable_active_articulation_v1` and `vice_enabl
 During startup only, bind the actor's reviewed physical profile, then register one to four distinct return clip indices on that rig with `bind_puppet_return_catalog`. The host rejects unknown clips, duplicate indices, nonzero unused slots, duplicate catalog bindings and invalid policy bounds. No path or cooked asset is supplied by a running module. During a positive-time update, pass the live activation, candidate global position and registered **slot** to `align_puppet`. The game chooses the slot, and must abstain if no authored choice makes sense. The engine does not infer a safe pose from facing alone. A successful motor request pins only the **choice of clip and candidate**, not the root body. `observe_puppet_alignment` reads the observed state and largest all-joint errors. Once matched, `recover_puppet` for the very same global candidate executes the strict handoff. A new actor generation, stale token, post-reset call, unregistered choice or invocation from event/frame phases is rejected.
 
 `vice_active_puppet_module_tests` loads authentic shared libraries with old and new extent markers. It runs positive and negative authored World cases for all three actor capability generations and checks that an invalid content target cannot take the actor out of physics.
+
+### Optional clipped support for a planted actor
+
+For a physical rig whose support bodies represent feet, a single collision witness can
+jump between a heel and a toe on an otherwise flat, wide collider. A module may export
+`vice_enable_active_articulation_v1` and `vice_enable_clipped_puppet_support_v1`,
+bind its physical profile, then call `use_clipped_puppet_support(actor)` **during
+startup**. This changes only that actor's balance measurement. Each supporting body's
+horizontal center is clamped to the current clipped footprint, including partial
+ledge contacts. Missing floor, triggers and steep surfaces provide no support. The
+controller adds no force, pose override, floor proxy, or new recovery permission.
+Older modules and unselected actors keep their existing behavior. No car, audio, or
+earlier physical-actor ABI slot changes.
