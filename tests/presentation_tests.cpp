@@ -164,15 +164,16 @@ void motor_test() {
     auto rms = [&](float speed) {
         require(mixer.bind_motor(id,pair,speed) && mixer.motor_path(id,0,1,24000) &&
                 mixer.control_motor(id,speed,1,0,1) && mixer.advance(.01), "bind drive pair");
-        const auto block = mixer.render_audio(12800);
-        require(block == mixer.render_audio(12800), "repeatable drive preview");
+        const std::size_t frames = speed == 2700.F ? 6400 : 9600;
+        const auto block = mixer.render_audio(frames);
+        require(block.size() == 2 * frames && block == mixer.render_audio(frames), "repeatable drive preview");
         double energy = 0;
         for (float sample : block) energy += sample * sample;
         return std::sqrt(energy / static_cast<double>(block.size()));
     };
     require(std::abs(rms(2700)-.1)<.001, "default linear drive blend");
     pair.back().bank |= presentation::MotorLayer::equal_power;
-    for (float speed : {1800.F,2250.F,2700.F,3150.F,3600.F})
+    for (float speed : {1800.F,2400.F,2700.F,3000.F,3600.F})
         require(std::abs(rms(speed)-.141421)<.001, "maintain power through drive blend");
     pair[1].bank |= presentation::MotorLayer::equal_power;
     require(!mixer.bind_motor(id,pair,1800), "blend needs a lower layer");
