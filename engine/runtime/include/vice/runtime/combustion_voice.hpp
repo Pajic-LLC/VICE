@@ -1,8 +1,27 @@
 #pragma once
+#include <algorithm>
+#include <cmath>
 #include <vice/runtime/motor_drivetrain.hpp>
 #include <vice/runtime/vehicle_ignition.hpp>
 
 namespace vice::runtime::module::gameplay::vehicles {
+// Optional load envelope for a crank-synchronous crossfade at 120 Hz.
+// Keep the measured shaft speed and induction path independent.
+class ExhaustLoad {
+    float load_ = 0;
+
+public:
+    float step(float demand, float rpm, bool shift_cut) noexcept {
+        if (!std::isfinite(demand) || !std::isfinite(rpm) || rpm <= 0)
+            return load_ = 0;
+        demand = std::clamp(demand, 0.F, 1.F);
+        const float rise = std::clamp(rpm / 12000.F, .17F, .60F);
+        const float rate = shift_cut ? .74F : (demand > load_ ? rise : .31F);
+        load_ += (demand - load_) * rate;
+        return load_;
+    }
+};
+
 // Audio envelope only. Call once per 120 Hz lifecycle tick. The start cue
 // covers cranking through catch and overlaps the bank by blend_ticks.
 struct CombustionProfile {
