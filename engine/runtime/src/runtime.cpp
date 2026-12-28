@@ -855,7 +855,13 @@ int run_native_game(
         }
         if(drawable&&running&&!audio_start_attempted){
             audio_start_attempted=true;
-            if(presentation_service.enabled()&&!presentation_service.start_audio())log(LogLevel::info,"Native audio output is inactive; World presentation continues.");
+            if (presentation_service.enabled()) {
+                const auto* setting = std::getenv("VICE_GAMEPLAY_AUDIO_SYNC");
+                const bool sync = fixed && setting && setting[0] == '1' && setting[1] == '\0';
+                const bool started = presentation_service.start_audio(sync);
+                align_playback_clock(clock, sync, started, core::monotonic_now());
+                if (!started) log(LogLevel::info,"Native audio output is inactive; World presentation continues.");
+            }
         }
         const auto render_end = std::chrono::steady_clock::now();
         last_render_seconds = std::chrono::duration<double>(render_end - render_begin).count();
