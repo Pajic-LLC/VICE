@@ -200,14 +200,15 @@ bool RuntimeSkinningCache::evaluate(const world::World &w, world::PersistentId i
     const auto physical_revision=w.articulated_pose_revision(*owner);
     const std::uint64_t physical_activation=physical?physical->activation:0;
     const bool physical_boundary=entry.articulated_activation!=physical_activation;
-    if(physical&&physical->phase!=world::ArticulatedPosePhase::live)return fail(d,"Articulated pose unavailable for leased root.");
+    if(physical&&physical->phase!=world::ArticulatedPosePhase::live&&!w.articulated_render_hold(*owner))return fail(d,"Articulated pose unavailable for leased root.");
     if (entry.time != time || entry.clip != p->clip || entry.blend_time != p->blend_time ||
         entry.blend_clip != p->blend_clip || entry.blend_weight != p->blend_weight || restored ||
         entry.visual_rotation_revision!=visual_revision||entry.articulated_revision!=physical_revision||physical_boundary||w.has_physical_rig_bindings(part->root)) {
         std::vector<presentation::Pose> pose;
         std::vector<math::Mat4> palette;
         std::vector<presentation::SkinVertex> input, result;
-        if (!presentation::sample_world_visual_pose(w, *owner, rig, p->clip, time, pose) ||
+        auto render_intent=*p;render_intent.time=time;
+        if (!presentation::sample_world_render_pose(w, *owner, rig, render_intent, pose) ||
             !presentation::skin_palette(*skin, pose, palette))
             return fail(d, "Could not evaluate skeletal pose/palette.");
         const bool unchanged =
@@ -339,7 +340,7 @@ bool RuntimeSkinningCache::apply(const world::World &w, CookedMeshCatalog &catal
         const auto e=w.find(instance.entity);const auto part=e?w.rig_part(*e):std::nullopt;
         const auto root=part?w.find(part->root):e;
         const auto physical=root?w.articulated_pose(*root):std::nullopt;
-        return physical&&physical->phase!=world::ArticulatedPosePhase::live;
+        return physical&&physical->phase!=world::ArticulatedPosePhase::live&&!w.articulated_render_hold(*root);
     });
     std::vector<world::ResourceId> old;
     for (const auto &[id, e] : impl_->entries) {
@@ -378,7 +379,7 @@ bool RuntimeSkinningCache::apply(const world::World &w, CookedMeshCatalog &catal
                 const auto rig=impl_->rigs.find(player->rig.value.bytes());
                 if(rig==impl_->rigs.end()||part->node>=rig->second.nodes.size())return fail(d,"Visual rig part is unavailable.");
                 std::vector<presentation::Pose> pose;
-                if(!presentation::sample_world_visual_pose(w,*root,rig->second,*player,pose))return fail(d,"Visual rig pose is unavailable.");
+                if(!presentation::sample_world_render_pose(w,*root,rig->second,*player,pose))return fail(d,"Visual rig pose is unavailable.");
                 const auto transform=w.authored_transform(*root).value_or(world::AuthoredTransform{});
                 if(transform.scale.x!=transform.scale.y||transform.scale.x!=transform.scale.z)return fail(d,"Visual rig root scale invalid.");
                 const auto local=presentation::compose({{}, {transform.rotation.x,transform.rotation.y,transform.rotation.z,transform.rotation.w},transform.scale.x},pose[part->node]);

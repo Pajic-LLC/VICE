@@ -14,7 +14,7 @@ The renderer owns a vendor-neutral dynamic-resolution controller and upscaler in
 
 Medium quality on devices without hardware ray tracing enables dynamic resolution between 0.67 and 1.0, targeting 16.67 ms. High quality keeps a 1.0 scale. `VICE_RENDER_SCALE` and `VICE_UPSCALER` override those defaults for deterministic tests and profiling.
 
-The Apple backend uses `MTLFXSpatialScaler` when the OS and device support it. Every other path uses a bilinear upsample. Temporal upscaling is accepted as a requested kind and currently resolves to the spatial path.
+The Apple backend uses `MTLFXSpatialScaler` when the OS and device support it. Every other path uses a bilinear upsample. Temporal upscaling is accepted as a requested kind and currently resolves to the spatial path. Device decorators forward native spatial-scaler creation to the backend they wrap. Instrumenting a device must not change which scaler an automatic request selects.
 
 Scene targets follow the active scaled extent. Scale changes are hysteretic, so the renderer does not recreate those targets every frame. When the scene extent differs from the presentation extent, the upscaler writes a presentation HDR target before tone mapping.
 

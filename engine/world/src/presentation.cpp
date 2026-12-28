@@ -113,6 +113,14 @@ std::optional<ArticulatedPoseView> World::articulated_pose(EntityId root)const n
     return ArticulatedPoseView{e->rig,e->activation,e->solver_tick,e->revision,phase,
         phase==ArticulatedPosePhase::live?std::span<const ArticulatedNodePose>{e->nodes}:std::span<const ArticulatedNodePose>{},e->return_prepared,e->return_presentation_ready};
 }
+std::optional<ArticulatedRenderHold> World::articulated_render_hold(EntityId root) const noexcept {
+    const auto view = articulated_pose(root);
+    const auto* e = find_articulated(root);
+    if (!view || view->phase != ArticulatedPosePhase::return_verification ||
+        !e || !e->published_base || !e->activation || !e->solver_tick || e->nodes.empty())
+        return std::nullopt;
+    return ArticulatedRenderHold{*e->published_base, e->published_root, e->activation, e->solver_tick, e->nodes};
+}
 std::uint64_t World::articulated_pose_revision(EntityId root)const noexcept{
     const auto* e=find_articulated(root);return e?e->revision:0;
 }
@@ -153,6 +161,10 @@ bool World::publish_articulated_pose(EntityId root,std::uint64_t activation,std:
            !global||(r->bounds&&!contains(*r,*global))||
            std::hypot(p.x-root_position->x,p.y-root_position->y,p.z-root_position->z)>10.F)return false;
     }
+    e->published_base=animation(root);
+    const auto capture_root=spatial_state(root);
+    if(!capture_root||!e->published_base)return false;
+    e->published_root=*capture_root;
     e->nodes.assign(nodes.begin(),nodes.end());e->solver_tick=tick;e->phase=ArticulatedPosePhase::live;e->revision=++articulated_serial_;return true;
 }
 bool World::transition_articulated_pose(EntityId root,std::uint64_t activation,ArticulatedPosePhase phase){
@@ -161,7 +173,13 @@ bool World::transition_articulated_pose(EntityId root,std::uint64_t activation,A
        (phase!=ArticulatedPosePhase::return_verification&&phase!=ArticulatedPosePhase::quarantined)||
        (e->phase==ArticulatedPosePhase::quarantined&&phase!=ArticulatedPosePhase::quarantined))return false;
     if(e->phase==phase)return true;
-    e->phase=phase;e->nodes.clear();e->return_prepared=false;e->return_presentation_ready=false;e->revision=++articulated_serial_;return true;
+    // Only return_verification after a genuine publication may retain evidence for drawing.
+    // articulated_pose() always hides these nodes outside the live phase.
+    if (phase != ArticulatedPosePhase::return_verification || e->phase != ArticulatedPosePhase::live) {
+        e->published_base.reset();
+        e->nodes.clear();
+    }
+    e->phase=phase;e->return_prepared=false;e->return_presentation_ready=false;e->revision=++articulated_serial_;return true;
 }
 bool World::stage_articulated_return(EntityId root,std::uint64_t activation,SpatialState s,const Character& c,const AnimationPlayer& p){
     auto* e=find_articulated(root);const auto view=articulated_pose(root);
@@ -175,6 +193,8 @@ bool World::stage_articulated_return(EntityId root,std::uint64_t activation,Spat
     const auto r=region(e->region);
     if(!r||!to_local_position(s.global_position,r->origin)||(r->bounds&&!contains(*r,s.global_position)))return false;
     const bool changed=!e->return_prepared||slot.character!=c||slot.spatial_state!=s||slot.animation!=p;
+    if(changed && articulated_serial_==std::numeric_limits<std::uint64_t>::max())return false;
+    if(changed)e->revision=++articulated_serial_;
     if(*slot.character!=c){slot.character=c;++character_revision_;}
     slot.spatial_state=s;slot.animation=p;e->return_prepared=true;
     if(changed)e->return_presentation_ready=!has_rig_parts(root);

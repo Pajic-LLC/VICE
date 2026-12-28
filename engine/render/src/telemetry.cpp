@@ -1,4 +1,5 @@
 #include <vice/render/telemetry.hpp>
+#include <vice/render/upscaler.hpp>
 
 #include <utility>
 
@@ -8,6 +9,10 @@ InstrumentedDevice::InstrumentedDevice(std::unique_ptr<Device> device) noexcept
     : device_{std::move(device)} {}
 
 InstrumentedDevice::~InstrumentedDevice() = default;
+
+std::unique_ptr<Upscaler> InstrumentedDevice::create_native_spatial_upscaler() {
+    return device_ ? device_->create_native_spatial_upscaler() : nullptr;
+}
 
 bool InstrumentedDevice::valid() const noexcept {
     return device_ != nullptr;

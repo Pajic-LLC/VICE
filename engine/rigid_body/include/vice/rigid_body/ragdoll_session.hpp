@@ -2,7 +2,7 @@
 // VICE fictional articulated-character domain primitive. This source slice
 // is opt-in; it does not register a world component, mutate a game project,
 // infer a physical skeleton from skin weights, or add a public game-module ABI.
-#include <vice/rigid_body/rigid_body.hpp>
+#include <vice/rigid_body/active_balance.hpp>
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -44,6 +44,7 @@ struct Profile {
     float settle_linear=0,settle_angular=0;
     float max_recover_planar_distance=0,max_recover_vertical_distance=0;
     float recover_ground_probe=0,placement_slop=0;
+    std::optional<BalanceProfile> active_balance; // optional; default remains passive
 };
 enum class Mode {idle,physical,quarantined};
 enum class Result {
@@ -58,6 +59,7 @@ struct Snapshot {
     unsigned quiet_ticks=0;
     std::array<JointPose,max_parts> joints{};
     std::uint8_t count=0;
+    BalancePhase balance_phase=BalancePhase::inactive;
 };
 namespace detail {
 inline bool finite(math::Vec3 v) noexcept{return std::isfinite(v.x)&&std::isfinite(v.y)&&std::isfinite(v.z);}
@@ -104,7 +106,7 @@ inline bool valid(HingeLocalFrame f) noexcept {
         std::abs(math::dot(f.axis,f.normal))<.001F;
 }
 inline bool valid(const Profile& p) noexcept {
-    if(!p.authored||p.count<2||p.count>max_parts||!p.standing_probe||!p.rig_node_count||p.rig_node_count>128||
+    if(!p.authored||p.count<2||p.count>max_parts||(p.active_balance&&!balance_detail::valid(*p.active_balance,p))||!p.standing_probe||!p.rig_node_count||p.rig_node_count>128||
        p.quiet_ticks<1||p.quiet_ticks>600||!bounded(p.settle_linear,.01F,2)||!bounded(p.settle_angular,.01F,4)||
        !bounded(p.max_recover_planar_distance,.05F,3)||!bounded(p.max_recover_vertical_distance,.05F,3)||
        !bounded(p.recover_ground_probe,.05F,3)||!bounded(p.placement_slop,0,.025F))return false;
@@ -141,6 +143,8 @@ inline bool still(const BodyState& b,const Profile& p) noexcept {
 // this session until recovery or terminal teardown. The owner must not mutate
 // them or reuse them during a live session. A raw Domain session is NOT yet a
 // World/AuthoredSimulation bridge; see architecture document.
+#include <vice/rigid_body/detail/recovery_alignment.inc>
+
 template<class DomainType>
 class Session {
 public:
@@ -149,6 +153,14 @@ public:
     Session(Session&&)=delete;Session& operator=(Session&&)=delete;
     ~Session(){(void)cleanup();}
     [[nodiscard]] Mode mode()const noexcept{return mode_;}
+    // A contact controller may reach its supported threshold before the independent
+    // full-rig quiet window. Never tell a consumer the actor is ready during that gap.
+    [[nodiscard]] BalancePhase balance_phase()const noexcept{
+        if(align_!=AlignState::idle)return align_==AlignState::matched&&quiet_>=profile_.quiet_ticks?BalancePhase::return_ready:BalancePhase::fallen;
+        const auto phase=balance_.phase();
+        return phase==BalancePhase::return_ready&&quiet_<profile_.quiet_ticks
+            ?(balance_.powered()?BalancePhase::balancing:BalancePhase::fallen):phase;
+    }
     [[nodiscard]] std::uint64_t activation()const noexcept{return active_id_;}
     [[nodiscard]] bool capsule_suspended()const noexcept{return suspended_;}
 
@@ -162,6 +174,9 @@ public:
         if(mode_!=Mode::idle||suspended_)return Result::busy;
         if(!exclusive_owner||!activation||activation<=last_activation_||domain_->fidelity()!=simulation::Fidelity::full||
             !valid(profile)||!valid(authored)||body_poses.size()!=profile.count)return Result::invalid;
+        if constexpr(!motor_capable) {if(profile.active_balance)return Result::unavailable;}
+        if constexpr (!requires { domain_->body_contact_patch(profile.parts[0].body, .005F, QueryFilter{}); })
+            if (profile.active_balance && profile.active_balance->clipped_support) return Result::unavailable;
         const auto origin=domain_->character_state(authored.id);
         if(!origin||!finite(origin->position)||!finite(origin->velocity)||origin->pending_jump_speed)return Result::invalid;
         for(unsigned i=0;i<profile.count;++i){
@@ -232,12 +247,46 @@ public:
         if(!domain_->destroy_character(authored.id))return reject(Result::backend_rejected);
         suspended_=true;mode_=Mode::physical;quiet_=0;last_tick_=0;return Result::applied;
     }
+    [[nodiscard]] AlignState alignment_state()const noexcept{return align_;}
+    [[nodiscard]] AlignError alignment_error()const noexcept{return align_error_;}
+    // Exclusive native host only. These are sampled rig pose GOALS, not body writes.
+    // A batch is fixed on request and cannot be repeatedly re-aimed or replayed under the same activation.
+    [[nodiscard]] Result start_alignment(std::span<const JointPose> target,AlignPolicy policy,
+                                         std::uint64_t expected_activation,bool exclusive){
+      if constexpr(!motor_capable){return Result::unavailable;}else{
+        if(!exclusive||mode_!=Mode::physical||!suspended_||!expected_activation||active_id_!=expected_activation||
+           !last_tick_||!profile_.active_balance||target.size()!=profile_.count||align_!=AlignState::idle||
+           policy.max_ticks<2||policy.max_ticks>1200||!policy.confirmation_ticks||policy.confirmation_ticks>=policy.max_ticks||
+           !detail::bounded(policy.max_target_radians_per_tick,.001F,.05F)||!detail::bounded(policy.torque_fraction,.01F,1.F))return Result::invalid;
+        // Only start from settled, actually supported, already unpowered physical ownership.
+        if(balance_.powered()||balance_phase()!=BalancePhase::return_ready||quiet_<profile_.quiet_ticks)return Result::not_settled;
+        if(domain_->fidelity()!=simulation::Fidelity::full)return Result::unavailable;
+        if(!align_supported())return Result::no_support;
+        std::array<Pose,max_parts> bodies{};std::array<math::Quat,max_parts> desired{};
+        for(unsigned i=0;i<profile_.count;++i){
+            if(target[i].node!=profile_.parts[i].node||!detail::valid(target[i].domain_pose))return Result::invalid;
+            bodies[i]=detail::compose(target[i].domain_pose,alignment_detail::inverse(profile_.parts[i].body_to_node));
+            auto current=domain_->body_state(profile_.parts[i].body);
+            if(!current||!detail::valid(bodies[i])||detail::norm(bodies[i].position-current->position)>1.25F)return Result::invalid;
+            if(!detail::still(*current,profile_))return Result::not_settled;
+            if(i){const auto& l=profile_.links[i-1];auto qa=alignment_detail::relative(bodies[l.parent],bodies[i],l);
+                auto ap=detail::compose(bodies[l.parent],{l.local_frames[0].anchor,{}}).position;
+                auto ac=detail::compose(bodies[i],{l.local_frames[1].anchor,{}}).position;
+                if(!alignment_detail::within(qa,l)||detail::norm(ap-ac)>.015F)return Result::invalid;
+                desired[i-1]=qa;
+            }
+        }
+        std::copy(target.begin(),target.end(),align_nodes_.begin());align_targets_=desired;
+        align_policy_=policy;align_=AlignState::approaching;align_age_=align_confirm_=0;align_powered_=false;align_error_={};
+        return Result::applied;
+      }
+    }
     // Once per actual completed physics step, not renderer frames or wall time.
     [[nodiscard]] Result post_step(std::uint64_t solver_tick) noexcept {
         if(mode_!=Mode::physical||!suspended_||!solver_tick)return Result::invalid;
-        if(domain_->fidelity()!=simulation::Fidelity::full){quiet_=0;return Result::unavailable;}
+        if(domain_->fidelity()!=simulation::Fidelity::full){quiet_=0;if(profile_.active_balance){mode_=Mode::quarantined;return Result::quarantined;}return Result::unavailable;}
         if(solver_tick<=last_tick_)return Result::invalid;
-        if(last_tick_&&solver_tick-last_tick_!=1){last_tick_=solver_tick;quiet_=0;return Result::unavailable;}
+        if(last_tick_&&solver_tick-last_tick_!=1){last_tick_=solver_tick;quiet_=0;if(profile_.active_balance){mode_=Mode::quarantined;return Result::quarantined;}return Result::unavailable;}
         last_tick_=solver_tick;bool settled=true;
         for(unsigned i=0;i<profile_.count;++i){
             const auto body=domain_->body_state(profile_.parts[i].body);
@@ -245,14 +294,25 @@ public:
             settled=settled&&detail::still(*body,profile_);
             if(i&&!current_link(i)){mode_=Mode::quarantined;quiet_=0;return Result::quarantined;}
         }
-        quiet_=settled?std::min(quiet_+1U,profile_.quiet_ticks):0U;return Result::applied;
+        quiet_=settled?std::min(quiet_+1U,profile_.quiet_ticks):0U;
+        if constexpr(motor_capable) {
+            if(profile_.active_balance){
+                // No solver step intervenes during a bounded command batch. A backend
+                // rejection retains ownership, no partial pose publication or release.
+                try {const bool ok=align_running()?align_step(settled):(align_!=AlignState::idle||balance_.after_solver_step(*domain_,profile_,*profile_.active_balance,settled));
+                    if(!ok){
+                    mode_=Mode::quarantined;quiet_=0;return Result::quarantined;
+                }} catch (...) {mode_=Mode::quarantined;quiet_=0;return Result::quarantined;}
+            }
+        }
+        return Result::applied;
     }
     // Actual physics -> explicit rig local COM mapping; callers convert domain
     // positions to World doubles and apply to the admitted rig only. Failed
     // observations never return a partial palette or reconstructed rest pose.
     [[nodiscard]] std::optional<Snapshot> snapshot() const noexcept {
         if(mode_!=Mode::physical||!suspended_||domain_->fidelity()!=simulation::Fidelity::full)return std::nullopt;
-        Snapshot s{};s.state=mode_;s.character=authored_.id;s.activation=active_id_;s.solver_tick=last_tick_;s.quiet_ticks=quiet_;s.count=profile_.count;
+        Snapshot s{};s.state=mode_;s.character=authored_.id;s.activation=active_id_;s.solver_tick=last_tick_;s.quiet_ticks=quiet_;s.count=profile_.count;s.balance_phase=balance_phase();
         for(unsigned i=0;i<profile_.count;++i){
             const auto b=domain_->body_state(profile_.parts[i].body);
             if(!b)return std::nullopt;
@@ -262,6 +322,28 @@ public:
         }
         return s;
     }
+    // Non-mutating support, motion bounds and clearance query, shared with the final guarded handoff.
+    [[nodiscard]] Result inspect_return_base(math::Vec3& candidate,bool static_only) const {
+        using namespace detail;
+        if(mode_!=Mode::physical||!suspended_||!finite(candidate))return Result::invalid;
+        if(domain_->fidelity()!=simulation::Fidelity::full)return Result::unavailable;
+        const auto root=domain_->body_state(profile_.parts[0].body);
+        if(!root||!finite(root->position))return Result::unavailable;
+        const auto diff=candidate-root->position;
+        if(std::hypot(diff.x,diff.z)>profile_.max_recover_planar_distance||std::abs(diff.y)>profile_.max_recover_vertical_distance)return Result::invalid;
+        QueryFilter filter{};filter.include_triggers=false;
+        for(unsigned i=0;i<profile_.count;++i)filter.excluded_participants.push_back(profile_.parts[i].body);
+        const float probe=profile_.recover_ground_probe;
+        auto ground_filter=filter;if(static_only)ground_filter.include_dynamic=false;
+        const auto support=domain_->raycast({add(candidate,{0,probe*.5F,0}),{0,-1,0},probe},ground_filter);
+        if(!support||!support->participant||support->trigger||!finite(support->point)||!finite(support->normal)||
+           support->normal.y<std::cos(authored_.max_slope_angle))return Result::no_support;
+        candidate.y=support->point.y+profile_.placement_slop;
+        const auto adjusted=candidate-root->position;
+        if(std::hypot(adjusted.x,adjusted.z)>profile_.max_recover_planar_distance||std::abs(adjusted.y)>profile_.max_recover_vertical_distance)return Result::invalid;
+        if(blocked({profile_.standing_probe,add(candidate,{0,authored_.height*.5F,0}),{}},filter))return Result::collision;
+        return Result::applied;
+    }
     // The owner supplies a nearby candidate standing base plus an independent
     // current peer-occupancy callback. QueryFilter sees rigid scene bodies
     // but not all virtual characters. Do not guess an empty sidewalk.
@@ -270,7 +352,7 @@ public:
         using namespace detail;
         if(mode_!=Mode::physical||!suspended_||!exclusive_owner||!finite(candidate))return Result::invalid;
         if(domain_->fidelity()!=simulation::Fidelity::full)return Result::unavailable;
-        if(quiet_<profile_.quiet_ticks)return Result::not_settled;
+        if(quiet_<profile_.quiet_ticks||(profile_.active_balance&&balance_phase()!=BalancePhase::return_ready))return Result::not_settled;
         // Do not trust an old quiet window if the owner has supplied a
         // changed solver state before this writable recovery attempt.
         for(unsigned i=0;i<profile_.count;++i){
@@ -278,20 +360,8 @@ public:
             if(!body||!detail::still(*body,profile_)){quiet_=0;return Result::not_settled;}
             if(i&&!current_link(i)){mode_=Mode::quarantined;return Result::quarantined;}
         }
-        const auto root=domain_->body_state(profile_.parts[0].body);
-        if(!root||!finite(root->position))return Result::unavailable;
-        const auto diff=candidate-root->position;
-        if(std::hypot(diff.x,diff.z)>profile_.max_recover_planar_distance||std::abs(diff.y)>profile_.max_recover_vertical_distance)return Result::invalid;
-        QueryFilter filter{};filter.include_triggers=false;
-        for(unsigned i=0;i<profile_.count;++i)filter.excluded_participants.push_back(profile_.parts[i].body);
-        const float probe=profile_.recover_ground_probe;
-        const auto support=domain_->raycast({add(candidate,{0,probe*.5F,0}),{0,-1,0},probe},filter);
-        if(!support||!support->participant||support->trigger||!finite(support->point)||!finite(support->normal)||
-           support->normal.y<std::cos(authored_.max_slope_angle))return Result::no_support;
-        candidate.y=support->point.y+profile_.placement_slop;
-        const auto adjusted=candidate-root->position;
-        if(std::hypot(adjusted.x,adjusted.z)>profile_.max_recover_planar_distance||std::abs(adjusted.y)>profile_.max_recover_vertical_distance)return Result::invalid;
-        if(blocked({profile_.standing_probe,add(candidate,{0,authored_.height*.5F,0}),{}},filter))return Result::collision;
+        const auto grounded=inspect_return_base(candidate,false);
+        if(grounded!=Result::applied)return grounded;
         if(!peer_clearance(candidate,authored_.radius,authored_.height))return Result::peer_blocked;
         if(domain_->character_state(authored_.id)){mode_=Mode::quarantined;return Result::quarantined;}
         auto stand=authored_;stand.position=candidate;
@@ -317,12 +387,73 @@ public:
         suspended_=false;reset_idle();return Result::applied;
     }
 private:
+    static constexpr bool motor_capable=requires(DomainType& d, ConstraintId id, SwingTwistMotorDesc motor, simulation::ParticipantId body, QueryFilter filter){
+        d.set_swing_twist_motor(id,motor);d.body_contacts(body,.005F,filter);
+    };
+    bool align_running()const noexcept{return align_==AlignState::approaching||align_==AlignState::matched;}
+    bool align_supported() const {
+        QueryFilter f{};f.include_dynamic=false;f.include_triggers=false;
+        for(unsigned i=0;i<profile_.count;++i)for(const auto& h:domain_->body_contacts(profile_.parts[i].body,.005F,f))
+            if(h.participant&&!h.trigger&&detail::finite(h.normal)&&h.normal.y>=.65F)return true;
+        return false;
+    }
+    bool align_release(AlignState end){
+        for(unsigned i=1;i<profile_.count;++i){SwingTwistMotorDesc m{};m.swing_mode=m.twist_mode=ConstraintMotorMode::off;
+           if(!domain_->set_swing_twist_motor(profile_.links[i-1].id,m))return false;}
+        align_powered_=false;align_=end;align_confirm_=0;quiet_=0;return true;
+    }
+    bool align_step(bool settled){
+        if(++align_age_>align_policy_.max_ticks)return align_release(AlignState::expired);
+        if(!align_supported())return align_release(AlignState::refused);
+        AlignError err{};
+        for(unsigned i=0;i<profile_.count;++i){auto body=domain_->body_state(profile_.parts[i].body);if(!body)return false;
+            const auto node=detail::compose({body->position,body->orientation},profile_.parts[i].body_to_node);
+            if(!detail::valid(node)||!detail::finite(body->linear_velocity)||!detail::finite(body->angular_velocity))return false;
+            err.position=std::max(err.position,detail::norm(node.position-align_nodes_[i].domain_pose.position));
+            err.orientation=std::max(err.orientation,alignment_detail::angle(node.orientation,align_nodes_[i].domain_pose.orientation));
+            err.linear_speed=std::max(err.linear_speed,detail::norm(body->linear_velocity));err.angular_speed=std::max(err.angular_speed,detail::norm(body->angular_velocity));
+        }
+        align_error_=err;
+        if(err.position>1.45F||err.linear_speed>3.F||err.angular_speed>14.F)return align_release(AlignState::refused);
+        for(unsigned i=1;i<profile_.count;++i){const auto& l=profile_.links[i-1];const auto& b=profile_.active_balance->links[i-1];
+            auto joint=domain_->constraint_state(l.id);if(!joint||!joint->relative_orientation||!detail::unit(*joint->relative_orientation))return false;
+            // Bound command slew AND its lead over actual solver coordinates. The finite lead supplies
+            // ordinary holding torque against gravity, without accumulating arbitrary error at obstructions.
+            const auto live=*joint->relative_orientation;const float rate=align_policy_.max_target_radians_per_tick;
+            const auto seed=alignment_detail::legal_seed(live,l,rate);
+            if(!seed)return align_release(AlignState::refused);
+            const auto previous=align_powered_?align_command_[i-1]:*seed;
+            const auto debt=align_powered_?0.F:alignment_detail::angle(live,*seed);
+            const auto next=alignment_detail::toward(previous,align_targets_[i-1],std::max(0.F,rate-debt));
+            auto q=alignment_detail::toward(*seed,next,std::max(0.F,.12F-alignment_detail::angle(*seed,live)));
+            // If a collision knocks the previous command too far from the live joint, refuse rather
+            // than issuing an unbounded target jump. Only measured start states may be projected.
+            if(!alignment_detail::within(q,l)||alignment_detail::angle(live,q)>.1201F||
+               alignment_detail::angle(align_powered_?align_command_[i-1]:live,q)>rate+.0001F)return align_release(AlignState::refused);
+            SwingTwistMotorDesc m;m.target_orientation=q;m.drive_spring={b.frequency_hz,b.damping_ratio};
+            const auto gain=align_policy_.torque_fraction;
+            m.max_swing_axis_torque=b.swing_torque*gain;m.max_twist_torque=b.twist_torque*gain;
+            if(b.physical_spring)m.physical_spring=AngularDriveSpring{b.physical_spring->stiffness_nm_per_rad*gain,b.physical_spring->damping_nm_s_per_rad*gain};
+            if(!align_powered_||alignment_detail::angle(align_command_[i-1],q)>.0005F){
+                if(!domain_->set_swing_twist_motor(l.id,m))return false;
+                align_command_[i-1]=q;
+            }
+        }
+        align_powered_=true;
+        const bool match=settled&&err.position<=.075F&&err.orientation<=.2617993878F;
+        align_confirm_=match?std::min(align_confirm_+1U,align_policy_.confirmation_ticks):0U;
+        align_=align_confirm_>=align_policy_.confirmation_ticks?AlignState::matched:AlignState::approaching;return true;
+    }
+    ActiveBalance balance_;AlignState align_=AlignState::idle;AlignError align_error_{};
+    std::array<JointPose,max_parts> align_nodes_{};std::array<math::Quat,max_parts> align_targets_{},align_command_{};
+    AlignPolicy align_policy_{};unsigned align_age_=0,align_confirm_=0;bool align_powered_=false;
     bool current_link(unsigned child) const noexcept {
         const auto& link=profile_.links[child-1];
         const auto joint=domain_->constraint_state(link.id);
         return joint&&joint->enabled&&joint->type==ConstraintType::swing_twist&&
             joint->first==profile_.parts[link.parent].body&&joint->second==profile_.parts[link.child].body&&
-            joint->motor_mode==ConstraintMotorMode::off&&joint->twist_motor_mode==ConstraintMotorMode::off;
+            joint->motor_mode==((align_running()?align_powered_:balance_.powered())?ConstraintMotorMode::position:ConstraintMotorMode::off)&&
+            joint->twist_motor_mode==((align_running()?align_powered_:balance_.powered())?ConstraintMotorMode::position:ConstraintMotorMode::off);
     }
     bool blocked(const ShapePose& pose,const QueryFilter& filter) const {
         const auto hits=domain_->overlap_shape(pose,filter);
@@ -357,7 +488,7 @@ private:
         }
         return ok;
     }
-    void reset_idle() noexcept{mode_=Mode::idle;active_id_=last_tick_=0;quiet_=0;profile_={};authored_={};}
+    void reset_idle() noexcept{align_=AlignState::idle;align_powered_=false;align_error_={};balance_={};mode_=Mode::idle;active_id_=last_tick_=0;quiet_=0;profile_={};authored_={};}
     DomainType* domain_;
     Profile profile_{};
     CharacterDesc authored_{};

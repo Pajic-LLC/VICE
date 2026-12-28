@@ -80,6 +80,10 @@ struct Sound {
                                      std::uint32_t clip, double time, std::vector<Pose> &);
 // Derived visual-only pose: existing physics/base pose remains unchanged.
 // Renderer and the opt-in visual node readback use this same source.
+// Render-only readback: during verified graph-to-capsule handoff this may show the last
+// genuine published frame. It must not be used for control, matching or ownership decisions.
+[[nodiscard]] bool sample_world_render_pose(const world::World&, world::EntityId, const Rig&,
+                                            const world::AnimationPlayer&, std::vector<Pose>&);
 [[nodiscard]] bool sample_world_visual_pose(const world::World &,world::EntityId,const Rig&,
                                             const world::AnimationPlayer&,std::vector<Pose>&);
 [[nodiscard]] bool sample_world_visual_pose(const world::World &,world::EntityId,const Rig&,
