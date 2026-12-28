@@ -152,6 +152,20 @@ inline Plume plume(float age,float duration,float energy,float initial,float spr
     const float fade=std::min(1.F,t*14.F)*(1.F-t)*(1.F-t);
     return {initial+spread*std::sqrt(t),std::clamp(energy,0.F,1.F)*fade,t*t*spread*.52F};
 }
+// A turbulent tire wake grows out of a dense contact patch. The core
+// clears sooner than the suspended fraction, which lifts as it dilutes.
+inline Plume tire_plume(float age, float duration, float energy, bool suspended) noexcept {
+    if (!(age >= 0 && age < duration && duration <= 10 && energy > 0 && std::isfinite(energy)))
+        return {};
+    const float t = age / duration;
+    const float hot = std::min(1.F, energy);
+    const float fade = (1 - t) * (1 - t) * (1 + 2 * t);
+    const float develop = std::min(1.F, age * (suspended ? 4.F : 26.F));
+    const float spread = (suspended ? 1.64F : .67F) * (.55F + .45F * hot);
+    return {(suspended ? .22F : .10F) + spread * std::sqrt(t),
+            hot * develop * fade * (suspended ? .66F : 1.F),
+            spread * t * t * (suspended ? .62F : .26F)};
+}
 struct TireHeat {
     float heat=0,travel=0;
     bool advance(float slip,float load,float dt) noexcept {

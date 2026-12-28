@@ -74,3 +74,18 @@ Step `RoadTexture` at 120 Hz with the vehicle snapshot and solved tire
 motion. Use tread to scale rolling noise from loaded wheels, air to
 scale airflow with speed and breakaway to blend rear slip response.
 These values have no automatic effect on the mixer or tire forces.
+
+### Tire recordings and smoke
+
+Call `BrakeSlip::step` once per 120 Hz update, including at rest. Pass
+normalized brake effort, grip utilization, signed speed in metres per
+second and grounded fraction. A true return starts a recording on an
+independent emitter. Use level and pitch on subsequent updates, including
+release. Bound broadcast programs keep their own transport and cannot
+follow pitch. This event represents high tire loading, not a wheel lock.
+
+For smoke use `TireHeat` at the contact patch to drive a bounded wake.
+Pass elapsed age and lifetime in seconds, normalized energy at emission
+and a suspended flag to `tire_plume`. It returns radius, opacity and
+additional vertical offset. Assign short lifetimes to dense cores and
+longer ones to suspended particles. Existing plume behavior is unchanged.

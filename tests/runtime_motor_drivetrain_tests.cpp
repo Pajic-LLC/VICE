@@ -16,6 +16,25 @@ sdk::VehicleSnapshot observation(float speed=0,bool contact=true){sdk::VehicleSn
 constexpr double dt=1./120;
 int main(){
     {
+        g::BrakeSlip tire;
+        ck(!tire.step(.3F, 1, 32, 1) && !tire.step(1, .2F, 32, 1), "light braking");
+        ck(tire.step(.8F, .82F, -32, 1) && tire.level < .08F, "brake attack");
+        const float fast = tire.pitch;
+        for (int i = 0; i < 80; ++i)
+            ck(!tire.step(.95F, i % 3 ? 1.F : .64F, 12, 1), "no retrigger under modulation");
+        ck(tire.level > .7F && tire.pitch < fast, "loaded tire slows down");
+        for (int i = 0; i < 80; ++i) tire.step(1, 1, 0, 1);
+        ck(!tire.engaged && tire.level == 0 && !tire.step(1, 1, 21, 0), "stop and lift");
+        ck(tire.step(1, 1, 21, 1), "new stop");
+        ck(!tire.step(1, NAN, 10, 1) && !tire.engaged && tire.level == 0, "invalid contact");
+        const auto core = g::tire_plume(.2F, 1, 1, false);
+        const auto cloud = g::tire_plume(.2F, 1, 1, true);
+        ck(core.opacity > cloud.opacity && core.radius < cloud.radius, "dense core");
+        ck(g::tire_plume(.8F, 1, 1, true).rise > cloud.rise &&
+           g::tire_plume(1, 1, 1, false).opacity == 0 &&
+           g::tire_plume(0, 1, NAN, false).opacity == 0, "suspended fade");
+    }
+    {
         g::CabinStereo seat;
         seat.profile = {0, .12F, .14F, 1, true, .11F, 1, -.68F};
         for (int i = 0; i < 18000; ++i) seat.step(0, 0, 1, 1);
