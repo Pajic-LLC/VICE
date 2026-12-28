@@ -48,6 +48,8 @@ struct CabinVoicing {
     float bass=.47F, presence=.14F, reflection=.12F, width=1.06F;
     bool direct_outside=false;
     float rear_fill=0;
+    // Optional driver seat path. Use a negative offset for left-hand drive.
+    float speaker_mix=0, seat_offset=0;
 };
 // Speaker pair plus a mono low-frequency path. Opposite door and
 // windshield reflections arrive after the direct path. Outside the
@@ -57,6 +59,8 @@ class CabinStereo {
     std::array<float,2> mid_{},shell_{};
     float woofer_=0,dc_=0,inside_=0,volume_=0;
     unsigned at_=0;
+    std::array<float,2> high_{}, low_{}, opposite_{};
+    float sub_=0, infrasonic_=0;
 public:
     CabinVoicing profile{};
     std::array<float,2> step(float l,float r,float cabin,float volume) noexcept {
@@ -80,6 +84,33 @@ public:
                 +std::clamp(profile.presence,0.F,.5F)*(dry-mid_[i]);
             out[i]=direct+std::clamp(profile.reflection,0.F,.35F)*(glass+.6F*door)
                 +std::clamp(profile.rear_fill,0.F,.25F)*(rear-.5F*door);
+        }
+        if (profile.speaker_mix > 0 && std::isfinite(profile.seat_offset)) {
+            // 48 kHz. The near speaker reaches the opposite ear later,
+            // attenuated by the head. The rear pair arrives through trim.
+            const float offset = std::clamp(profile.seat_offset, -1.F, 1.F);
+            const float mix = std::min(profile.speaker_mix, 1.F);
+            sub_ += .013F * (woofer_ - sub_);
+            infrasonic_ += .0028F * (sub_ - infrasonic_);
+            const float bass = std::clamp(profile.bass, 0.F, 1.F);
+            const float sub = bass * (.96F * (woofer_ - dc_) + .59F * (sub_ - infrasonic_));
+            for (unsigned i = 0; i < 2; ++i) {
+                const float near = i ? offset : -offset;
+                const auto delay = static_cast<unsigned>(22.F + 6.F * near);
+                const float cross = taps_[1-i][(at_ - delay) & 511U];
+                opposite_[i] += .21F * (cross - opposite_[i]);
+                const float dry = i ? r : l;
+                high_[i] += .66F * (dry - high_[i]);
+                low_[i] += .021F * (dry - low_[i]);
+                const float glass = taps_[i][(at_ - (i ? 112U : 85U)) & 511U];
+                const float rear = taps_[i][(at_ - (i ? 324U : 367U)) & 511U];
+                const float door = taps_[1-i][(at_ - (i ? 198U : 254U)) & 511U];
+                const float front = .61F * dry + .39F * high_[i] + .11F * (mid_[i] - low_[i]);
+                const float seat = (.88F + .035F * near) * front + .19F * opposite_[i]
+                    + sub + std::clamp(profile.reflection, 0.F, .35F) * (glass + .48F * door)
+                    + std::clamp(profile.rear_fill, 0.F, .25F) * rear;
+                out[i] = std::lerp(out[i], seat, mix);
+            }
         }
         at_=(at_+1)&511U;
         for(unsigned i=0;i<2;++i){

@@ -68,6 +68,36 @@ public:
     }
 };
 
+// 120 Hz contact feedback. Tread and airflow continue off throttle.
+// Use rear breakaway to blend authored sliding grip, never to impose yaw.
+struct RoadTexture {
+    float tread = 0, air = 0, breakaway = 0;
+    void step(const VehicleSnapshot& v, const TireMotion& motion) noexcept {
+        if (!std::isfinite(v.forward_speed)) {
+            *this = {};
+            return;
+        }
+        float contact = 0, slip = 0;
+        for (unsigned i = 0; i < 4; ++i) {
+            if (!v.wheels[i].grounded || !(v.wheels[i].normal_force > 0)) continue;
+            contact += .25F;
+            if (i >= 2 && std::isfinite(motion.spin_mps[i]) && std::isfinite(motion.side_mps[i])) {
+                const float speed = std::hypot(motion.spin_mps[i], motion.side_mps[i]);
+                slip += .5F * std::clamp((speed - 1.5F) / 7.F, 0.F, 1.F);
+            }
+        }
+        const float speed = std::abs(v.forward_speed);
+        const float roll = contact * std::sqrt(std::clamp((speed - .35F) / 32.F, 0.F, 1.F));
+        const float wind = std::clamp(speed / 52.F, 0.F, 1.F);
+        tread += (roll - tread) * (roll > tread ? .063F : .16F);
+        air += (wind * wind - air) * .042F;
+        breakaway += (slip - breakaway) * (slip > breakaway ? .105F : .044F);
+        if (tread < .00001F) tread = 0;
+        if (air < .00001F) air = 0;
+        if (breakaway < .00001F) breakaway = 0;
+    }
+};
+
 struct RoadFeedback {
     float driven_spin=0, scrub=0, radio=0;
     void observe(const TireMotion& motion,float front_drive,float dt) noexcept {

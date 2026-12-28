@@ -16,6 +16,39 @@ sdk::VehicleSnapshot observation(float speed=0,bool contact=true){sdk::VehicleSn
 constexpr double dt=1./120;
 int main(){
     {
+        g::CabinStereo seat;
+        seat.profile = {0, .12F, .14F, 1, true, .11F, 1, -.68F};
+        for (int i = 0; i < 18000; ++i) seat.step(0, 0, 1, 1);
+        const auto impulse = seat.step(.45F, 0, 1, 1);
+        ck(impulse[0] > .3F && impulse[1] == 0, "near door precedes crossfeed");
+        float far = 0;
+        for (int i = 1; i < 40; ++i) {
+            const auto p = seat.step(0, 0, 1, 1);
+            if (i < 16) ck(p[1] == 0, "head delay");
+            far += p[1];
+        }
+        ck(far > .05F && far < .11F, "opposite ear receives filtered speaker");
+        for (int i = 0; i < 18000; ++i) seat.step(0, 0, 0, 1);
+        const auto dry = seat.step(.43F, -.31F, 0, 1);
+        ck(std::abs(dry[0] - .43F) < .0001F && std::abs(dry[1] + .31F) < .0001F, "direct outside");
+    }
+    {
+        g::RoadTexture road;
+        auto v = observation(20);
+        for (auto& w : v.wheels) w.normal_force = 4200;
+        sdk::TireMotion rolling{};
+        for (int i = 0; i < 240; ++i) road.step(v, rolling);
+        ck(road.tread > .7F && road.air > .14F && road.breakaway == 0, "coasting contact");
+        rolling.spin_mps[2] = 15;
+        rolling.side_mps[3] = -9;
+        for (int i = 0; i < 80; ++i) road.step(v, rolling);
+        ck(road.breakaway > .99F, "rear spin and slip");
+        for (int i = 0; i < 320; ++i) road.step(observation(20, false), rolling);
+        ck(road.tread == 0 && road.air > .1F && road.breakaway == 0, "airborne");
+        road.step(observation(NAN), rolling);
+        ck(road.air == 0, "invalid speed reset");
+    }
+    {
         auto v = observation(25);
         for (auto& w : v.wheels) w.normal_force = 5000;
         g::ServiceBrake service;

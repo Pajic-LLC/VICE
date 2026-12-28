@@ -57,3 +57,20 @@ measures the fraction of the estimated force capacity in use by grounded
 wheels, including longitudinal forces when wheel spin is zero. Gate friction
 audio separately with speed and pedal effort. Coast and release updates
 are required even when the service brake is disengaged.
+
+### Driver seat and rolling sound
+
+At 48 kHz, set `CabinVoicing::speaker_mix` from zero (existing voicing)
+to one for a front pair with delayed, filtered opposite-ear paths, a
+shared bass path and early glass, door and rear reflections. Set
+`seat_offset` in [-1,1] (negative for a seat on the left). In this
+path bass, reflection and rear_fill control the sub and reflections.
+The legacy presence and width controls apply to the legacy path.
+Set direct_outside for stereo pass-through and use the actual driver
+camera as the cabin target. Keep feeding the processor during camera
+changes so the transition can finish.
+
+Step `RoadTexture` at 120 Hz with the vehicle snapshot and solved tire
+motion. Use tread to scale rolling noise from loaded wheels, air to
+scale airflow with speed and breakaway to blend rear slip response.
+These values have no automatic effect on the mixer or tire forces.
