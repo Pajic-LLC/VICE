@@ -17,7 +17,11 @@ The runtime owns a vendor-neutral graphics quality tier. The tier changes expens
 
 `VICE_GAMEPLAY_QUALITY_TIER=automatic|low|medium|high|ultra` selects a tier for the standalone player and gameplay capture.
 
-An explicit `VICE_GAMEPLAY_RENDER_PROFILE` keeps the existing review-profile path and does not apply automatic tier selection.
+An explicit `VICE_GAMEPLAY_RENDER_PROFILE` keeps its review-profile path, but it does not bypass the hardware ray-tracing safety gate. Ray-traced review-profile work is disabled when hardware acceleration is unavailable unless the experimental software-RT opt-in is active.
+
+On gameplay launches, explicit `high` and `ultra` quality requests are also resolved to `medium` when the device has no hardware ray tracing. This applies to manual tier overrides as well as `automatic`. Devices that expose a software ray-tracing path may opt in for development or benchmarking with `VICE_EXPERIMENTAL_SOFTWARE_RAY_TRACING=1`. The opt-in is ignored when the device does not report ray-tracing support. Automatic selection remains `medium` on software-only devices even with the opt-in; select `high` or `ultra` explicitly to exercise the experimental path.
+
+The software-RT override is experimental and is not recommended for ordinary gameplay. It can materially reduce performance on devices without hardware acceleration.
 
 Lighting reference captures that are not gameplay keep the historical full-fidelity defaults unless a quality tier is set.
 

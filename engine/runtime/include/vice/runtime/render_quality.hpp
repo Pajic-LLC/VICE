@@ -42,9 +42,14 @@ enum class RenderQualityTier : std::uint8_t {
     const render::DeviceCapabilities& capabilities
 ) noexcept;
 
+// Software ray tracing is deliberately an explicit development opt-in:
+// VICE_EXPERIMENTAL_SOFTWARE_RAY_TRACING=1.
+[[nodiscard]] bool experimental_software_ray_tracing_enabled() noexcept;
+
 [[nodiscard]] RenderQualityTier resolve_render_quality_tier(
     RenderQualityTier requested,
-    const render::DeviceCapabilities& capabilities
+    const render::DeviceCapabilities& capabilities,
+    bool allow_software_ray_tracing = false
 ) noexcept;
 
 [[nodiscard]] bool apply_render_quality_tier(
