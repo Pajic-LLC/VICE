@@ -3980,7 +3980,9 @@ bool RuntimeSceneRenderer::render_legacy(
     const float atmospheric_density = runtime_atmosphere_density_scale(
         camera_altitude_m, atmosphere.settings
     );
-    celestial.star_visibility = std::max(night_smooth, 1.0F - atmospheric_density);
+    const float space_t = std::clamp((atmospheric_density - 0.001F) / 0.009F, 0.0F, 1.0F);
+    const float space_visibility = 1.0F - space_t * space_t * (3.0F - 2.0F * space_t);
+    celestial.star_visibility = std::max(night_smooth, space_visibility);
     const float sun_moon_alignment = std::clamp(
         math::dot(atmosphere.sun_direction, celestial.moon_direction), -1.0F, 1.0F
     );
