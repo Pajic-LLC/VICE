@@ -3862,7 +3862,8 @@ bool RuntimeSceneRenderer::render_legacy(
     const bool use_camera_depth_prepass =
         (shadow_view.has_value() && runtime_directional_shadow_requires_depth_prepass(directional_shadow_path)) ||
         detail::runtime_ray_ambient_occlusion_needs_camera_depth_prepass() ||
-        detail::runtime_reflection_surface_guide_needs_camera_depth_prepass(state_->device);
+        detail::runtime_reflection_surface_guide_needs_camera_depth_prepass(state_->device) ||
+        detail::runtime_screen_space_reflections_needed_for(*this);
     auto runtime_lights = authored_lights;
     // An authored HDR environment can intentionally be the only light source.
     // Do not inject an unshadowed demo sun into those worlds.
@@ -4837,6 +4838,7 @@ bool RuntimeSceneRenderer::render_legacy(
         return true;
     };
 
+    detail::runtime_screen_space_reflections_begin_frame(*this);
     if (use_camera_depth_prepass) {
         const GpuDefaultFrame depth_frame{.view_projection = view_projection};
         if (!state_->gpu_default_frame->write(
@@ -4997,6 +4999,32 @@ bool RuntimeSceneRenderer::render_legacy(
         // Current depth is authoritative here, so Stage E temporal consumers can use the
         // same motion texture before forward PBR without a second motion representation.
         if (!encode_motion_vectors()) return false;
+        if (detail::runtime_screen_space_reflections_needed_for(*this)) {
+            render::Texture* guide = detail::runtime_reflection_surface_guide_texture(this);
+            if (!detail::runtime_screen_space_reflections_after_motion(
+                    *this, *state_->device, *commands, current_depth, previous_scene_color, guide,
+                    state_->motion_vectors.get(), previous_depth, runtime_camera,
+                    jitter.x_ndc, jitter.y_ndc, metrics, temporal_frame.history_valid,
+                    static_cast<std::uint32_t>(state_->scene_frame_index),
+                    runtime_apply_projection_jitter(
+                        ray_temporal_frame.previous_unjittered_view_projection,
+                        temporal_frame.history_valid ? temporal_frame.previous_jitter : jitter
+                    ), diagnostics
+                )) {
+                return false;
+            }
+            if (state_->gpu_pbr_frame != nullptr &&
+                detail::runtime_screen_space_reflection_radiance(this) != nullptr) {
+                const float enabled = 2.0F;
+                if (!state_->gpu_pbr_frame->write(
+                        offsetof(GpuPbrSceneConstants, ambient_occlusion_metadata) + sizeof(float),
+                        std::as_bytes(std::span{&enabled, 1})
+                    )) {
+                    set_diagnostics(diagnostics, "VICE Runtime could not enable screen-space reflections for GPU PBR.");
+                    return false;
+                }
+            }
+        }
     }
 
     // GPU PBR reads ray visibility when it was produced successfully. Other
@@ -5425,13 +5453,22 @@ bool RuntimeSceneRenderer::render_legacy(
         constexpr render::ShaderBindingKey fallback_sky_irradiance{.register_class=render::ShaderRegisterClass::shader_resource,.binding=7};
         constexpr render::ShaderBindingKey fallback_sky_specular{.register_class=render::ShaderRegisterClass::shader_resource,.binding=8};
         constexpr render::ShaderBindingKey fallback_sky_brdf{.register_class=render::ShaderRegisterClass::shader_resource,.binding=9};
+        constexpr render::ShaderBindingKey fallback_ssr{.register_class=render::ShaderRegisterClass::shader_resource,.binding=10};
         constexpr render::ShaderBindingKey fallback_sky_sampler{.register_class=render::ShaderRegisterClass::sampler,.binding=2};
+        auto* fallback_ssr_texture = detail::runtime_screen_space_reflection_radiance(this);
+        if (fallback_ssr_texture == nullptr) {
+            fallback_ssr_texture = detail::runtime_screen_space_reflection_bindable_fallback(
+                *this, *state_->device
+            );
+        }
         if (!global_environment.available ||
             !global_environment.irradiance || !global_environment.specular ||
             !global_environment.brdf_lut || !global_environment.sampler ||
+            fallback_ssr_texture == nullptr ||
             !commands->set_graphics_texture(fallback_sky_irradiance, *global_environment.irradiance) ||
             !commands->set_graphics_texture(fallback_sky_specular, *global_environment.specular) ||
             !commands->set_graphics_texture(fallback_sky_brdf, *global_environment.brdf_lut) ||
+            !commands->set_graphics_texture(fallback_ssr, *fallback_ssr_texture) ||
             !commands->set_graphics_sampler(fallback_sky_sampler, *global_environment.sampler)) {
             set_diagnostics(diagnostics, "VICE Runtime could not bind fallback environment lighting.");
             return false;
@@ -5507,13 +5544,22 @@ bool RuntimeSceneRenderer::render_legacy(
         constexpr render::ShaderBindingKey fallback_sky_irradiance{.register_class=render::ShaderRegisterClass::shader_resource,.binding=7};
         constexpr render::ShaderBindingKey fallback_sky_specular{.register_class=render::ShaderRegisterClass::shader_resource,.binding=8};
         constexpr render::ShaderBindingKey fallback_sky_brdf{.register_class=render::ShaderRegisterClass::shader_resource,.binding=9};
+        constexpr render::ShaderBindingKey fallback_ssr{.register_class=render::ShaderRegisterClass::shader_resource,.binding=10};
         constexpr render::ShaderBindingKey fallback_sky_sampler{.register_class=render::ShaderRegisterClass::sampler,.binding=2};
+        auto* fallback_ssr_texture = detail::runtime_screen_space_reflection_radiance(this);
+        if (fallback_ssr_texture == nullptr) {
+            fallback_ssr_texture = detail::runtime_screen_space_reflection_bindable_fallback(
+                *this, *state_->device
+            );
+        }
         if (!global_environment.available ||
             !global_environment.irradiance || !global_environment.specular ||
             !global_environment.brdf_lut || !global_environment.sampler ||
+            fallback_ssr_texture == nullptr ||
             !commands->set_graphics_texture(fallback_sky_irradiance, *global_environment.irradiance) ||
             !commands->set_graphics_texture(fallback_sky_specular, *global_environment.specular) ||
             !commands->set_graphics_texture(fallback_sky_brdf, *global_environment.brdf_lut) ||
+            !commands->set_graphics_texture(fallback_ssr, *fallback_ssr_texture) ||
             !commands->set_graphics_sampler(fallback_sky_sampler, *global_environment.sampler)) {
             set_diagnostics(diagnostics, "VICE Runtime could not bind fallback environment lighting.");
             return false;
@@ -5827,6 +5873,8 @@ bool RuntimeSceneRenderer::render_legacy(
         point_constants.metadata[3] = 1.0F / static_cast<float>(runtime_point_shadow_map_size);
         point_constants.face_view_projections = point_view.face_view_projections;
     }
+    legacy_frame.ambient_occlusion_metadata[1] =
+        detail::runtime_screen_space_reflection_radiance(this) != nullptr ? 2.0F : 0.0F;
     legacy_frame.ambient_occlusion_metadata[3] = static_cast<float>(lighting_view_);
     render::GraphicsPipeline* legacy_pipeline = nullptr;
     std::array<world::ResourceId, 3U> last_profile_environments{};
@@ -6114,6 +6162,23 @@ bool RuntimeSceneRenderer::render_legacy(
                 set_diagnostics(diagnostics,
                     "VICE Runtime could not bind reflection environments for mesh `" +
                     instance.mesh.value.to_string() + "`.");
+                return false;
+            }
+        }
+        {
+            constexpr render::ShaderBindingKey ssr_binding{
+                .register_class = render::ShaderRegisterClass::shader_resource,
+                .binding = 32U,
+            };
+            auto* ssr = detail::runtime_screen_space_reflection_radiance(this);
+            auto* fallback = detail::runtime_screen_space_reflection_bindable_fallback(
+                *this, *state_->device
+            );
+            render::Texture* bound = ssr != nullptr ? ssr : fallback;
+            if (bound == nullptr) bound = material_state.base_color_texture;
+            if (material_state.screen_space_reflection_binding && bound != nullptr &&
+                !commands->set_graphics_texture(ssr_binding, *bound)) {
+                set_diagnostics(diagnostics, "VICE Runtime could not bind screen-space reflections.");
                 return false;
             }
         }

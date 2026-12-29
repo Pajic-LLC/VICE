@@ -98,7 +98,9 @@ when the pixel footprint approaches their width. A dry material does not
 evaluate these rings.
 
 Version 5 preserves opaque depth for composition. Refracted image displacement
-and reflections of local geometry need additional passes.
+and reflections of local geometry need additional passes. Opaque receivers
+can use screen-space reflections when traced reflections are inactive. Misses
+keep the existing probe and environment reflection.
 
 ## Current RHI
 
