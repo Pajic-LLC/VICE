@@ -1,4 +1,4 @@
-#include "ragdoll_session_fixture.hpp"
+#include "active_balance_fixture.hpp"
 #include <vice/rigid_body/authored_simulation.hpp>
 #include <vice/jobs/jobs.hpp>
 #include <vice/presentation/assets.hpp>
@@ -28,7 +28,7 @@ static presentation::Rig neutral_rig(){
     presentation::Skin skin;skin.node=2;skin.joints={{0,math::identity()},{1,math::identity()}};
     presentation::SkinWeights weight;weight.weights[0]=1;weight.joints[0]=1;skin.vertices={weight};rig.skins={skin};CK(presentation::valid(rig));return rig;
 }
-static void actual_host_lifecycle(){
+static void actual_host_lifecycle(bool active=false){
     world::World w;CK(w.register_region(region()));CK(w.create_resource({id(10)}));CK(w.create_resource({id(11)}));
     auto floor=w.create_entity(id(2));CK(floor);CK(w.set_spatial_state(*floor,{{1e12,-.30,0},{1}}));
     world::RigidBox box;box.motion=world::RigidMotion::static_body;box.half_extents={4,.30F,4};CK(w.set_rigid_box(*floor,box));
@@ -47,7 +47,7 @@ static void actual_host_lifecycle(){
     for(unsigned i=0;i<36;++i){CK(sim.step(&d));}
     CK(sim.character(id(1))&&sim.character(id(1))->state.ground_state==CharacterGroundState::grounded);
     CK(sim.articulation_checkpoint_allowed());
-    auto p=profile();p.quiet_ticks=24;
+    auto p=profile();p.quiet_ticks=24;if(active)p.active_balance=control();
     auto q=poses();
     std::vector<presentation::Pose> sampled;
     CK(presentation::sample_world_pose(w,root,rig,0,0,sampled));
@@ -78,7 +78,7 @@ static void actual_host_lifecycle(){
     CK(sim.control_character(id(1),{1,0,0})==CharacterControlResult::temporarily_owned);
     CK(sim.control_character(id(3),{},0)==CharacterControlResult::applied); // unrelated actor stays live
     CK(!sim.reset(w,jobs,&d));CK(!w.set_region_fidelity({1},world::RegionFidelity::reduced));
-    bool moved=false,recovered=false;double first_y=0;unsigned live_ticks=0;
+    bool moved=false,recovered=false,saw_active=false;double first_y=0;unsigned live_ticks=0;
     const auto playback=*w.animation(root);
     auto wrong_clip=playback;wrong_clip.clip=999;
     CK(sim.recover_articulation(id(1),{1e12,0,0},wrong_clip,presentation_system,true)==rd::Result::invalid);
@@ -86,6 +86,9 @@ static void actual_host_lifecycle(){
     world::GlobalPosition candidate{1e12,0,0};
     for(unsigned i=0;i<780;++i){
         CK(sim.step(&d));CK(presentation_system.advance(1./120.,&d));
+        const auto balance=sim.articulation_balance_phase(id(1));
+        if(active&&balance&&*balance!=rd::BalancePhase::inactive)saw_active=true;
+        if(!active)CK(!balance);
         const auto view=w.articulated_pose(root);CK(view);
         if(view->phase==world::ArticulatedPosePhase::live){
             CK(view->nodes.size()==2&&view->solver_tick==sim.coordinator().step_index());
@@ -112,6 +115,7 @@ static void actual_host_lifecycle(){
     CK(presentation_system.visual_node_pose(id(1),1));
     CK(!sim.bridge().character_reserved(id(1))&&sim.bridge().character_id(w,sim.coordinator(),root)==restored->id);
     CK(sim.control_character(id(1),{},0)==CharacterControlResult::applied&&world::encode_world_snapshot(w.snapshot()));
+    CK(!active||saw_active);
     std::cout<<"Native Jolt AuthoredSimulation actual solver→World pose→CPU skin palette→explicit grounded capsule return PASS (neutral fixture)\n";
 }
 static void actual_reserved_absent_native_id(){
@@ -131,4 +135,4 @@ static void actual_reserved_absent_native_id(){
     // Explicit terminal fixture unload, never claims a returned actor here.
     std::cout<<"Native WorldBridge absent reserved capsule ID cannot be stolen PASS\n";
 }
-int main(){try{actual_host_lifecycle();actual_reserved_absent_native_id();return 0;}catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}
+int main(){try{actual_host_lifecycle();actual_host_lifecycle(true);actual_reserved_absent_native_id();return 0;}catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

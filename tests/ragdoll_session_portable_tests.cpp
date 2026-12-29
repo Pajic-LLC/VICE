@@ -1,4 +1,4 @@
-#include "ragdoll_session_fixture.hpp"
+#include "active_balance_fixture.hpp"
 #include <unordered_map>
 #include <unordered_set>
 #include <string_view>
@@ -132,6 +132,39 @@ void refresh_failure(){
     d.fail="refresh";CHECK(s.recover({0,0,0},nobody,true)==rd::Result::unavailable);
     CHECK(d.character&&d.shapes.empty()&&d.bodies.empty()&&d.joints.empty()&&!s.capsule_suspended()&&s.mode()==rd::Mode::idle);
 }
-int main(){lifecycle();rollback();malformed();uncertain_and_recovery_fault();refresh_failure();
+struct MotorFaultBackend : Backend {
+    bool set_swing_twist_motor(ConstraintId id,const SwingTwistMotorDesc& m){
+        if(consume("motor"))return false;
+        auto it=joints.find(id.value);if(it==joints.end())return false;
+        it->second.motor_mode=m.swing_mode;it->second.twist_motor_mode=m.twist_mode;return true;
+    }
+    std::vector<QueryHit> body_contacts(simulation::ParticipantId,float,const QueryFilter& f) const {
+        CHECK(!f.include_dynamic&&!f.include_triggers);if(!support)return {};
+        QueryHit h{};h.participant={55};h.normal={0,1,0};return {h};
+    }
+};
+void active_faults(){
+    auto p=profile();p.active_balance=control();
+    {Backend d;rd::Session s(d);CHECK(s.begin(p,capsule(),poses(),1,initial_clear,true)==rd::Result::unavailable);
+     CHECK(!d.writes&&d.character&&d.shapes.empty());}
+    {MotorFaultBackend d;rd::Session s(d);auto unsupported=p;unsupported.active_balance->clipped_support=true;
+     CHECK(s.begin(unsupported,capsule(),poses(),1,initial_clear,true)==rd::Result::unavailable);
+     CHECK(!d.writes&&d.character&&d.shapes.empty());}
+    for(unsigned fault=0;fault<4;++fault){
+        MotorFaultBackend d;rd::Session s(d);CHECK(s.begin(p,capsule(),poses(),1,initial_clear,true)==rd::Result::applied);
+        for(auto& [id,body]:d.bodies){(void)id;body.mass=1;}
+        if(fault==0){d.fail="motor";CHECK(s.post_step(1)==rd::Result::quarantined);}
+        else {
+            CHECK(s.post_step(1)==rd::Result::applied);
+            if(fault==1){CHECK(s.post_step(3)==rd::Result::quarantined);} // missing completed tick
+            if(fault==2){d.level=simulation::Fidelity::reduced;CHECK(s.post_step(2)==rd::Result::quarantined);}
+            if(fault==3){d.joints.at(301).motor_mode=ConstraintMotorMode::off;CHECK(s.post_step(2)==rd::Result::quarantined);}
+        }
+        CHECK(!s.snapshot()&&!d.character&&s.capsule_suspended()&&s.mode()==rd::Mode::quarantined);
+        CHECK(s.recover({0,0,0},nobody,true)!=rd::Result::applied);
+        CHECK(s.discard_for_domain_unload()==rd::Result::applied&&d.bodies.empty()&&d.shapes.empty());
+    }
+}
+int main(){active_faults();lifecycle();rollback();malformed();uncertain_and_recovery_fault();refresh_failure();
     std::cout<<"5 deterministic domain lifecycle/rollback groups PASS (portable backend only)\n";
 }

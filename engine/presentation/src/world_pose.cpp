@@ -25,6 +25,27 @@ bool finite(const Pose &p) {
            std::isfinite(p.rotation.y) && std::isfinite(p.rotation.z) &&
            std::isfinite(p.rotation.w) && std::isfinite(p.scale) && p.scale > 0 && p.scale <= 1e6F;
 }
+bool apply_solver_frame(const Rig& rig, const std::vector<Pose>& sampled, world::PersistentId actor,
+                        world::EntityId root, world::ResourceId admitted, std::uint64_t activation,
+                        std::uint64_t solver_tick, const world::SpatialState& position,
+                        world::GlobalPosition domain_origin, world::AuthoredRotation rotation,
+                        std::span<const world::ArticulatedNodePose> nodes, std::vector<Pose>& out) {
+    articulated::Frame frame;
+    frame.admitted_rig=admitted;frame.actor=actor;
+    frame.actor_generation=(static_cast<std::uint64_t>(root.index)<<32U)|root.generation;
+    frame.activation=activation;frame.solver_tick=solver_tick;
+    frame.domain_region=frame.actor_region=position.region;frame.domain_origin=domain_origin;
+    frame.actor_root=position.global_position;
+    frame.actor_rotation={rotation.x,rotation.y,rotation.z,rotation.w};
+    std::array<articulated::DomainNodePose,articulated::max_driven_nodes> inputs{};
+    if(nodes.size()>inputs.size())return false;
+    for(std::size_t i=0;i<nodes.size();++i){
+        const auto& n=nodes[i];inputs[i]={n.node,n.domain_position,n.domain_rotation};
+    }
+    articulated::Overlay overlay;
+    if(!articulated::apply(rig,sampled,frame,std::span{inputs.data(),nodes.size()},overlay))return false;
+    out=std::move(overlay.poses);return true;
+}
 } // namespace
 bool sample_world_pose(const world::World &w, world::EntityId root, const Rig &rig,
                        std::uint32_t clip, double time, std::vector<Pose> &out) {
@@ -52,21 +73,9 @@ bool sample_world_pose(const world::World &w, world::EntityId root, const Rig &r
         const auto transform=w.authored_transform(root).value_or(world::AuthoredTransform{});
         if(physical->phase!=world::ArticulatedPosePhase::live||!position||!region||physical->rig!=rig.id||
            w.has_physical_rig_bindings(*id)||transform.scale.x!=1||transform.scale.y!=1||transform.scale.z!=1)return false;
-        articulated::Frame frame;
-        frame.admitted_rig=physical->rig;frame.actor=*id;
-        frame.actor_generation=(static_cast<std::uint64_t>(root.index)<<32U)|root.generation;
-        frame.activation=physical->activation;frame.solver_tick=physical->solver_tick;
-        frame.domain_region=frame.actor_region=position->region;frame.domain_origin=region->origin;
-        frame.actor_root=position->global_position;
-        frame.actor_rotation={transform.rotation.x,transform.rotation.y,transform.rotation.z,transform.rotation.w};
-        std::array<articulated::DomainNodePose,articulated::max_driven_nodes> inputs{};
-        if(physical->nodes.size()>inputs.size())return false;
-        for(std::size_t i=0;i<physical->nodes.size();++i){
-            const auto& n=physical->nodes[i];inputs[i]={n.node,n.domain_position,n.domain_rotation};
-        }
-        articulated::Overlay overlay;
-        if(!articulated::apply(rig,sampled,frame,std::span{inputs.data(),physical->nodes.size()},overlay))return false;
-        out=std::move(overlay.poses);return true;
+        return apply_solver_frame(rig, sampled, *id, root, physical->rig, physical->activation,
+                                  physical->solver_tick, *position, region->origin, transform.rotation,
+                                  physical->nodes, out);
     }
     const auto bindings = w.physical_rig_bindings(*id);
     if (bindings.empty()) {
@@ -123,6 +132,39 @@ bool sample_world_pose(const world::World &w, world::EntityId root, const Rig &r
         result.push_back(pose);
     }
     out = std::move(result);
+    return true;
+}
+bool sample_world_render_pose(const world::World& w, world::EntityId root, const Rig& rig,
+                             const world::AnimationPlayer& intent, std::vector<Pose>& out) {
+    const auto hold = w.articulated_render_hold(root);
+    if (!hold) return sample_world_visual_pose(w, root, rig, intent, out);
+    const auto actor = w.persistent_id(root);
+    const auto spatial = w.spatial_state(root);
+    const auto region = spatial ? w.region(spatial->region) : std::nullopt;
+    const auto tr = w.authored_transform(root).value_or(world::AuthoredTransform{});
+    if (!actor || !spatial || !region || hold->base.rig != rig.id || intent.rig != rig.id ||
+        hold->captured_root.region != spatial->region || tr.scale.x != 1 || tr.scale.y != 1 ||
+        tr.scale.z != 1 || w.has_physical_rig_bindings(*actor)) return false;
+    const auto& base = hold->base;
+    std::vector<Pose> sampled, held;
+    if (!(base.blend_weight > 0 ?
+          sample_blended_pose(rig, base.clip, base.time, base.blend_clip, base.blend_time,
+                              base.blend_weight, sampled) : sample_pose(rig, base.clip, base.time, sampled)) ||
+        !apply_solver_frame(rig, sampled, *actor, root, rig.id, hold->activation, hold->solver_tick,
+                            hold->captured_root, region->origin, tr.rotation, hold->nodes, held)) return false;
+    // A verified capsule may already have staged a new root while its rig parts are still
+    // pending. Keep the whole held mesh in place, including bones not driven by the solver.
+    const auto& a = hold->captured_root.global_position;
+    const auto& b = spatial->global_position;
+    Pose delta{{static_cast<float>(a.x-b.x), static_cast<float>(a.y-b.y), static_cast<float>(a.z-b.z)}, {}, 1};
+    const auto offset = compose(inverse({{}, {tr.rotation.x,tr.rotation.y,tr.rotation.z,tr.rotation.w}, 1}), delta);
+    for (auto& node : held) {
+        node.translation.x += offset.translation.x;
+        node.translation.y += offset.translation.y;
+        node.translation.z += offset.translation.z;
+        if (!finite(node)) return false;
+    }
+    out = std::move(held);
     return true;
 }
 bool sample_world_visual_pose(const world::World& w,world::EntityId root,const Rig& rig,

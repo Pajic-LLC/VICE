@@ -16,6 +16,48 @@ sdk::VehicleSnapshot observation(float speed=0,bool contact=true){sdk::VehicleSn
 constexpr double dt=1./120;
 int main(){
     {
+        g::ShiftShaft shaft;
+        g::LinkedDrive d{};
+        d.valid = d.force_authorized = true;
+        d.rpm = 6000;
+        d.estimated_gear = 1;
+        auto sample = [&] { return shaft.step(d, .15F, 1.F / 120); };
+        ck(sample() == 6000, "shaft follows drive");
+        d.shift_cut = true;
+        d.rpm = 4150;
+        d.estimated_gear = 2;
+        float prev = sample();
+        ck(prev > 5950 && prev < 6000, "upshift inertia");
+        for (int i = 1; i < 18; ++i) {
+            d.rpm -= 2;
+            const float next = sample();
+            ck(next <= prev && next >= d.rpm, "bounded shift");
+            prev = next;
+        }
+        ck(std::abs(prev - d.rpm) < .01F, "recoupled");
+        d.estimated_gear = 1;
+        d.rpm = 5600;
+        ck(sample() == d.rpm, "downshift unchanged");
+        d.estimated_gear = 2;
+        d.rpm = 3900;
+        ck(sample() > d.rpm, "second shift");
+        d.shift_cut = false;
+        ck(sample() == d.rpm, "cancel shift");
+    }
+    {
+        g::SlipVoice left(11), right(43), replay(11);
+        for (int i = 0; i < 720; ++i) {
+            for (auto* v : {&left, &right, &replay}) v->step(-18, 1, .7F, 1.F / 120);
+            ck(left.pitch == replay.pitch && left.gain == replay.gain && left.pitch > .5F &&
+               left.pitch < 1.5F && left.gain <= 1, "bounded replayable contact");
+        }
+        ck(left.gain > .65F && left.pitch != right.pitch, "independent contacts");
+        for (int i = 0; i < 180; ++i) left.step(18, 0, 1, 1.F / 120);
+        ck(left.gain == 0, "unloaded tire releases");
+        right.step(NAN, 1, 0, 1.F / 120);
+        ck(right.pitch == 1 && right.gain == 0, "invalid contact resets");
+    }
+    {
         g::BrakeSlip tire;
         ck(!tire.step(.3F, 1, 32, 1) && !tire.step(1, .2F, 32, 1), "light braking");
         ck(tire.step(.8F, .82F, -32, 1) && tire.level < .08F, "brake attack");

@@ -985,12 +985,14 @@ float4 vice_skin_receiver_guide_fs(VertexOut input) : SV_Target0 {
     return float4(vice_skin_encode_normal(normal), roughness * orm.g, -1.0);
 }
 
-float4 vice_skin_fs(VertexOut input) : SV_Target0 {
+// Both explicit forward receivers use the same depth-equal normal guide and the
+// existing traced diffuse history. The choice of BRDF is independent of GI.
+float4 vice_forward_diffuse_receiver(VertexOut input, bool skin_brdf) {
     const float4 base = vice_sample_base_color(input);
     const float4 orm = orm_texture.Sample(material_sampler, input.uv);
     const float3 normal = vice_surface_normal(input, true);
     const float4 shaded = vice_shade_coated_surface(input, base, orm, normal,
-        0.0, .12, false, true, float3(0.0, 0.0, 0.0));
+        0.0, .12, false, skin_brdf, float3(0.0, 0.0, 0.0));
     const uint view = (uint)ambient_occlusion_metadata.w;
     if (ambient_occlusion_metadata.z < .5 ||
         (view != 0 && view != 7 && view != 8 && view != 12)) return shaded;
@@ -999,13 +1001,13 @@ float4 vice_skin_fs(VertexOut input) : SV_Target0 {
     const float4 traced = skin_ray_radiance.Load(pixel);
     const float reliability = smoothstep(2.0, 18.0, traced.a);
     if (reliability <= 0.0) return shaded;
-    // A valid skin hit replaces the diffuse probe estimate once, even
+    // A qualified opaque hit replaces the diffuse probe estimate once, even
     // inside a fully weighted local volume. Preserve direct and specular.
     const float weight = environment_metadata.w + environment_secondary_metadata.w +
                          environment_tertiary_metadata.w;
     if (weight <= 0.0) return shaded;
     const float metal = saturate(metallic * orm.b);
-    const float3 f0 = lerp(float3(.028,.028,.028), base.rgb, metal);
+    const float3 f0 = lerp(skin_brdf ? float3(.028,.028,.028) : float3(.04,.04,.04), base.rgb, metal);
     const float3 response = (1.0 - f0) * (1.0 - metal) * base.rgb * (saturate(orm.r) * reliability);
     const float3 reflected_bounce = max(traced.rgb, 0.0) * (weight * response);
     if (view == 7) return float4(reflected_bounce, base.a);
@@ -1022,6 +1024,16 @@ float4 vice_skin_fs(VertexOut input) : SV_Target0 {
         ));
     }
     return float4(max(0.0, shaded.rgb + (reflected_bounce - replaced) * transmittance), base.a);
+}
+
+float4 vice_skin_fs(VertexOut input) : SV_Target0 {
+    return vice_forward_diffuse_receiver(input, true);
+}
+
+// Explicit ordinary opaque V3 receiver. Does not enable skin wrap, SSS,
+// or any special roughness. Old vice_surface_fs materials stay unchanged.
+float4 vice_opaque_bounce_fs(VertexOut input) : SV_Target0 {
+    return vice_forward_diffuse_receiver(input, false);
 }
 
 // Prototype entry only. No other material selects it. Environment
