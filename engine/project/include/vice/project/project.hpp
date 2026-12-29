@@ -34,6 +34,8 @@ struct AstronomySettings {
     double epoch_unix_seconds = 1'735'732'800.0;
     double observer_latitude_degrees = 0.0;
     double observer_longitude_degrees = 0.0;
+    double planetary_radius_m = 6'371'000.0;
+    double atmospheric_scale_height_m = 8'500.0;
 
     bool operator==(const AstronomySettings&) const = default;
 };
