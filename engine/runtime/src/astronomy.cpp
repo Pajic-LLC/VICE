@@ -199,7 +199,10 @@ bool runtime_astronomy_settings_valid(const RuntimeAstronomySettings& settings) 
         settings.observer_latitude_degrees >= -90.0 &&
         settings.observer_latitude_degrees <= 90.0 &&
         settings.observer_longitude_degrees >= -180.0 &&
-        settings.observer_longitude_degrees <= 180.0;
+        settings.observer_longitude_degrees <= 180.0 &&
+        std::isfinite(settings.planetary_radius_m) && settings.planetary_radius_m >= 1'000.0 &&
+        std::isfinite(settings.atmospheric_scale_height_m) &&
+        settings.atmospheric_scale_height_m >= 1.0;
 }
 
 RuntimeCelestialFrame evaluate_runtime_celestial_frame(
@@ -276,7 +279,8 @@ RuntimeCelestialFrame evaluate_runtime_celestial_frame(
     );
     const double safe_altitude = std::isfinite(camera_altitude_m)
         ? std::max(static_cast<double>(camera_altitude_m), 0.0) : 0.0;
-    const double atmosphere_density = std::exp(-safe_altitude / 8'500.0);
+    const double scale_height = std::max(settings.atmospheric_scale_height_m, 1.0);
+    const double atmosphere_density = std::exp(-safe_altitude / scale_height);
     const double space_visibility = 1.0 - smoothstep(0.001, 0.01, atmosphere_density);
     frame.star_visibility = static_cast<float>(std::clamp(
         std::max(twilight_visibility, space_visibility), 0.0, 1.0
