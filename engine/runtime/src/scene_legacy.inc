@@ -3932,13 +3932,17 @@ bool RuntimeSceneRenderer::render_legacy(
     // directional light remains authoritative, and an authored HDR sky remains
     // the only sky source.
     if (!global_environment.authored && !has_authored_directional) {
+        const float solar_horizon = std::sin(runtime_atmosphere_horizon_dip(
+            camera_world_height_m, RuntimeAtmosphereSettings{}
+        ));
+        const bool sun_above_planet_horizon = celestial.sun_direction.y + solar_horizon > 0.0F;
         runtime_lights.push_back(RuntimeLight{
             .light = world::Light{
                 .type = world::LightType::directional,
                 .color = {1.0F, 0.952381F, 0.880952F},
                 .intensity = 4.2F,
                 .range = 0.0F,
-                .enabled = true,
+                .enabled = sun_above_planet_horizon,
             },
             .direction = {
                 -celestial.sun_direction.x,
@@ -3948,6 +3952,13 @@ bool RuntimeSceneRenderer::render_legacy(
         });
     }
     auto atmosphere = runtime_atmosphere_frame(runtime_lights);
+    if (!global_environment.authored && !has_authored_directional) {
+        // Preserve the ephemeris for the visible sky even while the direct
+        // world-light component is disabled below the local planetary limb.
+        atmosphere.sun_direction = celestial.sun_direction;
+        atmosphere.sun_color = {1.0F, 0.952381F, 0.880952F};
+        atmosphere.sun_intensity = 4.2F;
+    }
     // The camera's resolved global sky, never a local reflection volume, owns transport.
     if (global_environment.authored && global_environment.aerial_density_per_meter)
         atmosphere.settings.aerial_density = *global_environment.aerial_density_per_meter;
