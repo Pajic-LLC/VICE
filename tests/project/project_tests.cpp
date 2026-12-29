@@ -61,7 +61,7 @@ int main() {
         "name \"Planetary Test\"\n"
         "assets \"assets\"\n"
         "startup_world \"worlds/main.vworld\"\n"
-        "astronomy 1735732800 25.7617 -80.1918\n"
+        "astronomy 1735732800 25.7617 -80.1918 6371000 8500\n"
     );
     require(astronomy_manifest.manifest.has_value(), "project astronomy parse");
     require(astronomy_manifest.manifest->astronomy.has_value(), "project astronomy settings present");
@@ -69,6 +69,10 @@ int main() {
             "project observer latitude");
     require(std::abs(astronomy_manifest.manifest->astronomy->observer_longitude_degrees + 80.1918) < 1e-9,
             "project observer longitude");
+    require(std::abs(astronomy_manifest.manifest->astronomy->planetary_radius_m - 6'371'000.0) < 1e-6,
+            "project planetary radius");
+    require(std::abs(astronomy_manifest.manifest->astronomy->atmospheric_scale_height_m - 8'500.0) < 1e-6,
+            "project atmosphere scale height");
     const auto astronomy_round_trip = parse_manifest(serialize_manifest(*astronomy_manifest.manifest));
     require(astronomy_round_trip.manifest.has_value(), "project astronomy round trip");
     require(*astronomy_round_trip.manifest == *astronomy_manifest.manifest,
