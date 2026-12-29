@@ -26,12 +26,13 @@ geolocation are never sampled.
 For example, a South Florida project can author:
 
 ```
-astronomy 1735732800 25.86 -80.28 6371000 8500 86164.0905 23.439291 280.46061837
+astronomy 1735732800 25.86 -80.28 6371000 8500 86164.0905 23.439291 280.46061837 86164.0905 23.439291 280.46061837
 ```
 
 This makes the simulation epoch 2025-01-01 12:00:00 UTC at an observer near
-Hialeah, with an Earth-sized reference body and an 8.5 km atmospheric scale
-height; World ticks advance from that instant.
+Hialeah, with an Earth-sized reference body, an 8.5 km atmospheric scale height,
+Earth's sidereal rotation, 23.439291-degree axial tilt and J2000 prime-meridian
+orientation; World ticks advance from that instant.
 
 The first Runtime implementation derives a low-precision Sun and Moon
 ephemeris, lunar illumination and angular radius, local sidereal rotation, and
