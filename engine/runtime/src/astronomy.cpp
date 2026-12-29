@@ -2,6 +2,7 @@
 #include <vice/world/clock.hpp>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <numbers>
 
@@ -241,12 +242,9 @@ RuntimeCelestialFrame evaluate_runtime_celestial_frame(
     frame.julian_day = julian_day;
     frame.sun_direction = horizontal_direction(sun_equatorial, latitude, local_sidereal);
     frame.sun_altitude_radians = altitude(frame.sun_direction);
+    const auto moon_ecliptic = lunar_ecliptic(days, solar_mean_anomaly, solar_mean_longitude);
     frame.moon_direction = horizontal_direction(
-        to_equatorial(
-            lunar_ecliptic(days, solar_mean_anomaly, solar_mean_longitude).longitude,
-            lunar_ecliptic(days, solar_mean_anomaly, solar_mean_longitude).latitude,
-            obliquity
-        ),
+        to_equatorial(moon_ecliptic.longitude, moon_ecliptic.latitude, obliquity),
         latitude,
         local_sidereal
     );
