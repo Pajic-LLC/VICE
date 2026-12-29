@@ -6,9 +6,9 @@ The runtime owns a vendor-neutral graphics quality tier. The tier changes expens
 
 | Tier | Default use | Lighting |
 | --- | --- | --- |
-| Low | Explicit override | Cascaded shadows, no ray lighting, no temporal antialiasing, no local reflection probes. |
-| Medium | Default without hardware ray tracing | Cascaded shadows, temporal antialiasing, local probes, no ray scene builds. |
-| High | Default with hardware ray tracing | Automatic ray or cascade shadows, ray AO, ray diffuse GI, ray reflections. |
+| Low | Explicit override | Cascaded shadows, screen-space occlusion, no ray lighting, no temporal antialiasing, no local reflection probes. |
+| Medium | Default without hardware ray tracing | Cascaded shadows, screen-space occlusion, temporal antialiasing, local probes, no ray scene builds. |
+| High | Default with hardware ray tracing | Automatic ray or cascade shadows, ray AO, ray diffuse GI, ray reflections. Screen-space occlusion remains the fallback when ray AO cannot run. |
 | Ultra | Explicit override | Same lighting features as high. Reserved for later fidelity work such as denser sampling. |
 
 `automatic` resolves from `DeviceCapabilities::hardware_ray_tracing`.

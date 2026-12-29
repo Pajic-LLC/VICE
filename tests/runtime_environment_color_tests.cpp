@@ -233,9 +233,11 @@ kernel void witness(texture2d<float> irr [[texture(0)]],texture2d<float> spec [[
 }
 
 float expected_display(float linear) {
-    const float x=std::max(0.F,linear);
-    const float mapped=std::clamp((x*(2.51F*x+.03F))/(x*(2.43F*x+.59F)+.14F),0.F,1.F);
-    return mapped<=.0031308F ? mapped*12.92F : 1.055F*std::pow(mapped,1.F/2.4F)-.055F;
+    const auto graded = vice::runtime::apply_runtime_color_grade(
+        {linear, linear, linear}, vice::runtime::default_runtime_color_grade()
+    );
+    const auto mapped = vice::runtime::apply_runtime_filmic_tonemap(graded);
+    return vice::runtime::runtime_linear_to_srgb_channel(mapped.x);
 }
 
 void native_tone_map(Device& device,const std::filesystem::path& root) {
@@ -248,6 +250,7 @@ void native_tone_map(Device& device,const std::filesystem::path& root) {
         renderer.set_vignette(0.F,&diagnostics),"fixed neutral display controls");
     auto options=renderer.render_diagnostics();
     options.ray_reflections=false; options.ray_ambient_occlusion=false;
+    options.screen_space_ambient_occlusion=false;
     options.build_ray_scene=false; options.temporal_antialiasing=false;
     renderer.set_render_diagnostics(options);
     auto gi=renderer.ray_diffuse_gi_settings();gi.enabled=false;

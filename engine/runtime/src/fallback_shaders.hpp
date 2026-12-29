@@ -170,7 +170,38 @@ float4 vice_runtime_mesh_fs(VertexOut input) : SV_Target0 {
     if(view==9) return float4(1,1,1,1);
     if(view==10) return float4(specular_environment,1);
     if(view==11) return float4(input.position.zzz,1);
-    return float4(direct_diffuse+direct_specular+diffuse_environment+specular_environment,1);
+    float3 surface = direct_diffuse+direct_specular+diffuse_environment+specular_environment;
+    const float3 camera_relative = input.world - camera_position.xyz;
+    const float distance_to_camera = length(camera_relative);
+    const float density = max(light_metadata.y, 0.0);
+    if (density > 0.0 && distance_to_camera > 0.0001) {
+        const float falloff = max(light_metadata.z, 0.0);
+        float optical = density * distance_to_camera;
+        if (falloff > 0.000001) {
+            const float scaled = falloff * (input.world.y - camera_position.y);
+            optical = abs(scaled) < 0.0001
+                ? density * exp(-falloff * camera_position.y) * distance_to_camera
+                : density * exp(-falloff * camera_position.y) * (1.0 - exp(-scaled)) / scaled * distance_to_camera;
+        }
+        const float transmittance = exp(-optical);
+        const float3 view_direction = normalize(camera_relative);
+        float3 sun_direction = float3(0.431934, 0.863868, 0.259161);
+        float3 sun_color = float3(1.0, 0.952381, 0.880952);
+        float sun_intensity = 4.2;
+        for (uint i = 0; i < (uint)light_metadata.x; ++i) {
+            if (lights[i].position_or_direction.w < 0.5) {
+                sun_direction = normalize(-lights[i].position_or_direction.xyz);
+                sun_color = max(lights[i].color_intensity.rgb, 0.0);
+                sun_intensity = max(lights[i].color_intensity.a, 0.0);
+                break;
+            }
+        }
+        const float mu = saturate(dot(view_direction, sun_direction));
+        const float mie = pow(mu, 8.0);
+        const float3 aerial = sun_color * sun_intensity * (0.035 + 0.055 * mie) * float3(0.72, 0.80, 0.95);
+        surface = surface * transmittance + aerial * (1.0 - transmittance);
+    }
+    return float4(surface,1);
 }
 )";
 inline constexpr std::string_view fallback_metal_source=R"(#include <metal_stdlib>
@@ -307,7 +338,38 @@ fragment float4 vice_runtime_mesh_fs(VertexOut input [[stage_in]],constant Scene
     if(view==9) return float4(1,1,1,1);
     if(view==10) return float4(specular_environment,1);
     if(view==11) return float4(input.position.zzz,1);
-    return float4(direct_diffuse+direct_specular+diffuse_environment+specular_environment,1);
+    float3 surface = direct_diffuse+direct_specular+diffuse_environment+specular_environment;
+    const float3 camera_relative = input.world - f.camera_position.xyz;
+    const float distance_to_camera = length(camera_relative);
+    const float density = max(f.light_metadata.y, 0.0f);
+    if (density > 0.0f && distance_to_camera > 0.0001f) {
+        const float falloff = max(f.light_metadata.z, 0.0f);
+        float optical = density * distance_to_camera;
+        if (falloff > 0.000001f) {
+            const float scaled = falloff * (input.world.y - f.camera_position.y);
+            optical = abs(scaled) < 0.0001f
+                ? density * exp(-falloff * f.camera_position.y) * distance_to_camera
+                : density * exp(-falloff * f.camera_position.y) * (1.0f - exp(-scaled)) / scaled * distance_to_camera;
+        }
+        const float transmittance = exp(-optical);
+        const float3 view_direction = normalize(camera_relative);
+        float3 sun_direction = float3(0.431934f, 0.863868f, 0.259161f);
+        float3 sun_color = float3(1.0f, 0.952381f, 0.880952f);
+        float sun_intensity = 4.2f;
+        for (uint i = 0; i < uint(f.light_metadata.x); ++i) {
+            if (f.lights[i].position_or_direction.w < 0.5f) {
+                sun_direction = normalize(-f.lights[i].position_or_direction.xyz);
+                sun_color = max(f.lights[i].color_intensity.rgb, float3(0.0f));
+                sun_intensity = max(f.lights[i].color_intensity.a, 0.0f);
+                break;
+            }
+        }
+        const float mu = saturate(dot(view_direction, sun_direction));
+        const float mie = pow(mu, 8.0f);
+        const float3 aerial = sun_color * sun_intensity * (0.035f + 0.055f * mie) * float3(0.72f, 0.80f, 0.95f);
+        surface = surface * transmittance + aerial * (1.0f - transmittance);
+    }
+    return float4(surface,1);
 }
 )";
 }

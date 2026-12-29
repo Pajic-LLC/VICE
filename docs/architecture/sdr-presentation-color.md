@@ -1,8 +1,9 @@
 # Explicit game SDR output contract
 
 Game scene radiance, environment prefilter, exposure, bloom and temporal
-history remain linear HDR. The existing terminal gameplay shader applies its
-ACES-fitted curve and piecewise sRGB OETF once. Present those encoded values
+history remain linear HDR. The terminal gameplay shader applies the engine
+color grade, a tuned ACES filmic curve with highlight desaturation, and the
+piecewise sRGB OETF once. Present those encoded values
 using the existing BGRA8 UNORM attachment (never an sRGB attachment as well).
 
 The standalone native game explicitly requests the SDR sRGB *presentation
@@ -36,7 +37,7 @@ irradiance and BRDF LUT. Native Metal/HLSL compute reads a set of integral and
 fractional roughness LODs, irradiance and LUT samples and compares them to an
 independent software reconstruction of the cooked bytes. The real production
 renderer then displays its fixed-exposure neutral gray panorama with
-unchanged ACES-fit and OETF. Native GPU readback compares HDR and BGRA8 UNORM
+the default color grade, filmic curve, and OETF. Native GPU readback compares HDR and BGRA8 UNORM
 code values to the expected single display transfer. These tests do not
 depend on optional offline DXC/Metal shader conversion. They verify the
 renderer and sampling contract, not monitor calibration, end-to-end compositor

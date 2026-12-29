@@ -9,6 +9,7 @@
 #include <vice/runtime/ray_ambient_occlusion.hpp>
 #include <vice/runtime/ray_ambient_occlusion_denoise.hpp>
 #include <vice/runtime/ray_ambient_occlusion_temporal.hpp>
+#include <vice/runtime/screen_space_ambient_occlusion.hpp>
 #include <vice/runtime/ray_tracing_scene_executor.hpp>
 #include <vice/runtime/render_streaming.hpp>
 
@@ -60,6 +61,7 @@ struct RuntimeRayAmbientOcclusionRenderContext {
     RuntimeRayAmbientOcclusionPass* pass = nullptr;
     RuntimeRayAmbientOcclusionDenoisePass* denoise_pass = nullptr;
     RuntimeRayAmbientOcclusionTemporalPass* temporal_pass = nullptr;
+    RuntimeScreenSpaceAmbientOcclusionPass* screen_space_pass = nullptr;
     RuntimeRayTracingSceneExecutor* ray_scene = nullptr;
     render::Texture* camera_depth = nullptr;
     render::Buffer* pbr_frame = nullptr;
@@ -67,9 +69,13 @@ struct RuntimeRayAmbientOcclusionRenderContext {
     render::Buffer* direct_frame = nullptr;
     std::uint64_t direct_frame_offset = 0U;
     RuntimeRayAmbientOcclusionConstants constants{};
+    RuntimeScreenSpaceAmbientOcclusionConstants screen_space_constants{};
     unsigned sample_phase = 0;
     std::string* diagnostics = nullptr;
     bool enabled = false;
+    bool screen_space = false;
+    RuntimeVisualQualitySettings quality =
+        runtime_visual_quality_settings(RenderQualityTier::medium);
     bool camera_depth_active = false;
     bool constants_ready = false;
     bool visibility_ready = false;
@@ -294,10 +300,13 @@ RuntimeDirectionalShadowPath runtime_resolve_directional_shadow_path(
 
 bool runtime_ray_ambient_occlusion_needs_camera_depth_prepass() noexcept {
     const auto* const context = active_ray_ambient_occlusion_render_context;
+    const bool ray_ready = context != nullptr && context->pass != nullptr && context->pass->available();
+    const bool screen_ready = context != nullptr && context->screen_space &&
+        context->screen_space_pass != nullptr && context->screen_space_pass->available();
     return context != nullptr &&
         ::vice::runtime::runtime_ray_ambient_occlusion_needs_camera_depth_prepass(
             context->enabled,
-            context->pass != nullptr && context->pass->available()
+            ray_ready || screen_ready
         );
 }
 
@@ -389,7 +398,8 @@ bool runtime_ray_ambient_occlusion_after_begin_depth(
     const platform::WindowMetrics metrics
 ) noexcept {
     auto* const context = active_ray_ambient_occlusion_render_context;
-    if (context == nullptr || !context->enabled || context->pass == nullptr ||
+    if (context == nullptr || !context->enabled ||
+        (context->pass == nullptr && context->screen_space_pass == nullptr) ||
         &depth_attachment != current_depth) {
         return true;
     }
@@ -402,8 +412,42 @@ bool runtime_ray_ambient_occlusion_after_begin_depth(
     context->ray_scene = ray_scene;
     context->camera_depth = current_depth;
 
-    if (!context->pass->available() || ray_scene == nullptr || current_depth == nullptr ||
-        metrics.drawable_width == 0U || metrics.drawable_height == 0U) {
+    if (current_depth == nullptr || metrics.drawable_width == 0U || metrics.drawable_height == 0U) {
+        return true;
+    }
+    if (context->screen_space) {
+        if (context->screen_space_pass == nullptr || !context->screen_space_pass->available()) {
+            return true;
+        }
+        const RuntimeRayAmbientOcclusionCamera screen_camera{
+            .position = {},
+            .forward = camera.forward,
+            .up = camera.up,
+            .vertical_fov_radians = camera.camera.vertical_fov_radians,
+            .aspect_ratio = camera.aspect_ratio,
+            .near_plane = camera.camera.near_plane,
+            .far_plane = camera.camera.far_plane,
+            .jitter_x_ndc = jitter_x_ndc,
+            .jitter_y_ndc = jitter_y_ndc,
+        };
+        const auto screen_constants = make_runtime_screen_space_ambient_occlusion_constants(
+            screen_camera,
+            metrics.drawable_width,
+            metrics.drawable_height,
+            context->quality
+        );
+        if (!screen_constants.has_value()) {
+            if (context->diagnostics != nullptr) {
+                *context->diagnostics =
+                    "VICE Runtime could not build screen-space ambient-occlusion camera constants.";
+            }
+            return false;
+        }
+        context->screen_space_constants = *screen_constants;
+        context->constants_ready = true;
+        return true;
+    }
+    if (context->pass == nullptr || !context->pass->available() || ray_scene == nullptr) {
         return true;
     }
 
@@ -515,6 +559,39 @@ bool runtime_ray_ambient_occlusion_after_end_render_pass(
     if (context->binding_failed) return false;
     if (!context->camera_depth_active) return true;
     context->camera_depth_active = false;
+
+    if (context->screen_space) {
+        if (!context->constants_ready || context->screen_space_pass == nullptr ||
+            context->camera_depth == nullptr) {
+            return true;
+        }
+        if (!context->screen_space_pass->dispatch(
+                commands,
+                *context->camera_depth,
+                context->screen_space_constants,
+                context->diagnostics
+            )) {
+            return false;
+        }
+        context->visibility_ready = context->screen_space_pass->visibility() != nullptr;
+        if (context->visibility_ready && context->pbr_frame != nullptr) {
+            constexpr std::size_t ao_offset =
+                offsetof(GpuPbrSceneConstants, ambient_occlusion_metadata);
+            const float ao_enabled = 1.0F;
+            if (!context->pbr_frame->write(
+                    ao_offset,
+                    std::as_bytes(std::span{&ao_enabled, 1})
+                )) {
+                if (context->diagnostics != nullptr) {
+                    *context->diagnostics =
+                        "VICE Runtime could not enable screen-space ambient occlusion for GPU PBR.";
+                }
+                return false;
+            }
+            context->gpu_pbr_visibility_marker_ready = true;
+        }
+        return context->visibility_ready;
+    }
 
     if (!context->constants_ready || context->pass == nullptr ||
         context->ray_scene == nullptr || context->camera_depth == nullptr) {
@@ -677,13 +754,17 @@ render::Texture& runtime_ray_ambient_occlusion_prepare_graphics_texture(
     const bool visibility_marker_ready = gpu_pbr_binding
         ? context->gpu_pbr_visibility_marker_ready
         : true;
-    if (context->visibility_ready && visibility_marker_ready && context->pass != nullptr) {
-        if (context->temporal_visibility_ready && context->temporal_pass != nullptr) {
-            ao_texture = context->temporal_pass->visibility();
-        } else {
-            ao_texture = context->denoised_visibility_ready && context->denoise_pass != nullptr
-                ? context->denoise_pass->visibility()
-                : context->pass->visibility();
+    if (context->visibility_ready && visibility_marker_ready) {
+        if (context->screen_space && context->screen_space_pass != nullptr) {
+            ao_texture = context->screen_space_pass->visibility();
+        } else if (context->pass != nullptr) {
+            if (context->temporal_visibility_ready && context->temporal_pass != nullptr) {
+                ao_texture = context->temporal_pass->visibility();
+            } else {
+                ao_texture = context->denoised_visibility_ready && context->denoise_pass != nullptr
+                    ? context->denoise_pass->visibility()
+                    : context->pass->visibility();
+            }
         }
     }
     render::Texture& resource = ao_texture == nullptr ? texture : *ao_texture;
@@ -852,6 +933,30 @@ thread_local RuntimeDirectionalRayShadowSceneState directional_ray_shadow_scene_
 thread_local RuntimeRayAmbientOcclusionSceneState ray_ambient_occlusion_scene_state;
 thread_local RuntimeRayAmbientOcclusionDenoiseSceneState ray_ambient_occlusion_denoise_scene_state;
 thread_local RuntimeRayAmbientOcclusionTemporalSceneState ray_ambient_occlusion_temporal_scene_state;
+
+struct RuntimeScreenSpaceAmbientOcclusionSceneState {
+    void* owner = nullptr;
+    render::Device* device = nullptr;
+    std::unique_ptr<RuntimeScreenSpaceAmbientOcclusionPass> pass;
+};
+thread_local RuntimeScreenSpaceAmbientOcclusionSceneState screen_space_ao_scene_state;
+
+[[nodiscard]] bool ensure_screen_space_ambient_occlusion_pass(
+    void* const owner,
+    render::Device& device,
+    std::string* const diagnostics
+) {
+    auto& state = screen_space_ao_scene_state;
+    if (state.owner == owner && state.device == &device && state.pass != nullptr) {
+        if (diagnostics != nullptr) diagnostics->clear();
+        return true;
+    }
+    state.pass.reset();
+    state.owner = owner;
+    state.device = &device;
+    state.pass = std::make_unique<RuntimeScreenSpaceAmbientOcclusionPass>();
+    return state.pass->initialize(device, diagnostics);
+}
 
 [[nodiscard]] bool ensure_directional_ray_shadow_pass(
     void* const owner,
@@ -1747,13 +1852,37 @@ bool RuntimeSceneRenderer::render_frame(
             : render_diagnostics_.interleaved_occlusion
             ? 1U + static_cast<unsigned>(state_->temporal_history.completed_frames() & 1U) : 0U,
         .diagnostics = diagnostics,
-        .enabled = ray_tracing_supported && render_diagnostics_.ray_ambient_occlusion,
+        .enabled = false,
     };
+    const bool ray_ambient_occlusion_requested =
+        ray_tracing_supported && render_diagnostics_.ray_ambient_occlusion &&
+        state_->visual_quality.prefer_ray_ambient_occlusion;
+    const bool screen_space_ambient_occlusion_requested =
+        !ray_ambient_occlusion_requested &&
+        render_diagnostics_.screen_space_ambient_occlusion &&
+        state_->visual_quality.screen_space_ambient_occlusion;
+    ambient_occlusion_context.enabled =
+        ray_ambient_occlusion_requested || screen_space_ambient_occlusion_requested;
+    ambient_occlusion_context.screen_space = screen_space_ambient_occlusion_requested;
+    ambient_occlusion_context.quality = state_->visual_quality;
     if (metrics.drawable_width != 0U && metrics.drawable_height != 0U &&
         ambient_occlusion_context.enabled && state_->device != nullptr) {
-        if (!ensure_ray_ambient_occlusion_pass(state_.get(), *state_->device, diagnostics)) {
+        if (screen_space_ambient_occlusion_requested) {
+            if (!ensure_screen_space_ambient_occlusion_pass(state_.get(), *state_->device, diagnostics)) {
+                return false;
+            }
+            auto& screen_state = screen_space_ao_scene_state;
+            if (screen_state.pass != nullptr && screen_state.pass->available()) {
+                if (!screen_state.pass->resize(
+                        metrics.drawable_width, metrics.drawable_height, diagnostics
+                    )) {
+                    return false;
+                }
+                ambient_occlusion_context.screen_space_pass = screen_state.pass.get();
+            }
+        } else if (!ensure_ray_ambient_occlusion_pass(state_.get(), *state_->device, diagnostics)) {
             return false;
-        }
+        } else {
         auto& ambient_occlusion_state = ray_ambient_occlusion_scene_state;
         if (ambient_occlusion_state.pass != nullptr && ambient_occlusion_state.pass->available()) {
             if (!ambient_occlusion_state.pass->resize(
@@ -1797,6 +1926,7 @@ bool RuntimeSceneRenderer::render_frame(
                     diagnostics->clear();
                 }
             }
+        }
         }
     }
     const detail::RuntimeRayAmbientOcclusionRenderScope ambient_occlusion_scope{

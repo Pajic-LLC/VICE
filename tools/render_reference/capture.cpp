@@ -318,7 +318,10 @@ int capture(char** argv, bool timing_only, bool gameplay) {
             const auto effect = list.substr(0, comma);
             if (effect == "reflections") options.ray_reflections = false;
             else if (effect == "reflection-history") options.reflection_hit_history = false;
-            else if (effect == "ao") options.ray_ambient_occlusion = false;
+            else if (effect == "ao") {
+                options.ray_ambient_occlusion = false;
+                options.screen_space_ambient_occlusion = false;
+            }
             else if (effect == "taa") options.temporal_antialiasing = false;
             else if (effect == "reactive-transparency") options.reactive_transparency = false;
             else if (effect == "local-probes") options.local_reflection_probes = false;

@@ -42,6 +42,9 @@ int main() {
     assert(renderer.directional_shadow_mode() == RuntimeDirectionalShadowMode::cascaded);
     assert(!renderer.render_diagnostics().ray_reflections);
     assert(!renderer.render_diagnostics().ray_ambient_occlusion);
+    assert(renderer.render_diagnostics().screen_space_ambient_occlusion);
+    assert(!renderer.visual_quality().prefer_ray_ambient_occlusion);
+    assert(renderer.visual_quality().screen_space_ambient_occlusion);
     assert(!renderer.render_diagnostics().build_ray_scene);
     assert(!renderer.ray_diffuse_gi_settings().enabled);
     assert(renderer.render_diagnostics().temporal_antialiasing);
@@ -54,6 +57,7 @@ int main() {
     assert(renderer.directional_shadow_mode() == RuntimeDirectionalShadowMode::automatic);
     assert(renderer.render_diagnostics().ray_reflections);
     assert(renderer.render_diagnostics().ray_ambient_occlusion);
+    assert(renderer.visual_quality().prefer_ray_ambient_occlusion);
     assert(renderer.render_diagnostics().build_ray_scene);
     assert(renderer.ray_diffuse_gi_settings().enabled);
 

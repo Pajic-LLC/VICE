@@ -35,7 +35,16 @@ def crop(image, bounds):
 
 def display(linear, exposure):
     rgb = np.maximum(0, linear * exposure)
-    mapped = np.clip(rgb*(2.51*rgb+.03) / (rgb*(2.43*rgb+.59)+.14), 0, 1)
+    graded = rgb * np.array([1.0 + 0.035 * 0.18, 1.0, 1.0 - 0.035 * 0.18])
+    graded = (graded - 0.18) * 1.06 + 0.18
+    luma = graded @ LUMINANCE
+    graded = luma[..., None] + (graded - luma[..., None]) * 0.94
+    graded = np.maximum(graded, 0)
+    mapped = np.clip(graded*(2.51*graded+.03) / (graded*(2.43*graded+.59)+.14), 0, 1)
+    mapped_luma = mapped @ LUMINANCE
+    highlight = np.clip((mapped_luma - 0.65) / 0.35, 0, 1)
+    desaturate = highlight * highlight * (3 - 2 * highlight) * 0.42
+    mapped = np.clip(mapped_luma[..., None] + (mapped - mapped_luma[..., None]) * (1 - desaturate[..., None]), 0, 1)
     return np.where(mapped <= .0031308, 12.92*mapped, 1.055*mapped**(1/2.4)-.055)
 
 

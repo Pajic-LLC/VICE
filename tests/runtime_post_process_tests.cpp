@@ -310,7 +310,7 @@ int main() {
         "Runtime rejects negative bloom strength"
     );
     require(
-        renderer.set_bloom(1.0F, 0.5F, 0.08F, &diagnostics),
+        renderer.set_bloom(1.35F, 0.40F, 0.05F, &diagnostics),
         "Runtime restores default bloom parameters"
     );
     require(diagnostics.empty(), "restored bloom parameters clear diagnostics");
@@ -319,7 +319,7 @@ int main() {
     require(diagnostics.empty(), "valid vignette clears diagnostics");
     require(!renderer.set_vignette(-0.1F, &diagnostics), "Runtime rejects negative vignette intensity");
     require(!renderer.set_vignette(1.1F, &diagnostics), "Runtime rejects vignette above one");
-    require(renderer.set_vignette(0.12F, &diagnostics), "Runtime restores default vignette intensity");
+    require(renderer.set_vignette(0.10F, &diagnostics), "Runtime restores default vignette intensity");
     require(diagnostics.empty(), "restored vignette clears diagnostics");
 
     require(
@@ -352,6 +352,7 @@ int main() {
     auto options = renderer.render_diagnostics();
     options.ray_reflections = false;
     options.ray_ambient_occlusion = false;
+    options.screen_space_ambient_occlusion = false;
     options.build_ray_scene = false;
     renderer.set_render_diagnostics(options);
     auto gi = renderer.ray_diffuse_gi_settings();
