@@ -36,6 +36,9 @@ struct AstronomySettings {
     double observer_longitude_degrees = 0.0;
     double planetary_radius_m = 6'371'000.0;
     double atmospheric_scale_height_m = 8'500.0;
+    double rotation_period_seconds = 86'164.0905;
+    double axial_tilt_degrees = 23.439291;
+    double prime_meridian_degrees_at_j2000 = 280.46061837;
 
     bool operator==(const AstronomySettings&) const = default;
 };
