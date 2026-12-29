@@ -23,6 +23,21 @@ artwork in source control or the project's asset store.
 
 A global `.venv` can set `background_intensity` to a positive linear scale to display its HDR panorama. The background uses mip zero of the environment's specular map, so `specular_size` also sets its resolution. The background and reflections share `rotation_degrees`, while `intensity` controls the environment lighting separately. A missing or zero `background_intensity` selects the procedural atmosphere.
 
+The procedural atmosphere is altitude-aware. Runtime measures camera height above
+`fog_base_height` in world metres, attenuates atmospheric scattering by an
+exponential density profile (8.5 km reference scale height), and lowers the
+visible horizon using the spherical-planet tangent angle
+`acos(R / (R + h))` (6,371 km reference radius). These are Earth-reference
+defaults exposed through `RuntimeAtmosphereSettings`, not a game-specific map
+assumption. The solar disk remains a directional radiance source as the air
+thins, so a high-altitude view naturally approaches a dark sky with the sun
+still visible. The global environment IBL remains evaluated at reference ground
+level; camera movement alone never triggers a new IBL bake. Runtime computes the
+two altitude terms once per frame and uploads them with the existing sky
+constants, adding no geometry, shadow pass, texture, or per-pixel exponential.
+This is an atmospheric/horizon transition, not a planetary terrain renderer or
+an astronomical ephemeris.
+
 An optional `aerial_density_per_meter` on the camera's **global** environment sets the ground-level aerial extinction (nonnegative inverse metres) for receivers that already support atmospheric transport. Omit it to retain the default (0.00045/m); `0` disables only that transport. Runtime then integrates exponential height fog, so density falls as camera or surface height rises, and adds Henyey-Greenstein sun glow to the in-scattered sky color. It does not change material roughness, sky brightness, sky disk, exposure, or local reflection probes, and it does not add a post pass. Only authored overrides cook as V4: legacy V1–V3 environments remain readable and unchanged source still cooks identically. A distant silhouette still needs distant geometry.
 
 For rough reflections, the cooker filters the input panorama over the solid angle represented by each sample. This lets bright sources such as the sun contribute to soft highlights while preserving the sharp background in mip zero.
