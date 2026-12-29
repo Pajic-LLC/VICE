@@ -30,6 +30,14 @@ struct ProjectId {
     [[nodiscard]] std::string to_string() const;
 };
 
+struct AstronomySettings {
+    double epoch_unix_seconds = 1'735'732'800.0;
+    double observer_latitude_degrees = 0.0;
+    double observer_longitude_degrees = 0.0;
+
+    bool operator==(const AstronomySettings&) const = default;
+};
+
 struct Manifest {
     std::uint32_t version = project_manifest_version;
     ProjectId id{};
@@ -38,6 +46,7 @@ struct Manifest {
     std::string game_target;
     std::filesystem::path asset_root;
     std::filesystem::path startup_world;
+    std::optional<AstronomySettings> astronomy;
 
     bool operator==(const Manifest&) const = default;
 };
