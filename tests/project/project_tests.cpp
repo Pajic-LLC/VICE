@@ -73,6 +73,10 @@ int main() {
             "project planetary radius");
     require(std::abs(astronomy_manifest.manifest->astronomy->atmospheric_scale_height_m - 8'500.0) < 1e-6,
             "project atmosphere scale height");
+    require(std::abs(astronomy_manifest.manifest->astronomy->rotation_period_seconds - 86'164.0905) < 1e-6,
+            "project rotation period");
+    require(std::abs(astronomy_manifest.manifest->astronomy->axial_tilt_degrees - 23.439291) < 1e-9,
+            "project axial tilt");
     const auto astronomy_round_trip = parse_manifest(serialize_manifest(*astronomy_manifest.manifest));
     require(astronomy_round_trip.manifest.has_value(), "project astronomy round trip");
     require(*astronomy_round_trip.manifest == *astronomy_manifest.manifest,
