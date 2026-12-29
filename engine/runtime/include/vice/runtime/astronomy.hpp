@@ -15,7 +15,7 @@ struct RuntimeAstronomySettings {
 };
 
 struct RuntimeCelestialFrame {
-    // Local tangent frame mapped to VICE world axes: +X east, +Y up, +Z north.
+    // Local tangent frame mapped to the right-handed VICE world axes: +X east, +Y up, +Z south.
     math::Vec3 sun_direction{0.0F, 1.0F, 0.0F};
     math::Vec3 moon_direction{0.0F, 1.0F, 0.0F};
     float sun_altitude_radians = 0.0F;
