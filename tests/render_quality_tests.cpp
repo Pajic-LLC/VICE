@@ -25,8 +25,16 @@ int main() {
     assert(select_default_render_quality_tier(software_rt) == RenderQualityTier::medium);
     assert(resolve_render_quality_tier(RenderQualityTier::automatic, software_rt) ==
         RenderQualityTier::medium);
+    assert(resolve_render_quality_tier(RenderQualityTier::high, software_rt) ==
+        RenderQualityTier::medium);
     assert(resolve_render_quality_tier(RenderQualityTier::ultra, software_rt) ==
+        RenderQualityTier::medium);
+    assert(resolve_render_quality_tier(RenderQualityTier::high, software_rt, true) ==
+        RenderQualityTier::high);
+    assert(resolve_render_quality_tier(RenderQualityTier::ultra, software_rt, true) ==
         RenderQualityTier::ultra);
+    assert(resolve_render_quality_tier(RenderQualityTier::automatic, software_rt, true) ==
+        RenderQualityTier::medium);
 
     DeviceCapabilities hardware_rt{};
     hardware_rt.ray_tracing = true;
@@ -35,6 +43,10 @@ int main() {
 
     DeviceCapabilities no_rt{};
     assert(select_default_render_quality_tier(no_rt) == RenderQualityTier::medium);
+    assert(resolve_render_quality_tier(RenderQualityTier::high, no_rt, true) ==
+        RenderQualityTier::medium);
+    assert(resolve_render_quality_tier(RenderQualityTier::ultra, hardware_rt) ==
+        RenderQualityTier::ultra);
 
     RuntimeSceneRenderer renderer;
     std::string diagnostics;
@@ -55,12 +67,14 @@ int main() {
     assert(!renderer.render_diagnostics().local_reflection_probes);
 
     assert(apply_render_quality_tier(renderer, RenderQualityTier::high, &diagnostics));
-    assert(renderer.directional_shadow_mode() == RuntimeDirectionalShadowMode::automatic);
-    assert(renderer.render_diagnostics().ray_reflections);
-    assert(renderer.render_diagnostics().ray_ambient_occlusion);
-    assert(renderer.visual_quality().prefer_ray_ambient_occlusion);
-    assert(renderer.render_diagnostics().build_ray_scene);
-    assert(renderer.ray_diffuse_gi_settings().enabled);
+    // An uninitialized renderer has no hardware-RT capability, so an
+    // explicit High request safely resolves to Medium.
+    assert(renderer.directional_shadow_mode() == RuntimeDirectionalShadowMode::cascaded);
+    assert(!renderer.render_diagnostics().ray_reflections);
+    assert(!renderer.render_diagnostics().ray_ambient_occlusion);
+    assert(!renderer.visual_quality().prefer_ray_ambient_occlusion);
+    assert(!renderer.render_diagnostics().build_ray_scene);
+    assert(!renderer.ray_diffuse_gi_settings().enabled);
 
     return 0;
 }
