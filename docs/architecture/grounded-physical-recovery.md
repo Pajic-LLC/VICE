@@ -29,3 +29,11 @@ ledge contacts. Missing floor, triggers and steep surfaces provide no support. T
 controller adds no force, pose override, floor proxy, or new recovery permission.
 Older modules and unselected actors keep their existing behavior. No car, audio, or
 earlier physical-actor ABI slot changes.
+
+## Optional measured heading for a settled get-up
+
+The default still compares against the fixed authored entry. A native consumer may predeclare an ordered triplet of distinct, reviewed physical parts (pelvis, left and right hip) in the one-shot alignment policy. It is meaningful only when the actor has a sufficiently separated horizontal hip baseline. This is not a general fit or an animation retarget: upright-axis heading is limited to 20 degrees and the pelvis to 25 cm of horizontal registration. Vertical position, each joint and the actual solver graph never move to satisfy the test.
+
+A frame may be locked **once**, during a settled solver tick, only if its unchanged shape already matches **all** live physical links within the existing 7.5 cm / 15 degree tolerances. Subsequent confirmation uses that same frozen frame. Motor target rotations, support and obstruction handling, the full quiet window, whole-rig recheck, original capsule clearance and ownership verification still apply. The C++ completion call requires the same activation, clip and bound landmarks. No gameplay-module ABI change or automatic actor admission. Wrong/degenerate, fast, unsupported and incompatible poses continue to refuse; no universal get-up coverage is implied.
+
+When a verified return changes heading, the last genuine render pose retains its captured heading, including undriven bones; the published new root and its rig parts are staged together. This is an orientation correction at handoff, not a character-controller rotation while ragdolled.

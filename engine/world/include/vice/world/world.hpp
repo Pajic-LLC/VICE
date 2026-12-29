@@ -167,7 +167,7 @@ public:
     bool publish_articulated_pose(EntityId,std::uint64_t activation,std::uint64_t solver_tick,
                                   std::span<const ArticulatedNodePose>);
     bool transition_articulated_pose(EntityId,std::uint64_t activation,ArticulatedPosePhase);
-    bool stage_articulated_return(EntityId,std::uint64_t activation,SpatialState,const Character&,const AnimationPlayer&);
+    bool stage_articulated_return(EntityId,std::uint64_t activation,SpatialState,const Character&,const AnimationPlayer&,std::optional<AuthoredRotation> facing = {});
     // Only actual PresentationSystem evaluation may publish all staged
     // return rig-part transforms; no partial publication or unchecked
     // normal-owner release before current presentation is restored.
@@ -391,6 +391,7 @@ private:
         bool blend_on_return=false;
         std::optional<AnimationPlayer> published_base;
         SpatialState published_root{};
+        AuthoredRotation published_rotation{};
         std::vector<std::uint32_t> expected_nodes;
         std::vector<ArticulatedNodePose> nodes;
     };
@@ -400,6 +401,7 @@ private:
         EntityId root;
         AnimationPlayer source, target;
         SpatialState captured_root, accepted_root;
+        AuthoredRotation captured_rotation;
         AuthoredTransform transform;
         std::uint64_t activation, solver_tick;
         std::vector<ArticulatedNodePose> nodes;

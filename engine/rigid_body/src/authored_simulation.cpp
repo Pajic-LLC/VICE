@@ -140,6 +140,9 @@ struct AuthoredSimulation::State {
         std::unique_ptr<ragdoll::DomainSession> session;
         world::AnimationPlayer original_playback;
         std::optional<world::AnimationPlayer> alignment_playback;
+        std::optional<world::AuthoredRotation> accepted_facing;
+        std::optional<ragdoll::Pose> comparison_root;
+        std::optional<std::array<std::uint32_t,3>> accepted_reference;
     };
     std::unique_ptr<articulated_host::LeaseTable> articulation_leases;
     std::uint64_t articulation_world_epoch=0,next_articulated_id=std::uint64_t{1}<<48;

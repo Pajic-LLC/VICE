@@ -154,17 +154,22 @@ bool sample_world_render_pose(const world::World& w, world::EntityId root, const
           sample_blended_pose(rig, base.clip, base.time, base.blend_clip, base.blend_time,
                               base.blend_weight, sampled) : sample_pose(rig, base.clip, base.time, sampled)) ||
         !apply_solver_frame(rig, sampled, *actor, root, rig.id, hold->activation, hold->solver_tick,
-                            hold->captured_root, region->origin, tr.rotation, hold->nodes, held)) return false;
+                            hold->captured_root, region->origin, hold->captured_rotation, hold->nodes, held)) return false;
     // A verified capsule may already have staged a new root while its rig parts are still
     // pending. Keep the whole held mesh in place, including bones not driven by the solver.
     const auto& a = hold->captured_root.global_position;
     const auto& b = blend ? blend->accepted_root.global_position : spatial->global_position;
-    Pose delta{{static_cast<float>(a.x-b.x), static_cast<float>(a.y-b.y), static_cast<float>(a.z-b.z)}, {}, 1};
+    Pose delta{{static_cast<float>(a.x-b.x), static_cast<float>(a.y-b.y), static_cast<float>(a.z-b.z)}, {hold->captured_rotation.x,hold->captured_rotation.y,hold->captured_rotation.z,hold->captured_rotation.w}, 1};
     const auto offset = compose(inverse({{}, {tr.rotation.x,tr.rotation.y,tr.rotation.z,tr.rotation.w}, 1}), delta);
+    const bool same_facing = tr.rotation == hold->captured_rotation;
     for (auto& node : held) {
-        node.translation.x += offset.translation.x;
-        node.translation.y += offset.translation.y;
-        node.translation.z += offset.translation.z;
+        if (same_facing) {  // Preserve the original translation-only path exactly.
+            node.translation.x += offset.translation.x;
+            node.translation.y += offset.translation.y;
+            node.translation.z += offset.translation.z;
+        } else {
+            node = compose(offset, node);
+        }
         if (!finite(node)) return false;
     }
     if(blend) {

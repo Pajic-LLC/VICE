@@ -128,6 +128,9 @@ public:
     // solver-grounded root before releasing the graph. No caller "ready" flag.
     [[nodiscard]] ragdoll::Result recover_matching_articulation(world::PersistentId,world::GlobalPosition,
         const world::AnimationPlayer&,const presentation::System&);
+    // Original all-node/clearance checks also apply to this optional grounded heading.
+    [[nodiscard]] ragdoll::Result recover_anatomical_articulation(world::PersistentId, std::uint64_t,
+        std::uint32_t pelvis,std::uint32_t left,std::uint32_t right,const world::AnimationPlayer&,const presentation::System&);
     // Queue a one-shot bounded motor attempt using only an actually sampleable registered actor rig.
     // No capsule restoration, root relocation, animation selection or handoff declaration here.
     [[nodiscard]] ragdoll::Result start_matching_articulation_alignment(world::PersistentId, std::uint64_t activation,
@@ -163,7 +166,7 @@ public:
 
 private:
     [[nodiscard]] ragdoll::Result recover_articulation_impl(world::PersistentId,world::GlobalPosition,
-        const world::AnimationPlayer&,const presentation::System&,bool,bool);
+        const world::AnimationPlayer&,const presentation::System&,bool,bool,std::optional<world::AuthoredRotation> = {});
     struct State;
     std::unique_ptr<State> state_;
 };

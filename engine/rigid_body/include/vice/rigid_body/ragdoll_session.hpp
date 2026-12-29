@@ -247,6 +247,7 @@ public:
         if(!domain_->destroy_character(authored.id))return reject(Result::backend_rejected);
         suspended_=true;mode_=Mode::physical;quiet_=0;last_tick_=0;return Result::applied;
     }
+    [[nodiscard]] std::optional<alignment_detail::PlanarRegistration> matched_registration()const noexcept{return align_==AlignState::matched?locked_registration_:std::nullopt;}
     [[nodiscard]] AlignState alignment_state()const noexcept{return align_;}
     [[nodiscard]] AlignError alignment_error()const noexcept{return align_error_;}
     // Exclusive native host only. These are sampled rig pose GOALS, not body writes.
@@ -258,6 +259,7 @@ public:
            !last_tick_||!profile_.active_balance||target.size()!=profile_.count||align_!=AlignState::idle||
            policy.max_ticks<2||policy.max_ticks>1200||!policy.confirmation_ticks||policy.confirmation_ticks>=policy.max_ticks||
            !detail::bounded(policy.max_target_radians_per_tick,.001F,.05F)||!detail::bounded(policy.torque_fraction,.01F,1.F))return Result::invalid;
+        if(auto m=policy.heading_parts; m && ((*m)[0]>=profile_.count||(*m)[1]>=profile_.count||(*m)[2]>=profile_.count||(*m)[0]==(*m)[1]||(*m)[0]==(*m)[2]||(*m)[1]==(*m)[2]))return Result::invalid;
         // Only start from settled, actually supported, already unpowered physical ownership.
         if(balance_.powered()||balance_phase()!=BalancePhase::return_ready||quiet_<profile_.quiet_ticks)return Result::not_settled;
         if(domain_->fidelity()!=simulation::Fidelity::full)return Result::unavailable;
@@ -405,13 +407,31 @@ private:
     bool align_step(bool settled){
         if(++align_age_>align_policy_.max_ticks)return align_release(AlignState::expired);
         if(!align_supported())return align_release(AlignState::refused);
+        std::array<Pose,max_parts> live_nodes{};
         AlignError err{};
         for(unsigned i=0;i<profile_.count;++i){auto body=domain_->body_state(profile_.parts[i].body);if(!body)return false;
             const auto node=detail::compose({body->position,body->orientation},profile_.parts[i].body_to_node);
             if(!detail::valid(node)||!detail::finite(body->linear_velocity)||!detail::finite(body->angular_velocity))return false;
+            live_nodes[i]=node;
             err.position=std::max(err.position,detail::norm(node.position-align_nodes_[i].domain_pose.position));
             err.orientation=std::max(err.orientation,alignment_detail::angle(node.orientation,align_nodes_[i].domain_pose.orientation));
             err.linear_speed=std::max(err.linear_speed,detail::norm(body->linear_velocity));err.angular_speed=std::max(err.angular_speed,detail::norm(body->angular_velocity));
+        }
+        // Optional one-time planar comparison registration. Relative joint motor goals are
+        // untouched. Latch exactly once, only in an actually still, already all-link-matching
+        // grounded pose. Confirmation subsequently uses the immutable frame, not a moving target.
+        if(align_policy_.heading_parts && !locked_registration_ && settled && err.position<=1.45F &&
+           err.linear_speed<=3.F && err.angular_speed<=14.F){
+            locked_registration_=alignment_detail::measured_registration(
+                std::span(align_nodes_).first(profile_.count),std::span(live_nodes).first(profile_.count),*align_policy_.heading_parts);
+        }
+        if(locked_registration_ && err.position<=1.45F){
+            err.position=err.orientation=0;
+            for(unsigned i=0;i<profile_.count;i++){
+                const auto expected=locked_registration_->apply(align_nodes_[i].domain_pose);
+                err.position=std::max(err.position,detail::norm(expected.position-live_nodes[i].position));
+                err.orientation=std::max(err.orientation,alignment_detail::angle(expected.orientation,live_nodes[i].orientation));
+            }
         }
         align_error_=err;
         if(err.position>1.45F||err.linear_speed>3.F||err.angular_speed>14.F)return align_release(AlignState::refused);
@@ -444,6 +464,7 @@ private:
         align_confirm_=match?std::min(align_confirm_+1U,align_policy_.confirmation_ticks):0U;
         align_=align_confirm_>=align_policy_.confirmation_ticks?AlignState::matched:AlignState::approaching;return true;
     }
+    std::optional<alignment_detail::PlanarRegistration> locked_registration_;
     ActiveBalance balance_;AlignState align_=AlignState::idle;AlignError align_error_{};
     std::array<JointPose,max_parts> align_nodes_{};std::array<math::Quat,max_parts> align_targets_{},align_command_{};
     AlignPolicy align_policy_{};unsigned align_age_=0,align_confirm_=0;bool align_powered_=false;
@@ -488,7 +509,7 @@ private:
         }
         return ok;
     }
-    void reset_idle() noexcept{align_=AlignState::idle;align_powered_=false;align_error_={};balance_={};mode_=Mode::idle;active_id_=last_tick_=0;quiet_=0;profile_={};authored_={};}
+    void reset_idle() noexcept{locked_registration_.reset();align_=AlignState::idle;align_powered_=false;align_error_={};balance_={};mode_=Mode::idle;active_id_=last_tick_=0;quiet_=0;profile_={};authored_={};}
     DomainType* domain_;
     Profile profile_{};
     CharacterDesc authored_{};
