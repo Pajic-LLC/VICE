@@ -507,7 +507,15 @@ int run_native_game(
         log(LogLevel::error, "VICE Runtime could not initialize the scene: " + scene_diagnostics);
         return 1;
     }
-    if (!configure_gameplay_renderer(scene_renderer, config, &scene_diagnostics)) {
+    auto renderer_config = config;
+    if (runtime_project.manifest.astronomy) {
+        renderer_config.astronomy = RuntimeAstronomySettings{
+            .epoch_unix_seconds = runtime_project.manifest.astronomy->epoch_unix_seconds,
+            .observer_latitude_degrees = runtime_project.manifest.astronomy->observer_latitude_degrees,
+            .observer_longitude_degrees = runtime_project.manifest.astronomy->observer_longitude_degrees,
+        };
+    }
+    if (!configure_gameplay_renderer(scene_renderer, renderer_config, &scene_diagnostics)) {
         log(LogLevel::error, "VICE Runtime could not configure gameplay rendering: " + scene_diagnostics);
         return 1;
     }
