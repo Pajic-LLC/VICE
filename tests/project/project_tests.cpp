@@ -61,7 +61,7 @@ int main() {
         "name \"Planetary Test\"\n"
         "assets \"assets\"\n"
         "startup_world \"worlds/main.vworld\"\n"
-        "astronomy 1735732800 25.7617 -80.1918 6371000 8500\n"
+        "astronomy 1735732800 25.7617 -80.1918 6371000 8500 86164.0905 23.439291 280.46061837\n"
     );
     require(astronomy_manifest.manifest.has_value(), "project astronomy parse");
     require(astronomy_manifest.manifest->astronomy.has_value(), "project astronomy settings present");
@@ -77,6 +77,8 @@ int main() {
             "project rotation period");
     require(std::abs(astronomy_manifest.manifest->astronomy->axial_tilt_degrees - 23.439291) < 1e-9,
             "project axial tilt");
+    require(std::abs(astronomy_manifest.manifest->astronomy->prime_meridian_degrees_at_j2000 - 280.46061837) < 1e-9,
+            "project prime meridian");
     const auto astronomy_round_trip = parse_manifest(serialize_manifest(*astronomy_manifest.manifest));
     require(astronomy_round_trip.manifest.has_value(), "project astronomy round trip");
     require(*astronomy_round_trip.manifest == *astronomy_manifest.manifest,
