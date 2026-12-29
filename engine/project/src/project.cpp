@@ -223,7 +223,7 @@ bool validate(const Manifest& manifest, std::string* const diagnostics) {
             astronomy.planetary_radius_m < 1'000.0 ||
             !std::isfinite(astronomy.atmospheric_scale_height_m) ||
             astronomy.atmospheric_scale_height_m < 1.0) {
-            return fail("Project astronomy requires a finite UTC epoch, latitude in [-90, 90], and longitude in [-180, 180].");
+            return fail("Project astronomy requires a finite UTC epoch, latitude in [-90, 90], longitude in [-180, 180], positive planet radius and positive atmosphere scale height.");
         }
     }
     if (diagnostics != nullptr) diagnostics->clear();
