@@ -5,6 +5,7 @@
 #include <vice/runtime/scene.hpp>
 
 #include <cstdlib>
+#include <string_view>
 
 namespace vice::runtime {
 
@@ -28,14 +29,28 @@ RenderQualityTier select_default_render_quality_tier(
     return RenderQualityTier::medium;
 }
 
+bool experimental_software_ray_tracing_enabled() noexcept {
+    const char* const value = std::getenv("VICE_EXPERIMENTAL_SOFTWARE_RAY_TRACING");
+    return value != nullptr && std::string_view{value} == "1";
+}
+
 RenderQualityTier resolve_render_quality_tier(
     const RenderQualityTier requested,
-    const render::DeviceCapabilities& capabilities
+    const render::DeviceCapabilities& capabilities,
+    const bool allow_software_ray_tracing
 ) noexcept {
-    if (requested == RenderQualityTier::automatic) {
-        return select_default_render_quality_tier(capabilities);
+    const RenderQualityTier resolved = requested == RenderQualityTier::automatic
+        ? select_default_render_quality_tier(capabilities)
+        : requested;
+
+    const bool requests_ray_tracing =
+        resolved == RenderQualityTier::high || resolved == RenderQualityTier::ultra;
+    const bool ray_tracing_permitted = capabilities.hardware_ray_tracing ||
+        (allow_software_ray_tracing && capabilities.ray_tracing);
+    if (requests_ray_tracing && !ray_tracing_permitted) {
+        return RenderQualityTier::medium;
     }
-    return requested;
+    return resolved;
 }
 
 bool apply_render_quality_tier(
@@ -43,10 +58,15 @@ bool apply_render_quality_tier(
     const RenderQualityTier tier,
     std::string* const diagnostics
 ) {
+    const RenderQualityTier effective_tier = resolve_render_quality_tier(
+        tier,
+        renderer.device_capabilities(),
+        experimental_software_ray_tracing_enabled()
+    );
     const bool full_ray_tracing =
-        tier == RenderQualityTier::high || tier == RenderQualityTier::ultra;
+        effective_tier == RenderQualityTier::high || effective_tier == RenderQualityTier::ultra;
     const bool cascaded_only =
-        tier == RenderQualityTier::low || tier == RenderQualityTier::medium;
+        effective_tier == RenderQualityTier::low || effective_tier == RenderQualityTier::medium;
 
     renderer.set_directional_shadow_mode(
         full_ray_tracing ? RuntimeDirectionalShadowMode::automatic
@@ -63,7 +83,7 @@ bool apply_render_quality_tier(
     options.interleaved_occlusion = false;
     options.quarter_occlusion = false;
     renderer.set_render_diagnostics(options);
-    if (!renderer.set_visual_quality_tier(tier, diagnostics)) {
+    if (!renderer.set_visual_quality_tier(effective_tier, diagnostics)) {
         return false;
     }
 
