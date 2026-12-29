@@ -193,18 +193,18 @@ struct EclipticPosition {
 } // namespace
 
 bool runtime_astronomy_settings_valid(const RuntimeAstronomySettings& settings) noexcept {
-    return std::isfinite(settings.epoch_unix_seconds) &&
+    return std::isfinite(settings.epoch_unix_seconds) && std::abs(settings.epoch_unix_seconds) <= 1.0e13 &&
         std::isfinite(settings.observer_latitude_degrees) &&
         std::isfinite(settings.observer_longitude_degrees) &&
         settings.observer_latitude_degrees >= -90.0 &&
         settings.observer_latitude_degrees <= 90.0 &&
         settings.observer_longitude_degrees >= -180.0 &&
         settings.observer_longitude_degrees <= 180.0 &&
-        std::isfinite(settings.planetary_radius_m) && settings.planetary_radius_m >= 1'000.0 &&
+        std::isfinite(settings.planetary_radius_m) && settings.planetary_radius_m >= 1'000.0 && settings.planetary_radius_m <= 1.0e12 &&
         std::isfinite(settings.atmospheric_scale_height_m) &&
-        settings.atmospheric_scale_height_m >= 1.0 &&
+        settings.atmospheric_scale_height_m >= 1.0 && settings.atmospheric_scale_height_m <= 1.0e9 &&
         std::isfinite(settings.rotation_period_seconds) &&
-        std::abs(settings.rotation_period_seconds) >= 1.0 &&
+        std::abs(settings.rotation_period_seconds) >= 1.0 && std::abs(settings.rotation_period_seconds) <= 1.0e9 &&
         std::isfinite(settings.axial_tilt_degrees) &&
         settings.axial_tilt_degrees >= 0.0 && settings.axial_tilt_degrees <= 180.0 &&
         std::isfinite(settings.prime_meridian_degrees_at_j2000);
