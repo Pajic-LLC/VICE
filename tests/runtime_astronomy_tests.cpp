@@ -61,7 +61,9 @@ int main() {
 
     const auto paused_frame_a = runtime::evaluate_runtime_celestial_frame(0U, equator_noon);
     const auto paused_frame_b = runtime::evaluate_runtime_celestial_frame(0U, equator_noon);
-    CHECK(std::abs(paused_frame_a.sun_direction.x - paused_frame_b.sun_direction.x) < 1e-7F);\n    CHECK(std::abs(paused_frame_a.sun_direction.y - paused_frame_b.sun_direction.y) < 1e-7F);\n    CHECK(std::abs(paused_frame_a.sun_direction.z - paused_frame_b.sun_direction.z) < 1e-7F);
+    CHECK(std::abs(paused_frame_a.sun_direction.x - paused_frame_b.sun_direction.x) < 1e-7F);
+    CHECK(std::abs(paused_frame_a.sun_direction.y - paused_frame_b.sun_direction.y) < 1e-7F);
+    CHECK(std::abs(paused_frame_a.sun_direction.z - paused_frame_b.sun_direction.z) < 1e-7F);
     CHECK(pi > 3.0);
     std::cout << "solar altitude=" << noon.sun_altitude_radians
               << " moon illumination=" << noon.moon_illumination
