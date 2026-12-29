@@ -66,6 +66,14 @@ int main() {
     const auto lighting = runtime::evaluate_runtime_sky_lighting_radiance(atmosphere.sun_direction, atmosphere);
     CHECK(toward_sun.x > lighting.x);
     CHECK(lighting.x >= 0.0F && lighting.y >= 0.0F && lighting.z >= 0.0F);
+    auto tiny_solar_change = atmosphere;
+    tiny_solar_change.sun_direction.x += 0.0001F;
+    CHECK(runtime::detail::procedural_sky_ibl_fingerprint(tiny_solar_change) ==
+          runtime::detail::procedural_sky_ibl_fingerprint(atmosphere));
+    auto large_solar_change = atmosphere;
+    large_solar_change.sun_direction = {0.0F, 1.0F, 0.0F};
+    CHECK(runtime::detail::procedural_sky_ibl_fingerprint(large_solar_change) !=
+          runtime::detail::procedural_sky_ibl_fingerprint(atmosphere));
 
     const auto& atmosphere_settings = atmosphere.settings;
     CHECK(std::abs(runtime::runtime_atmosphere_density_scale(0.0F, atmosphere_settings) - 1.0F) < 1e-6F);
