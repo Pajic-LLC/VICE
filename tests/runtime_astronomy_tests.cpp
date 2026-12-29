@@ -31,6 +31,14 @@ int main() {
         0U, equator_noon, 100'000.0F
     );
     CHECK(high_altitude.star_visibility > 0.999F);
+    const auto cruise_altitude = runtime::evaluate_runtime_celestial_frame(
+        0U, equator_noon, 12'000.0F
+    );
+    CHECK(cruise_altitude.star_visibility < 0.001F);
+    const auto half_day = runtime::evaluate_runtime_celestial_frame(
+        43'200U * world::world_ticks_per_second, equator_noon
+    );
+    CHECK(std::abs(half_day.moon_direction.y - noon.moon_direction.y) > 0.25F);
 
     const runtime::RuntimeAstronomySettings miami{
         .epoch_unix_seconds = equator_noon.epoch_unix_seconds,
