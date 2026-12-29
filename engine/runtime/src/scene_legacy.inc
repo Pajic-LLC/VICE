@@ -2302,6 +2302,7 @@ std::optional<RuntimeCameraView> primary_camera_view(
 
 struct RuntimeSceneRenderer::State {
     std::filesystem::path builtin_shader_root;
+    RuntimeAstronomySettings astronomy_settings{};
     struct MeshGpu {
         std::unique_ptr<render::Buffer> vertices;
         std::unique_ptr<render::Buffer> indices;
@@ -3356,6 +3357,19 @@ bool RuntimeSceneRenderer::resize(
     state_->depth_height = metrics.drawable_height;
     state_->bloom_width = bloom_width;
     state_->bloom_height = bloom_height;
+    if (diagnostics != nullptr) diagnostics->clear();
+    return true;
+}
+
+bool RuntimeSceneRenderer::set_astronomy_settings(
+    RuntimeAstronomySettings settings,
+    std::string* const diagnostics
+) {
+    if (state_ == nullptr || !runtime_astronomy_settings_valid(settings)) {
+        set_diagnostics(diagnostics, "Runtime astronomy requires a finite epoch and latitude/longitude within their valid ranges.");
+        return false;
+    }
+    state_->astronomy_settings = settings;
     if (diagnostics != nullptr) diagnostics->clear();
     return true;
 }
