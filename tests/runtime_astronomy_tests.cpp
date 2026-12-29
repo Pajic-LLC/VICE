@@ -62,10 +62,14 @@ int main() {
 
     auto retrograde = equator_noon;
     retrograde.rotation_period_seconds = -86'164.0905;
-    const auto retrograde_half_day = runtime::evaluate_runtime_celestial_frame(
-        43'200U * world::world_ticks_per_second, retrograde
+    const auto normal_quarter_day = runtime::evaluate_runtime_celestial_frame(
+        21'600U * world::world_ticks_per_second, equator_noon
     );
-    CHECK(std::abs(retrograde_half_day.sin_local_sidereal - half_day.sin_local_sidereal) > 0.5F);
+    const auto retrograde_quarter_day = runtime::evaluate_runtime_celestial_frame(
+        21'600U * world::world_ticks_per_second, retrograde
+    );
+    CHECK(std::abs(retrograde_quarter_day.cos_local_sidereal -
+                   normal_quarter_day.cos_local_sidereal) > 1.0F);
     CHECK(std::abs(
         std::hypot(std::hypot(miami_frame.sun_direction.x, miami_frame.sun_direction.y),
                    miami_frame.sun_direction.z) - 1.0F
