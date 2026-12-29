@@ -257,7 +257,7 @@ RuntimeCelestialFrame evaluate_runtime_celestial_frame(
     );
     frame.moon_illumination = static_cast<float>(0.5 * (1.0 - sun_dot_moon));
 
-    const auto moon_orbit = lunar_ecliptic(days, solar_mean_anomaly, solar_mean_longitude);
+    const auto& moon_orbit = moon_ecliptic;
     const double moon_distance_km = moon_orbit.distance_earth_radii * earth_radius_km;
     frame.moon_angular_radius_radians = static_cast<float>(std::asin(std::clamp(
         moon_radius_km / std::max(moon_distance_km, moon_radius_km), 0.0, 1.0
