@@ -218,7 +218,11 @@ bool validate(const Manifest& manifest, std::string* const diagnostics) {
             astronomy.observer_latitude_degrees < -90.0 ||
             astronomy.observer_latitude_degrees > 90.0 ||
             astronomy.observer_longitude_degrees < -180.0 ||
-            astronomy.observer_longitude_degrees > 180.0) {
+            astronomy.observer_longitude_degrees > 180.0 ||
+            !std::isfinite(astronomy.planetary_radius_m) ||
+            astronomy.planetary_radius_m < 1'000.0 ||
+            !std::isfinite(astronomy.atmospheric_scale_height_m) ||
+            astronomy.atmospheric_scale_height_m < 1.0) {
             return fail("Project astronomy requires a finite UTC epoch, latitude in [-90, 90], and longitude in [-180, 180].");
         }
     }
@@ -319,7 +323,13 @@ LoadResult parse_manifest(const std::string_view text) {
                 return fail("astronomy requires UTC epoch seconds, latitude degrees, and longitude degrees.");
             }
             stream >> std::ws;
-            if (!stream.eof()) return fail("astronomy contains trailing data.");
+            if (!stream.eof()) {
+                if (!(stream >> astronomy.planetary_radius_m >> astronomy.atmospheric_scale_height_m)) {
+                    return fail("astronomy planet profile requires both radius metres and atmospheric scale-height metres.");
+                }
+                stream >> std::ws;
+                if (!stream.eof()) return fail("astronomy contains trailing data.");
+            }
             manifest.astronomy = astronomy;
             astronomy_seen = true;
         } else {
@@ -377,7 +387,9 @@ std::string serialize_manifest(const Manifest& manifest) {
         output << std::setprecision(17)
                << "astronomy " << normalized.astronomy->epoch_unix_seconds << ' '
                << normalized.astronomy->observer_latitude_degrees << ' '
-               << normalized.astronomy->observer_longitude_degrees << '\n';
+               << normalized.astronomy->observer_longitude_degrees << ' '
+               << normalized.astronomy->planetary_radius_m << ' '
+               << normalized.astronomy->atmospheric_scale_height_m << '\n';
     }
     return output.str();
 }
