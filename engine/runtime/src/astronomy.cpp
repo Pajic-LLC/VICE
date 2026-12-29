@@ -11,7 +11,6 @@ namespace {
 
 constexpr double pi = std::numbers::pi_v<double>;
 constexpr double degrees_to_radians = pi / 180.0;
-constexpr double radians_to_degrees = 180.0 / pi;
 constexpr double seconds_per_day = 86'400.0;
 constexpr double julian_unix_epoch = 2'440'587.5;
 constexpr double earth_radius_km = 6'378.14;
