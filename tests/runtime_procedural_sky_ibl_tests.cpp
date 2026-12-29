@@ -84,6 +84,14 @@ int main() {
     CHECK(std::abs(runtime::runtime_atmosphere_horizon_dip(0.0F, atmosphere_settings)) < 1e-6F);
     const float space_horizon_dip = runtime::runtime_atmosphere_horizon_dip(100'000.0F, atmosphere_settings);
     CHECK(space_horizon_dip > 0.16F && space_horizon_dip < 0.19F);
+    auto smaller_planet = atmosphere_settings;
+    smaller_planet.planetary_radius_m = 3'000'000.0F;
+    CHECK(runtime::runtime_atmosphere_horizon_dip(100'000.0F, smaller_planet) > space_horizon_dip);
+    auto thicker_atmosphere = atmosphere_settings;
+    thicker_atmosphere.rayleigh_scale_height_m = 10'000.0F;
+    CHECK(std::abs(runtime::runtime_atmosphere_density_scale(
+        10'000.0F, thicker_atmosphere
+    ) - std::exp(-1.0F)) < 1e-5F);
 
     const auto sea_level_sky = runtime::evaluate_runtime_sky_radiance({0.0F, 1.0F, 0.0F}, atmosphere);
     const auto high_altitude_sky = runtime::evaluate_runtime_sky_radiance(
