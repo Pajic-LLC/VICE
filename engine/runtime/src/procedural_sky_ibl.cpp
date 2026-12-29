@@ -475,7 +475,6 @@ std::uint64_t procedural_sky_ibl_fingerprint(const RuntimeAtmosphereFrame& atmos
     // The visible solar disc tracks every simulation frame. The expensive
     // diffuse/specular environment bake only refreshes after the sun moves by
     // roughly one degree, rather than rebuilding CPU/GPU IBL every frame.
-    constexpr float solar_ibl_direction_steps = 64.0F;
     const auto quantize_solar_direction = [](const float value) {
         return std::round(value * 64.0F) / 64.0F;
     };
