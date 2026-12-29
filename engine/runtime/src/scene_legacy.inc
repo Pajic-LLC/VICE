@@ -1501,9 +1501,33 @@ float runtime_atmosphere_transmittance(
     return runtime_atmosphere_height_transmittance(base, base, distance, settings);
 }
 
+float runtime_atmosphere_density_scale(
+    const float camera_altitude_m,
+    const RuntimeAtmosphereSettings& settings
+) noexcept {
+    const float altitude = std::isfinite(camera_altitude_m)
+        ? std::max(camera_altitude_m, 0.0F) : 0.0F;
+    const float scale_height = std::isfinite(settings.rayleigh_scale_height_m)
+        ? std::max(settings.rayleigh_scale_height_m, 1.0F) : 8'500.0F;
+    return std::clamp(std::exp(-altitude / scale_height), 0.0F, 1.0F);
+}
+
+float runtime_atmosphere_horizon_dip(
+    const float camera_altitude_m,
+    const RuntimeAtmosphereSettings& settings
+) noexcept {
+    const float altitude = std::isfinite(camera_altitude_m)
+        ? std::max(camera_altitude_m, 0.0F) : 0.0F;
+    const float radius = std::isfinite(settings.planetary_radius_m)
+        ? std::max(settings.planetary_radius_m, 1.0F) : 6'371'000.0F;
+    const float cosine = radius / (radius + altitude);
+    return std::acos(std::clamp(cosine, 0.0F, 1.0F));
+}
+
 math::Vec3 evaluate_runtime_sky_radiance(
     math::Vec3 view_direction,
     const RuntimeAtmosphereFrame& atmosphere,
+    const float camera_altitude_m,
     const bool include_sun_disk
 ) noexcept {
     constexpr float pi = 3.14159265358979323846F;
@@ -1521,6 +1545,8 @@ math::Vec3 evaluate_runtime_sky_radiance(
     const float g = std::clamp(settings.mie_anisotropy, 0.0F, 0.98F);
     const float sun_radius = std::max(settings.sun_angular_radius, 0.0001F);
     const float horizon_falloff = std::max(settings.horizon_falloff, 0.01F);
+    const float atmosphere_density = runtime_atmosphere_density_scale(camera_altitude_m, settings);
+    const float horizon_dip = runtime_atmosphere_horizon_dip(camera_altitude_m, settings);
     const float mu = std::clamp(math::dot(view_direction, sun_direction), -1.0F, 1.0F);
     const float rayleigh_phase = (3.0F / (16.0F * pi)) * (1.0F + mu * mu);
     const float mie_denominator = std::max(1.0F + g * g - 2.0F * g * mu, 0.0001F);
@@ -1538,7 +1564,12 @@ math::Vec3 evaluate_runtime_sky_radiance(
         1.0F
     );
     const float sun_disk = disk_t * disk_t * (3.0F - 2.0F * disk_t);
-    const float sky_t = std::clamp((view_direction.y + 0.08F) / 0.105F, 0.0F, 1.0F);
+    // A spherical planet lowers the visible horizon as the camera climbs.
+    const float sky_t = std::clamp(
+        (view_direction.y + std::sin(horizon_dip) + 0.08F) / 0.105F,
+        0.0F,
+        1.0F
+    );
     const float sky_weight = sky_t * sky_t * (3.0F - 2.0F * sky_t);
     const float sun_height = std::clamp(sun_direction.y * 0.5F + 0.5F, 0.0F, 1.0F);
 
@@ -1565,9 +1596,9 @@ math::Vec3 evaluate_runtime_sky_radiance(
         const float scatter =
             (beta_rayleigh[channel] * rayleigh_phase + beta_mie * mie_phase) *
             air_mass * 24.0F * (0.35F + 0.65F * (1.0F - extinction));
-        float sky = sun_color[channel] * sun_intensity * scatter;
+        float sky = sun_color[channel] * sun_intensity * scatter * atmosphere_density;
         const float horizon_tint = channel == 0U ? 0.018F : (channel == 1U ? 0.011F : 0.006F);
-        sky += sun_color[channel] * sun_intensity * horizon * horizon_tint;
+        sky += sun_color[channel] * sun_intensity * horizon * horizon_tint * atmosphere_density;
         if (include_sun_disk) {
             sky += sun_color[channel] * sun_intensity * sun_disk * 7.5F;
         }
@@ -1585,14 +1616,22 @@ math::Vec3 evaluate_runtime_sky_radiance(
     math::Vec3 view_direction,
     const RuntimeAtmosphereFrame& atmosphere
 ) noexcept {
-    return evaluate_runtime_sky_radiance(view_direction, atmosphere, true);
+    return evaluate_runtime_sky_radiance(view_direction, atmosphere, 0.0F, true);
+}
+
+math::Vec3 evaluate_runtime_sky_radiance(
+    math::Vec3 view_direction,
+    const RuntimeAtmosphereFrame& atmosphere,
+    const float camera_altitude_m
+) noexcept {
+    return evaluate_runtime_sky_radiance(view_direction, atmosphere, camera_altitude_m, true);
 }
 
 math::Vec3 evaluate_runtime_sky_lighting_radiance(
     math::Vec3 view_direction,
     const RuntimeAtmosphereFrame& atmosphere
 ) noexcept {
-    return evaluate_runtime_sky_radiance(view_direction, atmosphere, false);
+    return evaluate_runtime_sky_radiance(view_direction, atmosphere, 0.0F, false);
 }
 
 std::vector<RuntimeReflectionProbe> collect_runtime_reflection_probes(const world::World& world) {
@@ -5323,6 +5362,15 @@ bool RuntimeSceneRenderer::render_legacy(
     sky_constants.ground_albedo[3] = 1.0F;
     sky_constants.background_parameters[0] = global_environment.rotation_radians;
     sky_constants.background_parameters[1] = global_environment.background_intensity;
+    const float camera_altitude_m = static_cast<float>(std::max(
+        camera_global_position.y - static_cast<double>(atmosphere.settings.fog_base_height), 0.0
+    ));
+    // Compute these once per frame. The sky shader only receives two scalar
+    // terms, avoiding per-pixel exponentials or any additional GPU passes.
+    sky_constants.background_parameters[2] =
+        runtime_atmosphere_density_scale(camera_altitude_m, atmosphere.settings);
+    sky_constants.background_parameters[3] =
+        runtime_atmosphere_horizon_dip(camera_altitude_m, atmosphere.settings);
     if (!state_->sky_constants->write(0U, std::as_bytes(std::span{&sky_constants, 1}))) {
         set_diagnostics(diagnostics, "VICE Runtime could not update sky/atmosphere constants.");
         return false;
