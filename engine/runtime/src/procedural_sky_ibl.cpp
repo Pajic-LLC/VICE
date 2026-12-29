@@ -472,9 +472,16 @@ void append_rgba16f(
 
 std::uint64_t procedural_sky_ibl_fingerprint(const RuntimeAtmosphereFrame& atmosphere) noexcept {
     std::uint64_t hash = 14'695'981'039'346'656'037ULL;
-    hash = mix_fingerprint(hash, atmosphere.sun_direction.x);
-    hash = mix_fingerprint(hash, atmosphere.sun_direction.y);
-    hash = mix_fingerprint(hash, atmosphere.sun_direction.z);
+    // The visible solar disc tracks every simulation frame. The expensive
+    // diffuse/specular environment bake only refreshes after the sun moves by
+    // roughly one degree, rather than rebuilding CPU/GPU IBL every frame.
+    constexpr float solar_ibl_direction_steps = 64.0F;
+    const auto quantize_solar_direction = [](const float value) {
+        return std::round(value * solar_ibl_direction_steps) / solar_ibl_direction_steps;
+    };
+    hash = mix_fingerprint(hash, quantize_solar_direction(atmosphere.sun_direction.x));
+    hash = mix_fingerprint(hash, quantize_solar_direction(atmosphere.sun_direction.y));
+    hash = mix_fingerprint(hash, quantize_solar_direction(atmosphere.sun_direction.z));
     hash = mix_fingerprint(hash, atmosphere.sun_color.x);
     hash = mix_fingerprint(hash, atmosphere.sun_color.y);
     hash = mix_fingerprint(hash, atmosphere.sun_color.z);
