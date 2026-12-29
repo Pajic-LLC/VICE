@@ -477,7 +477,7 @@ std::uint64_t procedural_sky_ibl_fingerprint(const RuntimeAtmosphereFrame& atmos
     // roughly one degree, rather than rebuilding CPU/GPU IBL every frame.
     constexpr float solar_ibl_direction_steps = 64.0F;
     const auto quantize_solar_direction = [](const float value) {
-        return std::round(value * solar_ibl_direction_steps) / solar_ibl_direction_steps;
+        return std::round(value * 64.0F) / 64.0F;
     };
     hash = mix_fingerprint(hash, quantize_solar_direction(atmosphere.sun_direction.x));
     hash = mix_fingerprint(hash, quantize_solar_direction(atmosphere.sun_direction.y));
