@@ -36,8 +36,11 @@ orientation; World ticks advance from that instant.
 
 The first Runtime implementation derives a low-precision Sun and Moon
 ephemeris, lunar illumination and angular radius, local sidereal rotation, and
-a deterministic procedural star field. It is a visual system, not a navigation
-or flight-planning ephemeris. Authored directional lighting remains
+a deterministic procedural star field. The observer frame supports a configured
+spin period, axial tilt and prime meridian, but the current solar orbital path
+and lunar satellite elements remain Earth-oriented approximations; this is not
+yet an ephemeris for arbitrary real Solar System planets. It is a visual system,
+not a navigation or flight-planning ephemeris. Authored directional lighting remains
 authoritative. An authored HDR global environment remains authoritative for
 the sky background and suppresses automatic Moon/star overlays.
 
