@@ -1,4 +1,5 @@
 #include <vice/runtime/scene.hpp>
+#include "tone_map_frame_constants.hpp"
 #include <vice/render/constant_ring.hpp>
 #include <vice/render/dynamic_resolution.hpp>
 #include <vice/render/upscaler.hpp>
@@ -426,21 +427,7 @@ static constexpr std::array tone_map_fragment_resources{
     },
 };
 
-struct ToneMapConstants {
-    float exposure = 1.0F;
-    float vignette_intensity = runtime_default_vignette_intensity;
-    float vignette_inner = 0.35F;
-    float vignette_outer = 1.50F;
-    float background_blur_pixels = 0.0F;
-    float blur_padding[3]{};
-    float contrast = 1.06F;
-    float saturation = 0.94F;
-    float temperature = 0.035F;
-    float tint = 0.0F;
-    float lift[4]{0.0F, 0.0F, 0.0F, 0.0F};
-    float gamma[4]{1.0F, 1.0F, 1.0F, 0.0F};
-    float gain[4]{1.0F, 1.0F, 1.0F, 0.0F};
-};
+using detail::ToneMapConstants;
 
 struct BloomConstants {
     float texel_size[2]{1.0F, 1.0F};
@@ -3358,16 +3345,8 @@ bool RuntimeSceneRenderer::set_exposure(
         set_diagnostics(diagnostics, "Runtime exposure must be finite and greater than zero.");
         return false;
     }
-    const ToneMapConstants constants = make_tone_map_constants(
-        exposure,
-        state_->vignette_intensity,
-        state_->uploaded_blur_pixels,
-        state_->color_grade
-    );
-    if (!state_->tone_map_constants->write(0U, std::as_bytes(std::span{&constants, 1}))) {
-        set_diagnostics(diagnostics, "VICE Runtime could not update tone-map exposure.");
-        return false;
-    }
+    // The previously selected ring slot may still be submitted. Store only
+    // the requested state; the next frame uploads it after slot completion.
     state_->exposure = exposure;
     if (diagnostics != nullptr) diagnostics->clear();
     return true;
@@ -3429,16 +3408,8 @@ bool RuntimeSceneRenderer::set_color_grade(
         set_diagnostics(diagnostics, "Runtime color grade settings must be finite and physically usable.");
         return false;
     }
-    const ToneMapConstants constants = make_tone_map_constants(
-        state_->exposure,
-        state_->vignette_intensity,
-        state_->uploaded_blur_pixels,
-        settings
-    );
-    if (!state_->tone_map_constants->write(0U, std::as_bytes(std::span{&constants, 1}))) {
-        set_diagnostics(diagnostics, "VICE Runtime could not update color grade.");
-        return false;
-    }
+    // The previously selected ring slot may still be submitted. Store only
+    // the requested state; the next frame uploads it after slot completion.
     state_->color_grade = settings;
     if (diagnostics != nullptr) diagnostics->clear();
     return true;
@@ -3484,16 +3455,8 @@ bool RuntimeSceneRenderer::set_vignette(
         set_diagnostics(diagnostics, "Runtime vignette intensity must be finite and in [0, 1].");
         return false;
     }
-    const ToneMapConstants constants = make_tone_map_constants(
-        state_->exposure,
-        intensity,
-        state_->uploaded_blur_pixels,
-        state_->color_grade
-    );
-    if (!state_->tone_map_constants->write(0U, std::as_bytes(std::span{&constants, 1}))) {
-        set_diagnostics(diagnostics, "VICE Runtime could not update vignette intensity.");
-        return false;
-    }
+    // The previously selected ring slot may still be submitted. Store only
+    // the requested state; the next frame uploads it after slot completion.
     state_->vignette_intensity = intensity;
     if (diagnostics != nullptr) diagnostics->clear();
     return true;
@@ -3542,16 +3505,16 @@ bool RuntimeSceneRenderer::render_legacy(
         return true;
     }
     if (!resize(metrics, diagnostics)) return false;
-    // Ring slots start empty. Write the current grade, exposure, and blur into
-    // the active slot so every in-flight frame sees the same tone-map state.
-    const ToneMapConstants constants = make_tone_map_constants(
+    // The live swapchain rotates independently allocated uniform buffers.
+    // A global blur-dirty flag cannot establish which slot holds valid values.
+    const ToneMapConstants frame_tone_map = make_tone_map_constants(
         state_->exposure,
         state_->vignette_intensity,
         state_->background_blur_pixels,
         state_->color_grade
     );
-    if (!state_->tone_map_constants->write(0U, std::as_bytes(std::span{&constants, 1}))) {
-        set_diagnostics(diagnostics, "VICE Runtime could not update tone-map constants.");
+    if (!detail::upload_tone_map_frame_constants(*state_->tone_map_constants, frame_tone_map)) {
+        set_diagnostics(diagnostics, "VICE Runtime could not update frame tone-map constants.");
         return false;
     }
     state_->uploaded_blur_pixels = state_->background_blur_pixels;
