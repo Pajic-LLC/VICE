@@ -212,7 +212,7 @@ bool validate(const Manifest& manifest, std::string* const diagnostics) {
     }
     if (manifest.astronomy) {
         const auto& astronomy = *manifest.astronomy;
-        if (!std::isfinite(astronomy.epoch_unix_seconds) ||
+        if (!std::isfinite(astronomy.epoch_unix_seconds) || std::abs(astronomy.epoch_unix_seconds) > 1.0e13 ||
             !std::isfinite(astronomy.observer_latitude_degrees) ||
             !std::isfinite(astronomy.observer_longitude_degrees) ||
             astronomy.observer_latitude_degrees < -90.0 ||
@@ -220,11 +220,11 @@ bool validate(const Manifest& manifest, std::string* const diagnostics) {
             astronomy.observer_longitude_degrees < -180.0 ||
             astronomy.observer_longitude_degrees > 180.0 ||
             !std::isfinite(astronomy.planetary_radius_m) ||
-            astronomy.planetary_radius_m < 1'000.0 ||
+            astronomy.planetary_radius_m < 1'000.0 || astronomy.planetary_radius_m > 1.0e12 ||
             !std::isfinite(astronomy.atmospheric_scale_height_m) ||
-            astronomy.atmospheric_scale_height_m < 1.0 ||
+            astronomy.atmospheric_scale_height_m < 1.0 || astronomy.atmospheric_scale_height_m > 1.0e9 ||
             !std::isfinite(astronomy.rotation_period_seconds) ||
-            std::abs(astronomy.rotation_period_seconds) < 1.0 ||
+            std::abs(astronomy.rotation_period_seconds) < 1.0 || std::abs(astronomy.rotation_period_seconds) > 1.0e9 ||
             !std::isfinite(astronomy.axial_tilt_degrees) ||
             astronomy.axial_tilt_degrees < 0.0 || astronomy.axial_tilt_degrees > 180.0 ||
             !std::isfinite(astronomy.prime_meridian_degrees_at_j2000)) {
