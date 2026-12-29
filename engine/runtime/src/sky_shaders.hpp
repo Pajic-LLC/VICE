@@ -108,7 +108,7 @@ float3 vice_equatorial_star_direction(float3 view_direction) {
     const float cos_sidereal = celestial_star_transform.w;
     const float east = view_direction.x;
     const float up = view_direction.y;
-    const float north = view_direction.z;
+    const float north = -view_direction.z;
     return normalize(float3(
         -sin_sidereal * east - sin_latitude * cos_sidereal * north +
             cos_latitude * cos_sidereal * up,
@@ -129,7 +129,7 @@ float3 vice_procedural_stars(float3 view_direction) {
     );
     const float selected = step(0.994, vice_star_hash(cell + 131.0));
     const float distance_to_star = length(local - random_position);
-    const float star_disc = 1.0 - smoothstep(0.025, 0.105, distance_to_star);
+    const float star_disc = 1.0 - smoothstep(0.04, 0.19, distance_to_star);
     const float magnitude = lerp(0.18, 1.35, vice_star_hash(cell + 197.0));
     return float3(0.72, 0.82, 1.0) * star_disc * selected * magnitude;
 }
@@ -295,7 +295,7 @@ float3 vice_equatorial_star_direction(float3 view_direction, constant SkyFrame& 
     const float cos_sidereal = frame.celestial_star_transform.w;
     const float east = view_direction.x;
     const float up = view_direction.y;
-    const float north = view_direction.z;
+    const float north = -view_direction.z;
     return normalize(float3(
         -sin_sidereal * east - sin_latitude * cos_sidereal * north +
             cos_latitude * cos_sidereal * up,
@@ -316,7 +316,7 @@ float3 vice_procedural_stars(float3 view_direction, constant SkyFrame& frame) {
     );
     const float selected = step(0.994f, vice_star_hash(cell + 131.0f));
     const float distance_to_star = length(local - random_position);
-    const float star_disc = 1.0f - smoothstep(0.025f, 0.105f, distance_to_star);
+    const float star_disc = 1.0f - smoothstep(0.04f, 0.19f, distance_to_star);
     const float magnitude = mix(0.18f, 1.35f, vice_star_hash(cell + 197.0f));
     return float3(0.72f, 0.82f, 1.0f) * star_disc * selected * magnitude;
 }
