@@ -202,7 +202,12 @@ bool runtime_astronomy_settings_valid(const RuntimeAstronomySettings& settings) 
         settings.observer_longitude_degrees <= 180.0 &&
         std::isfinite(settings.planetary_radius_m) && settings.planetary_radius_m >= 1'000.0 &&
         std::isfinite(settings.atmospheric_scale_height_m) &&
-        settings.atmospheric_scale_height_m >= 1.0;
+        settings.atmospheric_scale_height_m >= 1.0 &&
+        std::isfinite(settings.rotation_period_seconds) &&
+        std::abs(settings.rotation_period_seconds) >= 1.0 &&
+        std::isfinite(settings.axial_tilt_degrees) &&
+        settings.axial_tilt_degrees >= 0.0 && settings.axial_tilt_degrees <= 180.0 &&
+        std::isfinite(settings.prime_meridian_degrees_at_j2000);
 }
 
 RuntimeCelestialFrame evaluate_runtime_celestial_frame(
@@ -217,11 +222,10 @@ RuntimeCelestialFrame evaluate_runtime_celestial_frame(
     const double unix_seconds = settings.epoch_unix_seconds + simulation_seconds;
     const double julian_day = julian_unix_epoch + unix_seconds / seconds_per_day;
     const double days = julian_day - 2'451'545.0;
-    const double centuries = days / 36'525.0;
 
     const double latitude = settings.observer_latitude_degrees * degrees_to_radians;
     const double longitude = settings.observer_longitude_degrees;
-    const double obliquity = (23.439291 - 0.0000004 * days) * degrees_to_radians;
+    const double obliquity = settings.axial_tilt_degrees * degrees_to_radians;
     const auto sun_ecliptic = solar_ecliptic(days);
     const double solar_mean_anomaly =
         wrap_degrees(357.528 + 0.9856003 * days) * degrees_to_radians;
@@ -231,13 +235,11 @@ RuntimeCelestialFrame evaluate_runtime_celestial_frame(
         sun_ecliptic.longitude, sun_ecliptic.latitude, obliquity
     );
 
-    const double greenwich_sidereal_degrees = wrap_degrees(
-        280.46061837 + 360.98564736629 * days +
-        0.000387933 * centuries * centuries -
-        centuries * centuries * centuries / 38'710'000.0
-    );
+    constexpr double j2000_unix_seconds = 946'728'000.0;
+    const double body_rotation_degrees = settings.prime_meridian_degrees_at_j2000 +
+        ((unix_seconds - j2000_unix_seconds) / settings.rotation_period_seconds) * 360.0;
     const double local_sidereal = wrap_radians(
-        (greenwich_sidereal_degrees + longitude) * degrees_to_radians
+        (wrap_degrees(body_rotation_degrees) + longitude) * degrees_to_radians
     );
 
     RuntimeCelestialFrame frame;
