@@ -1596,14 +1596,22 @@ math::Vec3 evaluate_runtime_sky_radiance(
         const float scatter =
             (beta_rayleigh[channel] * rayleigh_phase + beta_mie * mie_phase) *
             air_mass * 24.0F * (0.35F + 0.65F * (1.0F - extinction));
-        float sky = sun_color[channel] * sun_intensity * scatter * atmosphere_density;
+        const float solar_horizon_visibility = std::clamp(
+            (std::sin(horizon_dip) +
+             sun_direction.y + 0.12F) / 0.16F, 0.0F, 1.0F
+        );
+        const float solar_visibility_smooth = solar_horizon_visibility * solar_horizon_visibility *
+            (3.0F - 2.0F * solar_horizon_visibility);
+        float sky = sun_color[channel] * sun_intensity * scatter * atmosphere_density *
+            solar_visibility_smooth;
         const float horizon_tint = channel == 0U ? 0.018F : (channel == 1U ? 0.011F : 0.006F);
-        sky += sun_color[channel] * sun_intensity * horizon * horizon_tint * atmosphere_density;
+        sky += sun_color[channel] * sun_intensity * horizon * horizon_tint * atmosphere_density *
+            solar_visibility_smooth;
         if (include_sun_disk) {
             sky += sun_color[channel] * sun_intensity * sun_disk * 7.5F;
         }
         const float ground_radiance = ground[channel] * sun_color[channel] *
-            (0.12F + sun_intensity * 0.07F * sun_height);
+            (0.12F + sun_intensity * 0.07F * sun_height) * solar_visibility_smooth;
         output[channel] = std::max(
             ground_radiance + (sky - ground_radiance) * sky_weight,
             0.0F
