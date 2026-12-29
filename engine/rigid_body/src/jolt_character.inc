@@ -81,7 +81,7 @@ public:
 
     bool ShouldCollide(const JPH::BodyID& body_id) const override {
         const auto* body = impl_.find(body_id);
-        if (body == nullptr) {
+        if (body == nullptr || impl_.scoped(body_id)) {
             return false;
         }
         if(std::find(filter_.excluded_participants.begin(),filter_.excluded_participants.end(),body->participant)!=filter_.excluded_participants.end()) return false;

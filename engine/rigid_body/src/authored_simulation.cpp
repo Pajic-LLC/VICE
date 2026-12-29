@@ -1,5 +1,6 @@
 #include <vice/rigid_body/authored_simulation.hpp>
 #include <vice/presentation/system.hpp>
+#include <vice/rigid_body/detail/scoped_contact_step.hpp>
 
 #include <algorithm>
 #include <cmath>
@@ -151,6 +152,25 @@ struct AuthoredSimulation::State {
     bool initial_peers_clear(world::PersistentId,world::RegionId,std::span<const ragdoll::Pose>,std::span<const ragdoll::Part>)const noexcept;
     bool post_articulation()noexcept;
     bool complete_articulated_return(ArticulatedRecord&,const world::AnimationPlayer&,bool);
+    struct ClipRequest {
+        world::PersistentId target{};
+        std::uint64_t activation=0;
+        world::AnimationPlayer playback{};
+        world::SpatialState spatial{};
+        world::AuthoredTransform transform{};
+        math::Vec3 from{},to{};
+    };
+    struct ClipSlot {
+        world::PersistentId owner{};world::EntityId generation{};unsigned index=0;
+        ClipContactProfile profile{};
+        std::optional<ClipRequest> pending;
+        Domain* domain=nullptr;simulation::ParticipantId projection{};
+        std::optional<ClipContactReceipt> receipt;
+        std::optional<std::pair<std::uint64_t,double>> consumed;bool seedable=true;
+    };
+    std::vector<ClipSlot> clip_slots;
+    bool prepare_clip_contacts();
+    bool retire_clip_contacts(bool publish)noexcept;
     double accumulator = 0;
     bool unpublished_step = false;
 
@@ -262,6 +282,7 @@ struct AuthoredSimulation::State {
 #include "authored_vehicles.inc"
 #include "authored_attachments.inc"
 #include "authored_articulation.inc"
+#include "authored_clip_contact.inc"
 
 AuthoredSimulation::AuthoredSimulation() : state_{std::make_unique<State>()} {}
 AuthoredSimulation::~AuthoredSimulation() = default;
@@ -509,6 +530,15 @@ bool AuthoredSimulation::reset(world::World& world, jobs::Scheduler& jobs, std::
 }
 
 bool AuthoredSimulation::step(std::string* diagnostics) {
+    // Do not allow requests or receipts from a failed validation/solver step
+    // to leak into a later run after a caller repairs the World.
+    struct Discard {
+        State* s;bool completed=false;
+        ~Discard(){if(!completed)for(auto& sl:s->clip_slots){
+            if(!sl.domain)sl.pending.reset();
+            sl.receipt.reset();sl.consumed.reset();sl.seedable=false;
+        }}
+    } contacts{state_.get()};
     if (!state_->world) return fail(diagnostics, "Authored simulation has not been initialized.");
     if(state_->world->material_revision()!=state_->material_revision)return fail(diagnostics,"Shared materials changed; reset the simulation.");
     if(state_->unpublished_step) return fail(diagnostics,"The previous solver step could not publish; reset the simulation.");
@@ -594,7 +624,10 @@ bool AuthoredSimulation::step(std::string* diagnostics) {
         region.domain->set_fidelity(fidelity(current->fidelity));
     }
     if(!state_->drive_vehicles()) {state_->unpublished_step=true;return fail(diagnostics,"Could not apply vehicle forces; reset the simulation.");}
-    state_->coordinator.step();
+    if(!detail::scoped_contact_step(state_->unpublished_step,
+        [&]{return state_->prepare_clip_contacts();},[&]{state_->coordinator.step();},
+        [&](bool publish)noexcept{return state_->retire_clip_contacts(publish);}))
+        return fail(diagnostics,"Contact staging or teardown failed; reset the simulation.");
     state_->unpublished_step=true;
     if(!state_->post_articulation())return fail(diagnostics,"Articulated solver pose ownership quarantined; cannot safely publish.");
     // Publish broken identity/state before handoff can move the released endpoints.
@@ -644,6 +677,7 @@ bool AuthoredSimulation::step(std::string* diagnostics) {
     if(!state_->publish_vehicles())return fail(diagnostics,"Could not publish vehicle state; reset the simulation.");
     state_->unpublished_step=false;
     if (diagnostics) diagnostics->clear();
+    contacts.completed=true;
     return true;
 }
 

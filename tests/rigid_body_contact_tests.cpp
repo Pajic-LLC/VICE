@@ -1,4 +1,6 @@
 #include <vice/rigid_body/rigid_body.hpp>
+#include <vice/rigid_body/detail/scoped_contact_step.hpp>
+#include <new>
 #include <vice/simulation/simulation.hpp>
 
 #include <cassert>
@@ -51,6 +53,54 @@ vice::simulation::Material material_with_rigid_properties(
 
 int main() {
     using namespace vice;
+
+    {
+        // A temporary, target-qualified pose collider is solver-only. Two
+        // independent dynamic bodies intersect the same geometry; precisely
+        // the permitted body generation may acquire a contact manifold.
+        auto d=rigid_body::Domain::create(simulation::DomainId{401},"scoped.clip.contact");
+        simulation::Coordinator c{1./120.}; assert(d&&c.register_domain(*d));
+        const simulation::ParticipantId a{10},b{11},projection{21};
+        rigid_body::BoxBodyDesc dynamic;dynamic.motion=rigid_body::MotionType::dynamic_body;
+        dynamic.half_extents={.2F,.2F,.2F};dynamic.position={-.6F,1,0};dynamic.participant=a;
+        assert(d->create_box(dynamic));dynamic.position.x=.6F;dynamic.participant=b;assert(d->create_box(dynamic));
+        rigid_body::BoxBodyDesc shot;shot.participant=projection;shot.motion=rigid_body::MotionType::kinematic_body;
+        shot.position={0,1,-.25F};shot.half_extents={.85F,.1F,.1F};shot.linear_velocity={0,0,5};
+        const simulation::ParticipantId targets[]={a};const simulation::ParticipantId duplicate[]={a,a};
+        assert(!d->create_scoped_contact_box(shot,{}));assert(!d->create_scoped_contact_box(shot,duplicate));
+        assert(d->create_scoped_contact_box(shot,targets));
+        assert(!d->raycast({{0,2,-.25F},{0,-1,0},2}));
+        c.step();bool found=false;
+        for(const auto& e:d->contact_events())if(e.first==projection||e.second==projection){
+            assert(e.kind==rigid_body::ContactKind::collision);
+            assert(e.first==a||e.second==a);found=true;
+        }
+        assert(found);
+        // Reusing the same public participant handle cannot transfer the old
+        // native generation's allowlist into a replacement body.
+        assert(d->destroy_body(a));dynamic.participant=a;dynamic.position.x=-.6F;assert(d->create_box(dynamic));
+        c.step();for(const auto& e:d->contact_events())
+            assert(e.phase==rigid_body::ContactPhase::ended||(e.first!=projection&&e.second!=projection));
+        assert(d->destroy_body(projection));assert(d->body_count()==2U);
+        shot.position={0,1,-.25F};assert(d->create_scoped_contact_box(shot,targets));
+        c.step();found=false;for(const auto& e:d->contact_events())
+            if((e.first==a&&e.second==projection)||(e.second==a&&e.first==projection))found|=e.phase!=rigid_body::ContactPhase::ended;
+        assert(found);assert(d->destroy_body(projection));assert(d->body_count()==2U);
+        // Fault the second slot after the first native Jolt body exists.
+        bool dirty=false,stepped=false,published=false;bool caught=false;
+        try{(void)rigid_body::detail::scoped_contact_step(dirty,[&]()->bool{
+            assert(d->create_scoped_contact_box(shot,targets));throw std::bad_alloc{};
+        },[&]{stepped=true;c.step();},[&](bool p)noexcept{
+            published=p;return d->destroy_body(projection);
+        });}catch(const std::bad_alloc&){caught=true;}
+        assert(caught&&dirty&&!stepped&&!published&&d->body_count()==2U);
+        assert(!rigid_body::detail::scoped_contact_step(dirty,[]{return true;},[&]{stepped=true;},
+            [](bool)noexcept{return true;}));assert(!stepped);
+        // An unsuccessful normal teardown also prevents any next solve.
+        dirty=false;assert(!rigid_body::detail::scoped_contact_step(dirty,[]{return true;},
+            []{},[](bool)noexcept{return false;}));assert(dirty);
+
+    }
 
     {
         auto domain = rigid_body::Domain::create(
