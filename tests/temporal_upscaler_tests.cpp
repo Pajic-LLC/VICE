@@ -41,16 +41,22 @@ int main() {
     require(spatial && temporal, "spatial and temporal requests must create a scaler");
     require(spatial->kind() != UpscalerKind::temporal, "spatial request selected temporal");
 
+    const char* require_temporal_env = std::getenv("VICE_REQUIRE_TEMPORAL_UPSCALER");
+    const bool require_temporal = require_temporal_env != nullptr && require_temporal_env[0] == '1';
     if (!temporal->temporal()) {
         require(temporal->kind() == UpscalerKind::spatial ||
                 temporal->kind() == UpscalerKind::bilinear,
             "unavailable temporal scaling must fall back");
-        std::cout << "temporal unavailable; fell back to " << upscaler_kind_name(temporal->kind())
-                  << '\n';
+        std::cout << "METALFX_TEMPORAL_UNAVAILABLE backend="
+                  << static_cast<int>(device->backend()) << " fallback="
+                  << upscaler_kind_name(temporal->kind()) << '\n';
+        if (require_temporal) return 2;
         return 0;
     }
 
     require(temporal->kind() == UpscalerKind::temporal, "temporal scaler kind");
+    std::cout << "METALFX_TEMPORAL_SUPPORTED backend="
+              << static_cast<int>(device->backend()) << " input=64x64 output=96x96\n";
     constexpr std::uint32_t in = 64, out = 96;
     const TextureUsage input_usage = TextureUsage::color_attachment | TextureUsage::sampled;
     auto color = device->create_texture(
@@ -123,6 +129,6 @@ int main() {
         }
     }
 
-    std::cout << "decorated temporal upscaler completed two HDR frames\n";
+    std::cout << "METALFX_TEMPORAL_ENCODED frames=2 format=rgba16_float\n";
     return 0;
 }
