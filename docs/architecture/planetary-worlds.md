@@ -10,14 +10,17 @@ extend this contract; it must not introduce a second world-position authority.
 The World clock is the only simulation-time source. Astronomical calculations
 consume its integer ticks plus an explicit UTC Unix epoch. Observer latitude
 and longitude are authored in the optional `astronomy <epoch_unix_seconds>
-<latitude_degrees> <longitude_degrees>` line in a `.viceproj` manifest and
-validated by the project loader. Hosts may still supply `RuntimeAstronomySettings`
+<latitude_degrees> <longitude_degrees> [planetary_radius_m scale_height_m]`
+line in a `.viceproj` manifest and validated by the project loader. The final
+two values default to the Earth-reference radius and scale height. Hosts may
+still supply `RuntimeAstronomySettings`
 directly when launching Runtime. The host machine's wall clock, time zone, IP
 address, and current geolocation are never sampled.
 
 For example, a South Florida project can author
-`astronomy 1735732800 25.86 -80.28`. This makes the simulation epoch
-2025-01-01 12:00:00 UTC at an observer near Hialeah; World ticks advance from
+`astronomy 1735732800 25.86 -80.28 6371000 8500`. This makes the simulation
+epoch 2025-01-01 12:00:00 UTC at an observer near Hialeah, with an Earth-sized
+reference body and an 8.5 km atmospheric scale height; World ticks advance from
 that instant.
 
 The first Runtime implementation derives a low-precision Sun and Moon
