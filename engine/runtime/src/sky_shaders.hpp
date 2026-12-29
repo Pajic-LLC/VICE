@@ -16,6 +16,9 @@ struct SkyConstants {
     float atmosphere_parameters[4]{};
     float ground_albedo[4]{};
     float background_parameters[4]{};
+    float celestial_moon_direction_illumination[4]{};
+    float celestial_star_transform[4]{};
+    float celestial_parameters[4]{};
 };
 
 static_assert(sizeof(SkyConstants) == 176U);
