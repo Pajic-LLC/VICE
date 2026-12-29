@@ -53,6 +53,14 @@ struct ArticulatedRenderHold {
     std::uint64_t activation = 0, solver_tick = 0;
     std::span<const ArticulatedNodePose> nodes; // borrowed until World mutation
 };
+// Returned only after the existing verified handoff. This is presentation data
+// in the actor's accepted root space, never an observation of the solver.
+inline constexpr double render_return_duration = 0.2;
+struct ArticulatedRenderReturn {
+    ArticulatedRenderHold source;
+    SpatialState accepted_root;
+    double fraction = 0;
+};
 struct RigPart {
     PersistentId root{};
     std::uint32_t node = 0;

@@ -170,5 +170,95 @@ int main(){try{
     CK(w.transition_articulated_pose(*third,4,world::ArticulatedPosePhase::return_verification));
     CK(!w.articulated_render_hold(*third)&&!presentation::sample_world_render_pose(w,*third,rig,q,held));
     CK(!w.set_region_fidelity({1},world::RegionFidelity::reduced)&&!world::encode_world_snapshot(w.snapshot()));
+
+    // A completed lease is the only source of an optional, render-only decaying
+    // residual. Exercise active, default, stale, unobserved and cancelled paths.
+    {
+        const auto trial = [&](bool enable,auto check) {
+            world::World local;
+            CK(local.restore(base_snapshot));
+            const auto actor=*local.find(id(1)); const auto other=*local.find(id(2));
+            const auto wp=*local.find(id(3)),rp=*local.find(id(5));
+            auto sp=*local.spatial_state(actor); const auto original=sp;
+            world::AuthoredTransform yaw{};yaw.rotation={0,.70710678F,0,.70710678F};
+            CK(local.set_authored_transform(actor,yaw));
+            CK(local.reserve_articulated_pose(actor,11,node_ids));
+            CK(!local.arm_articulated_render_return(actor,11)); // reserved, no observed physics
+            CK(local.publish_articulated_pose(actor,11,19,nodes));
+            CK(!local.arm_articulated_render_return(other,11)&&!local.arm_articulated_render_return(actor,10));
+            if(enable) CK(local.arm_articulated_render_return(actor,11));
+            CK(local.transition_articulated_pose(actor,11,world::ArticulatedPosePhase::return_verification));
+            CK(!local.arm_articulated_render_return(actor,11));
+            auto p=*local.animation(actor);p.clip=1;p.playing=true;p.looping=false;p.rate=1.0F;
+            sp.global_position.x+=.125;sp.global_position.z-=.25;
+            CK(local.stage_articulated_return(actor,11,sp,*local.character(actor),p));
+            std::array<world::ArticulatedReturnPart,2> handoff{{{wp,sp,{}},{rp,sp,{}}}};
+            CK(!local.release_articulated_pose(actor,11)&&!local.articulated_render_return(actor));
+            CK(local.publish_articulated_return_parts(actor,11,handoff));
+            std::vector<presentation::Pose> last,target,display;
+            CK(presentation::sample_world_render_pose(local,actor,rig,p,last));
+            CK(local.release_articulated_pose(actor,11)&&local.articulated_solver_clear()&&world::encode_world_snapshot(local.snapshot()));
+            CK(!local.articulated_render_hold(actor)&&!local.articulated_owned(actor)&&!local.articulated_pose(actor)&&!local.articulated_render_return(other));
+            CK(presentation::sample_world_pose(local,actor,rig,p,target));
+            CK(presentation::sample_world_render_pose(local,actor,rig,p,display));
+            for (std::size_t n=0;n<display.size();++n) {
+                const auto a=display[n].translation,b=(enable?last:target)[n].translation;
+                CK(near(a.x,b.x)&&near(a.y,b.y)&&near(a.z,b.z));
+            }
+            CK(local.articulated_render_return(actor).has_value()==enable);
+            check(local,actor,sp,p,last,target);
+        };
+        const auto noop=[](auto&&...){};
+        trial(false,noop);
+        trial(true,[&](auto& local,auto actor,auto,auto p,auto& last,auto& target){
+            runtime::RuntimeSkinningCache hold_cache;CK(hold_cache.reset(folder));
+            const auto draw=[&](){runtime::SkinningMeshView result;hold_cache.begin_frame();CK(hold_cache.evaluate(local,id(3),mesh,result));hold_cache.end_frame();const auto& pos=result.asset->vertices[0].position;return std::array{pos[0],pos[1],pos[2]};};
+            const auto initial=draw();
+            p.time=.1;CK(local.set_animation(actor,p));
+            CK(near(local.articulated_render_return(actor)->fraction,.5));
+            std::vector<presentation::Pose> render,expected,regular;
+            CK(presentation::sample_world_visual_pose(local,actor,rig,p,regular));
+            CK(presentation::sample_world_render_pose(local,actor,rig,p,render));
+            CK(presentation::blend_rig_space_poses(rig,last,regular,.5F,expected));
+            for (std::size_t n=0;n<render.size();++n) {
+                const auto a=render[n].translation,b=expected[n].translation;
+                CK(near(a.x,b.x)&&near(a.y,b.y)&&near(a.z,b.z));
+            }
+            const auto midpoint=draw();CK(initial!=midpoint);
+            auto foreign=p;foreign.clip=0;
+            CK(presentation::sample_world_render_pose(local,actor,rig,foreign,render));
+            CK(presentation::sample_world_visual_pose(local,actor,rig,foreign,expected));
+            CK(near(render[4].translation.y,expected[4].translation.y));
+            auto alternate=p;alternate.time+=.007; // render request is not this playback clock
+            CK(presentation::sample_world_render_pose(local,actor,rig,alternate,render));
+            CK(presentation::sample_world_visual_pose(local,actor,rig,alternate,expected));
+            for(std::size_t n=0;n<render.size();++n) {
+                const auto a=render[n].translation,b=expected[n].translation;
+                CK(near(a.x,b.x)&&near(a.y,b.y)&&near(a.z,b.z));
+            }
+            p.time=world::render_return_duration;CK(local.set_animation(actor,p)&&!local.articulated_render_return(actor));
+            CK(presentation::sample_world_render_pose(local,actor,rig,p,render));
+            CK(near(render[4].translation.y,target[4].translation.y));
+            p.time=0;CK(local.set_animation(actor,p)&&!local.articulated_render_return(actor)); // no resurrection
+        });
+        trial(true,[&](auto& local,auto actor,auto sp,auto,auto&,auto&){
+            sp.global_position.y+=1;CK(local.set_spatial_state(actor,sp));sp.global_position.y-=1;
+            CK(local.set_spatial_state(actor,sp)&&!local.articulated_render_return(actor));});
+        trial(true,[&](auto& local,auto actor,auto,auto p,auto&,auto&){
+            p.clip=0;CK(local.set_animation(actor,p));p.clip=1;
+            CK(local.set_animation(actor,p)&&!local.articulated_render_return(actor));});
+        trial(true,[&](auto& local,auto actor,auto,auto,auto&,auto&){
+            CK(local.reserve_articulated_pose(actor,12,node_ids)&&!local.articulated_render_return(actor));
+            CK(local.transition_articulated_pose(actor,12,world::ArticulatedPosePhase::quarantined));
+            CK(!local.articulated_render_return(actor));});
+        trial(true,[&](auto& local,auto actor,auto,auto,auto&,auto&){
+            auto snap=local.snapshot();CK(local.restore(snap));
+            CK(!local.articulated_render_return(*local.find(id(1)))&&!local.articulated_render_return(actor));
+        });
+        trial(true,[&](auto& local,auto actor,auto,auto,auto&,auto&){
+            CK(local.set_region_fidelity({1},world::RegionFidelity::reduced));
+            CK(local.set_region_fidelity({1},world::RegionFidelity::full)&&!local.articulated_render_return(actor));
+        });
+    }
     std::cout<<"Actual World lease/serialization & CPU runtime skinning revision/history (typed synthetic solver samples, no native GPU) PASS\n";
 }catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}}

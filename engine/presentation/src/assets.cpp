@@ -9,6 +9,7 @@
 #include <sstream>
 #include <unordered_set>
 #include <vice/presentation/assets.hpp>
+#include <vice/presentation/visual_offsets.hpp>
 namespace vice::presentation {
 namespace {
 bool fail(std::string *d, const char *s) {
@@ -361,6 +362,31 @@ bool sample_pose(const Rig &r, std::uint32_t clip, double time, std::vector<Pose
     if (!sample_local_pose(r, clip, time, result) || !compose_hierarchy(r, result)) return false;
     out = std::move(result);
     return true;
+}
+bool blend_rig_space_poses(const Rig& rig,const std::vector<Pose>& from,const std::vector<Pose>& to,
+                          float weight,std::vector<Pose>& out) {
+    if(from.size()!=rig.nodes.size()||to.size()!=from.size()||from.empty()||from.size()>128||
+       !std::isfinite(weight)||weight<0||weight>1) return false;
+    std::vector<Pose> result; result.reserve(from.size());
+    for(std::size_t i=0;i<from.size();++i) {
+        const auto parent=rig.nodes[i].parent;
+        if(parent < -1 || parent>=static_cast<int>(i)||!pose_ok(from[i])||!pose_ok(to[i])) return false;
+        if(weight==0 || weight==1) {result.push_back(weight==0?from[i]:to[i]);continue;}
+        const auto local=[&](const auto& poses) {
+            return parent<0?poses[i]:compose(visual_offset_detail::inverse(poses[static_cast<std::size_t>(parent)]),poses[i]);
+        };
+        const auto a=local(from),b=local(to);
+        const auto lerp=[weight](float x,float y){return (1-weight)*x+weight*y;};
+        Pose blended{{lerp(a.translation.x,b.translation.x),lerp(a.translation.y,b.translation.y),
+                      lerp(a.translation.z,b.translation.z)},
+                     slerp({a.rotation.x,a.rotation.y,a.rotation.z,a.rotation.w},
+                           {b.rotation.x,b.rotation.y,b.rotation.z,b.rotation.w},weight),
+                     lerp(a.scale,b.scale)};
+        auto next=parent<0?blended:compose(result[static_cast<std::size_t>(parent)],blended);
+        if(!pose_ok(next)) return false;
+        result.push_back(next);
+    }
+    out=std::move(result);return true;
 }
 bool sample_blended_pose(const Rig &r, std::uint32_t clip, double time,
                           std::uint32_t other_clip, double other_time, float weight,
