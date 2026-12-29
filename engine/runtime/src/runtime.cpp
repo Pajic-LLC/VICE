@@ -513,6 +513,8 @@ int run_native_game(
             .epoch_unix_seconds = runtime_project.manifest.astronomy->epoch_unix_seconds,
             .observer_latitude_degrees = runtime_project.manifest.astronomy->observer_latitude_degrees,
             .observer_longitude_degrees = runtime_project.manifest.astronomy->observer_longitude_degrees,
+            .planetary_radius_m = runtime_project.manifest.astronomy->planetary_radius_m,
+            .atmospheric_scale_height_m = runtime_project.manifest.astronomy->atmospheric_scale_height_m,
         };
     }
     if (!configure_gameplay_renderer(scene_renderer, renderer_config, &scene_diagnostics)) {
