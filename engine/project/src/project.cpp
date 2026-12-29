@@ -1,6 +1,7 @@
 #include <vice/project/project.hpp>
 
 #include <algorithm>
+#include <cmath>
 #include <cctype>
 #include <fstream>
 #include <iomanip>
@@ -209,6 +210,18 @@ bool validate(const Manifest& manifest, std::string* const diagnostics) {
     if (manifest.startup_world.extension() != ".vworld") {
         return fail("Project startup World must reference an authored .vworld asset.");
     }
+    if (manifest.astronomy) {
+        const auto& astronomy = *manifest.astronomy;
+        if (!std::isfinite(astronomy.epoch_unix_seconds) ||
+            !std::isfinite(astronomy.observer_latitude_degrees) ||
+            !std::isfinite(astronomy.observer_longitude_degrees) ||
+            astronomy.observer_latitude_degrees < -90.0 ||
+            astronomy.observer_latitude_degrees > 90.0 ||
+            astronomy.observer_longitude_degrees < -180.0 ||
+            astronomy.observer_longitude_degrees > 180.0) {
+            return fail("Project astronomy requires a finite UTC epoch, latitude in [-90, 90], and longitude in [-180, 180].");
+        }
+    }
     if (diagnostics != nullptr) diagnostics->clear();
     return true;
 }
@@ -225,6 +238,7 @@ LoadResult parse_manifest(const std::string_view text) {
     bool game_target_seen = false;
     bool assets_seen = false;
     bool startup_seen = false;
+    bool astronomy_seen = false;
     Manifest manifest;
 
     const auto fail = [&](const std::string& message) {
@@ -296,6 +310,18 @@ LoadResult parse_manifest(const std::string_view text) {
             }
             manifest.startup_world = std::filesystem::path{value};
             startup_seen = true;
+        } else if (key == "astronomy") {
+            if (astronomy_seen) return fail("duplicate `astronomy` field.");
+            AstronomySettings astronomy;
+            if (!(stream >> astronomy.epoch_unix_seconds >>
+                  astronomy.observer_latitude_degrees >>
+                  astronomy.observer_longitude_degrees)) {
+                return fail("astronomy requires UTC epoch seconds, latitude degrees, and longitude degrees.");
+            }
+            stream >> std::ws;
+            if (!stream.eof()) return fail("astronomy contains trailing data.");
+            manifest.astronomy = astronomy;
+            astronomy_seen = true;
         } else {
             return fail("unknown field `" + key + "`.");
         }
@@ -347,6 +373,12 @@ std::string serialize_manifest(const Manifest& manifest) {
     output << "game_target " << std::quoted(normalized.game_target) << '\n';
     output << "assets " << std::quoted(portable_path(normalized.asset_root)) << '\n';
     output << "startup_world " << std::quoted(portable_path(normalized.startup_world)) << '\n';
+    if (normalized.astronomy) {
+        output << std::setprecision(17)
+               << "astronomy " << normalized.astronomy->epoch_unix_seconds << ' '
+               << normalized.astronomy->observer_latitude_degrees << ' '
+               << normalized.astronomy->observer_longitude_degrees << '\n';
+    }
     return output.str();
 }
 
