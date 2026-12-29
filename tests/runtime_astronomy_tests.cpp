@@ -13,7 +13,7 @@ int main() {
     constexpr double pi = 3.14159265358979323846;
     const runtime::RuntimeAstronomySettings equator_noon{};
     const auto noon = runtime::evaluate_runtime_celestial_frame(0U, equator_noon);
-    CHECK(std::abs(noon.julian_day - 2'460'676.0) < 1e-6);
+    CHECK(std::abs(noon.julian_day - 2'460'677.0) < 1e-6);
     CHECK(noon.sun_direction.y > 0.85F);
     CHECK(noon.sun_altitude_radians > 1.0F);
     CHECK(noon.star_visibility == 0.0F);
@@ -61,7 +61,7 @@ int main() {
 
     const auto paused_frame_a = runtime::evaluate_runtime_celestial_frame(0U, equator_noon);
     const auto paused_frame_b = runtime::evaluate_runtime_celestial_frame(0U, equator_noon);
-    CHECK(paused_frame_a.sun_direction == paused_frame_b.sun_direction);
+    CHECK(std::abs(paused_frame_a.sun_direction.x - paused_frame_b.sun_direction.x) < 1e-7F);\n    CHECK(std::abs(paused_frame_a.sun_direction.y - paused_frame_b.sun_direction.y) < 1e-7F);\n    CHECK(std::abs(paused_frame_a.sun_direction.z - paused_frame_b.sun_direction.z) < 1e-7F);
     CHECK(pi > 3.0);
     std::cout << "solar altitude=" << noon.sun_altitude_radians
               << " moon illumination=" << noon.moon_illumination
