@@ -368,6 +368,7 @@ bool configure_gameplay_renderer(RuntimeSceneRenderer& renderer, const Applicati
             return false;
         }
     }
+    if (!renderer.set_astronomy_settings(config.astronomy, diagnostics)) return false;
     renderer.set_adaptive_exposure(config.adapt_exposure);
     if (!renderer.set_exposure(config.exposure, diagnostics)) return false;
 
