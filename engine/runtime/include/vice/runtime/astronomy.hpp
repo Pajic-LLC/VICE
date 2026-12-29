@@ -12,6 +12,7 @@ struct RuntimeAstronomySettings {
     double epoch_unix_seconds = 1'735'732'800.0; // 2025-01-01 12:00:00 UTC
     double observer_latitude_degrees = 0.0;
     double observer_longitude_degrees = 0.0;
+    // Reference planet and exponential atmospheric density profile.
     double planetary_radius_m = 6'371'000.0;
     double atmospheric_scale_height_m = 8'500.0;
 };
