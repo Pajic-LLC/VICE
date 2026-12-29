@@ -5442,7 +5442,8 @@ bool RuntimeSceneRenderer::render_legacy(
     sky_constants.celestial_moon_direction_illumination[0] = celestial.moon_direction.x;
     sky_constants.celestial_moon_direction_illumination[1] = celestial.moon_direction.y;
     sky_constants.celestial_moon_direction_illumination[2] = celestial.moon_direction.z;
-    sky_constants.celestial_moon_direction_illumination[3] = celestial.moon_illumination;
+    sky_constants.celestial_moon_direction_illumination[3] =
+        global_environment.authored ? 0.0F : celestial.moon_illumination;
     sky_constants.celestial_star_transform[0] = celestial.sin_latitude;
     sky_constants.celestial_star_transform[1] = celestial.cos_latitude;
     sky_constants.celestial_star_transform[2] = celestial.sin_local_sidereal;
