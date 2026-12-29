@@ -3940,8 +3940,13 @@ bool RuntimeSceneRenderer::render_legacy(
     // directional light remains authoritative, and an authored HDR sky remains
     // the only sky source.
     if (!global_environment.authored && !has_authored_directional) {
+        RuntimeAtmosphereSettings planetary_atmosphere_settings;
+        planetary_atmosphere_settings.planetary_radius_m =
+            static_cast<float>(state_->astronomy_settings.planetary_radius_m);
+        planetary_atmosphere_settings.rayleigh_scale_height_m =
+            static_cast<float>(state_->astronomy_settings.atmospheric_scale_height_m);
         const float solar_horizon = std::sin(runtime_atmosphere_horizon_dip(
-            camera_world_height_m, RuntimeAtmosphereSettings{}
+            camera_world_height_m, planetary_atmosphere_settings
         ));
         const bool sun_above_planet_horizon = celestial.sun_direction.y + solar_horizon > 0.0F;
         runtime_lights.push_back(RuntimeLight{
