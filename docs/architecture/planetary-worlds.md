@@ -16,7 +16,9 @@ manifest and validated by the project loader:
 astronomy <epoch_unix_seconds> <latitude_degrees> <longitude_degrees> [planetary_radius_m scale_height_m]
 ```
 
-The final two values default to the Earth-reference radius and scale height.
+The first optional pair sets reference radius and atmospheric scale height. The
+second optional triple sets signed sidereal rotation period, axial tilt, and the
+body-fixed prime meridian at J2000. Omit them to use Earth-reference defaults.
 Hosts may also supply `RuntimeAstronomySettings` directly when launching
 Runtime. The host machine's wall clock, time zone, IP address, and current
 geolocation are never sampled.
@@ -24,7 +26,7 @@ geolocation are never sampled.
 For example, a South Florida project can author:
 
 ```
-astronomy 1735732800 25.86 -80.28 6371000 8500
+astronomy 1735732800 25.86 -80.28 6371000 8500 86164.0905 23.439291 280.46061837
 ```
 
 This makes the simulation epoch 2025-01-01 12:00:00 UTC at an observer near
