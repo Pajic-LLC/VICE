@@ -61,7 +61,7 @@ bool World::set_character_attachment(EntityId e,const CharacterAttachment& a) {
     const auto before=slots_[e.index].character_attachment;
     if(before!=a && !advance_attachment_revision())return false;
     slots_[e.index].character_attachment=a;
-    if(sync_character_attachment(e))return true;
+    if(sync_character_attachment(e)){ discard_render_return(e); return true; }
     slots_[e.index].character_attachment=before;return false;
 }
 bool World::clear_character_attachment(EntityId e) {
