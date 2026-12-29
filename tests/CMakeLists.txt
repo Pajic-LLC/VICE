@@ -597,6 +597,12 @@ target_compile_features(vice_upscaler_decorator_tests PRIVATE cxx_std_23)
 vice_enable_warnings(vice_upscaler_decorator_tests)
 add_test(NAME vice_upscaler_decorator_tests COMMAND vice_upscaler_decorator_tests)
 
+add_executable(vice_temporal_upscaler_tests temporal_upscaler_tests.cpp)
+target_link_libraries(vice_temporal_upscaler_tests PRIVATE VICE::Render)
+target_compile_features(vice_temporal_upscaler_tests PRIVATE cxx_std_23)
+vice_enable_warnings(vice_temporal_upscaler_tests)
+add_test(NAME vice_temporal_upscaler_tests COMMAND vice_temporal_upscaler_tests)
+
 add_subdirectory(virtual_texture_filter)
 
 add_subdirectory(compute_skinning)

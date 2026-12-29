@@ -99,11 +99,26 @@ int main() {
     assert(upscaler->configure(desc));
     auto automatic = create_upscaler(*device, UpscalerKind::automatic);
     assert(automatic != nullptr);
+    assert(resolve_upscaler_kind(UpscalerKind::temporal, device->capabilities()) ==
+        UpscalerKind::temporal);
+    assert(resolve_upscaler_kind(UpscalerKind::automatic, device->capabilities()) ==
+        UpscalerKind::spatial);
+    assert(!automatic->temporal());
+    auto temporal = create_upscaler(*device, UpscalerKind::temporal);
+    assert(temporal != nullptr);
+    if (device->backend() == Backend::metal && temporal->temporal()) {
+        assert(temporal->kind() == UpscalerKind::temporal);
+    } else {
+        assert(!temporal->temporal());
+        assert(temporal->kind() == UpscalerKind::spatial ||
+            temporal->kind() == UpscalerKind::bilinear);
+    }
 
     RuntimeSceneRenderer renderer;
     assert(apply_render_quality_tier(renderer, RenderQualityTier::medium));
     const auto settings = renderer.dynamic_resolution_settings();
-    assert(settings.upscaler == UpscalerKind::automatic || settings.enabled || !settings.enabled);
+    assert(settings.upscaler == UpscalerKind::automatic);
+    assert(settings.enabled);
 
     return 0;
 }

@@ -273,6 +273,38 @@ int main() {
     );
     require(history.completed_frames() == 5U, "history reset preserves global frame index");
 
+    // Skipping engine TAA still has to commit history. Jitter uses
+    // completed_frames, history_valid becomes true after the first commit, and
+    // the temporal reset flag is the inverse of history_valid.
+    runtime::RuntimeTemporalHistory skipped_taa;
+    const auto skipped_jitter0 = runtime::runtime_taa_jitter(
+        skipped_taa.completed_frames(), 1280U, 720U
+    );
+    const auto skipped_first = skipped_taa.begin_frame(
+        *first_camera, first_unjittered, first_jittered, skipped_jitter0, origin, forward
+    );
+    require(!skipped_first.history_valid, "skipped-TAA first frame has no history");
+    require(!skipped_first.history_valid, "skipped-TAA first frame resets history");
+    skipped_taa.commit_frame(
+        *first_camera, first_unjittered, first_jittered, skipped_jitter0, origin, forward
+    );
+    require(skipped_taa.valid(), "skipped-TAA history becomes valid after the first commit");
+    require(skipped_taa.completed_frames() == 1U, "skipped-TAA commit advances the jitter index");
+    const auto skipped_jitter1 = runtime::runtime_taa_jitter(
+        skipped_taa.completed_frames(), 1280U, 720U
+    );
+    require(
+        skipped_jitter0.x_pixels != skipped_jitter1.x_pixels ||
+            skipped_jitter0.y_pixels != skipped_jitter1.y_pixels,
+        "skipped-TAA jitter keeps cycling after history advances"
+    );
+    const auto skipped_second = skipped_taa.begin_frame(
+        *first_camera, second_unjittered, second_jittered, skipped_jitter1,
+        math::Vec3{1.0F, 0.0F, 0.0F}, forward
+    );
+    require(skipped_second.history_valid, "skipped-TAA second frame keeps history");
+    require(skipped_second.history_valid, "skipped-TAA reset does not stay set");
+
     std::error_code error;
     const auto root = std::filesystem::temp_directory_path(error) / "vice_runtime_post_process_test_56000000";
     require(!error, "temporary directory path");
@@ -390,8 +422,38 @@ int main() {
         }
     };
     verify_scene(runtime::RenderResolution::p720, 1280U, 720U);
+    require(!renderer.temporal_history_valid() || renderer.temporal_history_frames() > 0U,
+        "a completed scene frame publishes temporal history state");
+    const auto frames_after_first = renderer.temporal_history_frames();
     verify_scene(runtime::RenderResolution::native, 1344U, 756U);
+    require(renderer.temporal_history_frames() >= frames_after_first,
+        "later scene frames keep temporal history moving");
     verify_scene(runtime::RenderResolution::p720, 1280U, 720U);
+    require(renderer.temporal_history_valid(), "history is valid after successive resolved frames");
+    require(renderer.temporal_history_frames() >= 2U, "jitter index advances across resolved frames");
+
+    render::DynamicResolutionSettings temporal_opt_in{};
+    temporal_opt_in.mode = render::RenderScaleMode::fixed;
+    temporal_opt_in.enabled = false;
+    temporal_opt_in.fixed_scale = 0.75F;
+    temporal_opt_in.min_scale = 0.67F;
+    temporal_opt_in.max_scale = 1.0F;
+    temporal_opt_in.upscaler = render::UpscalerKind::temporal;
+    renderer.set_dynamic_resolution_settings(temporal_opt_in);
+    require(
+        renderer.render_offscreen(empty_world, *output, runtime::RenderResolution::native,
+            {0.12F, 0.16F, 0.2F, 1.0F}, &diagnostics),
+        diagnostics
+    );
+    require(
+        renderer.render_offscreen(empty_world, *output, runtime::RenderResolution::native,
+            {0.12F, 0.16F, 0.2F, 1.0F}, &diagnostics),
+        diagnostics
+    );
+    require(renderer.temporal_history_valid(),
+        "opt-in temporal or spatial fallback still advances history");
+    require(renderer.temporal_history_frames() >= 2U,
+        "opt-in scaled frames keep the jitter index moving");
 
     std::filesystem::remove_all(root, error);
     require(!error, "temporary cleanup");

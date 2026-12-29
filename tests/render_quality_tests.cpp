@@ -48,6 +48,7 @@ int main() {
     assert(!renderer.render_diagnostics().build_ray_scene);
     assert(!renderer.ray_diffuse_gi_settings().enabled);
     assert(renderer.render_diagnostics().temporal_antialiasing);
+    assert(renderer.dynamic_resolution_settings().upscaler == vice::render::UpscalerKind::automatic);
 
     assert(apply_render_quality_tier(renderer, RenderQualityTier::low, &diagnostics));
     assert(!renderer.render_diagnostics().temporal_antialiasing);

@@ -890,6 +890,10 @@ public:
     // Optional native backend facility. Device decorators forward this operation;
     // fallback upscalers continue to allocate through the caller's device.
     [[nodiscard]] virtual std::unique_ptr<Upscaler> create_native_spatial_upscaler();
+
+    // Optional native temporal facility. Device decorators forward this operation.
+    // A null result means the caller should fall back to the spatial path.
+    [[nodiscard]] virtual std::unique_ptr<Upscaler> create_native_temporal_upscaler();
 };
 
 } // namespace vice::render
