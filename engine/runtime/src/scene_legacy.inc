@@ -5369,8 +5369,9 @@ bool RuntimeSceneRenderer::render_legacy(
     // terms, avoiding per-pixel exponentials or any additional GPU passes.
     sky_constants.background_parameters[2] =
         runtime_atmosphere_density_scale(camera_altitude_m, atmosphere.settings);
-    sky_constants.background_parameters[3] =
-        runtime_atmosphere_horizon_dip(camera_altitude_m, atmosphere.settings);
+    sky_constants.background_parameters[3] = std::sin(
+        runtime_atmosphere_horizon_dip(camera_altitude_m, atmosphere.settings)
+    );
     if (!state_->sky_constants->write(0U, std::as_bytes(std::span{&sky_constants, 1}))) {
         set_diagnostics(diagnostics, "VICE Runtime could not update sky/atmosphere constants.");
         return false;
