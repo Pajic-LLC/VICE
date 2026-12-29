@@ -116,7 +116,7 @@ float3 vice_sky_radiance(float3 view_direction) {
     const float3 phase_scatter =
         beta_rayleigh * rayleigh_phase + beta_mie * mie_phase;
     const float atmosphere_density = saturate(background_parameters.z);
-    const float horizon_dip = max(background_parameters.w, 0.0);
+    const float horizon_dip_sine = max(background_parameters.w, 0.0);
     float3 sky = sun_color * sun_intensity * phase_scatter * air_mass * 24.0;
     sky *= (0.35 + 0.65 * (1.0 - extinction)) * atmosphere_density;
 
@@ -132,8 +132,8 @@ float3 vice_sky_radiance(float3 view_direction) {
     const float3 ground = max(ground_albedo.rgb, 0.0) *
         sun_color * (0.12 + sun_intensity * 0.07 * sun_height);
     const float sky_weight = smoothstep(
-        -sin(horizon_dip) - 0.08,
-        -sin(horizon_dip) + 0.025,
+        -horizon_dip_sine - 0.08,
+        -horizon_dip_sine + 0.025,
         view_direction.y
     );
     return max(lerp(ground, sky, sky_weight), 0.0);
@@ -226,7 +226,7 @@ float3 vice_sky_radiance(float3 view_direction, constant SkyFrame& frame) {
     const float3 extinction = exp(-(beta_rayleigh + beta_mie) * air_mass * 1.35f);
     const float3 phase_scatter = beta_rayleigh * rayleigh_phase + beta_mie * mie_phase;
     const float atmosphere_density = clamp(frame.background_parameters.z, 0.0f, 1.0f);
-    const float horizon_dip = max(frame.background_parameters.w, 0.0f);
+    const float horizon_dip_sine = max(frame.background_parameters.w, 0.0f);
     float3 sky = sun_color * sun_intensity * phase_scatter * air_mass * 24.0f;
     sky *= (0.35f + 0.65f * (1.0f - extinction)) * atmosphere_density;
 
@@ -242,8 +242,8 @@ float3 vice_sky_radiance(float3 view_direction, constant SkyFrame& frame) {
     const float3 ground = max(frame.ground_albedo.rgb, float3(0.0f)) *
         sun_color * (0.12f + sun_intensity * 0.07f * sun_height);
     const float sky_weight = smoothstep(
-        -sin(horizon_dip) - 0.08f,
-        -sin(horizon_dip) + 0.025f,
+        -horizon_dip_sine - 0.08f,
+        -horizon_dip_sine + 0.025f,
         view_direction.y
     );
     return max(mix(ground, sky, sky_weight), float3(0.0f));
