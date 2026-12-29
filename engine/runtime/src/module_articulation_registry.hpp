@@ -92,6 +92,49 @@ public:
         }
         return R::capacity_exceeded;
     }
+    R bind_contact(GameContext& c,world::PersistentId actor,std::uint32_t slot,const module::ClipContactProfile& in){
+        if(!c.physics||!c.presentation||!c.presentation->bound_to(c.world))return R::unavailable;
+        const auto gen=c.world.find(actor);if(!gen||!c.physics->articulation_epoch())return R::not_found;
+        if(in.size!=sizeof(in)||slot>=8)return R::invalid_argument;
+        const auto end=std::find(std::begin(in.clip_name),std::end(in.clip_name),char{});
+        if(end==std::begin(in.clip_name)||end==std::end(in.clip_name))return R::invalid_argument;
+        rigid_body::ClipContactProfile p{};p.rig={actor_id(in.rig)};p.clip=in.clip;p.from_node=in.from_node;p.to_node=in.to_node;
+        p.first_tick=in.first_tick;p.end_tick=in.end_tick;p.clip_name.assign(std::begin(in.clip_name),end);
+        p.duration=in.duration;p.fraction=in.fraction;p.half_extent=in.half_extent;
+        p.surface_clearance=in.surface_clearance;p.max_step=in.max_step;
+        for(const auto& b:contacts_)if(b&&b->actor==actor&&b->slot==slot)return R::duplicate_id;
+        for(auto& b:contacts_)if(!b){
+            if(!c.physics->bind_clip_contact(actor,slot,p,*c.presentation))return R::invalid_argument;
+            b=BoundContact{&c.world,c.physics,c.physics->articulation_epoch(),actor,*gen,slot};return R::success;
+        }
+        return R::capacity_exceeded;
+    }
+    R request_contact(GameContext& c,world::PersistentId actor,std::uint32_t slot,world::PersistentId target){
+        if(!contact_owner(c,actor,slot)){if(contact_owner(c,actor,{}))c.physics->cancel_clip_contact(actor);return R::not_found;}
+        // An invalid or superseded target cannot leave an earlier request armed.
+        auto* t=entry(c,target);
+        if(!focused_||!t||!t->activation){c.physics->cancel_clip_contact(actor);return R::blocked;}
+        return c.physics->request_clip_contact(actor,slot,target,*c.presentation)?R::success:R::blocked;
+    }
+    R cancel_contact(GameContext& c,world::PersistentId actor){
+        if(!contact_owner(c,actor,{}))return R::not_found;
+        c.physics->cancel_clip_contact(actor);return R::success;
+    }
+    void focus(GameContext& c,bool focused) {
+        focused_=focused;if(focused)return;
+        for(const auto& b:contacts_)if(b&&contact_owner(c,b->actor,b->slot))c.physics->cancel_clip_contact(b->actor);
+    }
+    void stop_contacts(GameContext& c){
+        for(auto& b:contacts_)if(b){
+            // An actor may have been removed/replaced without a simulation
+            // reset. Free the old slot in that exact host/epoch only. Native
+            // generation matching prevents release of a replacement's slot.
+            if(c.physics&&b->world==&c.world&&b->physics==c.physics&&b->epoch==c.physics->articulation_epoch())
+                (void)c.physics->unbind_clip_contact(b->actor,b->slot,b->generation);
+            b.reset();
+        }
+        focused_=true;
+    }
     R use_clipped_support(GameContext& c,world::PersistentId actor){
         auto* s=entry(c,actor);if(!s)return R::not_found;
         if(s->activation || !s->profile.active_balance || s->profile.active_balance->clipped_support)return R::blocked;
@@ -190,6 +233,17 @@ public:
         return result(outcome);
     }
 private:
+    struct BoundContact {
+        const world::World* world;const rigid_body::AuthoredSimulation* physics;
+        std::uint64_t epoch;world::PersistentId actor;world::EntityId generation;std::uint32_t slot;
+    };
+    std::array<std::optional<BoundContact>,32> contacts_{};bool focused_=true;
+    bool contact_owner(GameContext& c,world::PersistentId actor,std::optional<std::uint32_t> slot)const{
+        if(!c.physics||!c.presentation||!c.presentation->bound_to(c.world))return false;
+        for(const auto& b:contacts_)if(b&&b->actor==actor&&(!slot||b->slot==*slot)&&b->world==&c.world&&
+            b->physics==c.physics&&b->epoch==c.physics->articulation_epoch()&&c.world.find(actor)==b->generation)return true;
+        return false;
+    }
     Registered* entry(GameContext& c,world::PersistentId id){
         if(!c.physics||!c.presentation||!c.presentation->bound_to(c.world))return nullptr;
         for(auto& s:entries_)if(s&&s->actor==id&&s->world==&c.world&&s->physics==c.physics&&s->epoch==c.physics->articulation_epoch()&&

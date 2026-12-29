@@ -36,3 +36,19 @@ Neutral native tests cover a selected body and nearby bystander, same-public-ID
 replacement, empty/duplicate allowlists, query invisibility and retirement.
 Physical outcomes and performance must be qualified separately per authored
 game rig; there is no implicit enablement on any existing character.
+
+
+## Module ABI (explicit opt-in)
+
+Export both `vice_enable_active_articulation_v1` and
+`vice_enable_module_clip_contact_v1`. Other markers, including the vehicle
+audio/cabin slots and the spring/alignment/support extensions, are independent.
+Module initialization may bind content profiles; only a positive-delta update
+may request or cancel one. The target must be a puppet **registered and active
+in this module**, and the attacking actor and profile must still belong to the
+bound World, simulation epoch and entity generation. The game receives no
+solver body ID, force or reaction command. Loss of window focus clears pending
+requests even if game code does not; reacquiring focus cannot resume an attack
+mid-clip. Stopping the module (including failed startup) forgets the profiles.
+A missing marker, older host, other callback phase, stale binding or disabled
+authored physics cannot silently substitute a hit.
