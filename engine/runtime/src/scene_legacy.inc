@@ -3231,7 +3231,7 @@ bool RuntimeSceneRenderer::resize(
     scene_color_desc.height = metrics.drawable_height;
     scene_color_desc.format = render::TextureFormat::rgba16_float;
     scene_color_desc.usage = render::TextureUsage::color_attachment | render::TextureUsage::sampled |
-        render::TextureUsage::copy_source;
+        render::TextureUsage::storage | render::TextureUsage::copy_source;
     scene_color_desc.debug_name = "VICE Runtime raw HDR scene color";
     auto scene_color = state_->device->create_texture(scene_color_desc);
     if (!scene_color) {
@@ -3254,7 +3254,7 @@ bool RuntimeSceneRenderer::resize(
     motion_desc.height = metrics.drawable_height;
     motion_desc.format = render::TextureFormat::rgba16_float;
     motion_desc.usage = render::TextureUsage::color_attachment | render::TextureUsage::sampled |
-        render::TextureUsage::copy_source;
+        render::TextureUsage::storage | render::TextureUsage::copy_source;
     motion_desc.debug_name = "VICE Runtime motion vectors";
     auto motion_vectors = state_->device->create_texture(motion_desc);
     if (!motion_vectors) {
@@ -3727,11 +3727,14 @@ bool RuntimeSceneRenderer::render_legacy(
         ? *authored_camera
         : fallback_camera(instances, state_->catalog, aspect);
     const math::Mat4 unjittered_view_projection = runtime_camera.view_projection;
-    const auto jitter = render_diagnostics_.temporal_antialiasing ? runtime_taa_jitter(
-        state_->temporal_history.completed_frames(),
-        metrics.drawable_width,
-        metrics.drawable_height
-    ) : RuntimeTemporalJitter{};
+    const bool temporal_upscaler_selected =
+        state_->upscaler != nullptr && state_->upscaler->temporal();
+    const auto jitter = (render_diagnostics_.temporal_antialiasing || temporal_upscaler_selected)
+        ? runtime_taa_jitter(
+            state_->temporal_history.completed_frames(),
+            metrics.drawable_width,
+            metrics.drawable_height
+        ) : RuntimeTemporalJitter{};
     const math::Mat4 view_projection = runtime_apply_projection_jitter(
         unjittered_view_projection,
         jitter
@@ -6139,11 +6142,20 @@ bool RuntimeSceneRenderer::render_legacy(
 
     render::Texture* working_color = post_process_frame.scene_color;
     bool temporal_resolved = false;
+    bool temporal_upscaled = false;
+    const bool replace_taa_with_temporal_upscale = temporal_upscaler_selected &&
+        (metrics.drawable_width != output_metrics.drawable_width ||
+            metrics.drawable_height != output_metrics.drawable_height);
     bool presented = false;
     for (const auto& pass_desc : state_->post_process_plan) {
         if (!pass_desc.enabled) continue;
         switch (pass_desc.pass) {
         case RuntimePostProcessPass::temporal_resolve: {
+            if (replace_taa_with_temporal_upscale) {
+                // Temporal upscaling reconstructs and antialiases later. Skip the
+                // engine TAA resolve so the frame does not pay for both.
+                break;
+            }
             if (post_process_frame.scene_color == nullptr ||
                 post_process_frame.previous_scene_color == nullptr ||
                 post_process_frame.motion_vectors == nullptr || post_process_frame.depth == nullptr ||
@@ -6393,9 +6405,14 @@ bool RuntimeSceneRenderer::render_legacy(
                         *commands,
                         render::UpscaleFrame{
                             .color = working_color,
+                            .depth = current_depth,
+                            .motion = state_->motion_vectors.get(),
                             .output = state_->presentation_hdr.get(),
                             .content_width = working_color->width(),
                             .content_height = working_color->height(),
+                            .jitter_x = temporal_frame.jitter.x_pixels,
+                            .jitter_y = temporal_frame.jitter.y_pixels,
+                            .reset = !temporal_frame.history_valid,
                         },
                         diagnostics
                     )) {
@@ -6403,6 +6420,7 @@ bool RuntimeSceneRenderer::render_legacy(
                     return false;
                 }
                 working_color = state_->presentation_hdr.get();
+                temporal_upscaled = state_->upscaler->temporal();
             }
             render::RenderPassDesc presentation_pass;
             presentation_pass.clear_color = render::Color{0.0F, 0.0F, 0.0F, 1.0F};
@@ -6567,7 +6585,7 @@ bool RuntimeSceneRenderer::render_legacy(
     );
 
     state_->previous_models.clear();
-    if (temporal_resolved) {
+    if (temporal_resolved || temporal_upscaled) {
         state_->previous_camera_relative_view_projection = camera_relative_view_projection;
         state_->previous_models.reserve(instances.size());
         for (const auto& instance : instances) {

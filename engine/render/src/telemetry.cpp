@@ -14,6 +14,10 @@ std::unique_ptr<Upscaler> InstrumentedDevice::create_native_spatial_upscaler() {
     return device_ ? device_->create_native_spatial_upscaler() : nullptr;
 }
 
+std::unique_ptr<Upscaler> InstrumentedDevice::create_native_temporal_upscaler() {
+    return device_ ? device_->create_native_temporal_upscaler() : nullptr;
+}
+
 bool InstrumentedDevice::valid() const noexcept {
     return device_ != nullptr;
 }

@@ -229,8 +229,8 @@ UpscalerKind resolve_upscaler_kind(
     (void)capabilities;
     if (requested == UpscalerKind::none) return UpscalerKind::none;
     if (requested == UpscalerKind::bilinear) return UpscalerKind::bilinear;
-    if (requested == UpscalerKind::temporal) return UpscalerKind::spatial;
-    return UpscalerKind::spatial;
+    if (requested == UpscalerKind::spatial) return UpscalerKind::spatial;
+    return UpscalerKind::temporal;
 }
 
 } // namespace vice::render
@@ -238,6 +238,7 @@ UpscalerKind resolve_upscaler_kind(
 #if defined(__APPLE__)
 namespace vice::render {
 std::unique_ptr<Upscaler> create_metal_spatial_upscaler(Device& device);
+std::unique_ptr<Upscaler> create_metal_temporal_upscaler(Device& device);
 }
 #endif
 
@@ -257,10 +258,23 @@ std::unique_ptr<Upscaler> Device::create_native_spatial_upscaler() {
 #endif
 }
 
+std::unique_ptr<Upscaler> Device::create_native_temporal_upscaler() {
+#if defined(__APPLE__)
+    return create_metal_temporal_upscaler(*this);
+#else
+    return nullptr;
+#endif
+}
+
 std::unique_ptr<Upscaler> create_upscaler(Device& device, const UpscalerKind requested) {
     const auto resolved = resolve_upscaler_kind(requested, device.capabilities());
     if (resolved == UpscalerKind::none) {
         return nullptr;
+    }
+    if (resolved == UpscalerKind::temporal) {
+        if (auto temporal = device.create_native_temporal_upscaler()) {
+            return temporal;
+        }
     }
     if (resolved == UpscalerKind::spatial || resolved == UpscalerKind::temporal) {
         if (auto spatial = device.create_native_spatial_upscaler()) {

@@ -16,8 +16,9 @@ exact native aspect; every scene-space pass uses the actual internal pixel
 extent. When the scene extent already matches the native output, tone-map sampling
 fills the drawable directly. When dynamic resolution or a scene pixel budget
 makes the scene smaller than the output, the vendor-neutral upscaler writes a
-presentation HDR target first. Apple devices use MetalFX spatial scaling when
-it is available. Other devices use bilinear upscaling.
+presentation HDR target first. Apple devices use MetalFX temporal scaling when
+it is available, then MetalFX spatial scaling. Other devices use bilinear
+upscaling.
 
 Resize or preset changes that alter internal dimensions recreate size-dependent
 scene/depth/motion/bloom resources and invalidate their temporal/Hi-Z history.

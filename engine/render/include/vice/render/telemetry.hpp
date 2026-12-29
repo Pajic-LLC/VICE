@@ -56,6 +56,7 @@ public:
 
     [[nodiscard]] std::unique_ptr<Swapchain> create_swapchain(platform::Window& window) override;
     [[nodiscard]] std::unique_ptr<Upscaler> create_native_spatial_upscaler() override;
+    [[nodiscard]] std::unique_ptr<Upscaler> create_native_temporal_upscaler() override;
 
     bool query_acceleration_structure_build_sizes(
         const AccelerationStructureBuildDesc& desc,

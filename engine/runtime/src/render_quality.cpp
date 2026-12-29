@@ -103,6 +103,11 @@ bool apply_render_quality_tier(
             return false;
         }
         scale.upscaler = *parsed;
+    } else if (!full_ray_tracing) {
+        // Medium and low prefer temporal reconstruction when the scene is scaled.
+        // High keeps automatic selection, which still prefers temporal if a later
+        // override lowers the scene scale.
+        scale.upscaler = render::UpscalerKind::temporal;
     }
     renderer.set_dynamic_resolution_settings(scale);
     return true;
