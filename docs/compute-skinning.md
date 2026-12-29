@@ -48,3 +48,13 @@ at floating-point singularity thresholds, or full scene integration.
    transitions. Run complete native scenes (cold, moving, held and restored)
    at equal content and resolution, measure compute, uploads, GPU memory and
    total frame time. No modification of the existing CPU budget is implied.
+
+### Geometry stream consumer contract (experimental, not scene activation)
+
+A mesh has a bounded set of output slots. CPU encoding must reserve a slot against the actual completed submission of the same queue, not a frame number. A changing pose gets new geometry and keeps its last geometry until *both* current and previous reads retire. Cold starts and history resets use current as previous. A repeated pose uses one buffer for both without a redundant dispatch. Exhaustion rejects admission without stalling or overwriting in-flight storage. The caller must keep the owner and all its buffers alive through their final GPU use, and keep palettes, constants and any scratch storage alive and unmodified for their own submissions. The lease is not a multi-queue fence, an entity registry, or a GPU resource allocator.
+
+A separately submitted reader must reserve an earlier published receipt *before* encoding and publish its own submission. The receipt authenticates both storage generations, so an old receipt cannot pin the new occupant of a recycled slot. Cancel only before submission or after an unequivocal submission rejection. No game uses this path by default.
+
+The native fixture encodes three changing poses, two actual raster draws per pose (current and previous), and, when supported, an actual inline ray query on the same current stream. Both BLAS and TLAS are refit in place after the initial frame, and the TLAS custom instance ID remains unchanged. The fixture queues all three poses before a single final readback wait. It checks current center coverage 1,0,1; previous coverage 1,1,0; ray hit/miss/hit; and validity of every vertex. A non-RT device exercises the raster section but does not qualify ray support.
+
+This is a bounded lifetime and transport proof. Remaining production work includes engine-wide mesh/instance lifetime integration, invalid deformation handling before geometry consumption, genuine full-world cache/motion and ray consumers, equal-content timing, and supported-backend validation. No current CPU skin budget or game asset changes.
