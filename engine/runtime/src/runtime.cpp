@@ -370,13 +370,27 @@ bool configure_gameplay_renderer(RuntimeSceneRenderer& renderer, const Applicati
     }
     renderer.set_adaptive_exposure(config.adapt_exposure);
     if (!renderer.set_exposure(config.exposure, diagnostics)) return false;
-    if (config.review_profile == Profile::balanced || config.review_profile == Profile::probes)
-        return renderer.set_gameplay_review_profile(config.review_profile == Profile::balanced, diagnostics);
+
+    const auto capabilities = renderer.device_capabilities();
+    const bool allow_software_ray_tracing = experimental_software_ray_tracing_enabled();
+    const bool ray_tracing_permitted = capabilities.hardware_ray_tracing ||
+        (allow_software_ray_tracing && capabilities.ray_tracing);
+
+    if (config.review_profile == Profile::balanced || config.review_profile == Profile::probes) {
+        const bool ray_indirect =
+            config.review_profile == Profile::balanced && ray_tracing_permitted;
+        return renderer.set_gameplay_review_profile(ray_indirect, diagnostics);
+    }
 
     const bool alternating = config.review_profile == Profile::interleaved;
     const bool quarter = config.review_profile == Profile::quarter;
     if (config.review_profile_explicit && (alternating || quarter ||
             config.review_profile == Profile::standard)) {
+        // Explicit full-fidelity review profiles must not silently select
+        // software ray tracing on devices without hardware acceleration.
+        if (!ray_tracing_permitted) {
+            return apply_render_quality_tier(renderer, RenderQualityTier::medium, diagnostics);
+        }
         renderer.set_directional_shadow_mode(RuntimeDirectionalShadowMode::automatic);
         renderer.set_render_diagnostics(RuntimeRenderDiagnostics{
             .interleaved_occlusion = alternating, .quarter_occlusion = quarter});
@@ -389,7 +403,8 @@ bool configure_gameplay_renderer(RuntimeSceneRenderer& renderer, const Applicati
 
     const auto tier = resolve_render_quality_tier(
         config.quality_tier,
-        renderer.device_capabilities()
+        capabilities,
+        allow_software_ray_tracing
     );
     return apply_render_quality_tier(renderer, tier, diagnostics);
 }
@@ -500,7 +515,11 @@ int run_native_game(
         log(
             LogLevel::info,
             "Quality tier: " + std::string{render_quality_tier_name(
-                resolve_render_quality_tier(config.quality_tier, scene_renderer.device_capabilities())
+                resolve_render_quality_tier(
+                    config.quality_tier,
+                    scene_renderer.device_capabilities(),
+                    experimental_software_ray_tracing_enabled()
+                )
             )}
         );
     }
