@@ -34,7 +34,7 @@ thins, so a high-altitude view naturally approaches a dark sky with the sun
 still visible. The global environment IBL remains evaluated at reference ground
 level; camera movement alone never triggers a new IBL bake. Runtime computes the
 two altitude terms once per frame and uploads them with the existing sky
-constants, adding no geometry, shadow pass, texture, or per-pixel exponential.
+constants, adding no geometry, shadow pass, texture, or per-pixel exponential or trigonometric operation.
 This is an atmospheric/horizon transition, not a planetary terrain renderer or
 an astronomical ephemeris.
 
