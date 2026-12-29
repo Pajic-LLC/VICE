@@ -15,6 +15,7 @@ struct RuntimeAstronomySettings {
     // Reference planet and exponential atmospheric density profile.
     double planetary_radius_m = 6'371'000.0;
     double atmospheric_scale_height_m = 8'500.0;
+    // Signed sidereal period supports retrograde rotation.
     double rotation_period_seconds = 86'164.0905;
     double axial_tilt_degrees = 23.439291;
     // Body-fixed prime meridian orientation at J2000 (2000-01-01 12:00 UTC).
