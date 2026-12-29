@@ -3916,11 +3916,11 @@ bool RuntimeSceneRenderer::render_legacy(
         (shadow_view.has_value() && runtime_directional_shadow_requires_depth_prepass(directional_shadow_path)) ||
         detail::runtime_ray_ambient_occlusion_needs_camera_depth_prepass() ||
         detail::runtime_reflection_surface_guide_needs_camera_depth_prepass(state_->device);
-    const float camera_altitude_m = static_cast<float>(std::max(
+    const float camera_world_height_m = static_cast<float>(std::max(
         camera_global_position.y, 0.0
     ));
     auto celestial = evaluate_runtime_celestial_frame(
-        world.world_clock().ticks, state_->astronomy_settings, camera_altitude_m
+        world.world_clock().ticks, state_->astronomy_settings, camera_world_height_m
     );
     auto runtime_lights = authored_lights;
     const bool has_authored_directional = std::ranges::any_of(runtime_lights,
@@ -3960,6 +3960,9 @@ bool RuntimeSceneRenderer::render_legacy(
         // is reserved for worlds without an authored sky.
         atmosphere.sun_intensity = 0.0F;
     }
+    const float camera_altitude_m = static_cast<float>(std::max(
+        camera_global_position.y - static_cast<double>(atmosphere.settings.fog_base_height), 0.0
+    ));
     if (!state_->environment.sync_procedural_sky(atmosphere, diagnostics)) {
         return false;
     }
