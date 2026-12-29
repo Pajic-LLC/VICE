@@ -207,7 +207,7 @@ float3 vice_sky_radiance(float3 view_direction) {
 
     const float sun_height = saturate(sun_direction.y * 0.5 + 0.5);
     const float3 ground = max(ground_albedo.rgb, 0.0) *
-        sun_color * (0.12 + sun_intensity * 0.07 * sun_height);
+        sun_color * (0.12 + sun_intensity * 0.07 * sun_height) * solar_horizon_visibility;
     const float sky_weight = smoothstep(
         -horizon_dip_sine - 0.08,
         -horizon_dip_sine + 0.025,
@@ -397,7 +397,7 @@ float3 vice_sky_radiance(float3 view_direction, constant SkyFrame& frame) {
 
     const float sun_height = clamp(sun_direction.y * 0.5f + 0.5f, 0.0f, 1.0f);
     const float3 ground = max(frame.ground_albedo.rgb, float3(0.0f)) *
-        sun_color * (0.12f + sun_intensity * 0.07f * sun_height);
+        sun_color * (0.12f + sun_intensity * 0.07f * sun_height) * solar_horizon_visibility;
     const float sky_weight = smoothstep(
         -horizon_dip_sine - 0.08f,
         -horizon_dip_sine + 0.025f,
