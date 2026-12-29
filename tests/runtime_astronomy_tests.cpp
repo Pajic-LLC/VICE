@@ -6,7 +6,7 @@
 #include <iostream>
 #include <limits>
 
-#define CHECK(c) do { if (!(c)) { std::cerr << "Failed line " << __LINE__ << ": " #c << '\\n'; return __LINE__; } } while (false)
+#define CHECK(c) do { if (!(c)) { std::cerr << "Failed line " << __LINE__ << ": " #c << '\n'; return __LINE__; } } while (false)
 
 int main() {
     using namespace vice;
@@ -67,6 +67,6 @@ int main() {
     CHECK(pi > 3.0);
     std::cout << "solar altitude=" << noon.sun_altitude_radians
               << " moon illumination=" << noon.moon_illumination
-              << " stars at night=" << midnight.star_visibility << '\\n';
+              << " stars at night=" << midnight.star_visibility << '\n';
     return 0;
 }
