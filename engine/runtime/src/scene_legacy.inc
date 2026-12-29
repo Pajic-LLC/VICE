@@ -3960,6 +3960,9 @@ bool RuntimeSceneRenderer::render_legacy(
         });
     }
     auto atmosphere = runtime_atmosphere_frame(runtime_lights);
+    atmosphere.settings.planetary_radius_m = static_cast<float>(state_->astronomy_settings.planetary_radius_m);
+    atmosphere.settings.rayleigh_scale_height_m =
+        static_cast<float>(state_->astronomy_settings.atmospheric_scale_height_m);
     if (!global_environment.authored && !has_authored_directional) {
         // Preserve the ephemeris for the visible sky even while the direct
         // world-light component is disabled below the local planetary limb.
