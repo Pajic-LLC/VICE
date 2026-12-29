@@ -1,6 +1,7 @@
 #include <vice/project/project.hpp>
 
 #include <cstdlib>
+#include <cmath>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -53,6 +54,33 @@ int main() {
     const auto reparsed = parse_manifest(canonical);
     require(reparsed.manifest.has_value(), "canonical parse");
     require(*reparsed.manifest == *parsed.manifest, "canonical round trip");
+
+    const auto astronomy_manifest = parse_manifest(
+        "vice-project 1\n"
+        "id 40000000-0000-4000-8000-000000000001\n"
+        "name \"Planetary Test\"\n"
+        "assets \"assets\"\n"
+        "startup_world \"worlds/main.vworld\"\n"
+        "astronomy 1735732800 25.7617 -80.1918\n"
+    );
+    require(astronomy_manifest.manifest.has_value(), "project astronomy parse");
+    require(astronomy_manifest.manifest->astronomy.has_value(), "project astronomy settings present");
+    require(std::abs(astronomy_manifest.manifest->astronomy->observer_latitude_degrees - 25.7617) < 1e-9,
+            "project observer latitude");
+    require(std::abs(astronomy_manifest.manifest->astronomy->observer_longitude_degrees + 80.1918) < 1e-9,
+            "project observer longitude");
+    const auto astronomy_round_trip = parse_manifest(serialize_manifest(*astronomy_manifest.manifest));
+    require(astronomy_round_trip.manifest.has_value(), "project astronomy round trip");
+    require(*astronomy_round_trip.manifest == *astronomy_manifest.manifest,
+            "project astronomy stable serialization");
+    require(!parse_manifest(
+        "vice-project 1\n"
+        "id 40000000-0000-4000-8000-000000000001\n"
+        "name \"Invalid Site\"\n"
+        "assets \"assets\"\n"
+        "startup_world \"worlds/main.vworld\"\n"
+        "astronomy 1735732800 91.0 -80.0\n"
+    ).manifest.has_value(), "invalid project latitude rejected");
 
     require(default_game_target("Palma Bay") == "palma-bay", "default game target");
     require(default_game_target("  VICE...Game  ") == "vice-game", "default target separators");
