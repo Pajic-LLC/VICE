@@ -48,6 +48,24 @@ int main() {
     const auto miami_frame = runtime::evaluate_runtime_celestial_frame(0U, miami);
     CHECK(miami_frame.sin_latitude > 0.4F && miami_frame.sin_latitude < 0.5F);
     CHECK(miami_frame.sun_direction.y > 0.0F);
+    auto no_tilt = equator_noon;
+    no_tilt.axial_tilt_degrees = 0.0;
+    const auto overhead_sun = runtime::evaluate_runtime_celestial_frame(0U, no_tilt);
+    CHECK(std::abs(overhead_sun.sun_direction.z) < 0.01F);
+
+    auto fast_rotator = equator_noon;
+    fast_rotator.rotation_period_seconds = 43'200.0;
+    const auto fast_rotation_half_day = runtime::evaluate_runtime_celestial_frame(
+        43'200U * world::world_ticks_per_second, fast_rotator
+    );
+    CHECK(std::abs(fast_rotation_half_day.cos_local_sidereal - noon.cos_local_sidereal) < 0.02F);
+
+    auto retrograde = equator_noon;
+    retrograde.rotation_period_seconds = -86'164.0905;
+    const auto retrograde_half_day = runtime::evaluate_runtime_celestial_frame(
+        43'200U * world::world_ticks_per_second, retrograde
+    );
+    CHECK(std::abs(retrograde_half_day.sin_local_sidereal - half_day.sin_local_sidereal) > 0.5F);
     CHECK(std::abs(
         std::hypot(std::hypot(miami_frame.sun_direction.x, miami_frame.sun_direction.y),
                    miami_frame.sun_direction.z) - 1.0F
@@ -61,6 +79,9 @@ int main() {
 
     auto invalid = equator_noon;
     invalid.observer_latitude_degrees = 91.0;
+    CHECK(!runtime::runtime_astronomy_settings_valid(invalid));
+    invalid = equator_noon;
+    invalid.rotation_period_seconds = 0.0;
     CHECK(!runtime::runtime_astronomy_settings_valid(invalid));
     const auto safe = runtime::evaluate_runtime_celestial_frame(0U, invalid);
     CHECK(std::isfinite(safe.sun_direction.x));
