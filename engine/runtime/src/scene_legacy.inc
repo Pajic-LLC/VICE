@@ -3231,7 +3231,7 @@ bool RuntimeSceneRenderer::resize(
     scene_color_desc.height = metrics.drawable_height;
     scene_color_desc.format = render::TextureFormat::rgba16_float;
     scene_color_desc.usage = render::TextureUsage::color_attachment | render::TextureUsage::sampled |
-        render::TextureUsage::storage | render::TextureUsage::copy_source;
+        render::TextureUsage::copy_source;
     scene_color_desc.debug_name = "VICE Runtime raw HDR scene color";
     auto scene_color = state_->device->create_texture(scene_color_desc);
     if (!scene_color) {
@@ -3254,7 +3254,7 @@ bool RuntimeSceneRenderer::resize(
     motion_desc.height = metrics.drawable_height;
     motion_desc.format = render::TextureFormat::rgba16_float;
     motion_desc.usage = render::TextureUsage::color_attachment | render::TextureUsage::sampled |
-        render::TextureUsage::storage | render::TextureUsage::copy_source;
+        render::TextureUsage::copy_source;
     motion_desc.debug_name = "VICE Runtime motion vectors";
     auto motion_vectors = state_->device->create_texture(motion_desc);
     if (!motion_vectors) {
@@ -3727,9 +3727,38 @@ bool RuntimeSceneRenderer::render_legacy(
         ? *authored_camera
         : fallback_camera(instances, state_->catalog, aspect);
     const math::Mat4 unjittered_view_projection = runtime_camera.view_projection;
-    const bool temporal_upscaler_selected =
+    const bool scene_needs_upscale =
+        metrics.drawable_width != output_metrics.drawable_width ||
+        metrics.drawable_height != output_metrics.drawable_height;
+    if (scene_needs_upscale && state_->upscaler != nullptr) {
+        render::UpscalerDesc early_desc{
+            .kind = state_->upscaler->kind(),
+            .color_format = render::TextureFormat::rgba16_float,
+            .input_width = metrics.drawable_width,
+            .input_height = metrics.drawable_height,
+            .output_width = output_metrics.drawable_width,
+            .output_height = output_metrics.drawable_height,
+        };
+        if (!state_->upscaler->configure(early_desc, diagnostics)) {
+            if (!state_->upscaler->temporal()) {
+                return false;
+            }
+            // Temporal creation can succeed and still fail to configure for
+            // this extent. Keep the frame on the spatial path.
+            state_->upscaler = render::create_upscaler(
+                *state_->device,
+                render::UpscalerKind::spatial
+            );
+            if (state_->upscaler == nullptr ||
+                !state_->upscaler->configure(early_desc, diagnostics)) {
+                set_diagnostics(diagnostics, "VICE Runtime could not configure a fallback spatial upscaler.");
+                return false;
+            }
+        }
+    }
+    const bool temporal_upscale_this_frame = scene_needs_upscale &&
         state_->upscaler != nullptr && state_->upscaler->temporal();
-    const auto jitter = (render_diagnostics_.temporal_antialiasing || temporal_upscaler_selected)
+    const auto jitter = (render_diagnostics_.temporal_antialiasing || temporal_upscale_this_frame)
         ? runtime_taa_jitter(
             state_->temporal_history.completed_frames(),
             metrics.drawable_width,
@@ -6143,9 +6172,7 @@ bool RuntimeSceneRenderer::render_legacy(
     render::Texture* working_color = post_process_frame.scene_color;
     bool temporal_resolved = false;
     bool temporal_upscaled = false;
-    const bool replace_taa_with_temporal_upscale = temporal_upscaler_selected &&
-        (metrics.drawable_width != output_metrics.drawable_width ||
-            metrics.drawable_height != output_metrics.drawable_height);
+    const bool replace_taa_with_temporal_upscale = temporal_upscale_this_frame;
     bool presented = false;
     for (const auto& pass_desc : state_->post_process_plan) {
         if (!pass_desc.enabled) continue;
@@ -6399,25 +6426,41 @@ bool RuntimeSceneRenderer::render_legacy(
                     .output_width = output_metrics.drawable_width,
                     .output_height = output_metrics.drawable_height,
                 };
-                if (!state_->presentation_hdr ||
-                    !state_->upscaler->configure(upscaler_desc, diagnostics) ||
-                    !state_->upscaler->encode(
-                        *commands,
-                        render::UpscaleFrame{
-                            .color = working_color,
-                            .depth = current_depth,
-                            .motion = state_->motion_vectors.get(),
-                            .output = state_->presentation_hdr.get(),
-                            .content_width = working_color->width(),
-                            .content_height = working_color->height(),
-                            .jitter_x = temporal_frame.jitter.x_pixels,
-                            .jitter_y = temporal_frame.jitter.y_pixels,
-                            .reset = !temporal_frame.history_valid,
-                        },
-                        diagnostics
-                    )) {
-                    set_diagnostics(diagnostics, "VICE Runtime could not upscale the HDR scene.");
-                    return false;
+                const auto encode_upscale = [&]() -> bool {
+                    return state_->presentation_hdr &&
+                        state_->upscaler->configure(upscaler_desc, diagnostics) &&
+                        state_->upscaler->encode(
+                            *commands,
+                            render::UpscaleFrame{
+                                .color = working_color,
+                                .depth = current_depth,
+                                .motion = state_->motion_vectors.get(),
+                                .output = state_->presentation_hdr.get(),
+                                .content_width = working_color->width(),
+                                .content_height = working_color->height(),
+                                .jitter_x = temporal_frame.jitter.x_pixels,
+                                .jitter_y = temporal_frame.jitter.y_pixels,
+                                .reset = !temporal_frame.history_valid,
+                            },
+                            diagnostics
+                        );
+                };
+                if (!encode_upscale()) {
+                    if (state_->upscaler == nullptr || !state_->upscaler->temporal()) {
+                        set_diagnostics(diagnostics, "VICE Runtime could not upscale the HDR scene.");
+                        return false;
+                    }
+                    state_->upscaler = render::create_upscaler(
+                        *state_->device,
+                        render::UpscalerKind::spatial
+                    );
+                    upscaler_desc.kind = state_->upscaler != nullptr
+                        ? state_->upscaler->kind()
+                        : render::UpscalerKind::spatial;
+                    if (state_->upscaler == nullptr || !encode_upscale()) {
+                        set_diagnostics(diagnostics, "VICE Runtime could not upscale the HDR scene.");
+                        return false;
+                    }
                 }
                 working_color = state_->presentation_hdr.get();
                 temporal_upscaled = state_->upscaler->temporal();

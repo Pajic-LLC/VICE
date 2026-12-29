@@ -102,12 +102,12 @@ int main() {
     assert(resolve_upscaler_kind(UpscalerKind::temporal, device->capabilities()) ==
         UpscalerKind::temporal);
     assert(resolve_upscaler_kind(UpscalerKind::automatic, device->capabilities()) ==
-        UpscalerKind::temporal);
+        UpscalerKind::spatial);
+    assert(!automatic->temporal());
     auto temporal = create_upscaler(*device, UpscalerKind::temporal);
     assert(temporal != nullptr);
     if (device->backend() == Backend::metal && temporal->temporal()) {
         assert(temporal->kind() == UpscalerKind::temporal);
-        assert(automatic->temporal());
     } else {
         assert(!temporal->temporal());
         assert(temporal->kind() == UpscalerKind::spatial ||
@@ -117,7 +117,7 @@ int main() {
     RuntimeSceneRenderer renderer;
     assert(apply_render_quality_tier(renderer, RenderQualityTier::medium));
     const auto settings = renderer.dynamic_resolution_settings();
-    assert(settings.upscaler == UpscalerKind::temporal);
+    assert(settings.upscaler == UpscalerKind::automatic);
     assert(settings.enabled);
 
     return 0;

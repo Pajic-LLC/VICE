@@ -19,8 +19,7 @@ void require(bool ok, const char *message) {
 void check_pixels(Device &device, Upscaler &scaler) {
     // Linear HDR, the same color format and public command pathway the player uses.
     constexpr std::uint32_t in = 64, out = 96;
-    const TextureUsage input_usage =
-        TextureUsage::color_attachment | TextureUsage::sampled | TextureUsage::storage;
+    const TextureUsage input_usage = TextureUsage::color_attachment | TextureUsage::sampled;
     auto source = device.create_texture(
         {.width = in, .height = in, .format = TextureFormat::rgba16_float, .usage = input_usage});
     auto depth = device.create_texture({.width = in,

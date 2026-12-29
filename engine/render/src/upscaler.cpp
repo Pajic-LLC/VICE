@@ -229,8 +229,8 @@ UpscalerKind resolve_upscaler_kind(
     (void)capabilities;
     if (requested == UpscalerKind::none) return UpscalerKind::none;
     if (requested == UpscalerKind::bilinear) return UpscalerKind::bilinear;
-    if (requested == UpscalerKind::spatial) return UpscalerKind::spatial;
-    return UpscalerKind::temporal;
+    if (requested == UpscalerKind::temporal) return UpscalerKind::temporal;
+    return UpscalerKind::spatial;
 }
 
 } // namespace vice::render

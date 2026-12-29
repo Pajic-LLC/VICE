@@ -487,6 +487,8 @@ public:
     void set_dynamic_resolution_settings(render::DynamicResolutionSettings settings) noexcept;
     [[nodiscard]] render::DynamicResolutionSettings dynamic_resolution_settings() const noexcept;
     [[nodiscard]] float render_scale() const noexcept;
+    [[nodiscard]] bool temporal_history_valid() const noexcept;
+    [[nodiscard]] std::uint64_t temporal_history_frames() const noexcept;
 
     void set_directional_shadow_mode(RuntimeDirectionalShadowMode mode) noexcept;
     [[nodiscard]] RuntimeDirectionalShadowMode directional_shadow_mode() const noexcept;

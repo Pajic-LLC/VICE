@@ -25,7 +25,7 @@ Lighting reference captures that are not gameplay keep the historical full-fidel
 
 High and ultra keep a 1.0 scene scale. Medium on devices without hardware ray tracing enables dynamic resolution from 0.67 to 1.0 and targets 60 fps. `VICE_RENDER_SCALE` accepts `dynamic` or a fixed scale in `(0, 1]`. `VICE_UPSCALER` accepts `automatic`, `none`, `bilinear`, `spatial`, or `temporal`.
 
-The runtime upscaler interface is vendor-neutral. Medium quality requests temporal upscaling. Apple devices use MetalFX temporal scaling when it is available, then MetalFX spatial scaling, then bilinear upscaling. Other devices use bilinear upscaling. When a temporal scaler is active and the scene is scaled, the renderer skips engine TAA and lets the temporal resolve reconstruct the presentation image.
+The runtime upscaler interface is vendor-neutral. Automatic and quality-tier defaults keep the existing spatial path. `VICE_UPSCALER=temporal` opts into temporal upscaling. Apple devices then use MetalFX temporal scaling when it is available, then MetalFX spatial scaling, then bilinear upscaling. Other devices use bilinear upscaling. When a temporal scaler is active and the scene is scaled, the renderer skips engine TAA and lets the temporal resolve reconstruct the presentation image.
 
 ## Follow-up
 

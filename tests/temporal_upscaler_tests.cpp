@@ -30,6 +30,11 @@ int main() {
     require(resolve_upscaler_kind(UpscalerKind::spatial, device->capabilities()) ==
             UpscalerKind::spatial,
         "spatial requests must stay spatial");
+    require(resolve_upscaler_kind(UpscalerKind::automatic, device->capabilities()) ==
+            UpscalerKind::spatial,
+        "automatic requests must keep the spatial default");
+    auto automatic = create_upscaler(*device, UpscalerKind::automatic);
+    require(automatic && !automatic->temporal(), "automatic must not select temporal");
 
     auto spatial = create_upscaler(*device, UpscalerKind::spatial);
     auto temporal = create_upscaler(*device, UpscalerKind::temporal);
@@ -47,8 +52,7 @@ int main() {
 
     require(temporal->kind() == UpscalerKind::temporal, "temporal scaler kind");
     constexpr std::uint32_t in = 64, out = 96;
-    const TextureUsage input_usage =
-        TextureUsage::color_attachment | TextureUsage::sampled | TextureUsage::storage;
+    const TextureUsage input_usage = TextureUsage::color_attachment | TextureUsage::sampled;
     auto color = device->create_texture(
         {.width = in, .height = in, .format = TextureFormat::rgba16_float, .usage = input_usage});
     auto depth = device->create_texture({

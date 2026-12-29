@@ -1679,6 +1679,14 @@ float RuntimeSceneRenderer::render_scale() const noexcept {
     return state_->dynamic_resolution.scale();
 }
 
+bool RuntimeSceneRenderer::temporal_history_valid() const noexcept {
+    return state_ != nullptr && state_->temporal_history.valid();
+}
+
+std::uint64_t RuntimeSceneRenderer::temporal_history_frames() const noexcept {
+    return state_ == nullptr ? 0U : state_->temporal_history.completed_frames();
+}
+
 ProxyMeshCatalogueView RuntimeSceneRenderer::presentation_proxy_mesh_catalogue() const noexcept {
     return state_?presentation_proxy_catalogue(state_->catalog):ProxyMeshCatalogueView{};
 }

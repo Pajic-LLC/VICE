@@ -158,11 +158,30 @@ public:
             descriptor.outputWidth = desc.output_width;
             descriptor.outputHeight = desc.output_height;
             descriptor.autoExposureEnabled = YES;
-            descriptor.requiresSynchronousInitialization = YES;
+            // Avoid a synchronous MetalFX compile hitch when dynamic resolution
+            // recreates the scaler for a new allocated extent.
+            descriptor.requiresSynchronousInitialization = NO;
+            descriptor.inputContentPropertiesEnabled = YES;
+            float min_scale = 0.25F;
+            float max_scale = 1.0F;
+            if (@available(macOS 14.0, *)) {
+                min_scale = [MTLFXTemporalScalerDescriptor
+                    supportedInputContentMinScaleForDevice:metal_device];
+                max_scale = [MTLFXTemporalScalerDescriptor
+                    supportedInputContentMaxScaleForDevice:metal_device];
+            }
+            const float allocated_scale = desc.output_width == 0U
+                ? 1.0F
+                : static_cast<float>(desc.input_width) / static_cast<float>(desc.output_width);
+            descriptor.inputContentMinScale = std::min(min_scale, allocated_scale);
+            descriptor.inputContentMaxScale = std::max(max_scale, allocated_scale);
+            // Older SDKs such as the macos-15 runner do not declare this
+            // property. Compile the setter only when the SDK provides it.
+#ifdef __MAC_27_0
             if (@available(macOS 27.0, *)) {
-                // Engine motion is generated from jittered view projections.
                 descriptor.jitteredMotionVectorsEnabled = YES;
             }
+#endif
             scaler_ = [descriptor newTemporalScalerWithDevice:metal_device];
             if (scaler_ == nil) {
                 set_diagnostics(diagnostics, "MetalFX could not create a temporal scaler.");
@@ -212,10 +231,10 @@ public:
             // previous-minus-current in input pixels.
             scaler_.motionVectorScaleX = -static_cast<float>(content_width);
             scaler_.motionVectorScaleY = -static_cast<float>(content_height);
-            // jitterOffset is the pixel offset that returns the sample to the
-            // unjittered reference frame.
-            scaler_.jitterOffsetX = -frame.jitter_x;
-            scaler_.jitterOffsetY = -frame.jitter_y;
+            // Apple's MetalFX integration guide passes the Halton pixel jitter
+            // in [-0.5, 0.5], matching the engine's x_pixels/y_pixels.
+            scaler_.jitterOffsetX = frame.jitter_x;
+            scaler_.jitterOffsetY = frame.jitter_y;
             scaler_.depthReversed = NO;
             scaler_.reset = frame.reset ? YES : NO;
             [scaler_ encodeToCommandBuffer:command_buffer];
