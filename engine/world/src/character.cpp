@@ -24,7 +24,7 @@ bool World::clear_character(EntityId entity) {
     if (articulated_owned(entity)||!clear_character_attachment(entity)) return false;
     if (!alive(entity)) return false;
     auto& c = slots_[entity.index].character;
-    if (c) { c.reset(); ++character_revision_; }
+    if (c) { discard_render_return(entity); c.reset(); ++character_revision_; }
     return true;
 }
 std::optional<Character> World::character(EntityId entity) const noexcept {

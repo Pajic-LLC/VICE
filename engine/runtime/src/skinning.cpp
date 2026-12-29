@@ -44,6 +44,7 @@ struct RuntimeSkinningCache::Impl {
         world::PersistentId entity{}, root{};
         world::ResourceId rig{}, source{}, resource{};
         std::uint32_t node = 0, clip = 0;
+        bool render_return = false;
         double time = -1, blend_time = -1;
         std::uint32_t blend_clip = 0;
         float blend_weight = -1;
@@ -200,10 +201,12 @@ bool RuntimeSkinningCache::evaluate(const world::World &w, world::PersistentId i
     const auto physical_revision=w.articulated_pose_revision(*owner);
     const std::uint64_t physical_activation=physical?physical->activation:0;
     const bool physical_boundary=entry.articulated_activation!=physical_activation;
+    const bool render_return=w.articulated_render_return(*owner).has_value();
     if(physical&&physical->phase!=world::ArticulatedPosePhase::live&&!w.articulated_render_hold(*owner))return fail(d,"Articulated pose unavailable for leased root.");
     if (entry.time != time || entry.clip != p->clip || entry.blend_time != p->blend_time ||
         entry.blend_clip != p->blend_clip || entry.blend_weight != p->blend_weight || restored ||
-        entry.visual_rotation_revision!=visual_revision||entry.articulated_revision!=physical_revision||physical_boundary||w.has_physical_rig_bindings(part->root)) {
+        entry.visual_rotation_revision!=visual_revision||entry.articulated_revision!=physical_revision||physical_boundary||
+        entry.render_return!=render_return||w.has_physical_rig_bindings(part->root)) {
         std::vector<presentation::Pose> pose;
         std::vector<math::Mat4> palette;
         std::vector<presentation::SkinVertex> input, result;
@@ -217,7 +220,7 @@ bool RuntimeSkinningCache::evaluate(const world::World &w, world::PersistentId i
                        [](const auto &a, const auto &b) { return a.values == b.values; });
         if (!fresh && !restored && !physical_boundary && unchanged) {
             entry.visual_rotation_revision=visual_revision;
-            entry.articulated_revision=physical_revision;entry.articulated_activation=physical_activation;
+            entry.articulated_revision=physical_revision;entry.articulated_activation=physical_activation;entry.render_return=render_return;
             entry.time = time;
             entry.clip = p->clip;
             entry.blend_time = p->blend_time;
@@ -280,7 +283,7 @@ bool RuntimeSkinningCache::evaluate(const world::World &w, world::PersistentId i
             entry.previous = entry.asset.vertices;
         entry.presentation_revision = w.presentation_revision();
         entry.visual_rotation_revision=visual_revision;
-        entry.articulated_revision=physical_revision;entry.articulated_activation=physical_activation;
+        entry.articulated_revision=physical_revision;entry.articulated_activation=physical_activation;entry.render_return=render_return;
         entry.asset.source_fingerprint = pose_fingerprint;
         if (fresh || restored || physical_boundary)
             entry.previous_fingerprint = entry.asset.source_fingerprint;
@@ -373,7 +376,7 @@ bool RuntimeSkinningCache::apply(const world::World &w, CookedMeshCatalog &catal
             // spatial state, solver state or preexisting base readback.
             const auto part=w.rig_part(*entity);
             const auto root=part?w.find(part->root):std::nullopt;
-            if(root&&(w.visual_rotation_revision(*root)||w.articulated_pose_revision(*root))){
+            if(root&&(w.visual_rotation_revision(*root)||w.articulated_pose_revision(*root)||w.articulated_render_return(*root))){
                 const auto player=w.animation(*root);const auto spatial=w.spatial_state(*root);
                 if(!player||!spatial)return fail(d,"Visual rig root must be spatial and animated.");
                 const auto rig=impl_->rigs.find(player->rig.value.bytes());

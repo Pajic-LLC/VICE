@@ -136,7 +136,10 @@ bool sample_world_pose(const world::World &w, world::EntityId root, const Rig &r
 }
 bool sample_world_render_pose(const world::World& w, world::EntityId root, const Rig& rig,
                              const world::AnimationPlayer& intent, std::vector<Pose>& out) {
-    const auto hold = w.articulated_render_hold(root);
+    const auto release=w.articulated_render_return(root);
+    const auto current=w.animation(root);
+    const auto blend=release && current && *current==intent ? release : std::nullopt;
+    const auto hold=blend ? std::optional{blend->source}:w.articulated_render_hold(root);
     if (!hold) return sample_world_visual_pose(w, root, rig, intent, out);
     const auto actor = w.persistent_id(root);
     const auto spatial = w.spatial_state(root);
@@ -155,7 +158,7 @@ bool sample_world_render_pose(const world::World& w, world::EntityId root, const
     // A verified capsule may already have staged a new root while its rig parts are still
     // pending. Keep the whole held mesh in place, including bones not driven by the solver.
     const auto& a = hold->captured_root.global_position;
-    const auto& b = spatial->global_position;
+    const auto& b = blend ? blend->accepted_root.global_position : spatial->global_position;
     Pose delta{{static_cast<float>(a.x-b.x), static_cast<float>(a.y-b.y), static_cast<float>(a.z-b.z)}, {}, 1};
     const auto offset = compose(inverse({{}, {tr.rotation.x,tr.rotation.y,tr.rotation.z,tr.rotation.w}, 1}), delta);
     for (auto& node : held) {
@@ -163,6 +166,16 @@ bool sample_world_render_pose(const world::World& w, world::EntityId root, const
         node.translation.y += offset.translation.y;
         node.translation.z += offset.translation.z;
         if (!finite(node)) return false;
+    }
+    if(blend) {
+        std::vector<Pose> target;
+        if(!sample_world_visual_pose(w,root,rig,intent,target)) return false;
+        const double x=blend->fraction;
+        const auto weight=static_cast<float>(x*x*x*(10.+x*(-15.+6.*x)));
+        // An invalid derived overlay may not withhold the verified, owned animation.
+        if(blend_rig_space_poses(rig,held,target,weight,out)) return true;
+        out=std::move(target);
+        return true;
     }
     out = std::move(held);
     return true;

@@ -25,6 +25,7 @@ bool World::advance_presentation_revision() noexcept {
             // submitted transient visual batch; never resurrect it after a
             // rig or physical-binding change in the same update.
             clear_visual_rotations();
+            render_returns_.clear();
             return true;
         }
     }
@@ -121,6 +122,48 @@ std::optional<ArticulatedRenderHold> World::articulated_render_hold(EntityId roo
         return std::nullopt;
     return ArticulatedRenderHold{*e->published_base, e->published_root, e->activation, e->solver_tick, e->nodes};
 }
+void World::discard_render_return(EntityId root) noexcept {
+    std::erase_if(render_returns_,[&](const auto& x){return x.root==root;});
+}
+void World::check_render_return_position(EntityId root, SpatialState position) noexcept {
+    for (const auto& x:render_returns_) if(x.root==root) {
+        const auto a=x.accepted_root.global_position, b=position.global_position;
+        // A new actor trajectory must not pull the old grounded pose through the world.
+        if(x.accepted_root.region!=position.region || std::hypot(a.x-b.x,a.y-b.y,a.z-b.z)>0.10)
+            discard_render_return(root);
+        return;
+    }
+}
+bool World::arm_articulated_render_return(EntityId root, std::uint64_t activation) {
+    auto* e=find_articulated(root);
+    const auto v=articulated_pose(root);
+    if(!v||v->activation!=activation||v->phase!=ArticulatedPosePhase::live||!e||
+       e->nodes.empty()||!e->published_base) return false;
+    if(e->blend_on_return) return true;
+    const auto armed=std::count_if(articulated_poses_.begin(),articulated_poses_.end(),
+                                    [](const auto& x){return x.second.blend_on_return;});
+    if(render_returns_.size()+static_cast<std::size_t>(armed)>=8) return false;
+    render_returns_.reserve(8);
+    e->blend_on_return=true;
+    return true;
+}
+std::optional<ArticulatedRenderReturn> World::articulated_render_return(EntityId root) const noexcept {
+    if(render_returns_.empty()) return std::nullopt;
+    const auto i=std::find_if(render_returns_.begin(),render_returns_.end(),[&](const auto& x){return x.root==root;});
+    if(i==render_returns_.end()||!alive(root)||articulated_owned(root)) return std::nullopt;
+    const auto p=animation(root);
+    const auto s=spatial_state(root);
+    const auto r=s?region(s->region):std::nullopt;
+    if(!p||!s||!r||r->fidelity!=RegionFidelity::full||s->region!=i->accepted_root.region||
+       !character(root)||character_attachment(root)||has_physical_rig_bindings(*persistent_id(root))||
+       authored_transform(root).value_or(AuthoredTransform{})!=i->transform) return std::nullopt;
+    auto target=i->target;
+    target.time=p->time;
+    const double t=(p->time-i->target.time)/(render_return_duration*i->target.rate);
+    if(target!=*p||!std::isfinite(t)||t<0||t>=1) return std::nullopt;
+    return ArticulatedRenderReturn{{i->source,i->captured_root,i->activation,i->solver_tick,i->nodes},
+                                   i->accepted_root,t};
+}
 std::uint64_t World::articulated_pose_revision(EntityId root)const noexcept{
     const auto* e=find_articulated(root);return e?e->revision:0;
 }
@@ -144,6 +187,7 @@ bool World::reserve_articulated_pose(EntityId root,std::uint64_t activation,std:
     EphemeralArticulatedPose e{};e.root=root;e.rig=p->rig;e.region=spatial->region;e.activation=activation;
     e.revision=articulated_serial_+1;e.expected_nodes.assign(nodes.begin(),nodes.end());e.nodes.reserve(nodes.size());
     if(!articulated_poses_.emplace(*id,std::move(e)).second)return false;
+    discard_render_return(root);
     ++articulated_serial_;++articulated_ownership_serial_;last_articulated_activation_=activation;visual_rotations_.erase(*id);return true;
 }
 bool World::publish_articulated_pose(EntityId root,std::uint64_t activation,std::uint64_t tick,std::span<const ArticulatedNodePose> nodes){
@@ -217,9 +261,19 @@ bool World::publish_articulated_return_parts(EntityId root,std::uint64_t activat
     e->return_presentation_ready=true;return true;
 }
 bool World::release_articulated_pose(EntityId root,std::uint64_t activation){
-    const auto* e=find_articulated(root);
+    auto* e=find_articulated(root);
     if(!e||e->activation!=activation||e->phase!=ArticulatedPosePhase::return_verification||!e->return_prepared||!e->return_presentation_ready||
        articulated_ownership_serial_==std::numeric_limits<std::uint64_t>::max())return false;
+    if(e->blend_on_return && render_returns_.size()<render_returns_.capacity()) {
+        const auto hold=articulated_render_hold(root);
+        const auto target=animation(root);
+        const auto spatial=spatial_state(root);
+        if(hold && spatial && target && target->playing && !target->looping &&
+           target->rate>0 && target->blend_weight==0) {
+            render_returns_.push_back({root,hold->base,*target,hold->captured_root,*spatial,
+                authored_transform(root).value_or(AuthoredTransform{}),activation,hold->solver_tick,std::move(e->nodes)});
+        }
+    }
     articulated_poses_.erase(*persistent_id(root));++articulated_ownership_serial_;return true;
 }
 bool validate_presentation(const WorldSnapshot &s, std::string *d) {
@@ -276,6 +330,12 @@ bool World::set_animation(EntityId e, const AnimationPlayer &p) {
     if(articulated_owned(e))return false;
     if ((!old || old->rig != p.rig) && !advance_presentation_revision())
         return false;
+    std::erase_if(render_returns_,[&](const auto& x) {
+        if(x.root!=e) return false;
+        auto target=x.target; target.time=p.time;
+        return target!=p || !old || p.time<old->time ||
+               p.time-x.target.time>=render_return_duration*x.target.rate;
+    });
     old = p;
     return true;
 }
@@ -286,6 +346,7 @@ bool World::clear_animation(EntityId e) {
     if (p) {
         if (!advance_presentation_revision())
             return false;
+        discard_render_return(e);
         p.reset();
     }
     return true;
