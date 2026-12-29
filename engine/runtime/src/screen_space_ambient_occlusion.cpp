@@ -1,6 +1,7 @@
 #include <vice/runtime/screen_space_ambient_occlusion.hpp>
 
 #include "screen_space_ambient_occlusion_shaders.hpp"
+#include <vice/render/constant_ring.hpp>
 
 #include <algorithm>
 #include <cmath>
@@ -137,12 +138,11 @@ bool RuntimeScreenSpaceAmbientOcclusionPass::initialize(
     pipeline_desc.debug_name = "VICE Runtime screen-space ambient-occlusion pipeline";
     auto pipeline = shader ? device.create_compute_pipeline(pipeline_desc) : nullptr;
 
-    render::BufferDesc constants_desc;
-    constants_desc.size = sizeof(RuntimeScreenSpaceAmbientOcclusionConstants);
-    constants_desc.usage = render::BufferUsage::uniform;
-    constants_desc.memory = render::MemoryLocation::cpu_to_gpu;
-    constants_desc.debug_name = "VICE Runtime screen-space ambient-occlusion constants";
-    auto constants = device.create_buffer(constants_desc);
+    auto constants = render::create_frame_buffered_uniform(
+        device,
+        sizeof(RuntimeScreenSpaceAmbientOcclusionConstants),
+        "VICE Runtime screen-space ambient-occlusion constants"
+    );
     if (!shader || !pipeline || !constants) {
         set_diagnostics(
             diagnostics,

@@ -3375,20 +3375,8 @@ bool RuntimeSceneRenderer::set_bloom(
         return false;
     }
 
-    const std::uint32_t width = std::max(1U, state_->bloom_width);
-    const std::uint32_t height = std::max(1U, state_->bloom_height);
-    if (!write_bloom_constants(*state_->bloom_constants[0], width, height,
-            threshold, soft_knee, strength, 0.0F, 0.0F) ||
-        !write_bloom_constants(*state_->bloom_constants[1], width, height,
-            threshold, soft_knee, strength, 1.0F, 0.0F) ||
-        !write_bloom_constants(*state_->bloom_constants[2], width, height,
-            threshold, soft_knee, strength, 0.0F, 1.0F) ||
-        !write_bloom_constants(*state_->bloom_constants[3], width, height,
-            threshold, soft_knee, strength, 0.0F, 0.0F)) {
-        set_diagnostics(diagnostics, "VICE Runtime could not update bloom parameters.");
-        return false;
-    }
-
+    // The previously selected ring slots may still be submitted. Store only
+    // the requested state; the next frame uploads it after slot completion.
     state_->bloom_threshold = threshold;
     state_->bloom_soft_knee = soft_knee;
     state_->bloom_strength = strength;
@@ -3518,6 +3506,19 @@ bool RuntimeSceneRenderer::render_legacy(
         return false;
     }
     state_->uploaded_blur_pixels = state_->background_blur_pixels;
+    const std::uint32_t bloom_width = std::max(1U, state_->bloom_width);
+    const std::uint32_t bloom_height = std::max(1U, state_->bloom_height);
+    if (!write_bloom_constants(*state_->bloom_constants[0], bloom_width, bloom_height,
+            state_->bloom_threshold, state_->bloom_soft_knee, state_->bloom_strength, 0.0F, 0.0F) ||
+        !write_bloom_constants(*state_->bloom_constants[1], bloom_width, bloom_height,
+            state_->bloom_threshold, state_->bloom_soft_knee, state_->bloom_strength, 1.0F, 0.0F) ||
+        !write_bloom_constants(*state_->bloom_constants[2], bloom_width, bloom_height,
+            state_->bloom_threshold, state_->bloom_soft_knee, state_->bloom_strength, 0.0F, 1.0F) ||
+        !write_bloom_constants(*state_->bloom_constants[3], bloom_width, bloom_height,
+            state_->bloom_threshold, state_->bloom_soft_knee, state_->bloom_strength, 0.0F, 0.0F)) {
+        set_diagnostics(diagnostics, "VICE Runtime could not update frame bloom constants.");
+        return false;
+    }
     if (!state_->scene_color || !state_->temporal_color_history[0] ||
         !state_->temporal_color_history[1] || !state_->depth_history[0] ||
         !state_->depth_history[1] || !state_->motion_vectors || !state_->bloom_extract ||
