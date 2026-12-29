@@ -190,11 +190,15 @@ float3 vice_sky_radiance(float3 view_direction) {
         beta_rayleigh * rayleigh_phase + beta_mie * mie_phase;
     const float atmosphere_density = saturate(background_parameters.z);
     const float horizon_dip_sine = max(background_parameters.w, 0.0);
+    const float solar_horizon_visibility = smoothstep(
+        -0.12, 0.04, sun_direction.y + horizon_dip_sine
+    );
     float3 sky = sun_color * sun_intensity * phase_scatter * air_mass * 24.0;
-    sky *= (0.35 + 0.65 * (1.0 - extinction)) * atmosphere_density;
+    sky *= (0.35 + 0.65 * (1.0 - extinction)) * atmosphere_density * solar_horizon_visibility;
 
     const float horizon = exp(-altitude / horizon_falloff);
-    sky += sun_color * sun_intensity * horizon * float3(0.018, 0.011, 0.006) * atmosphere_density;
+    sky += sun_color * sun_intensity * horizon * float3(0.018, 0.011, 0.006) *
+        atmosphere_density * solar_horizon_visibility;
 
     const float disk_inner = cos(sun_radius * 0.55);
     const float disk_outer = cos(sun_radius * 2.2);
@@ -376,11 +380,15 @@ float3 vice_sky_radiance(float3 view_direction, constant SkyFrame& frame) {
     const float3 phase_scatter = beta_rayleigh * rayleigh_phase + beta_mie * mie_phase;
     const float atmosphere_density = clamp(frame.background_parameters.z, 0.0f, 1.0f);
     const float horizon_dip_sine = max(frame.background_parameters.w, 0.0f);
+    const float solar_horizon_visibility = smoothstep(
+        -0.12f, 0.04f, sun_direction.y + horizon_dip_sine
+    );
     float3 sky = sun_color * sun_intensity * phase_scatter * air_mass * 24.0f;
-    sky *= (0.35f + 0.65f * (1.0f - extinction)) * atmosphere_density;
+    sky *= (0.35f + 0.65f * (1.0f - extinction)) * atmosphere_density * solar_horizon_visibility;
 
     const float horizon = exp(-altitude / horizon_falloff);
-    sky += sun_color * sun_intensity * horizon * float3(0.018f, 0.011f, 0.006f) * atmosphere_density;
+    sky += sun_color * sun_intensity * horizon * float3(0.018f, 0.011f, 0.006f) *
+        atmosphere_density * solar_horizon_visibility;
 
     const float disk_inner = cos(sun_radius * 0.55f);
     const float disk_outer = cos(sun_radius * 2.2f);
