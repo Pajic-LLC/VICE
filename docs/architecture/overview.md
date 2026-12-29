@@ -1,5 +1,9 @@
 # Architecture overview
 
+See [Planetary worlds and continuous space](planetary-worlds.md) for the
+simulation-time, celestial, planetary-body, terrain-LOD and space-rendering
+contracts.
+
 VICE is split into layers so that games can use the parts they need without adopting one genre or one simulation model.
 
 ## Core layers
