@@ -16,13 +16,20 @@ bool AuthoredSimulation::bind_clip_contact(world::PersistentId actor,unsigned in
     auto& s=*state_;
     if(!s.world||s.unpublished_step||!ps.bound_to(*s.world)||actor.is_nil()||index>=8||s.clip_slots.size()>=32||
        !usable_clip_profile(p)||std::any_of(s.clip_slots.begin(),s.clip_slots.end(),[&](const auto& x){return x.owner==actor&&x.index==index;}))return false;
-    const auto gen=s.world->find(actor);if(!gen||!s.character_lookup.contains(actor))return false;
+    const auto gen=s.world->find(actor);const auto ci=s.character_lookup.find(actor);
+    if(!gen||ci==s.character_lookup.end()||s.characters[ci->second].entity!=*gen||!s.matches(s.characters[ci->second]))return false;
     auto a=s.world->animation(*gen);if(!a||a->rig!=p.rig)return false;
     a->clip=p.clip;a->time=0;a->rate=1;a->blend_weight=0;
     std::vector<presentation::Pose> nodes;
     if(!ps.sample_animation_intent(actor,*a,nodes)||std::max(p.from_node,p.to_node)>=nodes.size())return false;
     State::ClipSlot slot;slot.owner=actor;slot.generation=*gen;slot.index=index;slot.profile=p;
     s.clip_slots.push_back(std::move(slot));return true;
+}
+bool AuthoredSimulation::unbind_clip_contact(world::PersistentId actor,unsigned index,world::EntityId bound_generation)noexcept{
+    auto& slots=state_->clip_slots;
+    auto slot=std::find_if(slots.begin(),slots.end(),[&](const auto& x){return x.owner==actor&&x.index==index&&x.generation==bound_generation;});
+    if(slot==slots.end()||slot->domain)return false;
+    slots.erase(slot);return true;
 }
 void AuthoredSimulation::cancel_clip_contact(world::PersistentId actor)noexcept{
     for(auto& sl:state_->clip_slots)if(sl.owner==actor){sl.pending.reset();sl.receipt.reset();sl.consumed.reset();sl.seedable=false;}

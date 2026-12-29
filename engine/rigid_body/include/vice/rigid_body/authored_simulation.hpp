@@ -146,6 +146,7 @@ public:
     // target, never a solver ID, a world position or an impulse.
     bool bind_clip_contact(world::PersistentId actor, unsigned slot, const ClipContactProfile&,const presentation::System&);
     bool request_clip_contact(world::PersistentId actor,unsigned slot,world::PersistentId target,const presentation::System&);
+    [[nodiscard]] bool unbind_clip_contact(world::PersistentId actor,unsigned index,world::EntityId bound_generation)noexcept;
     void cancel_clip_contact(world::PersistentId actor)noexcept;
     std::optional<ClipContactReceipt> clip_contact(world::PersistentId actor)const noexcept;
     [[nodiscard]] std::size_t character_count() const noexcept;

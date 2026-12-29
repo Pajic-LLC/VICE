@@ -97,6 +97,19 @@ module::Result use_clipped_puppet_support(void* h,module::EntityId id) noexcept 
     return with_puppet(h,HostBridge::PuppetStage::bind,[&](auto& r,auto& c){
         return r.use_clipped_support(c,articulation_module::actor_id(id));});
 }
+module::Result bind_clip_contact(void* h,module::EntityId a,std::uint32_t slot,const module::ClipContactProfile* p)noexcept{
+    return with_puppet(h,HostBridge::PuppetStage::bind,[&](auto& r,auto& c){
+        return p&&p->size==sizeof(*p)?r.bind_contact(c,articulation_module::actor_id(a),slot,*p):module::Result::invalid_argument;});
+}
+module::Result request_clip_contact(void* h,module::EntityId a,std::uint32_t slot,module::EntityId b)noexcept{
+    return with_puppet(h,HostBridge::PuppetStage::update,[&](auto& r,auto& c){
+        return r.request_contact(c,articulation_module::actor_id(a),slot,articulation_module::actor_id(b));});
+}
+module::Result cancel_clip_contact(void* h,module::EntityId a)noexcept{
+    return with_puppet(h,HostBridge::PuppetStage::update,[&](auto& r,auto& c){
+        return r.cancel_contact(c,articulation_module::actor_id(a));});
+}
+constexpr module::ClipContactApi clip_contact_api{sizeof(module::ClipContactApi),bind_clip_contact,request_clip_contact,cancel_clip_contact};
 module::Result puppet_begin(void* h,module::EntityId id) noexcept {
     return with_puppet(h,HostBridge::PuppetStage::update,[&](auto& r,auto& c){return r.begin(c,articulation_module::actor_id(id));});
 }
@@ -2181,6 +2194,10 @@ public:
                 host_.size=module::host_api_v1_puppet_support_extent;
                 host_.use_clipped_puppet_support=&use_clipped_puppet_support;
             }
+            if(library_->symbol(module::clip_contact_v1_opt_in,nullptr)!=0U){
+                host_.size=module::host_api_v1_clip_contact_extent;
+                host_.clip_contact=&clip_contact_api;
+            }
         }
 #else
         (void)offer_puppet;
@@ -2316,12 +2333,19 @@ public:
         bridge_.puppet_registry=puppet_.get();bridge_.puppet_stage=HostBridge::PuppetStage::bind;
 #endif
         const bool result = api_.start(api_.state, &host_);
+#if defined(VICE_RUNTIME_AUTHORED_PHYSICS)
+        if(!result&&puppet_&&host_.clip_contact)puppet_->stop_contacts(context);
+#endif
         return result;
     }
 
     void on_event(GameContext& context, const platform::Event& event) override {
         CallbackScope scope{bridge_, context, true};
         const module::Event translated = translate_event(event);
+#if defined(VICE_RUNTIME_AUTHORED_PHYSICS)
+        if(puppet_&&host_.clip_contact&&translated.kind==module::EventKind::window_focus_changed)
+            puppet_->focus(context,translated.flags!=0U);
+#endif
         api_.event(api_.state, &host_, &translated);
     }
 
@@ -2359,6 +2383,9 @@ public:
     void on_stop(GameContext& context) override {
         CallbackScope scope{bridge_, context, false};
         api_.stop(api_.state, &host_);
+#if defined(VICE_RUNTIME_AUTHORED_PHYSICS)
+        if(puppet_&&host_.clip_contact)puppet_->stop_contacts(context);
+#endif
     }
 
 private:
