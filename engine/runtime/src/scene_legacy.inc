@@ -3730,7 +3730,7 @@ bool RuntimeSceneRenderer::render_legacy(
     const bool scene_needs_upscale =
         metrics.drawable_width != output_metrics.drawable_width ||
         metrics.drawable_height != output_metrics.drawable_height;
-    if (scene_needs_upscale && state_->upscaler != nullptr) {
+    if (scene_needs_upscale && state_->upscaler != nullptr && state_->upscaler->temporal()) {
         render::UpscalerDesc early_desc{
             .kind = state_->upscaler->kind(),
             .color_format = render::TextureFormat::rgba16_float,

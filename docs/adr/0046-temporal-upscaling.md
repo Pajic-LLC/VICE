@@ -22,7 +22,7 @@ When the active upscaler is temporal and the scene extent is smaller than the pr
 
 The Apple backend uses `MTLFXTemporalScaler` when the OS and device support it. The scaler consumes the engine `depth32_float` target, the existing RGBA16Float motion-vector target, and the current Halton jitter. Depth uses the engine's standard 0 to 1 range, so reversed depth stays off. Motion vectors remain in the engine UV convention of current-minus-previous. The Metal backend converts that convention to MetalFX pixel-space previous-minus-current vectors with negative width and height scales. Jitter offsets are the engine Halton pixel offsets in `[-0.5, 0.5]`. Input color, depth, and motion textures keep shader-read usage. The presentation HDR output keeps shader-write usage.
 
-The temporal scaler enables MetalFX content-scale range. Scene targets still follow the active scaled extent, so a dynamic-resolution change still recreates the scaler. Synchronous initialization stays off to reduce that hitch. `jitteredMotionVectorsEnabled` is compiled only when the SDK declares it.
+Scene targets still follow the active scaled extent, so a dynamic-resolution change still recreates the scaler. Synchronous initialization stays off to reduce that hitch. `jitteredMotionVectorsEnabled` is compiled only when the SDK declares it.
 
 ## Why this shape
 

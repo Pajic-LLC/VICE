@@ -161,20 +161,6 @@ public:
             // Avoid a synchronous MetalFX compile hitch when dynamic resolution
             // recreates the scaler for a new allocated extent.
             descriptor.requiresSynchronousInitialization = NO;
-            descriptor.inputContentPropertiesEnabled = YES;
-            float min_scale = 0.25F;
-            float max_scale = 1.0F;
-            if (@available(macOS 14.0, *)) {
-                min_scale = [MTLFXTemporalScalerDescriptor
-                    supportedInputContentMinScaleForDevice:metal_device];
-                max_scale = [MTLFXTemporalScalerDescriptor
-                    supportedInputContentMaxScaleForDevice:metal_device];
-            }
-            const float allocated_scale = desc.output_width == 0U
-                ? 1.0F
-                : static_cast<float>(desc.input_width) / static_cast<float>(desc.output_width);
-            descriptor.inputContentMinScale = std::min(min_scale, allocated_scale);
-            descriptor.inputContentMaxScale = std::max(max_scale, allocated_scale);
             // Older SDKs such as the macos-15 runner do not declare this
             // property. Compile the setter only when the SDK provides it.
 #ifdef __MAC_27_0
