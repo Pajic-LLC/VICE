@@ -181,7 +181,7 @@ struct EclipticPosition {
     return {
         static_cast<float>(east),
         static_cast<float>(up),
-        static_cast<float>(north),
+        static_cast<float>(-north),
     };
 }
 
@@ -277,7 +277,8 @@ RuntimeCelestialFrame evaluate_runtime_celestial_frame(
     );
     const double safe_altitude = std::isfinite(camera_altitude_m)
         ? std::max(static_cast<double>(camera_altitude_m), 0.0) : 0.0;
-    const double space_visibility = 1.0 - std::exp(-safe_altitude / 8'500.0);
+    const double atmosphere_density = std::exp(-safe_altitude / 8'500.0);
+    const double space_visibility = 1.0 - smoothstep(0.001, 0.01, atmosphere_density);
     frame.star_visibility = static_cast<float>(std::clamp(
         std::max(twilight_visibility, space_visibility), 0.0, 1.0
     ));
