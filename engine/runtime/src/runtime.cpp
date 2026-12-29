@@ -515,6 +515,9 @@ int run_native_game(
             .observer_longitude_degrees = runtime_project.manifest.astronomy->observer_longitude_degrees,
             .planetary_radius_m = runtime_project.manifest.astronomy->planetary_radius_m,
             .atmospheric_scale_height_m = runtime_project.manifest.astronomy->atmospheric_scale_height_m,
+            .rotation_period_seconds = runtime_project.manifest.astronomy->rotation_period_seconds,
+            .axial_tilt_degrees = runtime_project.manifest.astronomy->axial_tilt_degrees,
+            .prime_meridian_degrees_at_j2000 = runtime_project.manifest.astronomy->prime_meridian_degrees_at_j2000,
         };
     }
     if (!configure_gameplay_renderer(scene_renderer, renderer_config, &scene_diagnostics)) {
