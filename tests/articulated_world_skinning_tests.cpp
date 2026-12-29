@@ -174,7 +174,7 @@ int main(){try{
     // A completed lease is the only source of an optional, render-only decaying
     // residual. Exercise active, default, stale, unobserved and cancelled paths.
     {
-        const auto trial = [&](bool enable,auto check) {
+        const auto trial = [&](bool enable,auto check,bool change_facing=false) {
             world::World local;
             CK(local.restore(base_snapshot));
             const auto actor=*local.find(id(1)); const auto other=*local.find(id(2));
@@ -190,13 +190,31 @@ int main(){try{
             CK(local.transition_articulated_pose(actor,11,world::ArticulatedPosePhase::return_verification));
             CK(!local.arm_articulated_render_return(actor,11));
             auto p=*local.animation(actor);p.clip=1;p.playing=true;p.looping=false;p.rate=1.0F;
+            std::vector<presentation::Pose> before_facing;
+            CK(presentation::sample_world_render_pose(local,actor,rig,p,before_facing));
             sp.global_position.x+=.125;sp.global_position.z-=.25;
-            CK(local.stage_articulated_return(actor,11,sp,*local.character(actor),p));
+            std::optional<world::AuthoredRotation> final_yaw;
+            if(change_facing){
+                CK(!local.stage_articulated_return(actor,11,sp,*local.character(actor),p,world::AuthoredRotation{})); // 90 degrees from original
+                CK(!local.stage_articulated_return(actor,11,sp,*local.character(actor),p,world::AuthoredRotation{.1F,0,0,.9949874F}));
+                final_yaw=world::AuthoredRotation{0,std::sin(.72F),0,std::cos(.72F)};
+            }
+            CK(local.stage_articulated_return(actor,11,sp,*local.character(actor),p,final_yaw));
+            if(change_facing)CK(!local.stage_articulated_return(actor,11,sp,*local.character(actor),p,yaw.rotation)); // immutable on successive staging
             std::array<world::ArticulatedReturnPart,2> handoff{{{wp,sp,{}},{rp,sp,{}}}};
             CK(!local.release_articulated_pose(actor,11)&&!local.articulated_render_return(actor));
             CK(local.publish_articulated_return_parts(actor,11,handoff));
             std::vector<presentation::Pose> last,target,display;
             CK(presentation::sample_world_render_pose(local,actor,rig,p,last));
+            if(change_facing){
+                auto rotate=[](math::Vec3 a,world::AuthoredRotation q){
+                    const float c=1-2*q.y*q.y,s=2*q.y*q.w;
+                    return math::Vec3{c*a.x+s*a.z,a.y,-s*a.x+c*a.z};};
+                for(unsigned n=0;n<last.size();++n){
+                    auto x=rotate(before_facing[n].translation,yaw.rotation),y=rotate(last[n].translation,*final_yaw);
+                    CK(near(x.x,(sp.global_position.x-original.global_position.x)+y.x)&&near(x.y,y.y)&&near(x.z,(sp.global_position.z-original.global_position.z)+y.z));
+                }
+            }
             CK(local.release_articulated_pose(actor,11)&&local.articulated_solver_clear()&&world::encode_world_snapshot(local.snapshot()));
             CK(!local.articulated_render_hold(actor)&&!local.articulated_owned(actor)&&!local.articulated_pose(actor)&&!local.articulated_render_return(other));
             CK(presentation::sample_world_pose(local,actor,rig,p,target));
@@ -209,6 +227,7 @@ int main(){try{
             check(local,actor,sp,p,last,target);
         };
         const auto noop=[](auto&&...){};
+        trial(true,noop,true);trial(false,noop,true);
         trial(false,noop);
         trial(true,[&](auto& local,auto actor,auto,auto p,auto& last,auto& target){
             runtime::RuntimeSkinningCache hold_cache;CK(hold_cache.reset(folder));

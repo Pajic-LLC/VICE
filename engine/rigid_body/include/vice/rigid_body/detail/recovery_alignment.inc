@@ -54,10 +54,38 @@ inline std::optional<math::Quat> legal_seed(math::Quat q,const Link& l,float bud
     return candidate;
 }
 
+// A reference deliberately contains only horizontal registration. Keeping local
+// anchors instead of p - R*p avoids cancellation far from a region origin.
+struct PlanarRegistration {
+    math::Vec3 from{},to{}; math::Quat rotation{};
+    [[nodiscard]] Pose apply(Pose p) const noexcept {
+        const auto d=detail::rotate(rotation,{p.position.x-from.x,0,p.position.z-from.z});
+        return {{to.x+d.x,p.position.y,to.z+d.z},detail::multiply(rotation,p.orientation)};
+    }
+};
+inline std::optional<PlanarRegistration> measured_registration(std::span<const JointPose> goal,
+    std::span<const Pose> live, std::array<unsigned,3> ids) noexcept {
+    if(goal.size()!=live.size()||!goal.size()||ids[0]>=live.size()||ids[1]>=live.size()||ids[2]>=live.size()||
+       ids[0]==ids[1]||ids[0]==ids[2]||ids[1]==ids[2])return {};
+    auto src=[&](unsigned i){return goal[ids[i]].domain_pose.position;};
+    auto dst=[&](unsigned i){return live[ids[i]].position;};
+    const auto u=src(2)-src(1),v=dst(2)-dst(1);
+    if(!(std::hypot(u.x,u.z)>.10F&&std::hypot(v.x,v.z)>.10F))return {};
+    const float t=std::atan2(u.z*v.x-u.x*v.z,u.x*v.x+u.z*v.z);
+    if(!std::isfinite(t)||std::abs(t)>.349F||std::hypot(dst(0).x-src(0).x,dst(0).z-src(0).z)>.25F)return {};
+    const PlanarRegistration candidate{src(0),dst(0),{0,std::sin(.5F*t),0,std::cos(.5F*t)}};
+    for(unsigned i=0;i<goal.size();i++){const auto p=candidate.apply(goal[i].domain_pose);
+        if(!detail::valid(p)||!detail::valid(live[i])||detail::norm(p.position-live[i].position)>.075F||
+           angle(p.orientation,live[i].orientation)>.2617993878F)return {};}
+    return candidate;
+}
+
 }
 enum class AlignState { idle, approaching, matched, refused, expired };
 struct AlignPolicy {
     unsigned max_ticks=240, confirmation_ticks=10;
     float max_target_radians_per_tick=.015F, torque_fraction=.5F;
+    // Optional declared indices into the bound reviewed profile: pelvis, left hip, right hip.
+    std::optional<std::array<unsigned,3>> heading_parts;
 };
 struct AlignError { float position=0,orientation=0,linear_speed=0,angular_speed=0; };

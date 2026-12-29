@@ -52,6 +52,7 @@ struct ArticulatedRenderHold {
     SpatialState captured_root;
     std::uint64_t activation = 0, solver_tick = 0;
     std::span<const ArticulatedNodePose> nodes; // borrowed until World mutation
+    AuthoredRotation captured_rotation{};
 };
 // Returned only after the existing verified handoff. This is presentation data
 // in the actor's accepted root space, never an observation of the solver.

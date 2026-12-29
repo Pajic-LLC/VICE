@@ -125,7 +125,7 @@ bool AuthoredSimulation::State::complete_articulated_return(ArticulatedRecord& a
     if(!global||!peer_clear(c.owner,r->id,actual->position,c.expected.radius,c.expected.height)||playback.rig!=token.id.rig)return false;
     auto returned=c.expected;returned.velocity=actual->velocity;returned.horizontal_velocity=actual->horizontal_velocity;returned.pending_jump_speed=actual->pending_jump_speed;
     const world::SpatialState corrected{*global,r->id};
-    if(!world->stage_articulated_return(c.entity,token.activation,corrected,returned,playback))return false;
+    if(!world->stage_articulated_return(c.entity,token.activation,corrected,returned,playback,a.accepted_facing))return false;
     c.expected=returned;c.expected_spatial=corrected;character_revision=world->character_revision();
     const auto presentation_ready=world->articulated_pose(c.entity);
     if(!presentation_ready||!presentation_ready->return_presentation_ready)return false;
@@ -248,12 +248,13 @@ ragdoll::Result AuthoredSimulation::begin_articulation(world::PersistentId owner
 namespace {
 bool matches_grounded_handoff(world::World& w,world::PersistentId id,world::EntityId e,
     const presentation::System& presented,const world::AnimationPlayer& clip,
-    math::Vec3 grounded_local,unsigned parts){
+    math::Vec3 grounded_local,unsigned parts,std::optional<world::AuthoredRotation> facing){
     const auto live=w.articulated_pose(e);
     const auto tr=w.authored_transform(e).value_or(world::AuthoredTransform{});
     if(!live||live->phase!=world::ArticulatedPosePhase::live||!live->solver_tick||live->nodes.size()!=parts||
        std::abs(tr.scale.x-1.F)>.001F||std::abs(tr.scale.y-1.F)>.001F||std::abs(tr.scale.z-1.F)>.001F)return false;
-    const ragdoll::Pose root{grounded_local,{tr.rotation.x,tr.rotation.y,tr.rotation.z,tr.rotation.w}};
+    const auto basis=facing.value_or(tr.rotation);
+    const ragdoll::Pose root{grounded_local,{basis.x,basis.y,basis.z,basis.w}};
     if(!ragdoll::detail::valid(root))return false;
     std::vector<presentation::Pose> poses;if(!presented.sample_animation_intent(id,clip,poses))return false;
     for(const auto& n:live->nodes){
@@ -283,7 +284,7 @@ ragdoll::Result AuthoredSimulation::start_matching_articulation_alignment(world:
     auto loc=region?world::to_local_position(candidate,region->origin):std::nullopt;
     auto tr=state_->world->authored_transform(a->token.id.generation).value_or(world::AuthoredTransform{});
     if(!loc||!live||live->activation!=activation||live->phase!=world::ArticulatedPosePhase::live||!live->solver_tick||
-       std::abs(tr.scale.x-1.F)>.001F||std::abs(tr.scale.y-1.F)>.001F||std::abs(tr.scale.z-1.F)>.001F)return R::invalid;
+       std::abs(tr.scale.x-1.F)>.001F||std::abs(tr.scale.y-1.F)>.001F||std::abs(tr.scale.z-1.F)>.001F||(policy.heading_parts&&(std::abs(tr.rotation.x)>.00001F||std::abs(tr.rotation.z)>.00001F)))return R::invalid;
     try{
         math::Vec3 root_pos{loc->x,loc->y,loc->z};
         const auto support=a->session->inspect_return_base(root_pos,true);if(support!=R::applied)return support;
@@ -300,7 +301,7 @@ ragdoll::Result AuthoredSimulation::start_matching_articulation_alignment(world:
             goal[i]={n,ragdoll::detail::compose(root,{node.translation,node.rotation})};
         }
         const auto result=a->session->start_alignment({goal.data(),a->profile.count},policy,activation,true);
-        if(result==R::applied)a->alignment_playback=clip;
+        if(result==R::applied){a->alignment_playback=clip;if(auto ix=policy.heading_parts){a->comparison_root=root;a->accepted_reference=std::array<std::uint32_t,3>{a->profile.parts[(*ix)[0]].node,a->profile.parts[(*ix)[1]].node,a->profile.parts[(*ix)[2]].node};}}
         return result;
     }catch(...){state_->quarantine(*a);return R::quarantined;}
 }
@@ -314,8 +315,29 @@ ragdoll::Result AuthoredSimulation::recover_matching_articulation(world::Persist
     const world::AnimationPlayer& playback,const presentation::System& presented){
     return recover_articulation_impl(owner,candidate,playback,presented,true,true);
 }
+ragdoll::Result AuthoredSimulation::recover_anatomical_articulation(world::PersistentId owner,std::uint64_t activation,
+    std::uint32_t pelvis,std::uint32_t left,std::uint32_t right,const world::AnimationPlayer& clip,const presentation::System& presented){
+    using R=ragdoll::Result; auto* a=state_->active_articulation(owner);
+    if(!a||!activation||activation!=a->token.activation||!state_->world||!a->profile.active_balance||!state_->controllers_current()||
+       a->accepted_reference!=std::array<std::uint32_t,3>{pelvis,left,right}||pelvis==left||pelvis==right||left==right||!world::valid(clip)||clip.time!=0||!clip.playing||clip.looping||clip.blend_weight!=0||
+       clip.rig!=a->token.id.rig||!presented.bound_to(*state_->world)||!state_->articulation_leases)return R::invalid;
+    auto phase=state_->articulation_leases->phase(a->token);if(phase==articulated_host::Phase::return_verification){
+       if(!a->accepted_facing||!a->alignment_playback||*a->alignment_playback!=clip)return R::invalid;
+       return recover_articulation_impl(owner,{},clip,presented,true,true,a->accepted_facing);
+    }
+    if(phase!=articulated_host::Phase::physical||!a->alignment_playback||*a->alignment_playback!=clip)return R::invalid;
+    const auto basis=a->session->matched_registration();const auto reg=state_->world->region(a->token.id.region);
+    if(!basis||!a->comparison_root||!reg)return R::not_settled;
+    const auto matched=basis->apply(*a->comparison_root);
+    auto& q=matched.orientation;const world::AuthoredRotation facing{q.x,q.y,q.z,q.w};
+    const auto previous=state_->world->authored_transform(a->token.id.generation).value_or(world::AuthoredTransform{}).rotation;
+    if(!world::valid(facing)||std::abs(q.x)>.00001F||std::abs(q.z)>.00001F||std::abs(q.w*previous.w+q.y*previous.y)<.9848F)return R::invalid;
+    const auto pos=matched.position;auto glob=world::to_global_position({pos.x,pos.y,pos.z},reg->origin);
+    if(!glob)return R::invalid;
+    return recover_articulation_impl(owner,*glob,clip,presented,true,true,facing);
+}
 ragdoll::Result AuthoredSimulation::recover_articulation_impl(world::PersistentId owner,world::GlobalPosition candidate,
-    const world::AnimationPlayer& playback,const presentation::System& presented,bool reviewed,bool strict){
+    const world::AnimationPlayer& playback,const presentation::System& presented,bool reviewed,bool strict,std::optional<world::AuthoredRotation> facing){
     using R=ragdoll::Result;using namespace articulated_host;
     if(!reviewed||!state_->world||!state_->articulation_leases||state_->unpublished_step||!state_->controllers_current())return R::invalid;
     auto* a=state_->active_articulation(owner);
@@ -333,12 +355,13 @@ ragdoll::Result AuthoredSimulation::recover_articulation_impl(world::PersistentI
                 // Session has already resolved the ground height. Check BEFORE graph teardown.
                 return state_->peer_clear(owner,a->token.id.region,point,radius,height)&&
                     (!strict||matches_grounded_handoff(*state_->world,owner,a->token.id.generation,
-                        presented,playback,point,a->profile.count));
+                        presented,playback,point,a->profile.count,facing));
             },true);
         }catch(...){state_->quarantine(*a);return R::quarantined;}
         const NativeOutcome observed{result,a->session->mode(),capsule_witness(*d,a->token.id.capsule),graph_witness(*d,a->profile),state_->coordinator.step_index()};
         phase=state_->articulation_leases->observe_recovery(a->token,observed);
         if(phase==Phase::physical)return result;
+        if(phase==Phase::return_verification)a->accepted_facing=facing;
         if(phase!=Phase::return_verification||!state_->world->transition_articulated_pose(a->token.id.generation,a->token.activation,world::ArticulatedPosePhase::return_verification)){
             state_->quarantine(*a);return R::quarantined;
         }

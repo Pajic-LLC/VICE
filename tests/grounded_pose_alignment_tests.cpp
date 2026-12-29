@@ -61,5 +61,21 @@ int main(){
     CK(!rd::alignment_detail::legal_seed(pose(.25F,.92F),l,.05F));
     // The goal itself is never clipped, even for a small real-world solver tolerance.
     CK(!rd::alignment_detail::within(pose(.165266F,0),l));
+    // A held pelvis and two lateral links can fix heading, not bad poses.
+    {using namespace rd::alignment_detail;std::array<rd::JointPose,4> g{};
+     g[0].domain_pose.position={2,0,3};g[1].domain_pose.position={1.8F,.2F,3};
+     g[2].domain_pose.position={2.2F,.2F,3};g[3].domain_pose.position={2,.4F,4};
+     const auto from=g[0].domain_pose.position;const float t=-.11F;
+     PlanarRegistration expected{from,{from.x+.12F,0,from.z-.03F},{0,std::sin(.5F*t),0,std::cos(.5F*t)}};
+     std::array<rd::Pose,4> measured{};for(unsigned i=0;i<4;i++)measured[i]=expected.apply(g[i].domain_pose);
+     auto result=measured_registration(g,measured,{0,1,2});CK(result.has_value());
+     for(unsigned i=0;i<4;i++){const auto p=result->apply(g[i].domain_pose);CK(rd::detail::norm(p.position-measured[i].position)<.00001F&&angle(p.orientation,measured[i].orientation)<.00001F);}
+     CK(!measured_registration(g,measured,{0,1,1}));CK(!measured_registration(g,measured,{0,1,4}));
+     auto wrong=measured;wrong[3].position.y+=.076F;CK(!measured_registration(g,wrong,{0,1,2}));
+     wrong=measured;wrong[3].orientation={0,0,.3F,std::sqrt(.91F)};CK(!measured_registration(g,wrong,{0,1,2}));
+     wrong=measured;for(auto& p:wrong)p.position.x+=1;CK(!measured_registration(g,wrong,{0,1,2}));
+     wrong=measured;wrong[2].position=wrong[1].position;CK(!measured_registration(g,wrong,{0,1,2}));
+     wrong=measured;std::swap(wrong[1],wrong[2]);CK(!measured_registration(g,wrong,{0,1,2}));
+    }
     trial(0);trial(1);trial(2);
 }
