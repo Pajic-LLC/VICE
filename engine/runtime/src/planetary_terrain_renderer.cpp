@@ -65,6 +65,10 @@ inline constexpr std::array terrain_fragment_shader_resources{
         .register_class = render::ShaderRegisterClass::shader_resource,
         .binding = 5U, .space = 0U, .count = 1U, .unbounded = false,
     },
+    render::ShaderResourceBindingDesc{
+        .register_class = render::ShaderRegisterClass::shader_resource,
+        .binding = 6U, .space = 0U, .count = 1U, .unbounded = false,
+    },
 };
 
 struct PlanetaryTerrainFrameConstants {
@@ -120,6 +124,10 @@ constexpr std::array terrain_shadow_bindings{
     render::ShaderBindingKey{.register_class=render::ShaderRegisterClass::shader_resource,.binding=3U,.space=0U,.array_element=0U},
     render::ShaderBindingKey{.register_class=render::ShaderRegisterClass::shader_resource,.binding=4U,.space=0U,.array_element=0U},
     render::ShaderBindingKey{.register_class=render::ShaderRegisterClass::shader_resource,.binding=5U,.space=0U,.array_element=0U},
+};
+constexpr render::ShaderBindingKey terrain_cloud_volume_binding{
+    .register_class = render::ShaderRegisterClass::shader_resource,
+    .binding = 6U, .space = 0U, .array_element = 0U,
 };
 
 struct PlanetaryTerrainMotionConstants {
@@ -223,6 +231,7 @@ Texture2D<float> terrain_sun_shadow_map0 : register(t2, space0);
 Texture2D<float> terrain_sun_shadow_map1 : register(t3, space0);
 Texture2D<float> terrain_sun_shadow_map2 : register(t4, space0);
 Texture2D<float> terrain_sun_shadow_map3 : register(t5, space0);
+Texture2D<float4> terrain_cloud_volume : register(t6, space0);
 
 float vice_cloud_hash(float2 p) {
     p = p - floor(p / 32.0) * 32.0;
@@ -610,7 +619,9 @@ float4 vice_planetary_terrain_fs(PlanetaryTerrainVertexOut input) : SV_Target0 {
         transmittance = exp(-length(input.camera_position) *
             max(weather_environment_parameters.y, 0.1) * 0.000002);
     }
-    return float4(max((direct + ambient) * transmittance + in_scattering, 0.0), 1.0);
+    const float3 terrain_radiance = max((direct + ambient) * transmittance + in_scattering, 0.0);
+    const float4 cloud = terrain_cloud_volume.Load(int3(int2(input.position.xy), 0));
+    return float4(max(cloud.rgb + terrain_radiance * (1.0 - saturate(cloud.a)), 0.0), 1.0);
 }
 )";
 
@@ -986,7 +997,8 @@ fragment float4 vice_planetary_terrain_fs(
     texture2d<float, access::read> shadow0 [[texture(2)]],
     texture2d<float, access::read> shadow1 [[texture(3)]],
     texture2d<float, access::read> shadow2 [[texture(4)]],
-    texture2d<float, access::read> shadow3 [[texture(5)]]
+    texture2d<float, access::read> shadow3 [[texture(5)]],
+    texture2d<float, access::read> cloud_volume [[texture(6)]]
 ) {
     const float3 normal = normalize(input.camera_normal);
     const float3 view_direction = normalize(-input.camera_position);
@@ -1069,7 +1081,9 @@ fragment float4 vice_planetary_terrain_fs(
         transmittance = exp(-length(input.camera_position) *
             max(weather.weather_environment_parameters.y, 0.1f) * 0.000002f);
     }
-    return float4(max((direct + ambient) * transmittance + in_scattering, float3(0.0f)), 1.0f);
+    const float3 terrain_radiance = max((direct + ambient) * transmittance + in_scattering, float3(0.0f));
+    const float4 cloud = cloud_volume.read(uint2(input.position.xy));
+    return float4(max(cloud.rgb + terrain_radiance * (1.0f - clamp(cloud.a, 0.0f, 1.0f)), float3(0.0f)), 1.0f);
 }
 )";
 
@@ -1431,6 +1445,7 @@ public:
     std::array<std::unique_ptr<render::Texture>, render::max_frames_in_flight> atmosphere_multiscatter{};
     std::array<float, render::max_frames_in_flight> atmosphere_radius_m{};
     std::array<float, render::max_frames_in_flight> atmosphere_turbidity{};
+    std::unique_ptr<render::Texture> empty_cloud_volume;
 };
 
 PlanetaryTerrainRenderer::PlanetaryTerrainRenderer(
@@ -1565,6 +1580,24 @@ bool PlanetaryTerrainRenderer::initialize(
     }
 
     impl_->device = &device;
+    render::TextureDesc cloud_fallback_desc;
+    cloud_fallback_desc.width = 1U;
+    cloud_fallback_desc.height = 1U;
+    cloud_fallback_desc.format = render::TextureFormat::rgba16_float;
+    cloud_fallback_desc.usage = render::TextureUsage::sampled | render::TextureUsage::copy_destination;
+    cloud_fallback_desc.debug_name = "VICE planetary terrain transparent cloud fallback";
+    impl_->empty_cloud_volume = device.create_texture(cloud_fallback_desc);
+    if (!impl_->empty_cloud_volume) {
+        set_diagnostics(diagnostics, "Could not allocate terrain cloud fallback texture.");
+        return false;
+    }
+    const std::array<std::uint16_t, 4U> clear_cloud{0U, 0U, 0U, 0U};
+    if (!impl_->empty_cloud_volume->write_2d(
+            std::as_bytes(std::span{clear_cloud}),
+            4U * sizeof(std::uint16_t), 0U)) {
+        set_diagnostics(diagnostics, "Could not initialize terrain cloud fallback texture.");
+        return false;
+    }
     impl_->vertex_shader = std::move(vertex_shader);
     impl_->fragment_shader = std::move(fragment_shader);
     const std::uint64_t motion_constants_size =
@@ -1797,7 +1830,10 @@ PlanetaryTerrainRenderResult PlanetaryTerrainRenderer::draw(
         !commands.set_graphics_texture(terrain_atmosphere_transmittance_binding,
             *impl_->atmosphere_transmittance[upload_slot]) ||
         !commands.set_graphics_texture(terrain_atmosphere_multiscatter_binding,
-            *impl_->atmosphere_multiscatter[upload_slot])) {
+            *impl_->atmosphere_multiscatter[upload_slot]) ||
+        !commands.set_graphics_texture(terrain_cloud_volume_binding,
+            weather != nullptr && weather->cloud_volume != nullptr
+                ? *weather->cloud_volume : *impl_->empty_cloud_volume)) {
         result.diagnostics = "Could not bind the planetary terrain HDR pipeline.";
         return result;
     }
