@@ -1510,6 +1510,76 @@ namespace {
 }
 } // namespace
 
+void PlanetaryAtmosphereGpuCache::reset() noexcept {
+    for (auto& texture : transmittance_) texture.reset();
+    for (auto& texture : multiscatter_) texture.reset();
+    radius_m_.fill(0.0F);
+    turbidity_.fill(0.0F);
+    tier_.fill(RenderQualityTier::low);
+}
+
+bool PlanetaryAtmosphereGpuCache::update(
+    render::Device& device,
+    const float planet_radius_m,
+    const float normalized_turbidity,
+    const RenderQualityTier tier,
+    const bool spherical,
+    std::string* const diagnostics
+) {
+    const std::uint32_t slot = render::frame_upload_slot();
+    if (slot >= render::max_frames_in_flight) {
+        if (diagnostics) *diagnostics = "Planetary atmosphere upload slot is outside the in-flight ring.";
+        return false;
+    }
+    if (device_ != nullptr && device_ != &device) reset();
+    device_ = &device;
+
+    if (!spherical || planetary_atmosphere_tier_plan(tier).analytic_only) {
+        // Only release the active ring slot. Other slots may still be in flight;
+        // they are reclaimed when those slots are safely reused on subsequent frames.
+        transmittance_[slot].reset();
+        multiscatter_[slot].reset();
+        radius_m_[slot] = 0.0F;
+        turbidity_[slot] = 0.0F;
+        tier_[slot] = tier;
+        if (diagnostics) diagnostics->clear();
+        return true;
+    }
+
+    const float radius = std::max(planet_radius_m, 100'000.0F);
+    const float turbidity = 1.0F + 7.0F * std::clamp(normalized_turbidity, 0.0F, 1.0F);
+    const bool rebuild = !transmittance_[slot] || !multiscatter_[slot] ||
+        std::abs(radius_m_[slot] - radius) >= 0.5F ||
+        std::abs(turbidity_[slot] - turbidity) >= 0.001F ||
+        tier_[slot] != tier;
+    if (!ensure_atmosphere_luts(
+            device, radius, turbidity, tier,
+            transmittance_[slot], multiscatter_[slot],
+            radius_m_[slot], turbidity_[slot], tier_[slot], diagnostics)) {
+        return false;
+    }
+    if (rebuild) ++generation_;
+    if (diagnostics) diagnostics->clear();
+    return true;
+}
+
+PlanetaryAtmosphereGpuResources PlanetaryAtmosphereGpuCache::current() const noexcept {
+    const std::uint32_t slot = render::frame_upload_slot();
+    if (slot >= render::max_frames_in_flight) return {};
+    return {
+        .transmittance = transmittance_[slot].get(),
+        .multiscatter = multiscatter_[slot].get(),
+        .lut_enabled = transmittance_[slot] != nullptr && multiscatter_[slot] != nullptr,
+    };
+}
+
+std::size_t PlanetaryAtmosphereGpuCache::allocated_texture_count() const noexcept {
+    std::size_t count = 0U;
+    for (const auto& texture : transmittance_) if (texture) ++count;
+    for (const auto& texture : multiscatter_) if (texture) ++count;
+    return count;
+}
+
 class PlanetaryTerrainRenderer::Impl final {
 public:
     explicit Impl(const PlanetaryTerrainRenderSettings requested) : settings{requested} {
@@ -1534,11 +1604,6 @@ public:
     std::unique_ptr<render::Buffer> frame_constants;
     std::unique_ptr<render::Buffer> motion_constants;
     std::unique_ptr<render::Buffer> weather_constants;
-    std::array<std::unique_ptr<render::Texture>, render::max_frames_in_flight> atmosphere_transmittance{};
-    std::array<std::unique_ptr<render::Texture>, render::max_frames_in_flight> atmosphere_multiscatter{};
-    std::array<float, render::max_frames_in_flight> atmosphere_radius_m{};
-    std::array<float, render::max_frames_in_flight> atmosphere_turbidity{};
-    std::array<RenderQualityTier, render::max_frames_in_flight> atmosphere_tier{};
     std::unique_ptr<render::Texture> empty_cloud_volume;
     std::unique_ptr<render::Texture> empty_sun_shadow;
 };
@@ -1805,25 +1870,9 @@ PlanetaryTerrainRenderResult PlanetaryTerrainRenderer::draw(
         result.diagnostics = "Planetary atmosphere upload slot is outside the in-flight ring.";
         return result;
     }
-    const float turbidity = weather != nullptr
-        ? 1.0f + 7.0f * std::clamp(weather->weather_environment_parameters[1], 0.0f, 1.0f)
-        : 2.0f;
     const RenderQualityTier atmosphere_tier = weather != nullptr
         ? weather->atmosphere_tier : RenderQualityTier::medium;
     const bool analytic_only = planetary_atmosphere_tier_plan(atmosphere_tier).analytic_only;
-    if (analytic_only) {
-        // Low tier allocates no atmosphere LUT textures and releases any cached ones.
-        impl_->atmosphere_transmittance[upload_slot].reset();
-        impl_->atmosphere_multiscatter[upload_slot].reset();
-        impl_->atmosphere_radius_m[upload_slot] = 0.0f;
-        impl_->atmosphere_turbidity[upload_slot] = 0.0f;
-        impl_->atmosphere_tier[upload_slot] = atmosphere_tier;
-    } else if (!ensure_atmosphere_luts(*impl_->device, static_cast<float>(body.equatorial_radius_m), turbidity,
-            atmosphere_tier, impl_->atmosphere_transmittance[upload_slot], impl_->atmosphere_multiscatter[upload_slot],
-            impl_->atmosphere_radius_m[upload_slot], impl_->atmosphere_turbidity[upload_slot],
-            impl_->atmosphere_tier[upload_slot], &result.diagnostics)) {
-        return result;
-    }
 
     struct PreparedDraw {
         const PlanetaryTerrainGpuTile* tile = nullptr;
@@ -1954,10 +2003,12 @@ PlanetaryTerrainRenderResult PlanetaryTerrainRenderer::draw(
 
     // Validate every tile and every transform before encoding any draw. A stale
     // tile at the tail of a selection must not leave a partial planetary frame.
-    render::Texture& transmittance_texture = impl_->atmosphere_transmittance[upload_slot] != nullptr
-        ? *impl_->atmosphere_transmittance[upload_slot] : *impl_->empty_cloud_volume;
-    render::Texture& multiscatter_texture = impl_->atmosphere_multiscatter[upload_slot] != nullptr
-        ? *impl_->atmosphere_multiscatter[upload_slot] : *impl_->empty_cloud_volume;
+    render::Texture& transmittance_texture =
+        weather != nullptr && weather->atmosphere_transmittance != nullptr
+            ? *weather->atmosphere_transmittance : *impl_->empty_cloud_volume;
+    render::Texture& multiscatter_texture =
+        weather != nullptr && weather->atmosphere_multiscatter != nullptr
+            ? *weather->atmosphere_multiscatter : *impl_->empty_cloud_volume;
     if (!commands.set_graphics_pipeline(*impl_->pipeline) ||
         !commands.set_graphics_texture(terrain_atmosphere_transmittance_binding, transmittance_texture) ||
         !commands.set_graphics_texture(terrain_atmosphere_multiscatter_binding, multiscatter_texture) ||

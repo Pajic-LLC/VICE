@@ -32,8 +32,9 @@ struct CloudFrameConstants {
     float previous_camera_up_aspect[4]{};
     float cloud_planet_parameters[4]{};
     float planet_center_from_camera[4]{};
+    float atmosphere_parameters[4]{};
 };
-static_assert(sizeof(CloudFrameConstants) == 496U);
+static_assert(sizeof(CloudFrameConstants) == 512U);
 static_assert(offsetof(CloudFrameConstants, camera_position_near) == 0U);
 static_assert(offsetof(CloudFrameConstants, camera_forward_far) == 16U);
 static_assert(offsetof(CloudFrameConstants, camera_right_tan_half_fov) == 32U);
@@ -53,6 +54,7 @@ static_assert(offsetof(CloudFrameConstants, previous_camera_right_tan_half_fov) 
 static_assert(offsetof(CloudFrameConstants, previous_camera_up_aspect) == 448U);
 static_assert(offsetof(CloudFrameConstants, cloud_planet_parameters) == 464U);
 static_assert(offsetof(CloudFrameConstants, planet_center_from_camera) == 480U);
+static_assert(offsetof(CloudFrameConstants, atmosphere_parameters) == 496U);
 
 [[nodiscard]] std::uint32_t dispatch_groups(const std::uint32_t extent) noexcept {
     return std::max(1U, (extent + detail::volumetric_cloud_group_size - 1U) /
@@ -141,7 +143,8 @@ void set_diagnostics(std::string* const diagnostics, const char* const message) 
     const std::uint32_t width,
     const std::uint32_t height,
     const std::uint64_t scene_frame_index,
-    const bool history_valid
+    const bool history_valid,
+    const bool atmosphere_luts_enabled
 ) noexcept {
     CloudFrameConstants constants{};
     constants.camera_position_near[1] = static_cast<float>(view.camera_y);
@@ -229,6 +232,7 @@ void set_diagnostics(std::string* const diagnostics, const char* const message) 
     constants.previous_camera_up_aspect[1] = previous.up.y;
     constants.previous_camera_up_aspect[2] = previous.up.z;
     constants.previous_camera_up_aspect[3] = previous.aspect_ratio;
+    constants.atmosphere_parameters[0] = atmosphere_luts_enabled ? 1.0F : 0.0F;
     return constants;
 }
 
@@ -500,6 +504,8 @@ bool RuntimeVolumetricCloudPass::dispatch(
     render::CommandList& commands,
     render::Texture& camera_depth,
     render::Texture* const motion_vectors,
+    render::Texture* const atmosphere_transmittance,
+    render::Texture* const atmosphere_multiscatter,
     const RuntimeVolumetricCloudView& view,
     const RuntimeWeatherFrame& weather,
     const RuntimeVolumetricCloudQualitySettings& quality,
@@ -557,7 +563,8 @@ bool RuntimeVolumetricCloudPass::dispatch(
         history_valid ? state_->previous_view : view;
     const CloudFrameConstants frame_constants = make_cloud_constants(
         view, previous_view, weather, quality, state_->width, state_->height,
-        scene_frame_index, history_valid
+        scene_frame_index, history_valid,
+        atmosphere_transmittance != nullptr && atmosphere_multiscatter != nullptr
     );
     render::Texture& motion = motion_vectors != nullptr
         ? *motion_vectors : *state_->fallback_motion;
@@ -580,6 +587,10 @@ bool RuntimeVolumetricCloudPass::dispatch(
         !commands.set_compute_texture(detail::volumetric_cloud_motion_binding, motion) ||
         !commands.set_compute_texture(detail::volumetric_cloud_history_binding, history) ||
         !commands.set_compute_texture(detail::volumetric_cloud_history_depth_binding, history_depth) ||
+        !commands.set_compute_texture(detail::volumetric_cloud_atmosphere_transmittance_binding,
+            atmosphere_transmittance != nullptr ? *atmosphere_transmittance : *state_->fallback_radiance) ||
+        !commands.set_compute_texture(detail::volumetric_cloud_atmosphere_multiscatter_binding,
+            atmosphere_multiscatter != nullptr ? *atmosphere_multiscatter : *state_->fallback_radiance) ||
         !commands.set_compute_storage_texture(
             detail::volumetric_cloud_radiance_output_binding, *state_->history[write_index]
         ) ||

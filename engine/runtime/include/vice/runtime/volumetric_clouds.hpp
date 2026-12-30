@@ -58,6 +58,8 @@ public:
         render::CommandList& commands,
         render::Texture& camera_depth,
         render::Texture* motion_vectors,
+        render::Texture* atmosphere_transmittance,
+        render::Texture* atmosphere_multiscatter,
         const RuntimeVolumetricCloudView& view,
         const RuntimeWeatherFrame& weather,
         const RuntimeVolumetricCloudQualitySettings& quality,

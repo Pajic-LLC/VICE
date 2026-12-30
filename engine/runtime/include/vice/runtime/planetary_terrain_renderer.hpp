@@ -20,6 +20,37 @@ struct PlanetaryTerrainRenderSettings {
     double maximum_camera_relative_anchor_m = 20'000'000.0;
 };
 
+struct PlanetaryAtmosphereGpuResources {
+    render::Texture* transmittance = nullptr;
+    render::Texture* multiscatter = nullptr;
+    bool lut_enabled = false;
+};
+
+class PlanetaryAtmosphereGpuCache final {
+public:
+    [[nodiscard]] bool update(
+        render::Device& device,
+        float planet_radius_m,
+        float normalized_turbidity,
+        RenderQualityTier tier,
+        bool spherical,
+        std::string* diagnostics = nullptr
+    );
+    [[nodiscard]] PlanetaryAtmosphereGpuResources current() const noexcept;
+    [[nodiscard]] std::size_t allocated_texture_count() const noexcept;
+    [[nodiscard]] std::uint64_t generation() const noexcept { return generation_; }
+    void reset() noexcept;
+
+private:
+    render::Device* device_ = nullptr;
+    std::array<std::unique_ptr<render::Texture>, render::max_frames_in_flight> transmittance_{};
+    std::array<std::unique_ptr<render::Texture>, render::max_frames_in_flight> multiscatter_{};
+    std::array<float, render::max_frames_in_flight> radius_m_{};
+    std::array<float, render::max_frames_in_flight> turbidity_{};
+    std::array<RenderQualityTier, render::max_frames_in_flight> tier_{};
+    std::uint64_t generation_ = 0U;
+};
+
 // Weather and cloud shadow inputs for the terrain HDR pass, bound as a
 // separate constant buffer (b1 / Metal buffer 1). Layout matches the PBR
 // scene frame weather block so terrain receives the same cloud shadow.
@@ -33,6 +64,8 @@ struct PlanetaryTerrainWeather {
     std::array<std::array<float, 4>, runtime_weather_layer_count> weather_layer_origin{};
     std::array<float, 4> weather_environment_parameters{};
     std::array<float, 4> weather_planet_center{};
+    render::Texture* atmosphere_transmittance = nullptr;
+    render::Texture* atmosphere_multiscatter = nullptr;
 
     // Four cascades use the same camera-relative matrices, split distances,
     // contact-hardening parameters and depth maps as the main PBR receiver.

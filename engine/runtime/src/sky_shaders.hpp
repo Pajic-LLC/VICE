@@ -3,6 +3,7 @@
 #include <vice/render/rhi.hpp>
 
 #include <array>
+#include <cstddef>
 #include <string_view>
 
 namespace vice::runtime::detail {
@@ -30,6 +31,23 @@ struct SkyConstants {
 };
 
 static_assert(sizeof(SkyConstants) == 272U);
+static_assert(offsetof(SkyConstants, camera_forward_tan_half_fov) == 0U);
+static_assert(offsetof(SkyConstants, camera_right_aspect) == 16U);
+static_assert(offsetof(SkyConstants, camera_up_rayleigh) == 32U);
+static_assert(offsetof(SkyConstants, sun_direction_mie) == 48U);
+static_assert(offsetof(SkyConstants, sun_color_intensity) == 64U);
+static_assert(offsetof(SkyConstants, atmosphere_parameters) == 80U);
+static_assert(offsetof(SkyConstants, ground_albedo) == 96U);
+static_assert(offsetof(SkyConstants, background_parameters) == 112U);
+static_assert(offsetof(SkyConstants, celestial_moon_direction_illumination) == 128U);
+static_assert(offsetof(SkyConstants, celestial_star_transform) == 144U);
+static_assert(offsetof(SkyConstants, celestial_parameters) == 160U);
+static_assert(offsetof(SkyConstants, cloud_layer_parameters) == 176U);
+static_assert(offsetof(SkyConstants, cloud_animation) == 192U);
+static_assert(offsetof(SkyConstants, cloud_camera_height) == 208U);
+static_assert(offsetof(SkyConstants, cloud_volume_parameters) == 224U);
+static_assert(offsetof(SkyConstants, cloud_planet_center) == 240U);
+static_assert(offsetof(SkyConstants, cloud_planet_parameters) == 256U);
 
 inline constexpr render::ShaderBindingKey sky_constants_binding{
     .register_class = render::ShaderRegisterClass::constant_buffer,
@@ -43,6 +61,14 @@ inline constexpr render::ShaderBindingKey sky_cloud_volume_binding{
     .binding = 1,
     .space = 0,
     .array_element = 0,
+};
+inline constexpr render::ShaderBindingKey sky_atmosphere_transmittance_binding{
+    .register_class = render::ShaderRegisterClass::shader_resource,
+    .binding = 2, .space = 0, .array_element = 0,
+};
+inline constexpr render::ShaderBindingKey sky_atmosphere_multiscatter_binding{
+    .register_class = render::ShaderRegisterClass::shader_resource,
+    .binding = 3, .space = 0, .array_element = 0,
 };
 
 inline constexpr std::array sky_fragment_resources{
@@ -60,6 +86,14 @@ inline constexpr std::array sky_fragment_resources{
         .count = 1,
         .unbounded = false,
     },
+    render::ShaderResourceBindingDesc{
+        .register_class = render::ShaderRegisterClass::shader_resource,
+        .binding = 2, .space = 0, .count = 1, .unbounded = false,
+    },
+    render::ShaderResourceBindingDesc{
+        .register_class = render::ShaderRegisterClass::shader_resource,
+        .binding = 3, .space = 0, .count = 1, .unbounded = false,
+    },
 };
 
 inline constexpr render::ShaderBindingKey sky_background_texture_binding{
@@ -71,6 +105,8 @@ inline constexpr render::ShaderBindingKey sky_background_sampler_binding{
 inline constexpr std::array sky_background_fragment_resources{
     sky_fragment_resources[0],
     sky_fragment_resources[1],
+    sky_fragment_resources[2],
+    sky_fragment_resources[3],
     render::ShaderResourceBindingDesc{
         .register_class = render::ShaderRegisterClass::shader_resource, .binding = 0, .count = 1,
     },
@@ -105,6 +141,8 @@ cbuffer SkyFrame : register(b0, space0) {
 };
 Texture2D<float4> sky_panorama : register(t0, space0);
 Texture2D<float4> cloud_volume_texture : register(t1, space0);
+Texture2D<float4> atmosphere_transmittance_lut : register(t2, space0);
+Texture2D<float4> atmosphere_multiscatter_lut : register(t3, space0);
 SamplerState sky_sampler : register(s0, space0);
 
 struct SkyVertexOut {
@@ -264,6 +302,18 @@ float3 vice_apply_cloud_layer(float3 radiance, float3 view_direction) {
     return lerp(radiance, cloud_color, opacity);
 }
 
+float3 vice_sky_atmosphere_lut_sample(Texture2D<float4> lut, float altitude_m, float zenith_mu) {
+    uint width, height;
+    lut.GetDimensions(width, height);
+    const float2 p = float2(saturate(zenith_mu * 0.5 + 0.5), saturate(altitude_m / 80000.0)) *
+        float2(max(width, 1u) - 1u, max(height, 1u) - 1u);
+    const int2 a = int2(floor(p));
+    const int2 b = min(a + 1, int2(max((int)width - 1, 0), max((int)height - 1, 0)));
+    const float2 f = frac(p);
+    return lerp(lerp(lut.Load(int3(a, 0)).rgb, lut.Load(int3(b.x, a.y, 0)).rgb, f.x),
+        lerp(lut.Load(int3(a.x, b.y, 0)).rgb, lut.Load(int3(b, 0)).rgb, f.x), f.y);
+}
+
 float3 vice_sky_radiance(float3 view_direction) {
     view_direction = normalize(view_direction);
     const float3 sun_direction = normalize(sun_direction_mie.xyz);
@@ -293,12 +343,70 @@ float3 vice_sky_radiance(float3 view_direction) {
     const float solar_horizon_visibility = smoothstep(
         -0.12, 0.04, sun_direction.y + horizon_dip_sine
     );
-    float3 sky = sun_color * sun_intensity * phase_scatter * air_mass * 24.0;
-    sky *= (0.35 + 0.65 * (1.0 - extinction)) * atmosphere_density * solar_horizon_visibility;
+    const bool use_planetary_luts =
+        cloud_planet_parameters.x > 0.5 && cloud_planet_parameters.z > 0.5;
+    float3 sky = use_planetary_luts ? float3(0.0, 0.0, 0.0) :
+        sun_color * sun_intensity * phase_scatter * air_mass * 24.0;
+    if (!use_planetary_luts) {
+        sky *= (0.35 + 0.65 * (1.0 - extinction)) *
+            atmosphere_density * solar_horizon_visibility;
+    }
 
-    const float horizon = exp(-altitude / horizon_falloff);
-    sky += sun_color * sun_intensity * horizon * float3(0.018, 0.011, 0.006) *
-        atmosphere_density * solar_horizon_visibility;
+    if (cloud_planet_parameters.x > 0.5 && cloud_planet_parameters.z > 0.5) {
+        const float radius = max(cloud_planet_center.w, 100000.0);
+        const float3 centre = cloud_planet_center.xyz;
+        const float camera_altitude = max(length(centre) - radius, 0.0);
+        const float3 camera_up = normalize(-centre);
+        const float shell_radius = radius + 80000.0;
+        const float b = dot(view_direction, centre);
+        const float c = dot(centre, centre) - shell_radius * shell_radius;
+        const float discriminant = b * b - c;
+        if (discriminant >= 0.0) {
+            const float root = sqrt(discriminant);
+            const float near_distance = b - root;
+            const float distance_to_shell = near_distance > 0.0 ? near_distance : b + root;
+            if (distance_to_shell > 0.0) {
+            const float3 local_up = normalize(view_direction * distance_to_shell - centre);
+            const float3 ray = normalize(view_direction);
+            const float3 from_camera = vice_sky_atmosphere_lut_sample(
+                atmosphere_transmittance_lut, camera_altitude, dot(ray, camera_up));
+            const float3 to_shell = vice_sky_atmosphere_lut_sample(
+                atmosphere_transmittance_lut, 80000.0, dot(ray, local_up));
+            const float3 transmittance = saturate(from_camera / max(to_shell, 0.0001));
+            const float mean_altitude = 0.5 * (camera_altitude + 80000.0);
+            const float turbidity = clamp((1.0 + 7.0 * saturate(cloud_planet_parameters.y)) / 2.0, 0.25, 8.0);
+            const float rayleigh_density = exp(-mean_altitude / 8500.0);
+            const float mie_density = exp(-mean_altitude / 1200.0) * turbidity;
+            const float ozone_delta = (mean_altitude - 25000.0) / 15000.0;
+            const float ozone_density = exp(-0.5 * ozone_delta * ozone_delta);
+            const float3 beta_rayleigh = float3(5.8e-6, 1.35e-5, 3.31e-5) * rayleigh_density;
+            const float3 beta_mie = float3(2.1e-5, 2.1e-5, 2.1e-5) * mie_density;
+            const float3 beta_ozone = float3(0.72, 1.0, 0.18) * (6.5e-7 * ozone_density);
+            const float3 extinction = beta_rayleigh + beta_mie + beta_ozone;
+            const float mu_lut = clamp(dot(ray, sun_direction), -1.0, 1.0);
+            const float rayleigh_phase_lut = (3.0 / (16.0 * VICE_PI)) * (1.0 + mu_lut * mu_lut);
+            const float mie_g_lut = 0.76;
+            const float mie_denominator_lut = max(1.0 + mie_g_lut * mie_g_lut -
+                2.0 * mie_g_lut * mu_lut, 0.0001);
+            const float mie_phase_lut = ((1.0 - mie_g_lut * mie_g_lut) / (4.0 * VICE_PI)) /
+                pow(mie_denominator_lut, 1.5);
+            const float3 single_scattering = (beta_rayleigh * rayleigh_phase_lut +
+                beta_mie * mie_phase_lut) / max(extinction, float3(1.0e-8, 1.0e-8, 1.0e-8));
+            const float solar_visibility = smoothstep(-0.06, 0.025, dot(sun_direction, local_up));
+            const float3 multiple = vice_sky_atmosphere_lut_sample(
+                atmosphere_multiscatter_lut, camera_altitude, dot(sun_direction, camera_up));
+            sky = single_scattering * sun_color * sun_intensity *
+                    (1.0 - transmittance) * solar_visibility +
+                multiple * sun_color * (1.0 - transmittance) * sun_intensity;
+            }
+        }
+    }
+
+    if (!use_planetary_luts) {
+        const float horizon = exp(-altitude / horizon_falloff);
+        sky += sun_color * sun_intensity * horizon * float3(0.018, 0.011, 0.006) *
+            atmosphere_density * solar_horizon_visibility;
+    }
 
     const float disk_inner = cos(sun_radius * 0.55);
     const float disk_outer = cos(sun_radius * 2.2);
@@ -542,7 +650,22 @@ float3 vice_apply_cloud_layer(float3 radiance, float3 view_direction, constant S
     return mix(radiance, cloud_color, opacity);
 }
 
-float3 vice_sky_radiance(float3 view_direction, constant SkyFrame& frame) {
+float3 vice_sky_atmosphere_lut_sample(
+    texture2d<float, access::read> lut, float altitude_m, float zenith_mu
+) {
+    const float2 size = float2(lut.get_width(), lut.get_height());
+    const float2 p = float2(clamp(zenith_mu * 0.5f + 0.5f, 0.0f, 1.0f),
+        clamp(altitude_m / 80000.0f, 0.0f, 1.0f)) * (size - 1.0f);
+    const uint2 a = uint2(floor(p));
+    const uint2 b = min(a + 1U, uint2(lut.get_width() - 1U, lut.get_height() - 1U));
+    const float2 f = fract(p);
+    return mix(mix(lut.read(a).rgb, lut.read(uint2(b.x, a.y)).rgb, f.x),
+        mix(lut.read(uint2(a.x, b.y)).rgb, lut.read(b).rgb, f.x), f.y);
+}
+
+float3 vice_sky_radiance(float3 view_direction, constant SkyFrame& frame,
+    texture2d<float, access::read> atmosphere_transmittance_lut,
+    texture2d<float, access::read> atmosphere_multiscatter_lut) {
     view_direction = normalize(view_direction);
     const float3 sun_direction = normalize(frame.sun_direction_mie.xyz);
     const float3 sun_color = max(frame.sun_color_intensity.rgb, float3(0.0));
@@ -570,12 +693,70 @@ float3 vice_sky_radiance(float3 view_direction, constant SkyFrame& frame) {
     const float solar_horizon_visibility = smoothstep(
         -0.12f, 0.04f, sun_direction.y + horizon_dip_sine
     );
-    float3 sky = sun_color * sun_intensity * phase_scatter * air_mass * 24.0f;
-    sky *= (0.35f + 0.65f * (1.0f - extinction)) * atmosphere_density * solar_horizon_visibility;
+    const bool use_planetary_luts =
+        frame.cloud_planet_parameters.x > 0.5f && frame.cloud_planet_parameters.z > 0.5f;
+    float3 sky = use_planetary_luts ? float3(0.0f) :
+        sun_color * sun_intensity * phase_scatter * air_mass * 24.0f;
+    if (!use_planetary_luts) {
+        sky *= (0.35f + 0.65f * (1.0f - extinction)) *
+            atmosphere_density * solar_horizon_visibility;
+    }
 
-    const float horizon = exp(-altitude / horizon_falloff);
-    sky += sun_color * sun_intensity * horizon * float3(0.018f, 0.011f, 0.006f) *
-        atmosphere_density * solar_horizon_visibility;
+    if (frame.cloud_planet_parameters.x > 0.5f && frame.cloud_planet_parameters.z > 0.5f) {
+        const float radius = max(frame.cloud_planet_center.w, 100000.0f);
+        const float3 centre = frame.cloud_planet_center.xyz;
+        const float camera_altitude = max(length(centre) - radius, 0.0f);
+        const float3 camera_up = normalize(-centre);
+        const float shell_radius = radius + 80000.0f;
+        const float b = dot(view_direction, centre);
+        const float c = dot(centre, centre) - shell_radius * shell_radius;
+        const float discriminant = b * b - c;
+        if (discriminant >= 0.0f) {
+            const float root = sqrt(discriminant);
+            const float near_distance = b - root;
+            const float distance_to_shell = near_distance > 0.0f ? near_distance : b + root;
+            if (distance_to_shell > 0.0f) {
+            const float3 local_up = normalize(view_direction * distance_to_shell - centre);
+            const float3 ray = normalize(view_direction);
+            const float3 from_camera = vice_sky_atmosphere_lut_sample(
+                atmosphere_transmittance_lut, camera_altitude, dot(ray, camera_up));
+            const float3 to_shell = vice_sky_atmosphere_lut_sample(
+                atmosphere_transmittance_lut, 80000.0f, dot(ray, local_up));
+            const float3 transmittance = clamp(from_camera / max(to_shell, 0.0001f), 0.0f, 1.0f);
+            const float mean_altitude = 0.5f * (camera_altitude + 80000.0f);
+            const float turbidity = clamp((1.0f + 7.0f * clamp(frame.cloud_planet_parameters.y, 0.0f, 1.0f)) / 2.0f, 0.25f, 8.0f);
+            const float rayleigh_density = exp(-mean_altitude / 8500.0f);
+            const float mie_density = exp(-mean_altitude / 1200.0f) * turbidity;
+            const float ozone_delta = (mean_altitude - 25000.0f) / 15000.0f;
+            const float ozone_density = exp(-0.5f * ozone_delta * ozone_delta);
+            const float3 beta_rayleigh = float3(5.8e-6f, 1.35e-5f, 3.31e-5f) * rayleigh_density;
+            const float3 beta_mie = float3(2.1e-5f) * mie_density;
+            const float3 beta_ozone = float3(0.72f, 1.0f, 0.18f) * (6.5e-7f * ozone_density);
+            const float3 extinction = beta_rayleigh + beta_mie + beta_ozone;
+            const float mu_lut = clamp(dot(ray, sun_direction), -1.0f, 1.0f);
+            const float rayleigh_phase_lut = (3.0f / (16.0f * VICE_PI)) * (1.0f + mu_lut * mu_lut);
+            const float mie_g_lut = 0.76f;
+            const float mie_denominator_lut = max(1.0f + mie_g_lut * mie_g_lut -
+                2.0f * mie_g_lut * mu_lut, 0.0001f);
+            const float mie_phase_lut = ((1.0f - mie_g_lut * mie_g_lut) / (4.0f * VICE_PI)) /
+                pow(mie_denominator_lut, 1.5f);
+            const float3 single_scattering = (beta_rayleigh * rayleigh_phase_lut +
+                beta_mie * mie_phase_lut) / max(extinction, float3(1.0e-8f));
+            const float solar_visibility = smoothstep(-0.06f, 0.025f, dot(sun_direction, local_up));
+            const float3 multiple = vice_sky_atmosphere_lut_sample(
+                atmosphere_multiscatter_lut, camera_altitude, dot(sun_direction, camera_up));
+            sky = single_scattering * sun_color * sun_intensity *
+                    (1.0f - transmittance) * solar_visibility +
+                multiple * sun_color * (1.0f - transmittance) * sun_intensity;
+            }
+        }
+    }
+
+    if (!use_planetary_luts) {
+        const float horizon = exp(-altitude / horizon_falloff);
+        sky += sun_color * sun_intensity * horizon * float3(0.018f, 0.011f, 0.006f) *
+            atmosphere_density * solar_horizon_visibility;
+    }
 
     const float disk_inner = cos(sun_radius * 0.55f);
     const float disk_outer = cos(sun_radius * 2.2f);
@@ -623,8 +804,11 @@ float3 vice_sky_composite_cloud_volume(
 fragment float4 vice_runtime_sky_fs(
     SkyVertexOut input [[stage_in]],
     constant SkyFrame& frame [[buffer(0)]],
-    texture2d<float> cloud_volume_texture [[texture(1)]]) {
-    const float3 radiance = vice_sky_radiance(vice_sky_view_direction(input, frame), frame);
+    texture2d<float> cloud_volume_texture [[texture(1)]],
+    texture2d<float, access::read> atmosphere_transmittance_lut [[texture(2)]],
+    texture2d<float, access::read> atmosphere_multiscatter_lut [[texture(3)]]) {
+    const float3 radiance = vice_sky_radiance(vice_sky_view_direction(input, frame), frame,
+        atmosphere_transmittance_lut, atmosphere_multiscatter_lut);
     return float4(vice_sky_composite_cloud_volume(
         radiance, input.position.xy, frame, cloud_volume_texture
     ), 1.0f);
@@ -635,6 +819,8 @@ fragment float4 vice_runtime_panorama_fs(
     constant SkyFrame& frame [[buffer(0)]],
     texture2d<float> sky_panorama [[texture(0)]],
     texture2d<float> cloud_volume_texture [[texture(1)]],
+    texture2d<float, access::read> atmosphere_transmittance_lut [[texture(2)]],
+    texture2d<float, access::read> atmosphere_multiscatter_lut [[texture(3)]],
     sampler sky_sampler [[sampler(0)]]) {
     const float3 direction = vice_sky_view_direction(input, frame);
     const float longitude = atan2(direction.z, direction.x) + frame.background_parameters.x;
