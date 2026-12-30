@@ -528,7 +528,57 @@ float vice_cloud_shadow_visibility(float3 world_position) {
     return saturate(1.0 - density * cloud_shadow_parameters.y * 0.78);
 }
 
-float directional_shadow_cascade_visibility(uint cascade_index, float3 world_position, float3 world_normal) {
+float directional_shadow_cascade_visibility(
+    uint cascade_index,
+    float3 world_position,
+    float3 world_normal
+) {
+    const float4x4 shadow_matrix = directional_shadow_matrix(cascade_index);
+    const float4 shadow_position = mul(shadow_matrix, float4(world_position, 1.0));
+    if (abs(shadow_position.w) < 0.000001) return 1.0;
+
+    const float3 projected = shadow_position.xyz / shadow_position.w;
+    if (projected.z < 0.0 || projected.z > 1.0) return 1.0;
+
+    const float2 uv = float2(
+        projected.x * 0.5 + 0.5,
+        projected.y * -0.5 + 0.5
+    );
+    if (uv.x <= 0.0 || uv.x >= 1.0 || uv.y <= 0.0 || uv.y >= 1.0) return 1.0;
+
+    // Compare each tap on the receiver plane. A fixed normalized bias across
+    // wide cascades can shift contact shadows by several tenths of a metre.
+    const float3 depth_axis = shadow_matrix[2].xyz;
+    const float depth_per_metre = length(depth_axis);
+    const float3 normal = normalize(world_normal);
+    const float n_depth = dot(normal, depth_axis / depth_per_metre);
+    const float safe_depth = n_depth < 0.0 ? min(n_depth, -.25) : max(n_depth, .25);
+    const float3 x_axis = shadow_matrix[0].xyz;
+    const float3 y_axis = shadow_matrix[1].xyz;
+    const float2 depth_per_uv = (-2.0 * depth_per_metre / safe_depth) *
+        float2(dot(normal, x_axis) / dot(x_axis, x_axis),
+              -dot(normal, y_axis) / dot(y_axis, y_axis));
+    const float texel = shadow_metadata.z * (1.0 + .25 * cascade_index);
+    const float texel_metres = 2.0 * shadow_metadata.z / length(x_axis);
+    const float bias = depth_per_metre * max(.006, .42 * texel_metres);
+    float visibility = 0.0;
+    [unroll]
+    for (int y = -1; y <= 1; ++y) {
+        [unroll]
+        for (int x = -1; x <= 1; ++x) {
+            const float2 offset = float2((float)x, (float)y) * texel;
+            const float pixel_size = shadow_metadata.z;
+            const float2 tap = clamp((floor((uv + offset) / pixel_size) + .5) * pixel_size,
+                                     .5 * pixel_size, 1.0 - .5 * pixel_size);
+            const float stored_depth = directional_shadow_depth(cascade_index, tap);
+            const float compare_depth = projected.z + dot(depth_per_uv, tap - uv) - bias;
+            visibility += compare_depth <= stored_depth ? 1.0 : 0.0;
+        }
+    }
+    return visibility / 9.0;
+}
+
+float directional_shadow_cascade_visibility_contact(uint cascade_index, float3 world_position, float3 world_normal) {
     const float4x4 shadow_matrix = directional_shadow_matrix(cascade_index);
     const float4 shadow_position = mul(shadow_matrix, float4(world_position, 1.0));
     if (abs(shadow_position.w) < 0.000001) return 1.0;
@@ -619,14 +669,18 @@ float directional_shadow_visibility(float3 world_position, float3 world_normal) 
     const float world_depth = max(dot(world_position - camera_position.xyz, shadow_camera_forward.xyz), 0.0);
     if (world_depth > shadow_cascade_splits.w) return 1.0;
     const uint cascade_index = directional_shadow_cascade(world_depth);
-    const float primary_visibility = directional_shadow_cascade_visibility(cascade_index, world_position, world_normal);
+    const float primary_visibility = sun_shadow_quality_parameters.y > 0.5
+        ? directional_shadow_cascade_visibility_contact(cascade_index, world_position, world_normal)
+        : directional_shadow_cascade_visibility(cascade_index, world_position, world_normal);
     if (cascade_index + 1 >= VICE_SHADOW_CASCADE_COUNT) return primary_visibility;
     const float split_far = directional_shadow_split(cascade_index);
     const float split_near = cascade_index == 0 ? 0.0 : directional_shadow_split(cascade_index - 1);
     const float transition_width = max((split_far - split_near) * VICE_SHADOW_TRANSITION_FRACTION, 0.0001);
     const float blend = saturate((world_depth - (split_far - transition_width)) / transition_width);
     if (blend <= 0.0) return primary_visibility;
-    const float secondary_visibility = directional_shadow_cascade_visibility(cascade_index + 1, world_position, world_normal);
+    const float secondary_visibility = sun_shadow_quality_parameters.y > 0.5
+        ? directional_shadow_cascade_visibility_contact(cascade_index + 1, world_position, world_normal)
+        : directional_shadow_cascade_visibility(cascade_index + 1, world_position, world_normal);
     return lerp(primary_visibility, secondary_visibility, blend);
 }
 

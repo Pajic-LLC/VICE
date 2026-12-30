@@ -21,7 +21,7 @@ Both HLSL/D3D12 and Metal shader sources implement the same equations and parame
 ## Quality tiers
 
 - Low: existing fixed 3 by 3 directional PCF, no cloud shadow sampling.
-- Medium: four blocker taps, six variable-radius filter taps, cloud shadow sampling.
+- Medium: four blocker taps, four variable-radius filter taps, cloud shadow sampling.
 - High: eight blocker taps, twelve filter taps, larger bounded penumbrae and cloud sampling.
 - Ultra: twelve blocker taps, sixteen filter taps, the largest bounded penumbrae and cloud sampling.
 
