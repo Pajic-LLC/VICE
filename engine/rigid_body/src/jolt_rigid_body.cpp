@@ -1338,6 +1338,21 @@ bool Domain::set_body_velocity(const simulation::ParticipantId participant, cons
     return true;
 }
 
+bool Domain::set_body_mass(const simulation::ParticipantId participant, const float mass) {
+    auto* body = impl_->find(participant);
+    if (!body || body->motion != MotionType::dynamic_body || !std::isfinite(mass) || mass < 1.0e-6F) return false;
+    {
+    const JPH::BodyLockWrite lock{impl_->physics_system_.GetBodyLockInterface(), body->body_id};
+    if (!lock.Succeeded() || !lock.GetBody().IsDynamic()) return false;
+    auto* motion = lock.GetBody().GetMotionProperties();
+    if (!motion || !(motion->GetInverseMass() > 0)) return false;
+    motion->ScaleToMass(mass);
+    }
+    // Activate outside the body lock; the interface takes the same mutex.
+    impl_->physics_system_.GetBodyInterface().ActivateBody(body->body_id);
+    return true;
+}
+
 std::optional<BodyState> Domain::body_state(
     const simulation::ParticipantId participant
 ) const noexcept {

@@ -44,7 +44,17 @@ std::string serialize_vehicle(const std::optional<Vehicle>& value) {
        <<",\"wheel_radius\":"<<v.wheel_radius<<",\"suspension_travel\":"<<v.suspension_travel<<",\"spring\":"<<v.spring
        <<",\"damping\":"<<v.damping<<",\"drive_force\":"<<v.drive_force<<",\"brake_force\":"<<v.brake_force
        <<",\"lateral_stiffness\":"<<v.lateral_stiffness<<",\"max_steer\":"<<v.max_steer<<",\"tire_friction\":"<<v.tire_friction
-       <<",\"throttle\":"<<v.throttle<<",\"steering\":"<<v.steering<<",\"brake\":"<<v.brake<<",\"distance\":"<<v.distance<<'}';
+       <<",\"throttle\":"<<v.throttle<<",\"steering\":"<<v.steering<<",\"brake\":"<<v.brake<<",\"distance\":"<<v.distance;
+    if(v.brakes!=VehicleBrakes{}) {
+        const auto& b=v.brakes;
+        out<<",\"brakes\":{\"mode\":"<<static_cast<std::uint32_t>(b.mode)
+           <<",\"front_bias\":"<<b.front_bias<<",\"deceleration_g\":"<<b.deceleration_g
+           <<",\"front_torque_nm\":"<<b.front_torque_nm<<",\"rear_torque_nm\":"<<b.rear_torque_nm
+           <<",\"abs\":"<<b.abs<<",\"distribute_by_load\":"<<b.distribute_by_load
+           <<",\"authored_bias_only\":"<<b.authored_bias_only<<",\"locked_grip\":"<<b.locked_grip<<'}';
+    }
+    if(v.mass_kg>0)out<<",\"mass_kg\":"<<v.mass_kg;
+    out<<'}';
     return out.str();
 }
 }

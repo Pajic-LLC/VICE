@@ -375,11 +375,22 @@ WorldSnapshotEncodeResult encode_world_snapshot(const WorldSnapshot& snapshot_da
     for(const auto& e:snapshot.entities) if(!e.material.is_nil()) {append_id(payload,e.persistent_id);append_id(payload,e.material);}
     const auto vehicles=std::count_if(snapshot.entities.begin(),snapshot.entities.end(),[](const auto& e){return e.vehicle.has_value();});
     append_u32(payload,static_cast<std::uint32_t>(vehicles));
+    const bool custom_brakes=std::any_of(snapshot.entities.begin(),snapshot.entities.end(),
+        [](const auto& e){return e.vehicle && e.vehicle->brakes!=VehicleBrakes{};});
+    const bool vehicle_mass=std::any_of(snapshot.entities.begin(),snapshot.entities.end(),[](const auto& e){return e.vehicle && e.vehicle->mass_kg>0;});
     for(const auto& e:snapshot.entities) if(e.vehicle) {
         append_id(payload,e.persistent_id); const auto& v=*e.vehicle;
         for(const auto x:{v.wheelbase,v.track,v.mount_height,v.wheel_radius,v.suspension_travel,v.spring,v.damping,v.drive_force,
             v.brake_force,v.lateral_stiffness,v.max_steer,v.tire_friction,v.throttle,v.steering,v.brake})append_f32(payload,x);
         append_f64(payload,v.distance);
+        if(custom_brakes||vehicle_mass) {
+            const auto& b=v.brakes;
+            append_u32(payload,static_cast<std::uint32_t>(b.mode));
+            for(const auto x:{b.front_bias,b.deceleration_g,b.front_torque_nm,b.rear_torque_nm})append_f32(payload,x);
+            append_u32(payload,b.abs);append_u32(payload,b.distribute_by_load);append_u32(payload,b.authored_bias_only);
+            append_f32(payload,b.locked_grip);
+            if(vehicle_mass)append_f32(payload,v.mass_kg);
+        }
     }
     const auto attachments=std::count_if(snapshot.entities.begin(),snapshot.entities.end(),[](const auto& e){return e.character_attachment.has_value();});
     append_u32(payload,static_cast<std::uint32_t>(attachments));
@@ -449,7 +460,7 @@ WorldSnapshotEncodeResult encode_world_snapshot(const WorldSnapshot& snapshot_da
     const auto& clock=snapshot.clock;append_u64(payload,clock.ticks);append_u32(payload,clock.rate_milli);append_u32(payload,clock.rate_remainder);append_f64(payload,clock.input_fraction);append_u8(payload,clock.paused?1U:0U);append_u8(payload,clock.automatic?1U:0U);
     result.bytes.reserve(header_size + payload.size());
     result.bytes.insert(result.bytes.end(), world_magic.begin(), world_magic.end());
-    append_u32(result.bytes, world_snapshot_file_format_version);
+    append_u32(result.bytes, vehicle_mass?world_snapshot_file_format_version:custom_brakes?28U:27U);
     append_u32(result.bytes, static_cast<std::uint32_t>(snapshot.component_types.size()));
     append_u32(result.bytes, static_cast<std::uint32_t>(snapshot.resources.size()));
     append_u32(result.bytes, static_cast<std::uint32_t>(snapshot.regions.size()));
@@ -906,7 +917,19 @@ WorldSnapshotDecodeResult decode_world_snapshot(const std::span<const std::byte>
                 &v.brake_force,&v.lateral_stiffness,&v.max_steer,&v.tire_friction,&v.throttle,&v.steering,&v.brake}) {
                 if(!reader.read_f32(*x)){result.diagnostics="Truncated vehicle profile.";return result;}
             }
-            if(!reader.read_f64(v.distance) || !valid(v) || !vehicles.emplace(id,v).second){result.diagnostics="Invalid or duplicate vehicle.";return result;}
+            if(!reader.read_f64(v.distance)){result.diagnostics="Truncated vehicle profile.";return result;}
+            if(version>=28U) {
+                auto& b=v.brakes;std::uint32_t mode=0;
+                if(!reader.read_u32(mode)){result.diagnostics="Truncated vehicle brakes.";return result;}
+                b.mode=static_cast<BrakeMode>(mode);
+                for(auto* x:{&b.front_bias,&b.deceleration_g,&b.front_torque_nm,&b.rear_torque_nm})
+                    if(!reader.read_f32(*x)){result.diagnostics="Truncated vehicle brakes.";return result;}
+                if(!reader.read_u32(b.abs)||!reader.read_u32(b.distribute_by_load)||
+                   !reader.read_u32(b.authored_bias_only)||!reader.read_f32(b.locked_grip)){
+                    result.diagnostics="Truncated vehicle brakes.";return result;}
+                if(version>=29U && !reader.read_f32(v.mass_kg)){result.diagnostics="Truncated vehicle mass.";return result;}
+            }
+            if(!valid(v) || !vehicles.emplace(id,v).second){result.diagnostics="Invalid or duplicate vehicle.";return result;}
         }
         if(count)for(auto& e:snapshot.entities) {
             const auto found=vehicles.find(e.persistent_id);

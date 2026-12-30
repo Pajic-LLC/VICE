@@ -1316,6 +1316,93 @@ module::Result host_drive_tires(void* value,module::EntityId id,float t,float s,
     if(!tires||!motion)return module::Result::invalid_argument;
     return apply_vehicle(value,id,t,s,b,tires,motion);
 }
+module::Result host_read_vehicle_brakes(void* value,module::EntityId id,module::VehicleBrakeProfile* output) noexcept {
+    const auto* bridge=current_bridge(value);
+    if(!bridge || !bridge->context)return module::Result::wrong_phase;
+    if(!output || output->size<sizeof(module::VehicleBrakeProfile) || persistent_id(id).is_nil())
+        return module::Result::invalid_argument;
+    auto& context=*bridge->context;
+    const auto entity=context.world.find(persistent_id(id));
+    if(!entity)return module::Result::not_found;
+    const auto vehicle=context.world.vehicle(*entity);
+    if(!vehicle)return module::Result::no_vehicle;
+    const auto& b=vehicle->brakes;
+    module::VehicleBrakeProfile result;
+    result.mode=static_cast<std::uint32_t>(b.mode);
+    result.front_bias=b.front_bias;result.deceleration_g=b.deceleration_g;
+    result.front_torque_nm=b.front_torque_nm;result.rear_torque_nm=b.rear_torque_nm;
+    result.abs=b.abs;result.distribute_by_load=b.distribute_by_load;
+    result.authored_bias_only=b.authored_bias_only;result.locked_grip=b.locked_grip;
+    result.brake_force=vehicle->brake_force;
+    result.mass_kg=vehicle->mass_kg;
+    *output=result;
+    return module::Result::success;
+}
+module::Result host_write_vehicle_brakes(void* value,module::EntityId id,const module::VehicleBrakeProfile* input) noexcept {
+    const auto* bridge=current_bridge(value);
+    if(!bridge || !bridge->context || !bridge->writable)return module::Result::wrong_phase;
+    (void)id;(void)input;
+    if(!input || input->size<sizeof(module::VehicleBrakeProfile) || persistent_id(id).is_nil())
+        return module::Result::invalid_argument;
+    auto& context=*bridge->context;
+    const auto entity=context.world.find(persistent_id(id));
+    if(!entity)return module::Result::not_found;
+    if(!context.world.vehicle(*entity))return module::Result::no_vehicle;
+#if defined(VICE_RUNTIME_AUTHORED_PHYSICS)
+    if(!context.physics)return module::Result::unavailable;
+    world::VehicleBrakes b;
+    b.mode=static_cast<world::BrakeMode>(input->mode);
+    b.front_bias=input->front_bias;b.deceleration_g=input->deceleration_g;
+    b.front_torque_nm=input->front_torque_nm;b.rear_torque_nm=input->rear_torque_nm;
+    b.abs=input->abs;b.distribute_by_load=input->distribute_by_load;
+    b.authored_bias_only=input->authored_bias_only;b.locked_grip=input->locked_grip;
+    using C=rigid_body::VehicleControlResult;
+    switch(context.physics->set_vehicle_brakes(persistent_id(id),b,input->brake_force)) {
+    case C::applied:return module::Result::success;
+    case C::not_found:case C::reset_required:return module::Result::reset_required;
+    case C::invalid_argument:return module::Result::invalid_argument;
+    case C::inactive_region:return module::Result::inactive_region;
+    }
+#endif
+    return module::Result::unavailable;
+}
+module::Result host_read_vehicle_mass(void* value,module::EntityId id,float* output) noexcept {
+    const auto* bridge=current_bridge(value);
+    if(!bridge || !bridge->context)return module::Result::wrong_phase;
+    if(!output || persistent_id(id).is_nil())return module::Result::invalid_argument;
+    auto& context=*bridge->context;
+    const auto entity=context.world.find(persistent_id(id));
+    if(!entity)return module::Result::not_found;
+    const auto vehicle=context.world.vehicle(*entity);
+    if(!vehicle)return module::Result::no_vehicle;
+    *output=vehicle->mass_kg;
+    return module::Result::success;
+}
+module::Result host_write_vehicle_mass(void* value,module::EntityId id,float mass_kg) noexcept {
+    const auto* bridge=current_bridge(value);
+    if(!bridge || !bridge->context || !bridge->writable)return module::Result::wrong_phase;
+    if(persistent_id(id).is_nil())return module::Result::invalid_argument;
+    auto& context=*bridge->context;
+    const auto entity=context.world.find(persistent_id(id));
+    if(!entity)return module::Result::not_found;
+    if(!context.world.vehicle(*entity))return module::Result::no_vehicle;
+#if defined(VICE_RUNTIME_AUTHORED_PHYSICS)
+    if(!context.physics)return module::Result::unavailable;
+    using C=rigid_body::VehicleControlResult;
+    switch(context.physics->set_vehicle_mass(persistent_id(id),mass_kg)) {
+    case C::applied:return module::Result::success;
+    case C::not_found:case C::reset_required:return module::Result::reset_required;
+    case C::invalid_argument:return module::Result::invalid_argument;
+    case C::inactive_region:return module::Result::inactive_region;
+    }
+#endif
+    (void)mass_kg;
+    return module::Result::unavailable;
+}
+inline constexpr module::VehicleBrakeApi vehicle_brake_api{
+    sizeof(module::VehicleBrakeApi),&host_read_vehicle_brakes,&host_write_vehicle_brakes,
+    &host_read_vehicle_mass,&host_write_vehicle_mass};
+
 module::Result host_submit_stereo(void* value,const float* samples,std::uint32_t frames) noexcept {
     const auto* b=current_bridge(value);
     if(!b||!b->context||!b->writable)return module::Result::wrong_phase;
@@ -2202,6 +2289,10 @@ public:
 #else
         (void)offer_puppet;
 #endif
+        if(library_->symbol(module::vehicle_brakes_v1_opt_in,nullptr)!=0U){
+            host_.size=module::host_api_v1_vehicle_brakes_extent;
+            host_.vehicle_brakes=&vehicle_brake_api;
+        }
         if (offer_gamepad) host_.read_gamepad=&host_read_gamepad;
         if(offer_visual_joint_offsets){host_.set_visual_joint_offsets=&host_set_visual_joint_offsets;host_.read_visual_rig_node=&host_read_visual_rig_node;}
         if(offer_presentation_proxies){host_.admit_presentation_proxies=&host_admit_presentation_proxies;host_.apply_presentation_proxies=&host_apply_presentation_proxies;host_.read_presentation_proxy=&host_read_presentation_proxy;}

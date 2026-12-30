@@ -351,6 +351,12 @@ bool AuthoredSimulation::reset(world::World& world, jobs::Scheduler& jobs, std::
         if(!surface) return fail(diagnostics,"Invalid physical material surface.");
         desc.density=surface->density;desc.friction=surface->friction;desc.restitution=surface->restitution;
         if(!surface->id.is_nil())desc.material=material_ids.at(surface->id);
+        // An authored vehicle mass replaces the density-derived chassis mass, scaling inertia with it.
+        if(entity.vehicle && entity.vehicle->mass_kg>0 && authored.motion==world::RigidMotion::dynamic_body) {
+            const double volume=8.0*desc.half_extents.x*desc.half_extents.y*desc.half_extents.z;
+            if(!(volume>0))return fail(diagnostics,"Invalid vehicle chassis volume.");
+            desc.density=static_cast<float>(entity.vehicle->mass_kg/volume);
+        }
         desc.trigger = authored.trigger;
         if (!next->bridge.create_box(world, next->coordinator, next->bindings, *owner, desc)) {
             return fail(diagnostics, "Could not instantiate authored rigid box: " + entity.persistent_id.to_string());

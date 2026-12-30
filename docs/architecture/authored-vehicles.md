@@ -50,3 +50,25 @@ inputs, distance and existing causal history. Native suspension/contact caches
 are rebuilt on stepping. Module globals and device input are not checkpointed.
 
 See ADR 0022 for persistent format 13, validation, force laws, costs and limitations.
+
+## Brakes and authored mass
+
+Each vehicle carries a brake profile and an optional chassis mass. See ADR 0050.
+
+```text
+... vehicle 2.5 1.5 0 0.32 0.5 30000 3500 6000 auto 4000 0.5 1 0 0 0 0 brakes 0 0.65 1.1 4000 2150 1 1 0 0.75 mass 2050
+```
+
+The brake force token may be `auto`. With the default profile, full brake force is
+derived from chassis mass for a 1.10 g stop, split 65 percent to the front, with
+ABS keeping each wheel near peak grip. An explicit non-default brake force stays
+a fixed force in newtons. `brakes` takes mode, front bias, deceleration g, front
+and rear torque Nm, ABS, load distribution, authored-bias-only and locked grip.
+
+`mass <kg>` sets the chassis mass directly and overrides the mass from box volume,
+scale and material density, so games do not need density workarounds. Modules that
+export `vice_enable_vehicle_brakes_v1` can read and write brakes through
+`Context::read_vehicle_brakes` and `Context::set_vehicle_brakes`. Writing brakes
+never changes the mass. `Context::read_vehicle_mass` and
+`Context::set_vehicle_mass` read and set the authored mass, and a mass set at
+runtime applies to the live physics body immediately, without a reset.
