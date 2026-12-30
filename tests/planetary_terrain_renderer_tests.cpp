@@ -45,6 +45,27 @@ public:
     vice::render::MemoryLocation memory_value{};
 };
 
+class TestTexture final : public vice::render::Texture {
+public:
+    explicit TestTexture(const vice::render::TextureDesc& desc) : desc_{desc} {}
+    vice::render::TextureDimension dimension() const noexcept override { return desc_.dimension; }
+    vice::render::TextureFormat format() const noexcept override { return desc_.format; }
+    vice::render::TextureUsage usage() const noexcept override { return desc_.usage; }
+    std::uint32_t width() const noexcept override { return desc_.width; }
+    std::uint32_t height() const noexcept override { return desc_.height; }
+    std::uint32_t depth() const noexcept override { return desc_.depth; }
+    std::uint32_t mip_levels() const noexcept override { return desc_.mip_levels; }
+    bool write_2d(
+        const std::span<const std::byte>,
+        const std::uint64_t,
+        const std::uint32_t
+    ) override {
+        return desc_.format != vice::render::TextureFormat::depth32_float;
+    }
+private:
+    vice::render::TextureDesc desc_{};
+};
+
 class TestShaderModule final : public vice::render::ShaderModule {
 public:
     explicit TestShaderModule(const vice::render::ShaderStage value) : value_{value} {}
@@ -107,7 +128,10 @@ public:
                                      vice::render::Buffer&,
                                      const vice::render::BufferViewDesc&) override { return true; }
     bool set_graphics_texture(const vice::render::ShaderBindingKey&,
-                              vice::render::Texture&) override { return true; }
+                              vice::render::Texture&) override {
+        ++texture_binds;
+        return true;
+    }
     bool set_graphics_storage_texture(const vice::render::ShaderBindingKey&,
                                       vice::render::Texture&) override { return true; }
     bool set_graphics_sampler(const vice::render::ShaderBindingKey&,
@@ -126,6 +150,7 @@ public:
 
     std::uint32_t pipeline_binds = 0U;
     std::uint32_t constant_binds = 0U;
+    std::uint32_t texture_binds = 0U;
     std::uint32_t vertex_binds = 0U;
     std::uint32_t index_binds = 0U;
     std::uint32_t indexed_draws = 0U;
@@ -153,8 +178,12 @@ public:
         return std::make_unique<TestBuffer>(desc);
     }
     std::unique_ptr<vice::render::Texture> create_texture(
-        const vice::render::TextureDesc&
-    ) override { return nullptr; }
+        const vice::render::TextureDesc& desc
+    ) override {
+        if (!vice::render::is_valid(desc)) return nullptr;
+        ++created_textures;
+        return std::make_unique<TestTexture>(desc);
+    }
     std::unique_ptr<vice::render::Sampler> create_sampler(
         const vice::render::SamplerDesc&
     ) override { return nullptr; }
@@ -189,6 +218,7 @@ public:
     ) override { return nullptr; }
 
     std::uint32_t created_buffers = 0U;
+    std::uint32_t created_textures = 0U;
     std::uint32_t created_shaders = 0U;
     std::uint32_t created_pipelines = 0U;
 };
@@ -278,6 +308,29 @@ int main() {
     assert(drawn.triangles == built.mesh.indices.size() / 3U);
     assert(commands.pipeline_binds == 1U);
     assert(commands.constant_binds == 2U);
+    assert(commands.texture_binds == 7U);
+    // 2 fallback textures from initialize + 2 cached LUTs for upload slot 0.
+    const std::uint32_t textures_after_first_draw = device.created_textures;
+    assert(textures_after_first_draw == 4U);
+
+    // Repeating draw on the same upload slot with unchanged planet/turbidity/tier
+    // must reuse the cached LUTs without reallocating.
+    TestCommandList cached_commands;
+    const auto cached_draw = renderer.draw(
+        cached_commands, cache, draw_tiles, body, *pose, camera, material
+    );
+    assert(cached_draw);
+    assert(device.created_textures == textures_after_first_draw);
+
+    // Low tier must allocate zero LUT textures and release cached ones.
+    runtime::PlanetaryTerrainWeather low_weather{};
+    low_weather.atmosphere_tier = runtime::RenderQualityTier::low;
+    TestCommandList low_commands;
+    const auto low_draw = renderer.draw(
+        low_commands, cache, draw_tiles, body, *pose, camera, material, &low_weather
+    );
+    assert(low_draw);
+    assert(device.created_textures == textures_after_first_draw);
     assert(commands.vertex_binds == 1U);
     assert(commands.index_binds == 1U);
     assert(commands.indexed_draws == 1U);

@@ -447,7 +447,7 @@ void vice_planetary_opaque_aerial_transport(
     const float point_altitude = max(length(point_from_centre) - radius, 0.0);
     const float mean_altitude = max(0.5 * (camera_altitude + point_altitude), 0.0);
     const float rayleigh_density = exp(-mean_altitude / 8500.0);
-    const float turbidity = clamp(weather_environment_parameters.y / 2.0, 0.25, 8.0);
+    const float turbidity = clamp((1.0 + 7.0 * saturate(weather_environment_parameters.y)) / 2.0, 0.25, 8.0);
     const float mie_density = exp(-mean_altitude / 1200.0) * turbidity;
     const float ozone_delta = (mean_altitude - 25000.0) / 15000.0;
     const float ozone_density = exp(-0.5 * ozone_delta * ozone_delta);
@@ -458,7 +458,7 @@ void vice_planetary_opaque_aerial_transport(
     transmittance = exp(-min(extinction * distance_to_camera, 80.0));
     const float3 view_direction = normalize(camera_relative);
     const float3 sun_direction = normalize(atmosphere_sun_direction_intensity.xyz);
-    const float mu = clamp(dot(-view_direction, sun_direction), -1.0, 1.0);
+    const float mu = clamp(dot(view_direction, sun_direction), -1.0, 1.0);
     const float rayleigh_phase = (3.0 / (16.0 * VICE_PI)) * (1.0 + mu * mu);
     const float mie_g = 0.76;
     const float mie_denominator = max(1.0 + mie_g * mie_g - 2.0 * mie_g * mu, 0.0001);

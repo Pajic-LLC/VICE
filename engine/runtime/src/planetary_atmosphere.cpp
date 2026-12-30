@@ -401,7 +401,7 @@ PlanetaryAerialPerspective evaluate_planetary_aerial_perspective(
         std::clamp(lut.profile.turbidity / 2.0F, 0.25F, 8.0F);
     const float ozone = density_ozone(mean_altitude, lut.profile) *
         lut.profile.ozone_strength;
-    const float mu = std::clamp(-dot3(ray_direction, sun), -1.0F, 1.0F);
+    const float mu = std::clamp(dot3(ray_direction, sun), -1.0F, 1.0F);
     constexpr float phase_pi = 3.14159265358979323846F;
     const float rayleigh_phase = (3.0F / (16.0F * phase_pi)) * (1.0F + mu * mu);
     constexpr float mie_g = 0.76F;

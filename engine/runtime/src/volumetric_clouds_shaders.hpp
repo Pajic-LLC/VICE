@@ -422,7 +422,7 @@ float3 vice_cloud_scatter(
         const float point_altitude = max(vice_cloud_altitude_at(cloud_position), 0.0);
         const float mean_altitude = 0.5 * (camera_altitude + point_altitude);
         const float rayleigh_density = exp(-mean_altitude / 8500.0);
-        const float turbidity = clamp(sun_color_turbidity.w / 2.0, 0.25, 8.0);
+        const float turbidity = clamp((1.0 + 7.0 * saturate(sun_color_turbidity.w)) / 2.0, 0.25, 8.0);
         const float mie_density = exp(-mean_altitude / 1200.0) * turbidity;
         const float ozone_delta = (mean_altitude - 25000.0) / 15000.0;
         const float ozone_density = exp(-0.5 * ozone_delta * ozone_delta);
@@ -434,7 +434,7 @@ float3 vice_cloud_scatter(
         const float3 cloud_from_centre = cloud_position - planet_center_from_camera.xyz;
         const float3 local_up = normalize(cloud_from_centre);
         const float solar_visibility = smoothstep(-0.06, 0.025, dot(sun_direction, local_up));
-        const float mu = clamp(dot(-ray_direction, sun_direction), -1.0, 1.0);
+        const float mu = clamp(dot(ray_direction, sun_direction), -1.0, 1.0);
         const float rayleigh_phase = (3.0 / (16.0 * VICE_CLOUD_PI)) * (1.0 + mu * mu);
         const float mie_g = 0.76;
         const float mie_denominator = max(1.0 + mie_g * mie_g - 2.0 * mie_g * mu, 0.0001);
@@ -597,7 +597,7 @@ void vice_volumetric_cloud_upsample_cs(uint3 id : SV_DispatchThreadID) {
         max(dot(ray, camera_forward_far.xyz), 0.0001);
     const float visibility = current_depth < 0.999999
         ? saturate((scene_distance - mean_distance + 25.0) / 50.0) : 1.0;
-    upsampled_clouds_out[id.xy] = float4(result.rgb, result.a * visibility);
+    upsampled_clouds_out[id.xy] = float4(result.rgb * visibility, result.a * visibility);
 }
 )VICE_CLOUD_HLSL";
 
@@ -907,7 +907,7 @@ float3 vice_cloud_scatter(
         const float point_altitude = max(vice_cloud_altitude_at(cloud_position, frame), 0.0f);
         const float mean_altitude = 0.5f * (camera_altitude + point_altitude);
         const float rayleigh_density = exp(-mean_altitude / 8500.0f);
-        const float turbidity = clamp(frame.sun_color_turbidity.w / 2.0f, 0.25f, 8.0f);
+        const float turbidity = clamp((1.0f + 7.0f * clamp(frame.sun_color_turbidity.w, 0.0f, 1.0f)) / 2.0f, 0.25f, 8.0f);
         const float mie_density = exp(-mean_altitude / 1200.0f) * turbidity;
         const float ozone_delta = (mean_altitude - 25000.0f) / 15000.0f;
         const float ozone_density = exp(-0.5f * ozone_delta * ozone_delta);
@@ -919,7 +919,7 @@ float3 vice_cloud_scatter(
         const float3 cloud_from_centre = cloud_position - frame.planet_center_from_camera.xyz;
         const float3 local_up = normalize(cloud_from_centre);
         const float solar_visibility = smoothstep(-0.06f, 0.025f, dot(sun_direction, local_up));
-        const float mu = clamp(dot(-ray_direction, sun_direction), -1.0f, 1.0f);
+        const float mu = clamp(dot(ray_direction, sun_direction), -1.0f, 1.0f);
         const float rayleigh_phase = (3.0f / (16.0f * VICE_CLOUD_PI)) * (1.0f + mu * mu);
         const float mie_g = 0.76f;
         const float mie_denominator = max(1.0f + mie_g * mie_g - 2.0f * mie_g * mu, 0.0001f);
@@ -1096,7 +1096,7 @@ kernel void vice_volumetric_cloud_upsample_cs(
         max(dot(ray, frame.camera_forward_far.xyz), 0.0001f);
     const float visibility = current_depth < 0.999999f
         ? clamp((scene_distance - mean_distance + 25.0f) / 50.0f, 0.0f, 1.0f) : 1.0f;
-    upsampled_clouds_out.write(float4(result.rgb, result.a * visibility), id);
+    upsampled_clouds_out.write(float4(result.rgb * visibility, result.a * visibility), id);
 }
 )VICE_CLOUD_METAL";
 
