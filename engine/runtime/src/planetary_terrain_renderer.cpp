@@ -206,12 +206,20 @@ cbuffer PlanetaryTerrainWeather : register(b1, space0) {
     float4 weather_layer_origin[5];
     float4 weather_environment_parameters;
     float4 weather_planet_center;
-    // Rows of the camera-to-world rotation. Terrain shades in camera space;
-    // cloud fields are sampled in camera-relative world space.
     float4 camera_to_world_row0;
     float4 camera_to_world_row1;
     float4 camera_to_world_row2;
+    float4x4 sun_shadow_view_projection[4];
+    float4 sun_shadow_cascade_splits;
+    float4 sun_shadow_metadata;
+    float4 sun_shadow_quality_parameters;
 };
+Texture2D<float4> atmosphere_transmittance : register(t0, space0);
+Texture2D<float4> atmosphere_multiscatter : register(t1, space0);
+Texture2D<float> terrain_sun_shadow_map0 : register(t2, space0);
+Texture2D<float> terrain_sun_shadow_map1 : register(t3, space0);
+Texture2D<float> terrain_sun_shadow_map2 : register(t4, space0);
+Texture2D<float> terrain_sun_shadow_map3 : register(t5, space0);
 
 float vice_cloud_hash(float2 p) {
     p = p - floor(p / 32.0) * 32.0;
@@ -536,6 +544,10 @@ struct PlanetaryTerrainWeather {
     float4 camera_to_world_row0;
     float4 camera_to_world_row1;
     float4 camera_to_world_row2;
+    float4x4 sun_shadow_view_projection[4];
+    float4 sun_shadow_cascade_splits;
+    float4 sun_shadow_metadata;
+    float4 sun_shadow_quality_parameters;
 };
 
 float vice_cloud_hash(float2 p, constant PlanetaryTerrainWeather& f) {
@@ -1455,7 +1467,11 @@ PlanetaryTerrainRenderResult PlanetaryTerrainRenderer::draw(
 
     // Validate every tile and every transform before encoding any draw. A stale
     // tile at the tail of a selection must not leave a partial planetary frame.
-    if (!commands.set_graphics_pipeline(*impl_->pipeline)) {
+    if (!commands.set_graphics_pipeline(*impl_->pipeline) ||
+        !commands.set_graphics_texture(terrain_atmosphere_transmittance_binding,
+            *impl_->atmosphere_transmittance[upload_slot]) ||
+        !commands.set_graphics_texture(terrain_atmosphere_multiscatter_binding,
+            *impl_->atmosphere_multiscatter[upload_slot])) {
         result.diagnostics = "Could not bind the planetary terrain HDR pipeline.";
         return result;
     }
