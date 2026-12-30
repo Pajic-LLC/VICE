@@ -148,7 +148,6 @@ RWTexture2D<float4> radiance_out : register(u5, space0);
 RWTexture2D<float> cloud_depth_out : register(u6, space0);
 RWTexture2D<float4> upsampled_clouds_out : register(u7, space0);
 RWTexture2D<float> cloud_mean_distance_out : register(u8, space0);
-RWTexture2D<float> cloud_mean_distance_out : register(u8, space0);
 
 float vice_cloud_hash3(float3 p) {
     p = p - floor(p / 32.0) * 32.0;
@@ -911,17 +910,8 @@ kernel void vice_volumetric_cloud_trace_cs(
             }
         }
         ray_end = min(ray_end, 250000.0f);
-        // Depth clamp: never march past scene geometry.
-        if (device_depth < 0.999999f) {
-            const float near_plane = max(frame.camera_position_near.w, 0.0001f);
-            const float far_plane = max(frame.camera_forward_far.w, near_plane + 1.0f);
-            const float view_depth = near_plane * far_plane /
-                max(far_plane - device_depth * (far_plane - near_plane), 0.0001f);
-            const float ray_cosine = max(dot(ray_direction, frame.camera_forward_far.xyz), 0.0001f);
-            const float scene_distance = view_depth / ray_cosine;
-            ray_start = min(ray_start, scene_distance);
-            ray_end = min(ray_end, scene_distance);
-        }
+        // Keep the whole cloud-shell interval. Full-resolution depth-aware
+        // upsampling determines whether the cloud lies in front of the receiver.
     }
 
     float opacity = 0.0f;
