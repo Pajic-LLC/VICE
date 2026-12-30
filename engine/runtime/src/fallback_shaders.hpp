@@ -12,11 +12,12 @@ inline constexpr std::array fallback_fragment_resources{
     render::ShaderResourceBindingDesc{.register_class=render::ShaderRegisterClass::sampler, .binding=1, .space=0, .count=1, .unbounded=false},
 };
 inline constexpr auto fallback_environment_fragment_resources = [] {
-    std::array<render::ShaderResourceBindingDesc, fallback_fragment_resources.size() + 4> bindings{};
+    std::array<render::ShaderResourceBindingDesc, fallback_fragment_resources.size() + 5> bindings{};
     for (std::size_t i = 0; i < fallback_fragment_resources.size(); ++i) bindings[i] = fallback_fragment_resources[i];
     bindings[fallback_fragment_resources.size()] = {.register_class=render::ShaderRegisterClass::shader_resource,.binding=7,.space=0,.count=1,.unbounded=false};
     bindings[fallback_fragment_resources.size() + 1] = {.register_class=render::ShaderRegisterClass::shader_resource,.binding=8,.space=0,.count=1,.unbounded=false};
     bindings[fallback_fragment_resources.size() + 2] = {.register_class=render::ShaderRegisterClass::shader_resource,.binding=9,.space=0,.count=1,.unbounded=false};
+    bindings[fallback_fragment_resources.size() + 3] = {.register_class=render::ShaderRegisterClass::shader_resource,.binding=10,.space=0,.count=1,.unbounded=false};
     bindings.back() = {.register_class=render::ShaderRegisterClass::sampler,.binding=2,.space=0,.count=1,.unbounded=false};
     return bindings;
 }();
@@ -47,6 +48,7 @@ SamplerState shadow_sampler : register(s1);
 Texture2D<float4> fallback_environment_irradiance : register(t7);
 Texture2D<float4> fallback_environment_specular : register(t8);
 Texture2D<float4> fallback_environment_brdf : register(t9);
+Texture2D<float4> screen_space_reflection_radiance : register(t10);
 SamplerState fallback_environment_sampler : register(s2);
 struct VertexIn { float3 position : POSITION0; float3 color : COLOR0; float3 normal : NORMAL0; };
 struct VertexOut { float4 position : SV_Position; float3 color : COLOR0; float3 normal : TEXCOORD0; float3 world : TEXCOORD1; };
@@ -158,6 +160,11 @@ float4 vice_runtime_mesh_fs(VertexOut input) : SV_Target0 {
     float2 brdf=fallback_environment_brdf.SampleLevel(
         fallback_environment_sampler, float2(saturate(normal_view), saturate(roughness)), 0).rg;
     float3 specular_environment=prefiltered*(f0*brdf.x+brdf.y)*environment_metadata.w;
+    const float4 ssr = screen_space_reflection_radiance.Load(int3(int2(input.position.xy), 0));
+    const float ssr_fade = 1.0 - smoothstep(0.28, 0.48, roughness);
+    if (ssr.a > 0.0 && ssr_fade > 0.0) {
+        specular_environment = lerp(specular_environment, max(ssr.rgb, 0.0) * (f0 * brdf.x + brdf.y) * environment_metadata.w, saturate(ssr.a) * ssr_fade);
+    }
     uint view=uint(light_metadata.w);
     if(view==1) return float4(albedo,1);
     if(view==2) return float4(n,1);
@@ -281,7 +288,7 @@ float visibility_smith_ggx(float normal_view, float normal_light, float alpha) {
 float3 fresnel_schlick(float cosine, float3 f0) {
     return f0 + (1.0f - f0) * pow(1.0f - saturate(cosine), 5.0f);
 }
-fragment float4 vice_runtime_mesh_fs(VertexOut input [[stage_in]],constant SceneFrame& f [[buffer(0)]],depth2d<float> s0 [[texture(3)]],depth2d<float> s1 [[texture(4)]],depth2d<float> s2 [[texture(5)]],depth2d<float> s3 [[texture(6)]],sampler samp [[sampler(1)]], texture2d<float> env_irradiance [[texture(7)]], texture2d<float> env_specular [[texture(8)]], texture2d<float> env_brdf [[texture(9)]], sampler env_sampler [[sampler(2)]]) {
+fragment float4 vice_runtime_mesh_fs(VertexOut input [[stage_in]],constant SceneFrame& f [[buffer(0)]],depth2d<float> s0 [[texture(3)]],depth2d<float> s1 [[texture(4)]],depth2d<float> s2 [[texture(5)]],depth2d<float> s3 [[texture(6)]],sampler samp [[sampler(1)]], texture2d<float> env_irradiance [[texture(7)]], texture2d<float> env_specular [[texture(8)]], texture2d<float> env_brdf [[texture(9)]], texture2d<float> ssr_radiance [[texture(10)]], sampler env_sampler [[sampler(2)]]) {
     float3 n=normalize(input.normal);
     float3 v=normalize(f.camera_position.xyz-input.world);
     float3 albedo=input.color;
@@ -326,6 +333,11 @@ fragment float4 vice_runtime_mesh_fs(VertexOut input [[stage_in]],constant Scene
         level(saturate(roughness)*f.environment_metadata.z)).rgb * f.environment_metadata.x;
     float2 brdf=env_brdf.sample(env_sampler, float2(saturate(normal_view), saturate(roughness)), level(0.0f)).rg;
     float3 specular_environment=prefiltered*(f0*brdf.x+brdf.y)*f.environment_metadata.w;
+    const float4 ssr = ssr_radiance.read(uint2(input.position.xy));
+    const float ssr_fade = 1.0f - smoothstep(0.28f, 0.48f, roughness);
+    if (ssr.a > 0.0f && ssr_fade > 0.0f) {
+        specular_environment = mix(specular_environment, max(ssr.rgb, 0.0f) * (f0 * brdf.x + brdf.y) * f.environment_metadata.w, saturate(ssr.a) * ssr_fade);
+    }
     uint view=uint(f.light_metadata.w);
     if(view==1) return float4(albedo,1);
     if(view==2) return float4(n,1);

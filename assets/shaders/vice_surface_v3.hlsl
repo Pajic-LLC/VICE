@@ -106,6 +106,7 @@ Texture2D<float> point_shadow_map_1_4 : register(t28, space0);
 Texture2D<float> point_shadow_map_1_5 : register(t29, space0);
 Texture2D<float4> skin_ray_radiance : register(t30, space0);
 Texture2D<float4> skin_receiver_guide : register(t31, space0);
+Texture2D<float4> screen_space_reflection_radiance : register(t32, space0);
 
 struct VertexIn {
     float3 position : POSITION0;
@@ -322,8 +323,10 @@ float3 vice_environment_source_0(
     float metallic_value,
     float normal_view,
     float roughness_value,
-    float occlusion
+    float occlusion,
+    out float3 weighted_specular
 ) {
+    weighted_specular = 0.0;
     const float4 metadata = environment_metadata;
     [branch] if (metadata.w <= 0.0 || metadata.x <= 0.0) return 0.0;
     const float3 projected = vice_box_project_direction(
@@ -351,7 +354,26 @@ float3 vice_environment_source_0(
     const float3 fresnel = f0 * brdf.x + brdf.y;
     const float3 kd = (1.0 - f0) * (1.0 - saturate(metallic_value));
     const float3 diffuse = diffuse_irradiance * kd * albedo * occlusion;
+    weighted_specular = specular * fresnel * metadata.x * metadata.w;
     return (diffuse + specular * fresnel) * metadata.x * metadata.w;
+}
+
+float3 vice_environment_source_0(
+    float3 model_position,
+    float3 normal,
+    float3 reflection_direction,
+    float3 f0,
+    float3 albedo,
+    float metallic_value,
+    float normal_view,
+    float roughness_value,
+    float occlusion
+) {
+    float3 unused_specular;
+    return vice_environment_source_0(
+        model_position, normal, reflection_direction, f0, albedo, metallic_value,
+        normal_view, roughness_value, occlusion, unused_specular
+    );
 }
 
 float3 vice_environment_source_1(
@@ -363,8 +385,10 @@ float3 vice_environment_source_1(
     float metallic_value,
     float normal_view,
     float roughness_value,
-    float occlusion
+    float occlusion,
+    out float3 weighted_specular
 ) {
+    weighted_specular = 0.0;
     const float4 metadata = environment_secondary_metadata;
     [branch] if (metadata.w <= 0.0 || metadata.x <= 0.0) return 0.0;
     const float3 projected = vice_box_project_direction(
@@ -389,7 +413,26 @@ float3 vice_environment_source_1(
     const float3 fresnel = f0 * brdf.x + brdf.y;
     const float3 kd = (1.0 - f0) * (1.0 - saturate(metallic_value));
     const float3 diffuse = diffuse_irradiance * kd * albedo * occlusion;
+    weighted_specular = specular * fresnel * metadata.x * metadata.w;
     return (diffuse + specular * fresnel) * metadata.x * metadata.w;
+}
+
+float3 vice_environment_source_1(
+    float3 model_position,
+    float3 normal,
+    float3 reflection_direction,
+    float3 f0,
+    float3 albedo,
+    float metallic_value,
+    float normal_view,
+    float roughness_value,
+    float occlusion
+) {
+    float3 unused_specular;
+    return vice_environment_source_1(
+        model_position, normal, reflection_direction, f0, albedo, metallic_value,
+        normal_view, roughness_value, occlusion, unused_specular
+    );
 }
 
 float3 vice_environment_source_2(
@@ -401,8 +444,10 @@ float3 vice_environment_source_2(
     float metallic_value,
     float normal_view,
     float roughness_value,
-    float occlusion
+    float occlusion,
+    out float3 weighted_specular
 ) {
+    weighted_specular = 0.0;
     const float4 metadata = environment_tertiary_metadata;
     [branch] if (metadata.w <= 0.0 || metadata.x <= 0.0) return 0.0;
     const float3 projected = vice_box_project_direction(
@@ -427,7 +472,26 @@ float3 vice_environment_source_2(
     const float3 fresnel = f0 * brdf.x + brdf.y;
     const float3 kd = (1.0 - f0) * (1.0 - saturate(metallic_value));
     const float3 diffuse = diffuse_irradiance * kd * albedo * occlusion;
+    weighted_specular = specular * fresnel * metadata.x * metadata.w;
     return (diffuse + specular * fresnel) * metadata.x * metadata.w;
+}
+
+float3 vice_environment_source_2(
+    float3 model_position,
+    float3 normal,
+    float3 reflection_direction,
+    float3 f0,
+    float3 albedo,
+    float metallic_value,
+    float normal_view,
+    float roughness_value,
+    float occlusion
+) {
+    float3 unused_specular;
+    return vice_environment_source_2(
+        model_position, normal, reflection_direction, f0, albedo, metallic_value,
+        normal_view, roughness_value, occlusion, unused_specular
+    );
 }
 
 float distribution_ggx(float3 normal, float3 half_vector, float alpha) {
@@ -792,6 +856,21 @@ float vice_ray_ambient_occlusion_visibility(float2 pixel_position) {
     );
 }
 
+float3 vice_screen_space_reflection_specular(
+    float2 pixel_position,
+    float3 raster_specular,
+    float3 fresnel,
+    float roughness_value,
+    float metallic_value
+) {
+    if (ambient_occlusion_metadata.y < 0.5) return raster_specular;
+    const float fade = 1.0 - smoothstep(0.28, 0.48, roughness_value);
+    if (fade <= 0.0) return raster_specular;
+    const float4 reflection = screen_space_reflection_radiance.Load(int3(int2(pixel_position), 0));
+    const float3 weighted = max(reflection.rgb, 0.0) * fresnel;
+    return lerp(raster_specular, weighted, saturate(reflection.a) * fade);
+}
+
 float4 vice_sample_base_color(VertexOut input) {
     return base_color_texture.Sample(material_sampler, input.uv) * base_color * float4(input.color, 1);
 }
@@ -842,7 +921,11 @@ float4 vice_shade_coated_surface(VertexOut input, float4 base_sample, float4 orm
     if (lighting_view == 2) return float4(normal, base_sample.a);
     if (lighting_view == 3) return float4(roughness_value, metallic_value, occlusion, base_sample.a);
     if (lighting_view == 11) return float4(input.position.zzz, base_sample.a);
-    if (lighting_view == 13) return float4(0.0, 0.0, 0.0, base_sample.a);
+    if (lighting_view == 13) {
+        return ambient_occlusion_metadata.y >= 0.5 && !thin_foliage && !masked_ribbon
+            ? screen_space_reflection_radiance.Load(int3(int2(input.position.xy), 0))
+            : float4(0.0, 0.0, 0.0, base_sample.a);
+    }
     // A foliage fragment in the blend pass does not own the opaque camera depth.
     const float ray_ao = (thin_foliage || masked_ribbon) ? 1.0
         : vice_ray_ambient_occlusion_visibility(input.position.xy);
@@ -850,15 +933,26 @@ float4 vice_shade_coated_surface(VertexOut input, float4 base_sample, float4 orm
     if (lighting_view == 7) return float4(0.0, 0.0, 0.0, base_sample.a);
 
     const float3 diffuse_albedo = max(base_sample.rgb - leaf_transmission, 0.0);
+    float3 specular_0, specular_1, specular_2;
     float3 environment = vice_environment_source_0(
-        input.model_position, normal, reflection_direction, f0, diffuse_albedo, metallic_value, normal_view, roughness_value, occlusion
+        input.model_position, normal, reflection_direction, f0, diffuse_albedo, metallic_value, normal_view, roughness_value, occlusion, specular_0
     );
     environment += vice_environment_source_1(
-        input.model_position, normal, reflection_direction, f0, diffuse_albedo, metallic_value, normal_view, roughness_value, occlusion
+        input.model_position, normal, reflection_direction, f0, diffuse_albedo, metallic_value, normal_view, roughness_value, occlusion, specular_1
     );
     environment += vice_environment_source_2(
-        input.model_position, normal, reflection_direction, f0, diffuse_albedo, metallic_value, normal_view, roughness_value, occlusion
+        input.model_position, normal, reflection_direction, f0, diffuse_albedo, metallic_value, normal_view, roughness_value, occlusion, specular_2
     );
+    const float3 raster_specular = specular_0 + specular_1 + specular_2;
+    const float2 specular_brdf = environment_brdf_0.Sample(
+        environment_sampler, float2(saturate(normal_view), saturate(roughness_value))
+    ).rg;
+    const float3 specular_fresnel = f0 * specular_brdf.x + specular_brdf.y;
+    if (!thin_foliage && !masked_ribbon) {
+        environment += vice_screen_space_reflection_specular(
+            input.position.xy, raster_specular, specular_fresnel, roughness_value, metallic_value
+        ) - raster_specular;
+    }
 
     if (thin_foliage) {
         // The front IBL lobe already removed (1-F0)*transmission.
@@ -895,7 +989,11 @@ float4 vice_shade_coated_surface(VertexOut input, float4 base_sample, float4 orm
                 f0, 0.0, metallic_value, normal_view, roughness_value, occlusion) +
             vice_environment_source_2(input.model_position, normal, reflection_direction,
                 f0, 0.0, metallic_value, normal_view, roughness_value, occlusion);
-        const float3 layered_specular = specular_environment * coat_attenuation + coat_environment;
+        const float3 layered_specular = (thin_foliage || masked_ribbon
+            ? specular_environment
+            : vice_screen_space_reflection_specular(
+                input.position.xy, specular_environment, f0, roughness_value, metallic_value
+            )) * coat_attenuation + coat_environment;
         return float4((lighting_view == 10 ? layered_specular : environment - layered_specular)
                       * ray_ao, base_sample.a);
     }
@@ -1091,8 +1189,9 @@ float4 vice_shade_glass_slab(VertexOut input, bool room_surface, bool room_mappe
             f0, reference_albedo, 0.0, cosine, surface_roughness, 1.0) +
         vice_environment_source_2(input.model_position, normal, direction,
             f0, reference_albedo, 0.0, cosine, surface_roughness, 1.0);
-    if (inspection == 8) return float4(reflected / coverage, coverage);
-    const float3 reflection = reflected * (slab_reflectance / fresnel_schlick(cosine, f0).r);
+    const float3 screened = reflected;
+    if (inspection == 8) return float4(screened / coverage, coverage);
+    const float3 reflection = screened * (slab_reflectance / fresnel_schlick(cosine, f0).r);
     if (room_mapped && inspection == 0) {
         // The room is behind the pane. Its nonnegative radiance replaces the
         // background, attenuated by the same slab transport as real glazing.
@@ -1168,8 +1267,9 @@ ViceColoredGlassOutput vice_evaluate_thin_glass(
                 f0, reference_albedo, 0.0, cosine, surface_roughness, 1.0) +
             vice_environment_source_2(input.model_position, normal, direction,
                 f0, reference_albedo, 0.0, cosine, surface_roughness, 1.0);
-        outgoing = inspection == 8 ? (imported ? reflected * alpha_coverage : reflected)
-                                   : reflected * (reflectance / fresnel_schlick(cosine, f0).r);
+        const float3 screened = reflected;
+        outgoing = inspection == 8 ? (imported ? screened * alpha_coverage : screened)
+                                   : screened * (reflectance / fresnel_schlick(cosine, f0).r);
         if (inspection == 0) {
             outgoing += emissive_texture.Sample(material_sampler, input.uv).rgb *
                 emissive_color.rgb * emissive_intensity * alpha_coverage;
