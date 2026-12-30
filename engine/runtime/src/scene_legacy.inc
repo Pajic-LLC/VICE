@@ -4553,6 +4553,7 @@ bool RuntimeSceneRenderer::render_legacy(
         }
         gpu_cluster_default_batch_result = state_->gpu_cluster_default_draw_batches.result();
     }
+    if (state_->gpu_pbr_frame != nullptr) {
     GpuPbrSceneConstants gpu_pbr_constants = make_gpu_pbr_scene_constants(
         view_projection,
         runtime_camera,
@@ -4617,6 +4618,7 @@ bool RuntimeSceneRenderer::render_legacy(
         )) {
         set_diagnostics(diagnostics, "VICE Runtime could not update GPU PBR scene constants.");
         return false;
+        }
     }
     if (!gpu_pbr_plan.batches.empty()) {
         if (!state_->gpu_pbr_draw_batches.build(
