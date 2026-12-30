@@ -1,6 +1,7 @@
 #pragma once
 
 #include <array>
+#include <vice/runtime/render_quality.hpp>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -20,12 +21,29 @@ struct PlanetaryAtmosphereProfile {
     float turbidity = 2.0F;
 };
 
-struct PlanetaryAtmosphereLutData {
-    static constexpr std::uint32_t transmittance_width = 128U;
-    static constexpr std::uint32_t transmittance_height = 32U;
-    static constexpr std::uint32_t multiscatter_width = 32U;
-    static constexpr std::uint32_t multiscatter_height = 16U;
+struct PlanetaryAtmosphereTierPlan {
+    bool analytic_only = false;
+    std::uint32_t transmittance_width = 128U;
+    std::uint32_t transmittance_height = 32U;
+    std::uint32_t multiscatter_width = 32U;
+    std::uint32_t multiscatter_height = 16U;
+    std::uint32_t cloud_resolution_scale = 4U;
+    std::uint32_t cloud_view_steps = 12U;
+    std::uint32_t cloud_light_steps = 2U;
+    // Target budgets, not measured timings; M2 Pro 16 GB Medium reference.
+    float target_terrain_atmosphere_ms = 0.8F;
+    float target_cloud_ms = 2.0F;
+};
 
+[[nodiscard]] PlanetaryAtmosphereTierPlan planetary_atmosphere_tier_plan(
+    RenderQualityTier tier
+) noexcept;
+
+struct PlanetaryAtmosphereLutData {
+    std::uint32_t transmittance_width = 128U;
+    std::uint32_t transmittance_height = 32U;
+    std::uint32_t multiscatter_width = 32U;
+    std::uint32_t multiscatter_height = 16U;
     std::vector<std::array<float, 4>> transmittance;
     std::vector<std::array<float, 4>> multiscatter;
     PlanetaryAtmosphereProfile profile{};
@@ -42,6 +60,13 @@ struct PlanetaryAerialPerspective {
 
 // Original CPU reference implementation. LUT rows encode altitude and columns
 // encode local zenith cosine. Tables are stable until the profile changes.
+[[nodiscard]] bool build_planetary_atmosphere_luts(
+    const PlanetaryAtmosphereProfile& profile,
+    PlanetaryAtmosphereLutData& output,
+    RenderQualityTier tier,
+    std::string* diagnostics = nullptr
+);
+
 [[nodiscard]] bool build_planetary_atmosphere_luts(
     const PlanetaryAtmosphereProfile& profile,
     PlanetaryAtmosphereLutData& output,
