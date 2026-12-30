@@ -62,6 +62,56 @@ void set_diagnostic(std::string* diagnostics, const char* message) {
     if (diagnostics != nullptr) *diagnostics = message;
 }
 
+[[nodiscard]] bool is_ancestor(
+    const world::PlanetaryTerrainTileId& ancestor,
+    const world::PlanetaryTerrainTileId& descendant
+) noexcept {
+    if (ancestor.body != descendant.body || ancestor.face != descendant.face ||
+        ancestor.level > descendant.level) {
+        return false;
+    }
+    const auto shift = static_cast<std::uint8_t>(descendant.level - ancestor.level);
+    return (descendant.x >> shift) == ancestor.x &&
+        (descendant.y >> shift) == ancestor.y;
+}
+
+[[nodiscard]] world::PlanetaryTerrainTileId ancestor_at_level(
+    const world::PlanetaryTerrainTileId& tile,
+    const std::uint8_t level
+) noexcept {
+    const auto shift = static_cast<std::uint8_t>(tile.level - level);
+    return {
+        .body = tile.body,
+        .face = tile.face,
+        .level = level,
+        .x = tile.x >> shift,
+        .y = tile.y >> shift,
+    };
+}
+
+[[nodiscard]] std::uint64_t tile_area_at_maximum_level(
+    const world::PlanetaryTerrainTileId& tile
+) noexcept {
+    constexpr std::uint8_t maximum_level = 30U;
+    const auto remaining_levels = static_cast<unsigned>(maximum_level - tile.level);
+    return std::uint64_t{1U} << (remaining_levels * 2U);
+}
+
+[[nodiscard]] bool selection_covers_subtree(
+    const world::PlanetaryTerrainTileId& subtree,
+    const std::vector<world::PlanetaryTerrainTileId>& selected
+) noexcept {
+    const std::uint64_t target_area = tile_area_at_maximum_level(subtree);
+    std::uint64_t covered_area = 0U;
+    for (const auto& tile : selected) {
+        if (!is_ancestor(subtree, tile)) continue;
+        const std::uint64_t area = tile_area_at_maximum_level(tile);
+        if (area > target_area - std::min(covered_area, target_area)) return false;
+        covered_area += area;
+    }
+    return covered_area == target_area;
+}
+
 } // namespace
 
 std::optional<PlanetaryTerrainGpuUploadData> pack_planetary_terrain_gpu_mesh(
@@ -311,13 +361,51 @@ public:
         return std::find(required.begin(), required.end(), tile) != required.end();
     }
 
+    [[nodiscard]] bool replacement_complete(
+        const world::PlanetaryTerrainTileId& parent,
+        const std::vector<world::PlanetaryTerrainTileId>& required
+    ) const {
+        if (parent.level >= 30U) return false;
+        for (std::uint32_t quadrant = 0U; quadrant < 4U; ++quadrant) {
+            const world::PlanetaryTerrainTileId child{
+                .body = parent.body,
+                .face = parent.face,
+                .level = static_cast<std::uint8_t>(parent.level + 1U),
+                .x = parent.x * 2U + (quadrant & 1U),
+                .y = parent.y * 2U + (quadrant >> 1U),
+            };
+            if (!selection_covers_subtree(child, required)) return false;
+        }
+        for (const auto& tile : required) {
+            if (is_ancestor(parent, tile) && tile.level > parent.level &&
+                find(tile) == entries.end()) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    [[nodiscard]] bool pinned_parent(
+        const world::PlanetaryTerrainTileId& tile,
+        const std::vector<world::PlanetaryTerrainTileId>& required
+    ) const {
+        const bool has_replacement = std::any_of(
+            required.begin(), required.end(),
+            [&](const auto& selected) {
+                return selected.level > tile.level && is_ancestor(tile, selected);
+            }
+        );
+        return has_replacement && !replacement_complete(tile, required);
+    }
+
     [[nodiscard]] bool evict_one(
         const std::vector<world::PlanetaryTerrainTileId>& required,
         const render::SubmissionId completed
     ) {
         auto candidate = entries.end();
         for (auto entry = entries.begin(); entry != entries.end(); ++entry) {
-            if (requested(entry->tile->tile(), required) ||
+            const auto& tile = entry->tile->tile();
+            if (requested(tile, required) || pinned_parent(tile, required) ||
                 !submission_complete(*entry, completed)) {
                 continue;
             }
@@ -489,13 +577,55 @@ PlanetaryTerrainGpuCacheResult PlanetaryTerrainGpuCache::sync(
     return result;
 }
 
+std::vector<world::PlanetaryTerrainTileId> PlanetaryTerrainGpuCache::resolve_draw_tiles(
+    const std::span<const world::PlanetaryTerrainTileId> selected_tiles
+) const {
+    std::vector<world::PlanetaryTerrainTileId> result;
+    if (!valid()) return result;
+
+    std::vector<world::PlanetaryTerrainTileId> candidates;
+    candidates.reserve(selected_tiles.size());
+    for (const auto& selected : selected_tiles) {
+        if (!world::planetary_terrain_tile_id_valid(selected)) continue;
+        for (int level = static_cast<int>(selected.level); level >= 0; --level) {
+            const auto candidate = ancestor_at_level(
+                selected, static_cast<std::uint8_t>(level)
+            );
+            const auto found = impl_->find(candidate);
+            if (found != impl_->entries.end() && found->tile->valid()) {
+                candidates.push_back(candidate);
+                break;
+            }
+        }
+    }
+
+    std::sort(candidates.begin(), candidates.end(), [](const auto& left, const auto& right) {
+        if (left.level != right.level) return left.level < right.level;
+        if (left.face != right.face) return left.face < right.face;
+        if (left.y != right.y) return left.y < right.y;
+        return left.x < right.x;
+    });
+    candidates.erase(std::unique(candidates.begin(), candidates.end()), candidates.end());
+
+    result.reserve(candidates.size());
+    for (const auto& candidate : candidates) {
+        const bool covered = std::any_of(
+            result.begin(), result.end(),
+            [&](const auto& accepted) { return is_ancestor(accepted, candidate); }
+        );
+        if (!covered) result.push_back(candidate);
+    }
+    return result;
+}
+
 std::vector<const PlanetaryTerrainGpuTile*> PlanetaryTerrainGpuCache::resolve(
     const std::span<const world::PlanetaryTerrainTileId> draw_tiles
 ) const {
     std::vector<const PlanetaryTerrainGpuTile*> result;
     if (!valid()) return result;
-    result.reserve(draw_tiles.size());
-    for (const auto& tile : draw_tiles) {
+    const auto resolved_tiles = resolve_draw_tiles(draw_tiles);
+    result.reserve(resolved_tiles.size());
+    for (const auto& tile : resolved_tiles) {
         const auto found = impl_->find(tile);
         if (found != impl_->entries.end()) result.push_back(found->tile.get());
     }
