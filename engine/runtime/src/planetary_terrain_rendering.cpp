@@ -123,8 +123,6 @@ RuntimePlanetaryTerrainMeshBuildResult build_runtime_planetary_terrain_mesh(
         }
     }
 
-    std::vector<world::GlobalPosition> global_positions;
-    global_positions.reserve(mesh.vertices.size());
     world::GlobalPosition origin{};
     for (std::uint32_t i = 0U; i < mesh.surface_vertex_count; ++i) {
         const auto global = world::body_fixed_to_global(body, pose, mesh.vertices[i].position);
@@ -142,9 +140,10 @@ RuntimePlanetaryTerrainMeshBuildResult build_runtime_planetary_terrain_mesh(
     }
 
     render::MeshAsset asset;
-    asset.version = render::mesh_asset_format_version_v7;
+    // Dense v3 assets intentionally opt out of the authored v4+ meshlet table;
+    // planetary tiles remain on the renderer's validated whole-mesh path.
+    asset.version = render::mesh_asset_format_version_v3;
     asset.vertices.reserve(mesh.vertices.size());
-    global_positions.reserve(mesh.vertices.size());
 
     constexpr double maximum_float = static_cast<double>(std::numeric_limits<float>::max());
     for (const auto& source : mesh.vertices) {
@@ -196,7 +195,6 @@ RuntimePlanetaryTerrainMeshBuildResult build_runtime_planetary_terrain_mesh(
             },
             .uv = {source.u, source.v},
         });
-        global_positions.push_back(*global);
     }
     asset.indices = mesh.indices;
     if (asset.vertices.empty() || asset.indices.empty()) {
