@@ -6115,11 +6115,14 @@ bool RuntimeSceneRenderer::render_legacy(
         copy4(terrain_weather.weather_environment_parameters, fallback_frame.weather_environment_parameters);
         copy4(terrain_weather.weather_planet_center, fallback_frame.weather_planet_center);
         terrain_weather.cloud_volume = state_->volumetric_clouds.output();
+        terrain_weather.atmosphere_tier = state_->visual_quality.tier;
+        const PlanetaryAtmosphereTierPlan atmosphere_tier_plan =
+            planetary_atmosphere_tier_plan(terrain_weather.atmosphere_tier);
         terrain_weather.sky_irradiance = {
             atmosphere.sun_color.x * weather_frame.sky_ambient_factor,
             atmosphere.sun_color.y * weather_frame.sky_ambient_factor,
             atmosphere.sun_color.z * weather_frame.sky_ambient_factor,
-            1.0F,
+            atmosphere_tier_plan.analytic_only ? 1.0F : 0.0F,
         };
         terrain_weather.sun_shadow_metadata = {
             shadow_view.has_value() ? 1.0F : 0.0F,
