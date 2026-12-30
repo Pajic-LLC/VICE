@@ -411,8 +411,10 @@ void vice_screen_space_diffuse_gi_upsample_cs(uint3 id : SV_DispatchThreadID) {
 
     const float2 uv = (float2(id.xy) + 0.5) / float2(width, height);
     const float linear_depth = vice_ssgi_linear_depth(device_depth);
-    const float3 center_normal =
-        vice_ssgi_world_normal(id.xy, uv, linear_depth);
+    float3 center_normal = float3(0.0, 0.0, 1.0);
+    if (camera_position_near.x >= 0.5) {
+        center_normal = vice_ssgi_world_normal(id.xy, uv, linear_depth);
+    }
     const float2 trace_position =
         uv * float2(trace_width, trace_height) - 0.5;
     const int2 base = int2(floor(trace_position));
@@ -442,16 +444,19 @@ void vice_screen_space_diffuse_gi_upsample_cs(uint3 id : SV_DispatchThreadID) {
             );
             const float2 sample_uv =
                 (float2(sample_pixel) + 0.5) / float2(width, height);
-            const float3 sample_normal = vice_ssgi_world_normal(
-                sample_pixel, sample_uv, sample_depth
-            );
+            float normal_weight = 1.0;
+            if (camera_position_near.x >= 0.5) {
+                const float3 sample_normal = vice_ssgi_world_normal(
+                    sample_pixel, sample_uv, sample_depth
+                );
+                normal_weight = pow(
+                    saturate(dot(center_normal, sample_normal)),
+                    12.0
+                );
+            }
             const float depth_tolerance = max(linear_depth * 0.025, 0.05);
             const float depth_weight = exp(
                 -abs(sample_depth - linear_depth) / depth_tolerance
-            );
-            const float normal_weight = pow(
-                saturate(dot(center_normal, sample_normal)),
-                12.0
             );
             const float bilinear_x = ox == 0u
                 ? 1.0 - fraction.x : fraction.x;
@@ -479,3 +484,4 @@ void vice_screen_space_diffuse_gi_upsample_cs(uint3 id : SV_DispatchThreadID) {
         saturate(confidence / 18.0) * 18.0
     );
 }
+
