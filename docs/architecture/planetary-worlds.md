@@ -91,23 +91,36 @@ The first cube-sphere tile foundation is implemented in
   visibility and split/merge hysteresis. The source's conservative level-zero
   geometric error is an explicit setting, not silently guessed.
 
-This is a CPU mesh builder and deterministic LOD selector. It does not yet
-schedule jobs, upload GPU resources, own resident parent/child tiles, decode
-height pages, or implement virtual-texture residency. The selector's skirts
-are the current transition seam; neighbour balancing and terrain source
-metadata remain required before production planetary coverage.
+The asynchronous runtime cache is implemented in
+`vice/runtime/planetary_terrain_streaming.hpp`:
 
-LOD selection uses projected geometric error (screen-space error), camera FOV,
-render resolution and distance to the tile. Split/merge thresholds have
-hysteresis. The later streamer must request children asynchronously, keep a
-resident parent until all required children are ready, and never expose an
-uncovered hole. Terrain data, conventional textures and virtual-texture tiles
-all count against explicit residency budgets.
+- Tile build callbacks run through the existing `jobs::Scheduler` worker lane.
+- Parent tiles are requested before descendants. If a requested child is not
+  resident, the renderer-facing draw list returns its nearest resident parent.
+- When a sibling is missing, an ancestor is chosen for that entire subtree;
+  resident children beneath that fallback are suppressed, avoiding overlap.
+- Completed meshes wait for resident capacity. Individual tile size,
+  outstanding task count, completed pending bytes, tracked entries, resident
+  bytes and per-pump publication count are bounded.
+- Eviction is LRU among tiles not needed by the active fallback draw set.
+  Parent fallback remains resident until the replacements can be admitted.
 
-Collision is a separate near-field product. Only local, admitted collision
-patches enter the rigid-body simulation; far terrain is visual-only. World
-entities retain their existing global positions and the near-field solver
-must never receive a planet-scale triangle mesh.
+This is a CPU-side cache and draw selection contract, not a GPU uploader or
+renderer integration. The caller supplies a thread-safe source builder and
+must keep the `jobs::Scheduler` alive longer than the streamer. A transition
+requires enough headroom for the old parent and replacement children to
+coexist until the visible child set is ready.
+
+Near-field collision admission is implemented in
+`vice/world/planetary_collision.hpp`. Resident terrain tiles can be converted
+to conservative bounds and collision-only memory/triangle estimates. Radial
+skirts are excluded from the collision surface prefix. The nearest patches are
+selected under distance, patch-count, triangle-count and byte budgets. This is
+an admission plan only: the physics backend still needs to cook/submit
+region-local static collision and retain the source tile residency. The Jolt
+rigid-body solver is not modified by this increment.
+
+
 
 ## Atmosphere and space boundary
 
@@ -139,12 +152,12 @@ Solar and lunar discs must use the same ephemeris as directional lighting.
 
 ## Delivery sequence
 
-1. Deterministic World-clock astronomy and the initial visual Sun/Moon/stars.
-2. Explicit project-authored observer/body settings and persistence.
+1. Deterministic World-clock astronomy and the initial visual Sun/Moon/stars (implemented).
+2. Explicit project-authored observer/body settings and persistence (implemented).
 3. Planetary body frames, reference shape and point-mass gravity query (implemented).
-4. Cube-sphere terrain cooker, hierarchical LOD and bounded asynchronous streamer.
-5. Near-field collision patch admission and region handoff.
-6. Full atmospheric transport, planet occlusion and space-scale rendering.
+4. Cube-sphere CPU tile generation, screen-space-error LOD and bounded asynchronous CPU cache (implemented).
+5. Near-field collision patch selection and conservative budgets (implemented as an admission plan only); Jolt static-body submission and region handoff remain.
+6. GPU tile upload/render integration, full atmospheric transport, planet occlusion and space-scale rendering.
 
 A later phase does not silently float an engine dependency or bypass native
 consumer validation. Game projects pin an exact validated VICE revision.

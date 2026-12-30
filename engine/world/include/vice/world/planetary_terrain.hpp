@@ -54,6 +54,9 @@ struct PlanetaryTerrainMesh {
     PlanetaryTerrainTileId tile{};
     std::vector<PlanetaryTerrainVertex> vertices;
     std::vector<std::uint32_t> indices;
+    // Prefix ranges exclude radial skirts from collision cooking.
+    std::uint32_t surface_vertex_count = 0U;
+    std::uint32_t surface_index_count = 0U;
     double maximum_source_height_m = 0.0;
     std::uint64_t cpu_bytes = 0U;
 };

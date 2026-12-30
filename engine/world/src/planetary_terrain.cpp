@@ -374,6 +374,7 @@ PlanetaryTerrainBuildResult build_planetary_terrain_tile(
     }
 
     result.mesh.maximum_source_height_m = maximum_height;
+    result.mesh.surface_vertex_count = static_cast<std::uint32_t>(result.mesh.vertices.size());
     result.mesh.indices.reserve(static_cast<std::size_t>(cells) * cells * 6U +
                                 static_cast<std::size_t>(8U * cells) * 6U);
 
@@ -395,6 +396,8 @@ PlanetaryTerrainBuildResult build_planetary_terrain_tile(
             append_oriented_triangle(result.mesh, a, d, c, expected);
         }
     }
+
+    result.mesh.surface_index_count = static_cast<std::uint32_t>(result.mesh.indices.size());
 
     if (settings.skirt_depth_m > 0.0) {
         const double centre_u = -1.0 + (static_cast<double>(tile.x) + 0.5) * tile_span;
