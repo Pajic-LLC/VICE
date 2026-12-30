@@ -237,12 +237,15 @@ bool build_planetary_atmosphere_luts(
     );
 
     for (std::uint32_t y = 0U; y < next.transmittance_height; ++y) {
-        const float altitude = profile.atmosphere_height_m *
-            static_cast<float>(y) /
-            static_cast<float>(next.transmittance_height - 1U);
+        const float altitude = next.transmittance_height > 1U
+            ? profile.atmosphere_height_m * static_cast<float>(y) /
+                static_cast<float>(next.transmittance_height - 1U)
+            : 0.0F;
         for (std::uint32_t x = 0U; x < next.transmittance_width; ++x) {
-            const float mu = -1.0F + 2.0F * static_cast<float>(x) /
-                static_cast<float>(next.transmittance_width - 1U);
+            const float mu = next.transmittance_width > 1U
+                ? -1.0F + 2.0F * static_cast<float>(x) /
+                    static_cast<float>(next.transmittance_width - 1U)
+                : 1.0F;
             const auto value = transmittance_at(profile, altitude, mu);
             next.transmittance[static_cast<std::size_t>(y) *
                 next.transmittance_width + x] =
@@ -258,12 +261,15 @@ bool build_planetary_atmosphere_luts(
         -0.91F, -0.68F, -0.42F, -0.14F, 0.14F, 0.42F, 0.68F, 0.91F,
     };
     for (std::uint32_t y = 0U; y < next.multiscatter_height; ++y) {
-        const float altitude = profile.atmosphere_height_m *
-            static_cast<float>(y) /
-            static_cast<float>(next.multiscatter_height - 1U);
+        const float altitude = next.multiscatter_height > 1U
+            ? profile.atmosphere_height_m * static_cast<float>(y) /
+                static_cast<float>(next.multiscatter_height - 1U)
+            : 0.0F;
         for (std::uint32_t x = 0U; x < next.multiscatter_width; ++x) {
-            const float sun_mu = -1.0F + 2.0F * static_cast<float>(x) /
-                static_cast<float>(next.multiscatter_width - 1U);
+            const float sun_mu = next.multiscatter_width > 1U
+                ? -1.0F + 2.0F * static_cast<float>(x) /
+                    static_cast<float>(next.multiscatter_width - 1U)
+                : 1.0F;
             const auto sun_t = transmittance_at(profile, altitude, sun_mu);
             std::array<float, 3> integrated{};
             for (const float view_mu : angular_samples) {
