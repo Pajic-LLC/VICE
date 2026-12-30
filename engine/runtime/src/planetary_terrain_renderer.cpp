@@ -33,6 +33,16 @@ inline constexpr std::array terrain_shader_resources{
         .unbounded = false,
     },
 };
+inline constexpr std::array terrain_fragment_shader_resources{
+    terrain_shader_resources[0],
+    render::ShaderResourceBindingDesc{
+        .register_class = render::ShaderRegisterClass::constant_buffer,
+        .binding = 1U,
+        .space = 0U,
+        .count = 1U,
+        .unbounded = false,
+    },
+};
 
 struct PlanetaryTerrainFrameConstants {
     math::Mat4 clip_from_body{};
@@ -40,6 +50,31 @@ struct PlanetaryTerrainFrameConstants {
     float base_color_roughness[4]{};
     float sun_direction_intensity[4]{};
     float sun_color_ambient[4]{};
+};
+
+// Separate weather/cloud constant buffer bound at b1 (Metal buffer 1).
+struct PlanetaryTerrainWeatherConstants {
+    float cloud_shadow_parameters[4]{};
+    float cloud_shadow_animation[4]{};
+    float cloud_shadow_camera[4]{};
+    float weather_layer_parameters[runtime_weather_layer_count][4]{};
+    float weather_layer_shape[runtime_weather_layer_count][4]{};
+    float weather_layer_origin[runtime_weather_layer_count][4]{};
+    float weather_environment_parameters[4]{};
+    float weather_planet_center[4]{};
+    float camera_to_world_rows[3][4]{};
+};
+static_assert(sizeof(PlanetaryTerrainWeatherConstants) == 368U);
+static_assert(offsetof(PlanetaryTerrainWeatherConstants, weather_layer_parameters) == 48U);
+static_assert(offsetof(PlanetaryTerrainWeatherConstants, weather_planet_center) == 304U);
+static_assert(offsetof(PlanetaryTerrainWeatherConstants, camera_to_world_rows) == 320U);
+static_assert(sizeof(PlanetaryTerrainWeatherConstants) <= 2U * constant_stride);
+
+constexpr render::ShaderBindingKey terrain_weather_binding{
+    .register_class = render::ShaderRegisterClass::constant_buffer,
+    .binding = 1U,
+    .space = 0U,
+    .array_element = 0U,
 };
 
 struct PlanetaryTerrainMotionConstants {
@@ -88,6 +123,245 @@ PlanetaryTerrainVertexOut vice_planetary_terrain_vs(PlanetaryTerrainVertexIn inp
     return output;
 }
 
+
+// Weather/cloud shadow constants, separate from the per-tile frame at b0.
+cbuffer PlanetaryTerrainWeather : register(b1, space0) {
+    float4 cloud_shadow_parameters;
+    float4 cloud_shadow_animation;
+    float4 cloud_shadow_camera;
+    float4 weather_layer_parameters[5];
+    float4 weather_layer_shape[5];
+    float4 weather_layer_origin[5];
+    float4 weather_environment_parameters;
+    float4 weather_planet_center;
+    // Rows of the camera-to-world rotation. Terrain shades in camera space;
+    // cloud fields are sampled in camera-relative world space.
+    float4 camera_to_world_row0;
+    float4 camera_to_world_row1;
+    float4 camera_to_world_row2;
+};
+
+float vice_cloud_hash(float2 p) {
+    p = p - floor(p / 32.0) * 32.0;
+    return frac(sin(dot(p, float2(127.1, 311.7))) * 43758.5453);
+}
+
+float vice_cloud_value_noise(float2 p) {
+    const float2 cell = floor(p);
+    float2 f = frac(p);
+    f = f * f * (3.0 - 2.0 * f);
+    const float a = vice_cloud_hash(cell);
+    const float b = vice_cloud_hash(cell + float2(1.0, 0.0));
+    const float c = vice_cloud_hash(cell + float2(0.0, 1.0));
+    const float d = vice_cloud_hash(cell + float2(1.0, 1.0));
+    return lerp(lerp(a, b, f.x), lerp(c, d, f.x), f.y);
+}
+
+float vice_cloud_density(float2 world_xz) {
+    const float2 p = world_xz * max(cloud_shadow_parameters.w, 0.000001);
+    const float n0 = vice_cloud_value_noise(p);
+    const float n1 = vice_cloud_value_noise(p * 2.0 + float2(19.7, -11.3));
+    const float n2 = vice_cloud_value_noise(p * 4.0 + float2(-7.1, 31.9));
+    const float density = n0 * 0.58 + n1 * 0.29 + n2 * 0.13;
+    const float coverage = pow(saturate(cloud_shadow_parameters.x), 1.6);
+    const float threshold = lerp(1.0, 0.0, coverage);
+    return smoothstep(threshold - 0.05, threshold + 0.05, density);
+}
+
+float vice_weather_cloud_hash3(float3 p) {
+    p = p - floor(p / 32.0) * 32.0;
+    float3 q = frac(p * 0.1031);
+    q += dot(q, q.yzx + 33.33);
+    return frac((q.x + q.y) * q.z);
+}
+
+float vice_weather_cloud_noise3(float3 p) {
+    const float3 cell = floor(p);
+    float3 f = frac(p);
+    f = f * f * (3.0 - 2.0 * f);
+    const float c000 = vice_weather_cloud_hash3(cell);
+    const float c100 = vice_weather_cloud_hash3(cell + float3(1.0, 0.0, 0.0));
+    const float c010 = vice_weather_cloud_hash3(cell + float3(0.0, 1.0, 0.0));
+    const float c110 = vice_weather_cloud_hash3(cell + float3(1.0, 1.0, 0.0));
+    const float c001 = vice_weather_cloud_hash3(cell + float3(0.0, 0.0, 1.0));
+    const float c101 = vice_weather_cloud_hash3(cell + float3(1.0, 0.0, 1.0));
+    const float c011 = vice_weather_cloud_hash3(cell + float3(0.0, 1.0, 1.0));
+    const float c111 = vice_weather_cloud_hash3(cell + float3(1.0, 1.0, 1.0));
+    return lerp(
+        lerp(lerp(c000, c100, f.x), lerp(c010, c110, f.x), f.y),
+        lerp(lerp(c001, c101, f.x), lerp(c011, c111, f.x), f.y),
+        f.z
+    );
+}
+
+float vice_weather_cloud_vertical_profile(float height, uint type) {
+    const float bottom = smoothstep(0.015, 0.22, height);
+    const float top = 1.0 - smoothstep(0.76, 1.0, height);
+    if (type == 0u) return bottom * top * 0.88 + 0.12 * top;
+    if (type == 1u) return bottom * top;
+    if (type == 2u) return smoothstep(0.04, 0.30, height) *
+        (1.0 - smoothstep(0.76, 1.0, height));
+    if (type == 3u) return smoothstep(0.01, 0.18, height) *
+        (1.0 - smoothstep(0.86, 1.0, height));
+    return smoothstep(0.0, 0.32, height) *
+        (1.0 - smoothstep(0.88, 1.0, height));
+}
+
+// Altitude of a camera-relative position above the planet surface. With a
+// planet body this is radial from the planet centre; otherwise global +Y is up.
+float vice_weather_altitude_at(float3 relative_position) {
+    const float radius = max(weather_environment_parameters.w, 100000.0);
+    if (weather_planet_center.w > 0.5) {
+        return length(relative_position - weather_planet_center.xyz) - radius;
+    }
+    return relative_position.y + cloud_shadow_camera.x +
+        dot(relative_position.xz, relative_position.xz) / (2.0 * radius);
+}
+
+float3 vice_weather_local_up(float3 relative_position) {
+    if (weather_planet_center.w > 0.5) {
+        const float3 radial = relative_position - weather_planet_center.xyz;
+        const float radial_length = length(radial);
+        return radial_length > 0.001 ? radial / radial_length : float3(0.0, 1.0, 0.0);
+    }
+    return float3(0.0, 1.0, 0.0);
+}
+
+// Distances from `origin` (camera-relative) along `direction` where the cloud
+// altitude equals `altitude`. Returns sorted roots and their count.
+int vice_weather_shell_roots(
+    float3 origin, float3 direction, float altitude, out float first, out float second
+) {
+    const float radius = max(weather_environment_parameters.w, 100000.0);
+    first = -1.0;
+    second = -1.0;
+    if (weather_planet_center.w > 0.5) {
+        const float3 centre = weather_planet_center.xyz - origin;
+        const float shell_radius = radius + altitude;
+        const float b = dot(direction, centre);
+        const float c = dot(centre, centre) - shell_radius * shell_radius;
+        const float discriminant = b * b - c;
+        if (discriminant < 0.0) return 0;
+        const float root = sqrt(discriminant);
+        first = b - root;
+        second = b + root;
+        return 2;
+    }
+    const float curvature = (1.0 - direction.y * direction.y) / (2.0 * radius);
+    const float offset = origin.y + cloud_shadow_camera.x - altitude;
+    if (curvature < 1.0e-9) {
+        if (abs(direction.y) < 1.0e-6) return 0;
+        first = -offset / direction.y;
+        return 1;
+    }
+    const float discriminant = direction.y * direction.y - 4.0 * curvature * offset;
+    if (discriminant < 0.0) return 0;
+    const float root = sqrt(discriminant);
+    const float r0 = (-direction.y - root) / (2.0 * curvature);
+    const float r1 = (-direction.y + root) / (2.0 * curvature);
+    first = min(r0, r1);
+    second = max(r0, r1);
+    return 2;
+}
+
+float vice_weather_cloud_density(float3 relative_position, float receiver_height, uint layer_index) {
+    const float4 parameters = weather_layer_parameters[layer_index];
+    const float4 shape = weather_layer_shape[layer_index];
+    const float coverage = saturate(parameters.x);
+    const float density = saturate(parameters.y);
+    if (coverage <= 0.0001 || density <= 0.0001 ||
+        receiver_height < parameters.z || receiver_height > parameters.w) return 0.0;
+    const float normalized_height = saturate(
+        (receiver_height - parameters.z) / max(parameters.w - parameters.z, 1.0)
+    );
+    const float feature = max(shape.x, 50.0);
+    const float3 p = (relative_position + weather_layer_origin[layer_index].xyz) / feature;
+    float coverage_mask = 1.0;
+    if (coverage < 0.999) {
+        const float base_shape = vice_weather_cloud_noise3(p * 0.72 + float3(7.1, 19.3, 2.7));
+        const float erosion = vice_weather_cloud_noise3(p * 4.2 + float3(11.3, 47.1, 29.7));
+        const float shape_value = saturate(base_shape * 0.78 - erosion * 0.22);
+        const float threshold = 1.0 - pow(coverage, 1.6);
+        coverage_mask = smoothstep(threshold - 0.16, threshold + 0.14, shape_value);
+    }
+    const float type_profile = vice_weather_cloud_vertical_profile(
+        normalized_height, (uint)clamp(shape.y, 0.0, 4.0)
+    );
+    return coverage_mask * type_profile * density;
+}
+
+// Cloud shadow along the sun ray from a camera-relative receiver. Works for
+// receivers below, inside or above a layer.
+float vice_weather_cloud_shadow_visibility(float3 world_position, float3 sun_direction) {
+    const float3 local_up = vice_weather_local_up(world_position);
+    if (dot(sun_direction, local_up) <= 0.025) return 1.0;
+    const float receiver_height = vice_weather_altitude_at(world_position);
+    float optical_depth = 0.0;
+    [unroll] for (uint layer = 0u; layer < 5u; ++layer) {
+        const float4 parameters = weather_layer_parameters[layer];
+        if (parameters.x <= 0.0001 || parameters.y <= 0.0001) continue;
+        if (receiver_height >= parameters.w) continue;
+        float b0, b1, t0, t1;
+        const int base_count = vice_weather_shell_roots(
+            world_position, sun_direction, parameters.z, b0, b1
+        );
+        const int top_count = vice_weather_shell_roots(
+            world_position, sun_direction, parameters.w, t0, t1
+        );
+        float start = 0.0;
+        if (receiver_height < parameters.z) {
+            start = -1.0;
+            if (base_count > 0 && b0 > 0.0) start = b0;
+            else if (base_count > 1 && b1 > 0.0) start = b1;
+            if (start < 0.0) continue;
+        }
+        float end = 1.0e30;
+        if (base_count > 0 && b0 > start + 0.01) end = min(end, b0);
+        if (base_count > 1 && b1 > start + 0.01) end = min(end, b1);
+        if (top_count > 0 && t0 > start + 0.01) end = min(end, t0);
+        if (top_count > 1 && t1 > start + 0.01) end = min(end, t1);
+        if (end > 1.0e29 || end <= start) continue;
+        const float layer_length = end - start;
+        // Two samples per layer keep thick layers stable.
+        [unroll] for (int tap = 0; tap < 2; ++tap) {
+            const float distance = start + layer_length * (tap == 0 ? 0.3 : 0.7);
+            const float3 sample_position = world_position + sun_direction * distance;
+            optical_depth += vice_weather_cloud_density(
+                sample_position, vice_weather_altitude_at(sample_position), layer
+            ) * layer_length * 0.00045;
+        }
+        if (optical_depth > 12.0) break;
+    }
+    return exp(-min(optical_depth, 80.0));
+}
+
+float vice_cloud_shadow_visibility(float3 world_position, float3 sun_direction) {
+    if (cloud_shadow_camera.z >= 0.5) {
+        return vice_weather_cloud_shadow_visibility(world_position, sun_direction);
+    }
+    if (cloud_shadow_camera.y < 0.5 || cloud_shadow_parameters.y <= 0.001) return 1.0;
+    const float3 local_up = vice_weather_local_up(world_position);
+    if (dot(sun_direction, local_up) <= 0.04) return 1.0;
+    const float receiver_height = vice_weather_altitude_at(world_position);
+    const float cloud_height = cloud_shadow_parameters.z;
+    if (receiver_height >= cloud_height) return 1.0;
+    float ray_distance = (cloud_height - receiver_height) / sun_direction.y;
+    if (weather_planet_center.w > 0.5) {
+        float s0, s1;
+        const int hits = vice_weather_shell_roots(
+            world_position, sun_direction, cloud_height, s0, s1
+        );
+        ray_distance = -1.0;
+        if (hits > 0 && s0 > 0.0) ray_distance = s0;
+        else if (hits > 1 && s1 > 0.0) ray_distance = s1;
+    }
+    if (ray_distance <= 0.0 || ray_distance > 180000.0) return 1.0;
+    const float2 cloud_xz = world_position.xz + cloud_shadow_animation.zw +
+        sun_direction.xz * ray_distance + cloud_shadow_animation.xy;
+    const float density = vice_cloud_density(cloud_xz);
+    return saturate(1.0 - density * saturate(cloud_shadow_parameters.y));
+}
+
 float3 vice_terrain_fresnel(float cosine) {
     const float grazing = pow(saturate(1.0 - cosine), 5.0);
     return float3(0.04, 0.04, 0.04) + (1.0 - float3(0.04, 0.04, 0.04)) * grazing;
@@ -119,8 +393,18 @@ float4 vice_planetary_terrain_fs(PlanetaryTerrainVertexOut input) : SV_Target0 {
 
     const float3 albedo = max(base_color_roughness.rgb, 0.0);
     const float3 diffuse = (1.0 - fresnel) * albedo / VICE_TERRAIN_PI;
+    const float3 world_position = float3(
+        dot(camera_to_world_row0.xyz, input.camera_position),
+        dot(camera_to_world_row1.xyz, input.camera_position),
+        dot(camera_to_world_row2.xyz, input.camera_position));
+    const float3 world_light_direction = float3(
+        dot(camera_to_world_row0.xyz, light_direction),
+        dot(camera_to_world_row1.xyz, light_direction),
+        dot(camera_to_world_row2.xyz, light_direction));
+    const float cloud_shadow = vice_cloud_shadow_visibility(
+        world_position, normalize(world_light_direction));
     const float3 direct = (diffuse + specular) * max(sun_color_ambient.rgb, 0.0) *
-        max(sun_direction_intensity.w, 0.0) * n_dot_l;
+        max(sun_direction_intensity.w, 0.0) * n_dot_l * cloud_shadow;
     const float3 ambient = albedo * max(sun_color_ambient.w, 0.0);
     return float4(max(direct + ambient, 0.0), 1.0);
 }
@@ -167,6 +451,242 @@ vertex PlanetaryTerrainVertexOut vice_planetary_terrain_vs(
     return output;
 }
 
+
+struct PlanetaryTerrainWeather {
+    float4 cloud_shadow_parameters;
+    float4 cloud_shadow_animation;
+    float4 cloud_shadow_camera;
+    float4 weather_layer_parameters[5];
+    float4 weather_layer_shape[5];
+    float4 weather_layer_origin[5];
+    float4 weather_environment_parameters;
+    float4 weather_planet_center;
+    float4 camera_to_world_row0;
+    float4 camera_to_world_row1;
+    float4 camera_to_world_row2;
+};
+
+float vice_cloud_hash(float2 p, constant PlanetaryTerrainWeather& f) {
+    p = p - floor(p / 32.0f) * 32.0f;
+    return fract(sin(dot(p, float2(127.1f, 311.7f))) * 43758.5453f);
+}
+
+float vice_cloud_value_noise(float2 p, constant PlanetaryTerrainWeather& f) {
+    const float2 cell = floor(p);
+    float2 fr = fract(p);
+    fr = fr * fr * (3.0f - 2.0f * fr);
+    const float a = vice_cloud_hash(cell, f);
+    const float b = vice_cloud_hash(cell + float2(1.0f, 0.0f), f);
+    const float c = vice_cloud_hash(cell + float2(0.0f, 1.0f), f);
+    const float d = vice_cloud_hash(cell + float2(1.0f, 1.0f), f);
+    return mix(mix(a, b, fr.x), mix(c, d, fr.x), fr.y);
+}
+
+float vice_cloud_density(float2 world_xz, constant PlanetaryTerrainWeather& f) {
+    const float2 p = world_xz * max(f.cloud_shadow_parameters.w, 0.000001f);
+    const float n0 = vice_cloud_value_noise(p, f);
+    const float n1 = vice_cloud_value_noise(p * 2.0f + float2(19.7f, -11.3f), f);
+    const float n2 = vice_cloud_value_noise(p * 4.0f + float2(-7.1f, 31.9f), f);
+    const float density = n0 * 0.58f + n1 * 0.29f + n2 * 0.13f;
+    const float coverage = pow(clamp(f.cloud_shadow_parameters.x, 0.0f, 1.0f), 1.6f);
+    const float threshold = mix(1.0f, 0.0f, coverage);
+    return smoothstep(threshold - 0.05f, threshold + 0.05f, density);
+}
+
+float vice_weather_cloud_hash3(float3 p, constant PlanetaryTerrainWeather& f) {
+    p = p - floor(p / 32.0f) * 32.0f;
+    float3 q = fract(p * 0.1031f);
+    q += dot(q, q.yzx + 33.33f);
+    return fract((q.x + q.y) * q.z);
+}
+
+float vice_weather_cloud_noise3(float3 p, constant PlanetaryTerrainWeather& f) {
+    const float3 cell = floor(p);
+    float3 fr = fract(p);
+    fr = fr * fr * (3.0f - 2.0f * fr);
+    const float c000 = vice_weather_cloud_hash3(cell, f);
+    const float c100 = vice_weather_cloud_hash3(cell + float3(1.0f, 0.0f, 0.0f), f);
+    const float c010 = vice_weather_cloud_hash3(cell + float3(0.0f, 1.0f, 0.0f), f);
+    const float c110 = vice_weather_cloud_hash3(cell + float3(1.0f, 1.0f, 0.0f), f);
+    const float c001 = vice_weather_cloud_hash3(cell + float3(0.0f, 0.0f, 1.0f), f);
+    const float c101 = vice_weather_cloud_hash3(cell + float3(1.0f, 0.0f, 1.0f), f);
+    const float c011 = vice_weather_cloud_hash3(cell + float3(0.0f, 1.0f, 1.0f), f);
+    const float c111 = vice_weather_cloud_hash3(cell + float3(1.0f, 1.0f, 1.0f), f);
+    return mix(
+        mix(mix(c000, c100, fr.x), mix(c010, c110, fr.x), fr.y),
+        mix(mix(c001, c101, fr.x), mix(c011, c111, fr.x), fr.y),
+        fr.z
+    );
+}
+
+float vice_weather_cloud_vertical_profile(float height, uint type, constant PlanetaryTerrainWeather& f) {
+    const float bottom = smoothstep(0.015f, 0.22f, height);
+    const float top = 1.0f - smoothstep(0.76f, 1.0f, height);
+    if (type == 0u) return bottom * top * 0.88f + 0.12f * top;
+    if (type == 1u) return bottom * top;
+    if (type == 2u) return smoothstep(0.04f, 0.30f, height) *
+        (1.0f - smoothstep(0.76f, 1.0f, height));
+    if (type == 3u) return smoothstep(0.01f, 0.18f, height) *
+        (1.0f - smoothstep(0.86f, 1.0f, height));
+    return smoothstep(0.0f, 0.32f, height) *
+        (1.0f - smoothstep(0.88f, 1.0f, height));
+}
+
+// Altitude of a camera-relative position above the planet surface. With a
+// planet body this is radial from the planet centre; otherwise global +Y is up.
+float vice_weather_altitude_at(float3 relative_position, constant PlanetaryTerrainWeather& f) {
+    const float radius = max(f.weather_environment_parameters.w, 100000.0f);
+    if (f.weather_planet_center.w > 0.5f) {
+        return length(relative_position - f.weather_planet_center.xyz) - radius;
+    }
+    return relative_position.y + f.cloud_shadow_camera.x +
+        dot(relative_position.xz, relative_position.xz) / (2.0f * radius);
+}
+
+float3 vice_weather_local_up(float3 relative_position, constant PlanetaryTerrainWeather& f) {
+    if (f.weather_planet_center.w > 0.5f) {
+        const float3 radial = relative_position - f.weather_planet_center.xyz;
+        const float radial_length = length(radial);
+        return radial_length > 0.001f ? radial / radial_length : float3(0.0f, 1.0f, 0.0f);
+    }
+    return float3(0.0f, 1.0f, 0.0f);
+}
+
+// Distances from `origin` (camera-relative) along `direction` where the cloud
+// altitude equals `altitude`. Returns sorted roots and their count.
+int vice_weather_shell_roots(
+    float3 origin, float3 direction, float altitude, thread float& first, thread float& second,
+    constant PlanetaryTerrainWeather& f) {
+    const float radius = max(f.weather_environment_parameters.w, 100000.0f);
+    first = -1.0f;
+    second = -1.0f;
+    if (f.weather_planet_center.w > 0.5f) {
+        const float3 centre = f.weather_planet_center.xyz - origin;
+        const float shell_radius = radius + altitude;
+        const float b = dot(direction, centre);
+        const float c = dot(centre, centre) - shell_radius * shell_radius;
+        const float discriminant = b * b - c;
+        if (discriminant < 0.0f) return 0;
+        const float root = sqrt(discriminant);
+        first = b - root;
+        second = b + root;
+        return 2;
+    }
+    const float curvature = (1.0f - direction.y * direction.y) / (2.0f * radius);
+    const float offset = origin.y + f.cloud_shadow_camera.x - altitude;
+    if (curvature < 1.0e-9f) {
+        if (abs(direction.y) < 1.0e-6f) return 0;
+        first = -offset / direction.y;
+        return 1;
+    }
+    const float discriminant = direction.y * direction.y - 4.0f * curvature * offset;
+    if (discriminant < 0.0f) return 0;
+    const float root = sqrt(discriminant);
+    const float r0 = (-direction.y - root) / (2.0f * curvature);
+    const float r1 = (-direction.y + root) / (2.0f * curvature);
+    first = min(r0, r1);
+    second = max(r0, r1);
+    return 2;
+}
+
+float vice_weather_cloud_density(float3 relative_position, float receiver_height, uint layer_index, constant PlanetaryTerrainWeather& f) {
+    const float4 parameters = f.weather_layer_parameters[layer_index];
+    const float4 shape = f.weather_layer_shape[layer_index];
+    const float coverage = clamp(parameters.x, 0.0f, 1.0f);
+    const float density = clamp(parameters.y, 0.0f, 1.0f);
+    if (coverage <= 0.0001f || density <= 0.0001f ||
+        receiver_height < parameters.z || receiver_height > parameters.w) return 0.0f;
+    const float normalized_height = clamp(
+        (receiver_height - parameters.z) / max(parameters.w - parameters.z, 1.0f)
+    , 0.0f, 1.0f);
+    const float feature = max(shape.x, 50.0f);
+    const float3 p = (relative_position + f.weather_layer_origin[layer_index].xyz) / feature;
+    float coverage_mask = 1.0f;
+    if (coverage < 0.999f) {
+        const float base_shape = vice_weather_cloud_noise3(p * 0.72f + float3(7.1f, 19.3f, 2.7f), f);
+        const float erosion = vice_weather_cloud_noise3(p * 4.2f + float3(11.3f, 47.1f, 29.7f), f);
+        const float shape_value = clamp(base_shape * 0.78f - erosion * 0.22f, 0.0f, 1.0f);
+        const float threshold = 1.0f - pow(coverage, 1.6f);
+        coverage_mask = smoothstep(threshold - 0.16f, threshold + 0.14f, shape_value);
+    }
+    const float type_profile = vice_weather_cloud_vertical_profile(
+        normalized_height, (uint)clamp(shape.y, 0.0f, 4.0f)
+    , f);
+    return coverage_mask * type_profile * density;
+}
+
+// Cloud shadow along the sun ray from a camera-relative receiver. Works for
+// receivers below, inside or above a layer.
+float vice_weather_cloud_shadow_visibility(float3 world_position, float3 sun_direction, constant PlanetaryTerrainWeather& f) {
+    const float3 local_up = vice_weather_local_up(world_position, f);
+    if (dot(sun_direction, local_up) <= 0.025f) return 1.0f;
+    const float receiver_height = vice_weather_altitude_at(world_position, f);
+    float optical_depth = 0.0f;
+    for (uint layer = 0u; layer < 5u; ++layer) {
+        const float4 parameters = f.weather_layer_parameters[layer];
+        if (parameters.x <= 0.0001f || parameters.y <= 0.0001f) continue;
+        if (receiver_height >= parameters.w) continue;
+        float b0, b1, t0, t1;
+        const int base_count = vice_weather_shell_roots(
+            world_position, sun_direction, parameters.z, b0, b1
+        , f);
+        const int top_count = vice_weather_shell_roots(
+            world_position, sun_direction, parameters.w, t0, t1
+        , f);
+        float start = 0.0f;
+        if (receiver_height < parameters.z) {
+            start = -1.0f;
+            if (base_count > 0 && b0 > 0.0f) start = b0;
+            else if (base_count > 1 && b1 > 0.0f) start = b1;
+            if (start < 0.0f) continue;
+        }
+        float end = 1.0e30f;
+        if (base_count > 0 && b0 > start + 0.01f) end = min(end, b0);
+        if (base_count > 1 && b1 > start + 0.01f) end = min(end, b1);
+        if (top_count > 0 && t0 > start + 0.01f) end = min(end, t0);
+        if (top_count > 1 && t1 > start + 0.01f) end = min(end, t1);
+        if (end > 1.0e29f || end <= start) continue;
+        const float layer_length = end - start;
+        // Two samples per layer keep thick layers stable.
+        for (int tap = 0; tap < 2; ++tap) {
+            const float distance = start + layer_length * (tap == 0 ? 0.3f : 0.7f);
+            const float3 sample_position = world_position + sun_direction * distance;
+            optical_depth += vice_weather_cloud_density(
+                sample_position, vice_weather_altitude_at(sample_position, f), layer
+            , f) * layer_length * 0.00045f;
+        }
+        if (optical_depth > 12.0f) break;
+    }
+    return exp(-min(optical_depth, 80.0f));
+}
+
+float vice_cloud_shadow_visibility(float3 world_position, float3 sun_direction, constant PlanetaryTerrainWeather& f) {
+    if (f.cloud_shadow_camera.z >= 0.5f) {
+        return vice_weather_cloud_shadow_visibility(world_position, sun_direction, f);
+    }
+    if (f.cloud_shadow_camera.y < 0.5f || f.cloud_shadow_parameters.y <= 0.001f) return 1.0f;
+    const float3 local_up = vice_weather_local_up(world_position, f);
+    if (dot(sun_direction, local_up) <= 0.04f) return 1.0f;
+    const float receiver_height = vice_weather_altitude_at(world_position, f);
+    const float cloud_height = f.cloud_shadow_parameters.z;
+    if (receiver_height >= cloud_height) return 1.0f;
+    float ray_distance = (cloud_height - receiver_height) / sun_direction.y;
+    if (f.weather_planet_center.w > 0.5f) {
+        float s0, s1;
+        const int hits = vice_weather_shell_roots(
+            world_position, sun_direction, cloud_height, s0, s1
+        , f);
+        ray_distance = -1.0f;
+        if (hits > 0 && s0 > 0.0f) ray_distance = s0;
+        else if (hits > 1 && s1 > 0.0f) ray_distance = s1;
+    }
+    if (ray_distance <= 0.0f || ray_distance > 180000.0f) return 1.0f;
+    const float2 cloud_xz = world_position.xz + f.cloud_shadow_animation.zw +
+        sun_direction.xz * ray_distance + f.cloud_shadow_animation.xy;
+    const float density = vice_cloud_density(cloud_xz, f);
+    return clamp(1.0f - density * clamp(f.cloud_shadow_parameters.y, 0.0f, 1.0f), 0.0f, 1.0f);
+}
+
 float3 vice_terrain_fresnel(float cosine) {
     const float grazing = pow(clamp(1.0f - cosine, 0.0f, 1.0f), 5.0f);
     return float3(0.04f) + float3(0.96f) * grazing;
@@ -174,7 +694,8 @@ float3 vice_terrain_fresnel(float cosine) {
 
 fragment float4 vice_planetary_terrain_fs(
     PlanetaryTerrainVertexOut input [[stage_in]],
-    constant PlanetaryTerrainFrame& frame [[buffer(0)]]
+    constant PlanetaryTerrainFrame& frame [[buffer(0)]],
+    constant PlanetaryTerrainWeather& weather [[buffer(1)]]
 ) {
     const float3 normal = normalize(input.camera_normal);
     const float3 view_direction = normalize(-input.camera_position);
@@ -201,8 +722,18 @@ fragment float4 vice_planetary_terrain_fs(
 
     const float3 albedo = max(frame.base_color_roughness.rgb, float3(0.0f));
     const float3 diffuse = (1.0f - fresnel) * albedo / VICE_TERRAIN_PI;
+    const float3 world_position = float3(
+        dot(weather.camera_to_world_row0.xyz, input.camera_position),
+        dot(weather.camera_to_world_row1.xyz, input.camera_position),
+        dot(weather.camera_to_world_row2.xyz, input.camera_position));
+    const float3 world_light_direction = float3(
+        dot(weather.camera_to_world_row0.xyz, light_direction),
+        dot(weather.camera_to_world_row1.xyz, light_direction),
+        dot(weather.camera_to_world_row2.xyz, light_direction));
+    const float cloud_shadow = vice_cloud_shadow_visibility(
+        world_position, normalize(world_light_direction), weather);
     const float3 direct = (diffuse + specular) * max(frame.sun_color_ambient.rgb, float3(0.0f)) *
-        max(frame.sun_direction_intensity.w, 0.0f) * n_dot_l;
+        max(frame.sun_direction_intensity.w, 0.0f) * n_dot_l * cloud_shadow;
     const float3 ambient = albedo * max(frame.sun_color_ambient.w, 0.0f);
     return float4(max(direct + ambient, float3(0.0f)), 1.0f);
 }
@@ -507,6 +1038,7 @@ public:
     std::unique_ptr<render::GraphicsPipeline> motion_pipeline;
     std::unique_ptr<render::Buffer> frame_constants;
     std::unique_ptr<render::Buffer> motion_constants;
+    std::unique_ptr<render::Buffer> weather_constants;
 };
 
 PlanetaryTerrainRenderer::PlanetaryTerrainRenderer(
@@ -547,7 +1079,7 @@ bool PlanetaryTerrainRenderer::initialize(
     fragment_desc.stage = render::ShaderStage::fragment;
     fragment_desc.language = language;
     fragment_desc.source = vertex_desc.source;
-    fragment_desc.resources = terrain_shader_resources;
+    fragment_desc.resources = terrain_fragment_shader_resources;
     fragment_desc.entry_point = "vice_planetary_terrain_fs";
     fragment_desc.debug_name = "VICE planetary terrain fragment";
 
@@ -660,6 +1192,14 @@ bool PlanetaryTerrainRenderer::initialize(
     impl_->motion_pipeline = std::move(motion_pipeline);
     impl_->frame_constants = std::move(constants);
     impl_->motion_constants = std::move(motion_constants);
+    auto weather_constants = render::create_frame_buffered_uniform(
+        device, 2U * constant_stride, "VICE planetary terrain weather constants"
+    );
+    if (weather_constants == nullptr) {
+        set_diagnostics(diagnostics, "Could not allocate frame-buffered planetary terrain weather constants.");
+        return false;
+    }
+    impl_->weather_constants = std::move(weather_constants);
     if (diagnostics != nullptr) diagnostics->clear();
     return true;
 }
@@ -675,11 +1215,12 @@ PlanetaryTerrainRenderResult PlanetaryTerrainRenderer::draw(
     const world::PlanetaryBodyDesc& body,
     const world::PlanetaryBodyPose& pose,
     const PlanetaryTerrainCameraFrame& camera,
-    const PlanetaryTerrainMaterial& material
+    const PlanetaryTerrainMaterial& material,
+    const PlanetaryTerrainWeather* weather
 ) {
     PlanetaryTerrainRenderResult result;
     if (!valid() || impl_->device == nullptr || impl_->pipeline == nullptr ||
-        impl_->frame_constants == nullptr) {
+        impl_->frame_constants == nullptr || impl_->weather_constants == nullptr) {
         result.diagnostics = "Planetary terrain renderer is not initialized.";
         return result;
     }
@@ -801,6 +1342,43 @@ PlanetaryTerrainRenderResult PlanetaryTerrainRenderer::draw(
         constants.sun_color_ambient[2] = material.sun_color.z;
         constants.sun_color_ambient[3] = material.ambient_intensity;
         prepared.push_back(PreparedDraw{.tile = tile, .constants = constants});
+    }
+
+    PlanetaryTerrainWeatherConstants weather_constants;
+    if (weather != nullptr) {
+        const auto copy4 = [](float (&destination)[4], const std::array<float, 4>& source) {
+            std::copy_n(source.begin(), 4, destination);
+        };
+        copy4(weather_constants.cloud_shadow_parameters, weather->cloud_shadow_parameters);
+        copy4(weather_constants.cloud_shadow_animation, weather->cloud_shadow_animation);
+        copy4(weather_constants.cloud_shadow_camera, weather->cloud_shadow_camera);
+        for (std::size_t layer = 0U; layer < runtime_weather_layer_count; ++layer) {
+            copy4(weather_constants.weather_layer_parameters[layer], weather->weather_layer_parameters[layer]);
+            copy4(weather_constants.weather_layer_shape[layer], weather->weather_layer_shape[layer]);
+            copy4(weather_constants.weather_layer_origin[layer], weather->weather_layer_origin[layer]);
+        }
+        copy4(weather_constants.weather_environment_parameters, weather->weather_environment_parameters);
+        copy4(weather_constants.weather_planet_center, weather->weather_planet_center);
+    }
+    // Rows of the camera-to-world rotation (transpose of world-to-camera).
+    const math::Mat4& world_to_camera = camera.world_to_camera_rotation;
+    for (std::size_t row = 0U; row < 3U; ++row) {
+        for (std::size_t column = 0U; column < 3U; ++column) {
+            weather_constants.camera_to_world_rows[row][column] = world_to_camera(column, row);
+        }
+    }
+    if (!impl_->weather_constants->write(
+            0U,
+            std::as_bytes(std::span<const PlanetaryTerrainWeatherConstants>{&weather_constants, 1U})
+        ) ||
+        !commands.set_graphics_constant_buffer(
+            terrain_weather_binding,
+            *impl_->weather_constants,
+            0U,
+            sizeof(PlanetaryTerrainWeatherConstants)
+        )) {
+        result.diagnostics = "Could not upload or bind planetary terrain weather constants.";
+        return result;
     }
 
     // Validate every tile and every transform before encoding any draw. A stale

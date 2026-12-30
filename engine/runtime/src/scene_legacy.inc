@@ -6090,6 +6090,23 @@ bool RuntimeSceneRenderer::render_legacy(
         return false;
     }
 
+    PlanetaryTerrainWeather terrain_weather;
+    {
+        const auto copy4 = [](std::array<float, 4>& destination, const float (&source)[4]) {
+            std::copy_n(source, 4, destination.begin());
+        };
+        copy4(terrain_weather.cloud_shadow_parameters, fallback_frame.cloud_shadow_parameters);
+        copy4(terrain_weather.cloud_shadow_animation, fallback_frame.cloud_shadow_animation);
+        copy4(terrain_weather.cloud_shadow_camera, fallback_frame.cloud_shadow_camera);
+        for (std::size_t layer_index = 0U; layer_index < runtime_weather_layer_count; ++layer_index) {
+            copy4(terrain_weather.weather_layer_parameters[layer_index], fallback_frame.weather_layer_parameters[layer_index]);
+            copy4(terrain_weather.weather_layer_shape[layer_index], fallback_frame.weather_layer_shape[layer_index]);
+            copy4(terrain_weather.weather_layer_origin[layer_index], fallback_frame.weather_layer_origin[layer_index]);
+        }
+        copy4(terrain_weather.weather_environment_parameters, fallback_frame.weather_environment_parameters);
+        copy4(terrain_weather.weather_planet_center, fallback_frame.weather_planet_center);
+    }
+
     if (planetary_camera_frame.has_value() &&
         state_->planetary_terrain_renderer != nullptr &&
         state_->planetary_terrain_cache != nullptr &&
@@ -6103,7 +6120,8 @@ bool RuntimeSceneRenderer::render_legacy(
             *state_->planetary_body,
             *state_->planetary_body_pose,
             *planetary_camera_frame,
-            state_->planetary_material
+            state_->planetary_material,
+            &terrain_weather
         );
         if (!planetary_draw) {
             set_diagnostics(
