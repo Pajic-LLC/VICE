@@ -36,6 +36,7 @@ add_library(
     src/post_process.cpp
     src/screen_space_ambient_occlusion.cpp
     src/screen_space_reflections.cpp
+    src/screen_space_diffuse_gi.cpp
     src/visual_quality.cpp
     src/ray_diffuse_gi.cpp
     src/ray_diffuse_gi_bridge.cpp
@@ -161,6 +162,22 @@ target_compile_features(vice_runtime_dev_session PUBLIC cxx_std_23)
 vice_enable_warnings(vice_runtime_dev_session)
 
 if(VICE_BUILD_TESTS)
+  add_executable(
+    vice_runtime_screen_space_diffuse_gi_tests
+    tests/screen_space_diffuse_gi_tests.cpp
+  )
+  target_link_libraries(
+    vice_runtime_screen_space_diffuse_gi_tests
+    PRIVATE
+      VICE::Runtime
+  )
+  target_compile_features(vice_runtime_screen_space_diffuse_gi_tests PRIVATE cxx_std_23)
+  vice_enable_warnings(vice_runtime_screen_space_diffuse_gi_tests)
+  add_test(
+    NAME vice_runtime_screen_space_diffuse_gi_tests
+    COMMAND vice_runtime_screen_space_diffuse_gi_tests
+  )
+
   add_executable(
     vice_runtime_debug_tests
     tests/debug_tests.cpp

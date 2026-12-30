@@ -22,6 +22,12 @@ RuntimeVisualQualitySettings runtime_visual_quality_settings(
         settings.ssr_half_resolution = false;
         settings.ssr_step_count = 8U;
         settings.ssr_max_roughness = 0.28F;
+        settings.screen_space_diffuse_gi_rays = 0U;
+        settings.screen_space_diffuse_gi_steps = 16U;
+        settings.screen_space_diffuse_gi_max_distance = 10.0F;
+        settings.screen_space_diffuse_gi_history_weight = 0.0F;
+        settings.screen_space_diffuse_gi_depth_tolerance = 0.03F;
+        settings.screen_space_diffuse_gi_half_resolution = true;
         break;
     case RenderQualityTier::automatic:
     case RenderQualityTier::medium:
@@ -36,6 +42,12 @@ RuntimeVisualQualitySettings runtime_visual_quality_settings(
         settings.ssr_half_resolution = true;
         settings.ssr_step_count = 128U;
         settings.ssr_max_roughness = 0.42F;
+        settings.screen_space_diffuse_gi_rays = 2U;
+        settings.screen_space_diffuse_gi_steps = 32U;
+        settings.screen_space_diffuse_gi_max_distance = 20.0F;
+        settings.screen_space_diffuse_gi_history_weight = 0.90F;
+        settings.screen_space_diffuse_gi_depth_tolerance = 0.03F;
+        settings.screen_space_diffuse_gi_half_resolution = true;
         break;
     case RenderQualityTier::high:
         settings.screen_space_ambient_occlusion = true;
@@ -49,6 +61,12 @@ RuntimeVisualQualitySettings runtime_visual_quality_settings(
         settings.ssr_half_resolution = false;
         settings.ssr_step_count = 160U;
         settings.ssr_max_roughness = 0.38F;
+        settings.screen_space_diffuse_gi_rays = 4U;
+        settings.screen_space_diffuse_gi_steps = 56U;
+        settings.screen_space_diffuse_gi_max_distance = 32.0F;
+        settings.screen_space_diffuse_gi_history_weight = 0.94F;
+        settings.screen_space_diffuse_gi_depth_tolerance = 0.025F;
+        settings.screen_space_diffuse_gi_half_resolution = false;
         break;
     case RenderQualityTier::ultra:
         settings.screen_space_ambient_occlusion = true;
@@ -62,6 +80,12 @@ RuntimeVisualQualitySettings runtime_visual_quality_settings(
         settings.ssr_half_resolution = false;
         settings.ssr_step_count = 192U;
         settings.ssr_max_roughness = 0.36F;
+        settings.screen_space_diffuse_gi_rays = 8U;
+        settings.screen_space_diffuse_gi_steps = 80U;
+        settings.screen_space_diffuse_gi_max_distance = 48.0F;
+        settings.screen_space_diffuse_gi_history_weight = 0.96F;
+        settings.screen_space_diffuse_gi_depth_tolerance = 0.02F;
+        settings.screen_space_diffuse_gi_half_resolution = false;
         break;
     }
     return settings;

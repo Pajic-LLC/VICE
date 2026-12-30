@@ -83,6 +83,11 @@ bool apply_render_quality_tier(
             std::string_view{requested} == "1" || std::string_view{requested} == "true" ||
             std::string_view{requested} == "on";
     }
+    if (const char* requested = std::getenv("VICE_SCREEN_SPACE_DIFFUSE_GI")) {
+        options.screen_space_diffuse_gi =
+            std::string_view{requested} == "1" || std::string_view{requested} == "true" ||
+            std::string_view{requested} == "on";
+    }
     options.build_ray_scene = full_ray_tracing;
     options.temporal_antialiasing = tier != RenderQualityTier::low;
     options.local_reflection_probes = tier != RenderQualityTier::low;

@@ -140,6 +140,11 @@ inline void runtime_ray_diffuse_gi_publish_gpu_pbr(
     std::string* diagnostics = nullptr
 ) noexcept;
 
+void runtime_screen_space_diffuse_gi_note_scene_frame(
+    std::uint64_t scene_frame_index
+) noexcept;
+void runtime_screen_space_diffuse_gi_note_lit_history_written(bool written) noexcept;
+
 [[nodiscard]] render::Texture* runtime_reflection_surface_guide_texture(
     const RuntimeSceneRenderer* owner
 ) noexcept;
