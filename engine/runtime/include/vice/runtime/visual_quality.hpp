@@ -27,6 +27,11 @@ struct RuntimeVisualQualitySettings {
     float screen_space_diffuse_gi_history_weight = 0.90F;
     float screen_space_diffuse_gi_depth_tolerance = 0.03F;
     bool screen_space_diffuse_gi_half_resolution = true;
+    bool volumetric_clouds = true;
+    std::uint32_t cloud_resolution_scale = 4U;
+    std::uint32_t cloud_view_steps = 16U;
+    std::uint32_t cloud_light_steps = 3U;
+    float cloud_history_weight = 0.88F;
 };
 
 [[nodiscard]] RuntimeVisualQualitySettings runtime_visual_quality_settings(

@@ -82,6 +82,10 @@ cbuffer SceneFrame : register(b0, space0) {
     float4 cloud_shadow_parameters;
     float4 cloud_shadow_animation;
     float4 cloud_shadow_camera;
+    float4 weather_layer_parameters[5];
+    float4 weather_layer_shape[5];
+    float4 weather_layer_origin[5];
+    float4 weather_environment_parameters;
 };
 
 struct ViceInstanceModel { column_major float4x4 transform; };
@@ -514,7 +518,132 @@ float vice_cloud_density(float2 world_xz) {
     return smoothstep(threshold - 0.05, threshold + 0.05, density);
 }
 
+float vice_weather_cloud_hash3(float3 p) {
+    p = p - floor(p / 32.0) * 32.0;
+    float3 q = frac(p * 0.1031);
+    q += dot(q, q.yzx + 33.33);
+    return frac((q.x + q.y) * q.z);
+}
+
+float vice_weather_cloud_noise3(float3 p) {
+    const float3 cell = floor(p);
+    float3 f = frac(p);
+    f = f * f * (3.0 - 2.0 * f);
+    const float c000 = vice_weather_cloud_hash3(cell);
+    const float c100 = vice_weather_cloud_hash3(cell + float3(1.0, 0.0, 0.0));
+    const float c010 = vice_weather_cloud_hash3(cell + float3(0.0, 1.0, 0.0));
+    const float c110 = vice_weather_cloud_hash3(cell + float3(1.0, 1.0, 0.0));
+    const float c001 = vice_weather_cloud_hash3(cell + float3(0.0, 0.0, 1.0));
+    const float c101 = vice_weather_cloud_hash3(cell + float3(1.0, 0.0, 1.0));
+    const float c011 = vice_weather_cloud_hash3(cell + float3(0.0, 1.0, 1.0));
+    const float c111 = vice_weather_cloud_hash3(cell + float3(1.0, 1.0, 1.0));
+    return lerp(
+        lerp(lerp(c000, c100, f.x), lerp(c010, c110, f.x), f.y),
+        lerp(lerp(c001, c101, f.x), lerp(c011, c111, f.x), f.y),
+        f.z
+    );
+}
+
+float vice_weather_cloud_vertical_profile(float height, uint type) {
+    const float bottom = smoothstep(0.015, 0.22, height);
+    const float top = 1.0 - smoothstep(0.76, 1.0, height);
+    if (type == 0u) return bottom * top * 0.88 + 0.12 * top;
+    if (type == 1u) return bottom * top;
+    if (type == 2u) return smoothstep(0.04, 0.30, height) *
+        (1.0 - smoothstep(0.76, 1.0, height));
+    if (type == 3u) return smoothstep(0.01, 0.18, height) *
+        (1.0 - smoothstep(0.86, 1.0, height));
+    return smoothstep(0.0, 0.32, height) *
+        (1.0 - smoothstep(0.88, 1.0, height));
+}
+
+float vice_weather_cloud_shell_distance(
+    float altitude, float receiver_height, float3 sun_direction
+) {
+    const float radius = max(weather_environment_parameters.w, 100000.0);
+    const float curvature = (1.0 - sun_direction.y * sun_direction.y) / (2.0 * radius);
+    const float offset = receiver_height - altitude;
+    if (abs(curvature) < 1.0e-9) {
+        return abs(sun_direction.y) > 1.0e-6
+            ? -offset / sun_direction.y : -1.0;
+    }
+    const float discriminant = sun_direction.y * sun_direction.y - 4.0 * curvature * offset;
+    if (discriminant < 0.0) return -1.0;
+    const float root = (-sun_direction.y + sqrt(discriminant)) / (2.0 * curvature);
+    if (root >= 0.0) return root;
+    const float second_root = (-sun_direction.y - sqrt(discriminant)) / (2.0 * curvature);
+    return second_root >= 0.0 ? second_root : -1.0;
+}
+
+float vice_weather_cloud_density(float3 relative_position, float receiver_height, uint layer_index) {
+    const float4 parameters = weather_layer_parameters[layer_index];
+    const float4 shape = weather_layer_shape[layer_index];
+    const float coverage = saturate(parameters.x);
+    const float density = saturate(parameters.y);
+    if (coverage <= 0.0001 || density <= 0.0001 ||
+        receiver_height < parameters.z || receiver_height > parameters.w) return 0.0;
+    const float normalized_height = saturate(
+        (receiver_height - parameters.z) / max(parameters.w - parameters.z, 1.0)
+    );
+    const float feature = max(shape.x, 50.0);
+    const float3 p = (relative_position + weather_layer_origin[layer_index].xyz) / feature;
+    float coverage_mask = 1.0;
+    if (coverage < 0.999) {
+        const float base_shape = vice_weather_cloud_noise3(p * 0.72 + float3(7.1, 19.3, 2.7));
+        const float erosion = vice_weather_cloud_noise3(p * 4.2 + float3(11.3, 47.1, 29.7));
+        const float shape_value = saturate(base_shape * 0.78 - erosion * 0.22);
+        const float threshold = 1.0 - pow(coverage, 1.6);
+        coverage_mask = smoothstep(threshold - 0.16, threshold + 0.14, shape_value);
+    }
+    const float type_profile = vice_weather_cloud_vertical_profile(
+        normalized_height, (uint)clamp(shape.y, 0.0, 4.0)
+    );
+    return coverage_mask * type_profile * density;
+}
+
+float vice_weather_cloud_shadow_visibility(float3 world_position) {
+    const float sun_length = length(atmosphere_sun_direction_intensity.xyz);
+    if (!(sun_length > 0.000001)) return 1.0;
+    const float3 sun_direction = atmosphere_sun_direction_intensity.xyz / sun_length;
+    if (sun_direction.y <= 0.025) return 1.0;
+    const float planet_radius = max(weather_environment_parameters.w, 100000.0);
+    const float receiver_height = world_position.y + cloud_shadow_camera.x +
+        dot(world_position.xz, world_position.xz) / (2.0 * planet_radius);
+    float optical_depth = 0.0;
+    [unroll] for (uint layer = 0u; layer < 5u; ++layer) {
+        const float4 parameters = weather_layer_parameters[layer];
+        if (parameters.x <= 0.0001 || parameters.y <= 0.0001) continue;
+        const float start_distance = receiver_height >= parameters.z &&
+            receiver_height <= parameters.w
+            ? 0.0
+            : vice_weather_cloud_shell_distance(parameters.z, receiver_height, sun_direction);
+        const float end_distance = vice_weather_cloud_shell_distance(
+            parameters.w, receiver_height, sun_direction
+        );
+        const float safe_start = max(start_distance, 0.0);
+        if (end_distance <= safe_start) continue;
+        const float layer_length = end_distance - safe_start;
+        if (layer_length <= 0.0) continue;
+        const float distance = safe_start + layer_length * 0.5;
+        const float3 sample_position = world_position + sun_direction * distance;
+        const float curvature_height = (
+            dot(sample_position.xz, sample_position.xz) -
+            dot(world_position.xz, world_position.xz)
+        ) / (2.0 * planet_radius);
+        const float sample_height = receiver_height +
+            sun_direction.y * distance + curvature_height;
+        optical_depth += vice_weather_cloud_density(
+            sample_position, sample_height, layer
+        ) * layer_length * 0.00090;
+        if (optical_depth > 12.0) break;
+    }
+    return exp(-min(optical_depth, 80.0));
+}
+
 float vice_cloud_shadow_visibility(float3 world_position) {
+    if (cloud_shadow_camera.z >= 0.5) {
+        return vice_weather_cloud_shadow_visibility(world_position);
+    }
     if (cloud_shadow_camera.y < 0.5 || cloud_shadow_parameters.y <= 0.001) return 1.0;
     const float sun_length = length(atmosphere_sun_direction_intensity.xyz);
     if (!(sun_length > 0.000001)) return 1.0;
@@ -966,9 +1095,13 @@ float3 vice_environment_source_0(
     const float3 kd = (1.0 - f0) * (1.0 - saturate(metallic_value));
     const float3 diffuse_response = kd * albedo * occlusion * metadata.w;
     diffuse_gi = max(gi_sample.rgb, 0.0) * diffuse_response * gi_reliability;
-    diffuse_environment = raster_diffuse_irradiance * ray_ambient_occlusion * diffuse_response * (1.0 - gi_reliability);
-    specular_environment = specular * fresnel * metadata.w;
-    fallback_specular = raster_specular * fresnel * metadata.w * fallback_weights.y;
+    const float weather_ambient = saturate(weather_environment_parameters.z);
+    diffuse_environment = raster_diffuse_irradiance * ray_ambient_occlusion *
+        diffuse_response * (1.0 - gi_reliability) * weather_ambient;
+    specular_environment = specular * fresnel * metadata.w *
+        lerp(0.58, weather_ambient, 0.78);
+    fallback_specular = raster_specular * fresnel * metadata.w *
+        fallback_weights.y * lerp(0.58, weather_ambient, 0.78);
     // The ray buffers are scene-linear radiance. Reconstructed hits already
     // include the lights and environment that illuminated the previous frame.
     return diffuse_gi + diffuse_environment + specular_environment;
@@ -1002,7 +1135,7 @@ ViceProbeLighting vice_local_probe_lighting(
     [branch] if (residual.x > 0.0 && any(diffuse_response != 0.0)) {
         const float3 diffuse = irradiance.SampleLevel(
             environment_sampler, vice_environment_uv(normal, metadata.y), 0.0).rgb * (metadata.x / VICE_PI);
-        lighting.diffuse = diffuse * diffuse_response;
+        lighting.diffuse = diffuse * diffuse_response * saturate(weather_environment_parameters.z);
     }
     [branch] if (residual.y > 0.0) {
         const float3 projected = vice_box_project_direction(
@@ -1010,7 +1143,8 @@ ViceProbeLighting vice_local_probe_lighting(
         const float3 specular = radiance.SampleLevel(
             environment_sampler, vice_environment_uv(projected, metadata.y), roughness * metadata.z).rgb;
         const float2 brdf = lut.SampleLevel(environment_sampler, float2(nv, roughness), 0.0).rg;
-        lighting.specular = specular * (f0 * brdf.x + brdf.y) * metadata.x;
+        lighting.specular = specular * (f0 * brdf.x + brdf.y) * metadata.x *
+            lerp(0.58, saturate(weather_environment_parameters.z), 0.78);
     }
     return lighting;
 }
@@ -1096,14 +1230,16 @@ float4 vice_gpu_pbr_fs(VertexOut input, bool front_face : SV_IsFrontFace) : SV_T
         // A shadow lookup cannot change a light with no direct contribution.
         [branch] if (lighting_view != 6 && all(direct_sample + specular_sample == 0.0)) continue;
         float visibility = 1.0;
-        if (shadow_metadata.x >= 0.5 && index == shadow_light_index &&
+        if (index == shadow_light_index &&
             lights[index].position_or_direction.w < 0.5) {
-            if (shadow_camera_forward.w > 0.5) {
-                visibility = saturate(
-                    directional_shadow_map.Load(int3(int2(input.position.xy), 0))
-                );
-            } else {
-                visibility = directional_shadow_visibility(input.world_position, input.world_normal);
+            if (shadow_metadata.x >= 0.5) {
+                if (shadow_camera_forward.w > 0.5) {
+                    visibility = saturate(
+                        directional_shadow_map.Load(int3(int2(input.position.xy), 0))
+                    );
+                } else {
+                    visibility = directional_shadow_visibility(input.world_position, input.world_normal);
+                }
             }
             visibility *= vice_cloud_shadow_visibility(input.world_position);
         } else if (lights[index].position_or_direction.w >= 0.5) {

@@ -22,9 +22,10 @@ struct SkyConstants {
     float cloud_layer_parameters[4]{};
     float cloud_animation[4]{};
     float cloud_camera_height[4]{};
+    float cloud_volume_parameters[4]{};
 };
 
-static_assert(sizeof(SkyConstants) == 224U);
+static_assert(sizeof(SkyConstants) == 240U);
 
 inline constexpr render::ShaderBindingKey sky_constants_binding{
     .register_class = render::ShaderRegisterClass::constant_buffer,
@@ -33,10 +34,24 @@ inline constexpr render::ShaderBindingKey sky_constants_binding{
     .array_element = 0,
 };
 
+inline constexpr render::ShaderBindingKey sky_cloud_volume_binding{
+    .register_class = render::ShaderRegisterClass::shader_resource,
+    .binding = 1,
+    .space = 0,
+    .array_element = 0,
+};
+
 inline constexpr std::array sky_fragment_resources{
     render::ShaderResourceBindingDesc{
         .register_class = render::ShaderRegisterClass::constant_buffer,
         .binding = 0,
+        .space = 0,
+        .count = 1,
+        .unbounded = false,
+    },
+    render::ShaderResourceBindingDesc{
+        .register_class = render::ShaderRegisterClass::shader_resource,
+        .binding = 1,
         .space = 0,
         .count = 1,
         .unbounded = false,
@@ -51,6 +66,7 @@ inline constexpr render::ShaderBindingKey sky_background_sampler_binding{
 };
 inline constexpr std::array sky_background_fragment_resources{
     sky_fragment_resources[0],
+    sky_fragment_resources[1],
     render::ShaderResourceBindingDesc{
         .register_class = render::ShaderRegisterClass::shader_resource, .binding = 0, .count = 1,
     },
@@ -77,8 +93,10 @@ cbuffer SkyFrame : register(b0, space0) {
     float4 cloud_layer_parameters;
     float4 cloud_animation;
     float4 cloud_camera_height;
+    float4 cloud_volume_parameters;
 };
 Texture2D<float4> sky_panorama : register(t0, space0);
+Texture2D<float4> cloud_volume_texture : register(t1, space0);
 SamplerState sky_sampler : register(s0, space0);
 
 struct SkyVertexOut {
@@ -284,8 +302,15 @@ float3 vice_sky_view_direction(SkyVertexOut input) {
     );
 }
 
+float3 vice_sky_composite_cloud_volume(float3 radiance, float2 pixel_position) {
+    if (cloud_volume_parameters.x < 0.5) return radiance;
+    const float4 cloud = cloud_volume_texture.Load(int3(int2(pixel_position), 0));
+    return radiance * (1.0 - saturate(cloud.a)) + max(cloud.rgb, 0.0);
+}
+
 float4 vice_runtime_sky_fs(SkyVertexOut input) : SV_Target0 {
-    return float4(vice_sky_radiance(vice_sky_view_direction(input)), 1.0);
+    const float3 radiance = vice_sky_radiance(vice_sky_view_direction(input));
+    return float4(vice_sky_composite_cloud_volume(radiance, input.position.xy), 1.0);
 }
 
 float4 vice_runtime_panorama_fs(SkyVertexOut input) : SV_Target0 {
@@ -293,7 +318,8 @@ float4 vice_runtime_panorama_fs(SkyVertexOut input) : SV_Target0 {
     const float longitude = atan2(direction.z, direction.x) + background_parameters.x;
     const float latitude = acos(clamp(direction.y, -1.0, 1.0));
     const float2 uv = float2(frac(longitude / (2.0 * VICE_PI) + 0.5), latitude / VICE_PI);
-    return float4(sky_panorama.SampleLevel(sky_sampler, uv, 0.0).rgb * background_parameters.y, 1.0);
+    const float3 radiance = sky_panorama.SampleLevel(sky_sampler, uv, 0.0).rgb * background_parameters.y;
+    return float4(vice_sky_composite_cloud_volume(radiance, input.position.xy), 1.0);
 }
 )";
 
@@ -318,6 +344,7 @@ struct SkyFrame {
     float4 cloud_layer_parameters;
     float4 cloud_animation;
     float4 cloud_camera_height;
+    float4 cloud_volume_parameters;
 };
 
 struct SkyVertexOut {
@@ -524,22 +551,40 @@ float3 vice_sky_view_direction(SkyVertexOut input, constant SkyFrame& frame) {
     );
 }
 
+float3 vice_sky_composite_cloud_volume(
+    float3 radiance, float2 pixel_position,
+    constant SkyFrame& frame, texture2d<float> cloud_volume_texture
+) {
+    if (frame.cloud_volume_parameters.x < 0.5f) return radiance;
+    const float4 cloud = cloud_volume_texture.read(uint2(pixel_position));
+    return radiance * (1.0f - clamp(cloud.a, 0.0f, 1.0f)) + max(cloud.rgb, float3(0.0f));
+}
+
 fragment float4 vice_runtime_sky_fs(
     SkyVertexOut input [[stage_in]],
-    constant SkyFrame& frame [[buffer(0)]]) {
-    return float4(vice_sky_radiance(vice_sky_view_direction(input, frame), frame), 1.0f);
+    constant SkyFrame& frame [[buffer(0)]],
+    texture2d<float> cloud_volume_texture [[texture(1)]]) {
+    const float3 radiance = vice_sky_radiance(vice_sky_view_direction(input, frame), frame);
+    return float4(vice_sky_composite_cloud_volume(
+        radiance, input.position.xy, frame, cloud_volume_texture
+    ), 1.0f);
 }
 
 fragment float4 vice_runtime_panorama_fs(
     SkyVertexOut input [[stage_in]],
     constant SkyFrame& frame [[buffer(0)]],
     texture2d<float> sky_panorama [[texture(0)]],
+    texture2d<float> cloud_volume_texture [[texture(1)]],
     sampler sky_sampler [[sampler(0)]]) {
     const float3 direction = vice_sky_view_direction(input, frame);
     const float longitude = atan2(direction.z, direction.x) + frame.background_parameters.x;
     const float latitude = acos(clamp(direction.y, -1.0f, 1.0f));
     const float2 uv = float2(fract(longitude / (2.0f * VICE_PI) + .5f), latitude / VICE_PI);
-    return float4(sky_panorama.sample(sky_sampler, uv, level(0.0f)).rgb * frame.background_parameters.y, 1.0f);
+    const float3 radiance =
+        sky_panorama.sample(sky_sampler, uv, level(0.0f)).rgb * frame.background_parameters.y;
+    return float4(vice_sky_composite_cloud_volume(
+        radiance, input.position.xy, frame, cloud_volume_texture
+    ), 1.0f);
 }
 )";
 

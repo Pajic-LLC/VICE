@@ -28,6 +28,11 @@ RuntimeVisualQualitySettings runtime_visual_quality_settings(
         settings.screen_space_diffuse_gi_history_weight = 0.0F;
         settings.screen_space_diffuse_gi_depth_tolerance = 0.03F;
         settings.screen_space_diffuse_gi_half_resolution = true;
+        settings.volumetric_clouds = false;
+        settings.cloud_resolution_scale = 1U;
+        settings.cloud_view_steps = 0U;
+        settings.cloud_light_steps = 0U;
+        settings.cloud_history_weight = 0.0F;
         break;
     case RenderQualityTier::automatic:
     case RenderQualityTier::medium:
@@ -48,6 +53,11 @@ RuntimeVisualQualitySettings runtime_visual_quality_settings(
         settings.screen_space_diffuse_gi_history_weight = 0.90F;
         settings.screen_space_diffuse_gi_depth_tolerance = 0.03F;
         settings.screen_space_diffuse_gi_half_resolution = true;
+        settings.volumetric_clouds = true;
+        settings.cloud_resolution_scale = 4U;
+        settings.cloud_view_steps = 12U;
+        settings.cloud_light_steps = 2U;
+        settings.cloud_history_weight = 0.88F;
         break;
     case RenderQualityTier::high:
         settings.screen_space_ambient_occlusion = true;
@@ -67,6 +77,11 @@ RuntimeVisualQualitySettings runtime_visual_quality_settings(
         settings.screen_space_diffuse_gi_history_weight = 0.94F;
         settings.screen_space_diffuse_gi_depth_tolerance = 0.025F;
         settings.screen_space_diffuse_gi_half_resolution = false;
+        settings.volumetric_clouds = true;
+        settings.cloud_resolution_scale = 2U;
+        settings.cloud_view_steps = 32U;
+        settings.cloud_light_steps = 5U;
+        settings.cloud_history_weight = 0.92F;
         break;
     case RenderQualityTier::ultra:
         settings.screen_space_ambient_occlusion = true;
@@ -86,6 +101,11 @@ RuntimeVisualQualitySettings runtime_visual_quality_settings(
         settings.screen_space_diffuse_gi_history_weight = 0.96F;
         settings.screen_space_diffuse_gi_depth_tolerance = 0.02F;
         settings.screen_space_diffuse_gi_half_resolution = false;
+        settings.volumetric_clouds = true;
+        settings.cloud_resolution_scale = 1U;
+        settings.cloud_view_steps = 48U;
+        settings.cloud_light_steps = 8U;
+        settings.cloud_history_weight = 0.95F;
         break;
     }
     return settings;
