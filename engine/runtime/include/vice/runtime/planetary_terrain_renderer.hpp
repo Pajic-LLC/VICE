@@ -8,6 +8,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <array>
 #include <memory>
 #include <span>
 #include <string>
@@ -23,6 +24,7 @@ struct PlanetaryTerrainRenderSettings {
 // separate constant buffer (b1 / Metal buffer 1). Layout matches the PBR
 // scene frame weather block so terrain receives the same cloud shadow.
 struct PlanetaryTerrainWeather {
+    RenderQualityTier atmosphere_tier = RenderQualityTier::medium;
     std::array<float, 4> cloud_shadow_parameters{};
     std::array<float, 4> cloud_shadow_animation{};
     std::array<float, 4> cloud_shadow_camera{};
@@ -31,6 +33,16 @@ struct PlanetaryTerrainWeather {
     std::array<std::array<float, 4>, runtime_weather_layer_count> weather_layer_origin{};
     std::array<float, 4> weather_environment_parameters{};
     std::array<float, 4> weather_planet_center{};
+
+    // Four cascades use the same camera-relative matrices, split distances,
+    // contact-hardening parameters and depth maps as the main PBR receiver.
+    std::array<math::Mat4, 4> sun_shadow_view_projection{};
+    std::array<float, 4> sun_shadow_cascade_splits{};
+    std::array<float, 4> sun_shadow_metadata{};
+    std::array<float, 4> sun_shadow_quality_parameters{};
+    std::array<float, 4> sky_irradiance{};
+    std::array<render::Texture*, 4> sun_shadow_maps{};
+    render::Texture* cloud_volume = nullptr;
 };
 
 struct PlanetaryTerrainMaterial {
@@ -67,7 +79,7 @@ struct PlanetaryTerrainRenderResult {
 // renderer rebases each tile anchor in double precision, then records float
 // camera-space transforms and indexed draws. It owns its shader/pipeline and
 // frame-buffered constant rings; the Device must outlive this object.
-// Terrain lighting refinements, shadow receiving and atmospheric coupling are follow-up work.
+// Uses the runtime's weather, cascaded contact-hardening shadows and cached atmospheric LUTs.
 class PlanetaryTerrainRenderer final {
 public:
     explicit PlanetaryTerrainRenderer(PlanetaryTerrainRenderSettings settings = {});
@@ -87,8 +99,8 @@ public:
     [[nodiscard]] bool valid() const noexcept;
 
     // The caller must have begun the destination HDR render pass and must have
-    // set the frame upload slot for the current in-flight frame. Shadow maps,
-    // atmosphere transmittance and terrain textures can be layered in later.
+    // set the frame upload slot for the current in-flight frame. LUT uploads are
+    // profile-cached and only occur after an atmosphere parameter change.
     [[nodiscard]] PlanetaryTerrainRenderResult draw(
         render::CommandList& commands,
         const PlanetaryTerrainGpuCache& cache,
