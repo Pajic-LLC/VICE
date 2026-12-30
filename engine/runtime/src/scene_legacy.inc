@@ -6052,9 +6052,15 @@ bool RuntimeSceneRenderer::render_legacy(
             0U,
             sizeof(detail::SkyConstants)
         ) ||
-        state_->volumetric_clouds.output() == nullptr ||
+        (state_->volumetric_clouds.output() == nullptr && state_->motion_vectors == nullptr) ||
         !commands->set_graphics_texture(
-            detail::sky_cloud_volume_binding, *state_->volumetric_clouds.output()
+            detail::sky_cloud_volume_binding,
+            // Low tier owns no cloud textures; bind the existing motion-vector
+            // texture at slot 1. The sky shader skips it while
+            // cloud_volume_parameters.x is below 0.5.
+            state_->volumetric_clouds.output() != nullptr
+                ? *state_->volumetric_clouds.output()
+                : *state_->motion_vectors
         ) ||
         (show_panorama &&
             (global_environment.specular == nullptr || global_environment.sampler == nullptr ||

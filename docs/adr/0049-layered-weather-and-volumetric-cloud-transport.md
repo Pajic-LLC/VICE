@@ -22,6 +22,24 @@ The same layer data drives the sky cloud volume and PBR sun transmittance. Preci
 
 Shaders are original VICE implementations. HLSL is the D3D12 source and the paired Metal source is maintained with the same bindings, constants, and algorithm.
 
+## Follow-up decisions (PR #607)
+
+Wind offsets are integrated per layer over WorldClock tick deltas by RuntimeWeatherWindIntegrator, using the trapezoidal rule on the previous and current wind velocity. Both the volumetric path and the Low tier analytic path (make_runtime_cloud_shadow_frame) use the integrated offsets, so changing wind never teleports clouds. A backward clock jump reseeds the integrator from the current tick. Offsets are stored unwrapped and deterministic for a given tick sequence.
+
+Shaders sample the cloud field at position plus the negated wind offset (runtime_cloud_sample_offset_m, wrapped to the noise period). Clouds therefore move with the wind vector in the volumetric Metal and HLSL shaders, the Low tier sky and the PBR analytic shadow.
+
+Altitude and curvature are computed relative to the planet body centre and the local radial up vector. The planet centre is passed in camera-relative form together with the radius and a spherical flag (RuntimeWeatherPlanetFrame). When no planet body exists, the flat-world fallback uses global +Y as up with the configured planetary radius for the curvature term.
+
+Cloud shadows reach every receiver. PBR materials, fallback materials and planetary terrain all evaluate the same analytic cloud shadow term, including planet-aware altitude and local up. Fallback materials receive the weather data appended to their frame constant buffer and convert their global-space positions to camera-relative positions. Terrain binds a separate weather constant buffer at b1 (Metal buffer 1), which does not collide with the per-tile frame at b0, and multiplies its sun term by the cloud shadow. Terrain shades in camera space, so the buffer carries the camera-to-world rotation. Struct sizes and offsets are checked with static_assert against the shader layouts.
+
+Volumetric temporal history resets on weather jumps (runtime_weather_state_jumped) in addition to resize, camera cuts and discontinuities.
+
+Volumetric cloud resources are lazy. Pipelines, constant buffers and fallback textures are created on the first resize for a raymarch tier. Low tier releases them and creates none. On Low the sky pass binds the existing motion-vector texture at slot 1, which the shader does not read while the cloud volume flag is off.
+
+An upload-ring slot mismatch between the cloud constants and the scene frame is reported as a diagnostic and fails the dispatch instead of being skipped silently.
+
+The raymarch computes layer intervals for rays looking up or down, with the camera above, inside or below a layer. The march is clamped to the scene depth reconstructed from the depth buffer, so cloud segments behind opaque geometry are cut and downward rays do not draw clouds through terrain. Compositing clouds below the camera over geometry with depth-aware blending is out of scope for this change and tracked as a follow-up issue.
+
 ## Consequences
 
 Weather can be authored by a game, replayed deterministically, or adapted from external data without embedding a provider or network stack in the engine.
@@ -32,4 +50,4 @@ The medium cost target is 1.5 to 2.5 ms at the runtime's scaled scene resolution
 
 ## Validation
 
-Tests cover preset content, deterministic transition evaluation, quality-tier budgets, frame-ring slot matching, temporal-history reset conditions, clear-sky zero transmittance loss, and near-total direct-sun extinction for a fully covered dense weather profile. Backend shader compilation and native frame-time captures remain CI and hardware validation requirements.
+Tests cover preset content, deterministic transition evaluation, quality-tier budgets, frame-ring slot matching, temporal-history reset conditions, clear-sky zero transmittance loss, and near-total direct-sun extinction for a fully covered dense weather profile. Backend shader compilation and native frame-time captures remain CI and hardware validation requirements. Tests also cover wind integration continuity across wind changes, the CPU-side cloud sample offset direction, planet-frame altitude for spherical and flat worlds, and weather jump detection.

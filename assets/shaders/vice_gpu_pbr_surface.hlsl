@@ -1155,12 +1155,12 @@ float3 vice_environment_source_0(
     const float3 diffuse_response = kd * albedo * occlusion * metadata.w;
     diffuse_gi = max(gi_sample.rgb, 0.0) * diffuse_response * gi_reliability;
     const float weather_ambient = saturate(weather_environment_parameters.z);
-    diffuse_environment = raster_diffuse_irradiance * ray_ambient_occlusion *
-        diffuse_response * (1.0 - gi_reliability) * weather_ambient;
-    specular_environment = specular * fresnel * metadata.w *
-        lerp(0.58, weather_ambient, 0.78);
-    fallback_specular = raster_specular * fresnel * metadata.w *
-        fallback_weights.y * lerp(0.58, weather_ambient, 0.78);
+    diffuse_environment = raster_diffuse_irradiance * ray_ambient_occlusion * diffuse_response * (1.0 - gi_reliability);
+    diffuse_environment *= weather_ambient;
+    specular_environment = specular * fresnel * metadata.w;
+    specular_environment *= lerp(0.58, weather_ambient, 0.78);
+    fallback_specular = raster_specular * fresnel * metadata.w * fallback_weights.y;
+    fallback_specular *= lerp(0.58, weather_ambient, 0.78);
     // The ray buffers are scene-linear radiance. Reconstructed hits already
     // include the lights and environment that illuminated the previous frame.
     return diffuse_gi + diffuse_environment + specular_environment;
@@ -1194,7 +1194,8 @@ ViceProbeLighting vice_local_probe_lighting(
     [branch] if (residual.x > 0.0 && any(diffuse_response != 0.0)) {
         const float3 diffuse = irradiance.SampleLevel(
             environment_sampler, vice_environment_uv(normal, metadata.y), 0.0).rgb * (metadata.x / VICE_PI);
-        lighting.diffuse = diffuse * diffuse_response * saturate(weather_environment_parameters.z);
+        lighting.diffuse = diffuse * diffuse_response;
+        lighting.diffuse *= saturate(weather_environment_parameters.z);
     }
     [branch] if (residual.y > 0.0) {
         const float3 projected = vice_box_project_direction(

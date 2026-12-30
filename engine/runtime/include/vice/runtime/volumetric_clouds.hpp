@@ -73,6 +73,8 @@ public:
 
 private:
     struct State;
+    // Creates raymarch pipelines, constants and fallback textures on demand.
+    [[nodiscard]] bool ensure_resources(std::string* diagnostics);
     std::unique_ptr<State> state_;
 };
 

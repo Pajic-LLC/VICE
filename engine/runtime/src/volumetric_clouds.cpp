@@ -280,6 +280,25 @@ bool RuntimeVolumetricCloudPass::initialize(
         return false;
     }
 
+    // Lazy: raymarch pipelines, constant buffers and fallback textures are
+    // created on the first resize for a raymarch tier. Low tier never
+    // allocates volumetric cloud resources.
+    state_->device = &device;
+    state_->available = true;
+    if (diagnostics != nullptr) diagnostics->clear();
+    return true;
+}
+
+bool RuntimeVolumetricCloudPass::ensure_resources(std::string* const diagnostics) {
+    if (state_ == nullptr || state_->device == nullptr || !state_->available) {
+        set_diagnostics(diagnostics, "Volumetric cloud pass is not initialized.");
+        return false;
+    }
+    if (state_->trace_pipeline && state_->upsample_pipeline && state_->constants &&
+        state_->fallback_radiance && state_->fallback_depth && state_->fallback_motion) {
+        return true;
+    }
+    render::Device& device = *state_->device;
     const bool metal = device.backend() == render::Backend::metal;
     render::ShaderModuleDesc trace_desc;
     trace_desc.stage = render::ShaderStage::compute;
@@ -337,7 +356,6 @@ bool RuntimeVolumetricCloudPass::initialize(
         return false;
     }
 
-    state_->device = &device;
     state_->trace_shader = std::move(trace_shader);
     state_->upsample_shader = std::move(upsample_shader);
     state_->trace_pipeline = std::move(trace_pipeline);
@@ -376,6 +394,17 @@ bool RuntimeVolumetricCloudPass::resize(
     }
 
     if (!quality.raymarch) {
+        // Low tier releases every volumetric resource, including lazily
+        // created pipelines, constant buffers and fallback textures.
+        state_->trace_shader.reset();
+        state_->upsample_shader.reset();
+        state_->trace_pipeline.reset();
+        state_->upsample_pipeline.reset();
+        state_->constants.reset();
+        state_->fallback_radiance.reset();
+        state_->fallback_depth.reset();
+        state_->fallback_motion.reset();
+        state_->published = false;
         for (auto& texture : state_->history) texture.reset();
         for (auto& texture : state_->history_depth) texture.reset();
         state_->output.reset();
@@ -387,6 +416,10 @@ bool RuntimeVolumetricCloudPass::resize(
         reset_history();
         if (diagnostics != nullptr) diagnostics->clear();
         return true;
+    }
+
+    if (!ensure_resources(diagnostics)) {
+        return false;
     }
 
     const std::uint32_t scale = std::max(quality.resolution_scale, 1U);

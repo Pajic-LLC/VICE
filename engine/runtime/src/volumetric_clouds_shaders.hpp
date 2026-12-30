@@ -432,6 +432,19 @@ void vice_volumetric_cloud_trace_cs(uint3 id : SV_DispatchThreadID) {
             }
         }
         ray_end = min(ray_end, 250000.0);
+        // Depth clamp: never march past scene geometry. Clouds below the
+        // camera are still composited without per-sample depth (follow-up
+        // depth-aware composite), but segments behind opaque surfaces are cut.
+        if (device_depth < 0.999999) {
+            const float near_plane = max(camera_position_near.w, 0.0001);
+            const float far_plane = max(camera_forward_far.w, near_plane + 1.0);
+            const float view_depth = near_plane * far_plane /
+                max(far_plane - device_depth * (far_plane - near_plane), 0.0001);
+            const float ray_cosine = max(dot(ray_direction, camera_forward_far.xyz), 0.0001);
+            const float scene_distance = view_depth / ray_cosine;
+            ray_start = min(ray_start, scene_distance);
+            ray_end = min(ray_end, scene_distance);
+        }
     }
 
     float opacity = 0.0;
@@ -873,6 +886,17 @@ kernel void vice_volumetric_cloud_trace_cs(
             }
         }
         ray_end = min(ray_end, 250000.0f);
+        // Depth clamp: never march past scene geometry.
+        if (device_depth < 0.999999f) {
+            const float near_plane = max(frame.camera_position_near.w, 0.0001f);
+            const float far_plane = max(frame.camera_forward_far.w, near_plane + 1.0f);
+            const float view_depth = near_plane * far_plane /
+                max(far_plane - device_depth * (far_plane - near_plane), 0.0001f);
+            const float ray_cosine = max(dot(ray_direction, frame.camera_forward_far.xyz), 0.0001f);
+            const float scene_distance = view_depth / ray_cosine;
+            ray_start = min(ray_start, scene_distance);
+            ray_end = min(ray_end, scene_distance);
+        }
     }
 
     float opacity = 0.0f;
@@ -908,7 +932,7 @@ kernel void vice_volumetric_cloud_trace_cs(
                 uint2(previous_uv * float2(trace_width, trace_height)),
                 uint2(trace_width - 1u, trace_height - 1u)
             );
-            const float old_depth = cloud_depth_history.read(previous_pixel);
+            const float old_depth = cloud_depth_history.read(previous_pixel).x;
             const bool depth_match = abs(old_depth - device_depth) <= 0.025f ||
                 (old_depth > 0.999f && device_depth > 0.999f);
             if (depth_match) {
@@ -953,7 +977,7 @@ kernel void vice_volumetric_cloud_upsample_cs(
             const int2 coordinate = clamp(
                 base + int2(x, y), int2(0), int2((int)trace_width - 1, (int)trace_height - 1)
             );
-            const float sample_depth = cloud_depth_history.read(uint2(coordinate));
+            const float sample_depth = cloud_depth_history.read(uint2(coordinate)).x;
             const float depth_delta = abs(sample_depth - current_depth);
             const float bilinear = (x == 0 ? 1.0f - fraction.x : fraction.x) *
                 (y == 0 ? 1.0f - fraction.y : fraction.y);
