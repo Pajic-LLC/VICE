@@ -90,8 +90,9 @@ struct PlanetaryTerrainWeatherConstants {
     float sun_shadow_cascade_splits[4]{};
     float sun_shadow_metadata[4]{};
     float sun_shadow_quality_parameters[4]{};
+    float sky_irradiance[4]{};
 };
-static_assert(sizeof(PlanetaryTerrainWeatherConstants) == 672U);
+static_assert(sizeof(PlanetaryTerrainWeatherConstants) == 688U);
 static_assert(offsetof(PlanetaryTerrainWeatherConstants, weather_layer_parameters) == 48U);
 static_assert(offsetof(PlanetaryTerrainWeatherConstants, weather_planet_center) == 304U);
 static_assert(offsetof(PlanetaryTerrainWeatherConstants, camera_to_world_rows) == 320U);
@@ -99,6 +100,7 @@ static_assert(offsetof(PlanetaryTerrainWeatherConstants, sun_shadow_view_project
 static_assert(offsetof(PlanetaryTerrainWeatherConstants, sun_shadow_cascade_splits) == 624U);
 static_assert(offsetof(PlanetaryTerrainWeatherConstants, sun_shadow_metadata) == 640U);
 static_assert(offsetof(PlanetaryTerrainWeatherConstants, sun_shadow_quality_parameters) == 656U);
+static_assert(offsetof(PlanetaryTerrainWeatherConstants, sky_irradiance) == 672U);
 static_assert(sizeof(PlanetaryTerrainWeatherConstants) <= 3U * constant_stride);
 
 constexpr render::ShaderBindingKey terrain_weather_binding{
@@ -213,6 +215,7 @@ cbuffer PlanetaryTerrainWeather : register(b1, space0) {
     float4 sun_shadow_cascade_splits;
     float4 sun_shadow_metadata;
     float4 sun_shadow_quality_parameters;
+    float4 sky_irradiance;
 };
 Texture2D<float4> atmosphere_transmittance : register(t0, space0);
 Texture2D<float4> atmosphere_multiscatter : register(t1, space0);
@@ -548,6 +551,7 @@ struct PlanetaryTerrainWeather {
     float4 sun_shadow_cascade_splits;
     float4 sun_shadow_metadata;
     float4 sun_shadow_quality_parameters;
+    float4 sky_irradiance;
 };
 
 float vice_cloud_hash(float2 p, constant PlanetaryTerrainWeather& f) {
@@ -1518,6 +1522,7 @@ PlanetaryTerrainRenderResult PlanetaryTerrainRenderer::draw(
         }
         copy4(weather_constants.sun_shadow_metadata, weather->sun_shadow_metadata);
         copy4(weather_constants.sun_shadow_quality_parameters, weather->sun_shadow_quality_parameters);
+        copy4(weather_constants.sky_irradiance, weather->sky_irradiance);
     }
     // Rows of the camera-to-world rotation (transpose of world-to-camera).
     const math::Mat4& world_to_camera = camera.world_to_camera_rotation;
