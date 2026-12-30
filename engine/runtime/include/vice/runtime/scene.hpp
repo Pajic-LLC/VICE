@@ -16,6 +16,7 @@
 #include <vice/runtime/ray_tracing_telemetry.hpp>
 #include <vice/runtime/visibility.hpp>
 #include <vice/runtime/visual_quality.hpp>
+#include <vice/world/planetary_terrain.hpp>
 #include <vice/world/world.hpp>
 
 #include <array>
@@ -496,6 +497,17 @@ public:
 
     [[nodiscard]] bool set_resource_budgets(
         RuntimeRenderResourceBudgets budgets,
+        std::string* diagnostics = nullptr
+    );
+
+    // Submit the currently resident planetary terrain leaves. Meshes are
+    // converted to tile-local float geometry and use the ordinary resident
+    // mesh upload/draw path. Pass an empty span to clear planetary terrain.
+    [[nodiscard]] bool set_planetary_terrain_tiles(
+        const world::PlanetaryBodyDesc& body,
+        const world::PlanetaryBodyPose& pose,
+        std::span<const std::shared_ptr<const world::PlanetaryTerrainMesh>> tiles,
+        std::optional<world::ResourceId> material = std::nullopt,
         std::string* diagnostics = nullptr
     );
 
