@@ -1484,6 +1484,7 @@ public:
     std::array<float, render::max_frames_in_flight> atmosphere_turbidity{};
     std::array<RenderQualityTier, render::max_frames_in_flight> atmosphere_tier{};
     std::unique_ptr<render::Texture> empty_cloud_volume;
+    std::unique_ptr<render::Texture> empty_sun_shadow;
 };
 
 PlanetaryTerrainRenderer::PlanetaryTerrainRenderer(
@@ -1634,6 +1635,23 @@ bool PlanetaryTerrainRenderer::initialize(
             std::as_bytes(std::span{clear_cloud}),
             4U * sizeof(std::uint16_t), 0U)) {
         set_diagnostics(diagnostics, "Could not initialize terrain cloud fallback texture.");
+        return false;
+    }
+    render::TextureDesc shadow_fallback_desc;
+    shadow_fallback_desc.width = 1U;
+    shadow_fallback_desc.height = 1U;
+    shadow_fallback_desc.format = render::TextureFormat::r32_float;
+    shadow_fallback_desc.usage = render::TextureUsage::sampled | render::TextureUsage::copy_destination;
+    shadow_fallback_desc.debug_name = "VICE planetary terrain lit shadow fallback";
+    impl_->empty_sun_shadow = device.create_texture(shadow_fallback_desc);
+    if (!impl_->empty_sun_shadow) {
+        set_diagnostics(diagnostics, "Could not allocate terrain sun-shadow fallback texture.");
+        return false;
+    }
+    const std::array<float, 1U> lit_shadow{1.0F};
+    if (!impl_->empty_sun_shadow->write_2d(
+            std::as_bytes(std::span{lit_shadow}), sizeof(float), 0U)) {
+        set_diagnostics(diagnostics, "Could not initialize terrain sun-shadow fallback texture.");
         return false;
     }
     impl_->vertex_shader = std::move(vertex_shader);
@@ -1878,14 +1896,14 @@ PlanetaryTerrainRenderResult PlanetaryTerrainRenderer::draw(
         return result;
     }
 
-    if (weather != nullptr) {
-        for (std::size_t cascade = 0U; cascade < terrain_shadow_bindings.size(); ++cascade) {
-            if (weather->sun_shadow_maps[cascade] != nullptr &&
-                !commands.set_graphics_texture(terrain_shadow_bindings[cascade],
-                    *weather->sun_shadow_maps[cascade])) {
-                result.diagnostics = "Could not bind a planetary terrain sun-shadow cascade.";
-                return result;
-            }
+    for (std::size_t cascade = 0U; cascade < terrain_shadow_bindings.size(); ++cascade) {
+        render::Texture* const shadow_map = weather != nullptr
+            ? weather->sun_shadow_maps[cascade] : nullptr;
+        if (!commands.set_graphics_texture(
+                terrain_shadow_bindings[cascade],
+                shadow_map != nullptr ? *shadow_map : *impl_->empty_sun_shadow)) {
+            result.diagnostics = "Could not bind a planetary terrain sun-shadow cascade.";
+            return result;
         }
     }
     for (const auto& draw : prepared) {
