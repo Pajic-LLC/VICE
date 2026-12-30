@@ -77,6 +77,12 @@ bool apply_render_quality_tier(
     options.ray_reflections = full_ray_tracing;
     options.ray_ambient_occlusion = full_ray_tracing;
     options.screen_space_ambient_occlusion = true;
+    options.screen_space_reflections = false;
+    if (const char* requested = std::getenv("VICE_SCREEN_SPACE_REFLECTIONS")) {
+        options.screen_space_reflections =
+            std::string_view{requested} == "1" || std::string_view{requested} == "true" ||
+            std::string_view{requested} == "on";
+    }
     options.build_ray_scene = full_ray_tracing;
     options.temporal_antialiasing = tier != RenderQualityTier::low;
     options.local_reflection_probes = tier != RenderQualityTier::low;

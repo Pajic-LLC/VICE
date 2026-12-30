@@ -384,6 +384,7 @@ struct RuntimeRenderDiagnostics {
     bool reflection_hit_history = true;
     bool ray_ambient_occlusion = true;
     bool screen_space_ambient_occlusion = true;
+    bool screen_space_reflections = false;
     bool temporal_antialiasing = true;
     bool reactive_transparency = true;
     bool local_reflection_probes = true;

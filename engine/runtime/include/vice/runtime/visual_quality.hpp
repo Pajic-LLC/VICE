@@ -17,6 +17,10 @@ struct RuntimeVisualQualitySettings {
     std::uint32_t ssao_step_count = 4U;
     float ssao_radius_meters = 0.85F;
     float ssao_intensity = 1.15F;
+    bool screen_space_reflections = false;
+    bool ssr_half_resolution = false;
+    std::uint32_t ssr_step_count = 16U;
+    float ssr_max_roughness = 0.42F;
 };
 
 [[nodiscard]] RuntimeVisualQualitySettings runtime_visual_quality_settings(

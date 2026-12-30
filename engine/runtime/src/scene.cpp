@@ -10,12 +10,16 @@
 #include <vice/runtime/ray_ambient_occlusion_denoise.hpp>
 #include <vice/runtime/ray_ambient_occlusion_temporal.hpp>
 #include <vice/runtime/screen_space_ambient_occlusion.hpp>
+#include <vice/runtime/screen_space_reflections.hpp>
 #include <vice/runtime/ray_tracing_scene_executor.hpp>
 #include <vice/runtime/render_streaming.hpp>
 
 #include "runtime_light_transform.hpp"
 #include "vehicle_lamp_projection.hpp"
 #include <vice/runtime/scene.hpp>
+
+#include <cstdlib>
+#include <string_view>
 #include <vice/runtime/presentation_proxy_session.hpp>
 #include <vice/runtime/skinning.hpp>
 #include <vice/runtime/virtual_geometry.hpp>
@@ -167,6 +171,39 @@ extern thread_local RuntimeRayAmbientOcclusionRenderContext*
     const render::ShaderBindingKey& binding,
     render::Texture& texture
 ) noexcept;
+
+[[nodiscard]] bool runtime_screen_space_reflections_needed_for(
+    const RuntimeSceneRenderer& renderer
+) noexcept;
+[[nodiscard]] bool runtime_screen_space_reflections_after_motion(
+    RuntimeSceneRenderer& renderer,
+    render::Device& device,
+    render::CommandList& commands,
+    render::Texture* camera_depth,
+    render::Texture* previous_scene_color,
+    render::Texture* surface_guide,
+    render::Texture* motion_vectors,
+    render::Texture* previous_depth,
+    const RuntimeCameraView& camera,
+    float jitter_x_ndc,
+    float jitter_y_ndc,
+    platform::WindowMetrics metrics,
+    bool history_valid,
+    std::uint32_t frame_index,
+    const math::Mat4& previous_view_projection,
+    std::string* diagnostics
+);
+void runtime_screen_space_reflections_begin_frame(RuntimeSceneRenderer& renderer) noexcept;
+[[nodiscard]] render::Texture* runtime_screen_space_reflection_radiance(
+    const RuntimeSceneRenderer* owner
+) noexcept;
+[[nodiscard]] render::Texture* runtime_screen_space_reflection_fallback(
+    const RuntimeSceneRenderer* owner
+) noexcept;
+[[nodiscard]] render::Texture* runtime_screen_space_reflection_bindable_fallback(
+    RuntimeSceneRenderer& renderer,
+    render::Device& device
+);
 } // namespace vice::runtime::detail
 
 #define build_runtime_render_resident_scene(...) \
@@ -957,6 +994,182 @@ thread_local RuntimeScreenSpaceAmbientOcclusionSceneState screen_space_ao_scene_
     state.pass = std::make_unique<RuntimeScreenSpaceAmbientOcclusionPass>();
     return state.pass->initialize(device, diagnostics);
 }
+
+} // namespace
+} // namespace vice::runtime
+
+namespace vice::runtime::detail {
+
+struct RuntimeScreenSpaceReflectionsSceneState {
+    void* owner = nullptr;
+    render::Device* device = nullptr;
+    std::unique_ptr<RuntimeScreenSpaceReflectionsPass> pass;
+    std::unique_ptr<render::Texture> zero_fallback;
+};
+thread_local RuntimeScreenSpaceReflectionsSceneState screen_space_reflections_scene_state;
+
+[[nodiscard]] bool ensure_screen_space_reflections_pass(
+    void* const owner,
+    render::Device& device,
+    std::string* const diagnostics
+) {
+    auto& state = screen_space_reflections_scene_state;
+    if (state.owner == owner && state.device == &device && state.pass != nullptr) {
+        if (diagnostics != nullptr) diagnostics->clear();
+        return true;
+    }
+    state.pass.reset();
+    state.owner = owner;
+    state.device = &device;
+    state.pass = std::make_unique<RuntimeScreenSpaceReflectionsPass>();
+    return state.pass->initialize(device, diagnostics);
+}
+
+[[nodiscard]] bool runtime_screen_space_reflections_needed_for(
+    const RuntimeSceneRenderer& renderer
+) noexcept {
+    const bool ray_reflections_active =
+        renderer.render_diagnostics().ray_reflections &&
+        renderer.device_capabilities().ray_tracing;
+    const char* const requested = std::getenv("VICE_SCREEN_SPACE_REFLECTIONS");
+    const bool env_enabled = requested != nullptr &&
+        (std::string_view{requested} == "1" || std::string_view{requested} == "true" ||
+         std::string_view{requested} == "on");
+    return runtime_screen_space_reflections_needed(
+        ray_reflections_active,
+        renderer.render_diagnostics().screen_space_reflections || env_enabled
+    );
+}
+
+[[nodiscard]] bool runtime_screen_space_reflections_after_motion(
+    RuntimeSceneRenderer& renderer,
+    render::Device& device,
+    render::CommandList& commands,
+    render::Texture* camera_depth,
+    render::Texture* previous_scene_color,
+    render::Texture* surface_guide,
+    render::Texture* motion_vectors,
+    render::Texture* previous_depth,
+    const RuntimeCameraView& camera,
+    float jitter_x_ndc,
+    float jitter_y_ndc,
+    platform::WindowMetrics metrics,
+    bool history_valid,
+    std::uint32_t frame_index,
+    const math::Mat4& previous_view_projection,
+    std::string* diagnostics
+) {
+    if (screen_space_reflections_scene_state.owner == &renderer &&
+        screen_space_reflections_scene_state.pass != nullptr) {
+        screen_space_reflections_scene_state.pass->unpublish();
+    }
+    if (!runtime_screen_space_reflections_needed_for(renderer) || camera_depth == nullptr ||
+        previous_scene_color == nullptr) {
+        return true;
+    }
+    if (!ensure_screen_space_reflections_pass(&renderer, device, diagnostics)) return false;
+    auto& state = screen_space_reflections_scene_state;
+    if (state.pass == nullptr || !state.pass->available()) return true;
+    const auto quality = renderer.visual_quality();
+    if (!state.pass->resize(
+            metrics.drawable_width,
+            metrics.drawable_height,
+            quality.ssr_half_resolution,
+            diagnostics
+        )) {
+        return false;
+    }
+    const RuntimeRayReflectionsCamera ssr_camera{
+        .position = {},
+        .forward = camera.forward,
+        .up = camera.up,
+        .vertical_fov_radians = camera.camera.vertical_fov_radians,
+        .aspect_ratio = camera.aspect_ratio,
+        .near_plane = camera.camera.near_plane,
+        .far_plane = camera.camera.far_plane,
+        .jitter_x_ndc = jitter_x_ndc,
+        .jitter_y_ndc = jitter_y_ndc,
+    };
+    const auto constants = make_runtime_screen_space_reflections_constants(
+        ssr_camera,
+        metrics.drawable_width,
+        metrics.drawable_height,
+        quality,
+        frame_index,
+        history_valid,
+        surface_guide != nullptr,
+        quality.ssr_half_resolution,
+        previous_view_projection
+    );
+    if (!constants.has_value()) {
+        if (diagnostics != nullptr) {
+            *diagnostics = "VICE Runtime could not build screen-space reflection constants.";
+        }
+        return false;
+    }
+    return state.pass->dispatch(
+        commands,
+        *camera_depth,
+        *previous_scene_color,
+        surface_guide,
+        motion_vectors,
+        previous_depth,
+        *constants,
+        diagnostics
+    );
+}
+
+void runtime_screen_space_reflections_begin_frame(RuntimeSceneRenderer& renderer) noexcept {
+    auto& state = screen_space_reflections_scene_state;
+    if (state.owner == &renderer && state.pass != nullptr) state.pass->unpublish();
+}
+
+[[nodiscard]] render::Texture* runtime_screen_space_reflection_radiance(
+    const RuntimeSceneRenderer* owner
+) noexcept {
+    const auto& state = screen_space_reflections_scene_state;
+    if (owner == nullptr || state.owner != owner || state.pass == nullptr) return nullptr;
+    return state.pass->radiance();
+}
+
+[[nodiscard]] render::Texture* runtime_screen_space_reflection_fallback(
+    const RuntimeSceneRenderer* owner
+) noexcept {
+    const auto& state = screen_space_reflections_scene_state;
+    if (owner == nullptr || state.owner != owner || state.pass == nullptr) return nullptr;
+    return state.pass->fallback_radiance();
+}
+
+[[nodiscard]] render::Texture* runtime_screen_space_reflection_bindable_fallback(
+    RuntimeSceneRenderer& renderer,
+    render::Device& device
+) {
+    auto& state = screen_space_reflections_scene_state;
+    if (state.zero_fallback != nullptr && state.device == &device) {
+        return state.zero_fallback.get();
+    }
+    render::TextureDesc desc;
+    desc.width = 1U;
+    desc.height = 1U;
+    desc.format = render::TextureFormat::rgba16_float;
+    desc.usage = render::TextureUsage::sampled | render::TextureUsage::copy_destination;
+    desc.debug_name = "VICE Runtime screen-space reflection zero fallback";
+    state.zero_fallback = device.create_texture(desc);
+    const std::array<std::byte, 8> zeros{};
+    if (state.zero_fallback == nullptr ||
+        !state.zero_fallback->write_2d(zeros, 8U, 0U)) {
+        state.zero_fallback.reset();
+        return nullptr;
+    }
+    state.device = &device;
+    (void)renderer;
+    return state.zero_fallback.get();
+}
+
+} // namespace vice::runtime::detail
+
+namespace vice::runtime {
+namespace {
 
 [[nodiscard]] bool ensure_directional_ray_shadow_pass(
     void* const owner,

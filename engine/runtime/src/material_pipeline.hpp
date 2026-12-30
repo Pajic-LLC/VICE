@@ -32,6 +32,7 @@ struct RuntimeMaterialBinding {
     std::uint32_t point_shadow_texture_binding_base = 5U;
     std::uint32_t environment_source_count = 0U;
     std::uint32_t environment_brdf_mask = 0U;
+    bool screen_space_reflection_binding = false;
     bool authored_tangent_stream = false;
 };
 

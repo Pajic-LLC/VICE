@@ -327,6 +327,7 @@ int capture(char** argv, bool timing_only, bool gameplay) {
             else if (effect == "local-probes") options.local_reflection_probes = false;
             else if (effect == "point-shadow-cache") options.point_shadow_cache = false;
             else if (effect == "blending") options.blended_surfaces = false;
+            else if (effect == "ssr") options.screen_space_reflections = false;
             else if (effect == "gi") gi.enabled = false;
             else if (effect == "gi-history") gi.temporal_history_weight = 0.0F;
             else if (effect == "ray-shadows")

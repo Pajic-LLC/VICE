@@ -817,7 +817,13 @@ float3 vice_environment_source_0(
         saturate(roughness_value) * metadata.z
     ).rgb * metadata.x * ray_ambient_occlusion * specular_scale;
     float traced_weight;
-    const float3 specular = vice_runtime_reflection_specular(pixel_position, raster_specular, traced_weight);
+    float3 specular = vice_runtime_reflection_specular(pixel_position, raster_specular, traced_weight);
+    // SSR publishes enable value 2. Traced reflections keep the original replacement.
+    if (ambient_occlusion_metadata.y >= 1.5) {
+        const float ssr_fade = 1.0 - smoothstep(0.28, 0.48, roughness_value);
+        specular = lerp(raster_specular, specular, ssr_fade);
+        traced_weight *= ssr_fade;
+    }
     fallback_weights = 1.0 - float2(gi_reliability, traced_weight);
     const float2 brdf = environment_brdf_0.Sample(
         environment_sampler, float2(saturate(normal_view), saturate(roughness_value))
