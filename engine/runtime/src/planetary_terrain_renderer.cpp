@@ -603,7 +603,7 @@ float4 vice_planetary_terrain_fs(PlanetaryTerrainVertexOut input) : SV_Target0 {
     const float cloud_shadow = vice_cloud_shadow_visibility(world_position, world_light);
     const float sun_shadow = vice_terrain_contact_shadow(world_position, max(-input.camera_position.z, 0.0));
     const float normalized_turbidity = saturate(weather_environment_parameters.y);
-    const float mie_turbidity_scale = clamp(1.0 + 7.0 * normalized_turbidity, 1.0, 8.0);
+    const float mie_turbidity_scale = clamp((1.0 + 7.0 * normalized_turbidity) / 2.0, 0.25, 8.0);
     const float3 solar_transmittance = (spherical && sky_irradiance.w < 0.5)
         ? vice_terrain_lut_sample(atmosphere_transmittance, terrain_height,
             dot(world_light, local_up))
@@ -1108,7 +1108,7 @@ fragment float4 vice_planetary_terrain_fs(
     const float sun_shadow = vice_terrain_contact_shadow(world_position, max(-input.camera_position.z, 0.0f),
         weather, shadow0, shadow1, shadow2, shadow3);
     const float normalized_turbidity = clamp(weather.weather_environment_parameters.y, 0.0f, 1.0f);
-    const float mie_turbidity_scale = clamp(1.0f + 7.0f * normalized_turbidity, 1.0f, 8.0f);
+    const float mie_turbidity_scale = clamp((1.0f + 7.0f * normalized_turbidity) / 2.0f, 0.25f, 8.0f);
     const float3 solar_transmittance = (spherical && weather.sky_irradiance.w < 0.5f)
         ? vice_terrain_lut_sample(atmosphere_transmittance, terrain_height,
             dot(world_light, local_up))

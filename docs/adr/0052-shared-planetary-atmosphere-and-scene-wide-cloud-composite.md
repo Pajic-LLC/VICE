@@ -29,14 +29,14 @@ Terrain, GPU PBR, fallback materials, sky, and volumetric-cloud lighting consume
 - View rays and points remain camera-relative until the relevant radial altitude and LUT coordinates are evaluated.
 - Transmittance from camera to point is evaluated as the ratio of the camera-to-top and point-to-top LUT values, clamped to [0, 1].
 - Mie phase uses `dot(ray, sun_direction)`, with the shared g=0.76 phase term.
-- Normalized weather turbidity is mapped into [1, 8] before the Mie density scale is applied.
+- Normalized weather turbidity is mapped into [1, 8] as `1 + 7 * turbidity` and divided by 2.0 (clamped to [0.25, 8.0]) for the Mie density scale, matching `planetary_atmosphere.cpp` across every consumer.
 - Multi-scatter is sampled from the same atmosphere LUT and added to the single-scattering aerial term.
 
 The non-spherical and Low-tier analytic fallbacks remain available. Low tier uses an analytic spherical aerial model for opaque materials and clouds; it does not allocate or sample planetary LUTs.
 
 ### Scene-wide cloud composite
 
-The volumetric-cloud pass runs after the opaque depth prepass. Enabling volumetric cloud raymarch forces this prepass even when SSR/SSGI and other depth consumers are disabled. The prepass includes GPU-PBR meshes, fallback meshes, and the planetary-terrain depth draw. Cloud trace receives that full-resolution scene depth, current motion vectors, and the two scene-owned atmosphere LUTs. Its existing temporal reprojection and rejection rules remain in the trace/upsample path.
+The volumetric-cloud pass runs after the opaque depth prepass and before the sky and opaque color passes so every opaque material path can composite clouds in a single main color pass. The depth prepass is gated strictly on `cloud_quality.raymarch` (zero prepass cost from clouds on Low tier). On Medium/High/Ultra where SSR, SSGI, or ray AO are enabled, the prepass is already active and reused with zero additional geometry pass; when all other depth consumers are disabled while volumetric clouds are enabled, the depth-only prepass runs once so early-Z can also reject overdraw in the main opaque color pass. Cloud trace receives that full-resolution scene depth, current motion vectors, and the two scene-owned atmosphere LUTs, preserving existing temporal reprojection and rejection rules. Opaque GPU-PBR and fallback cloud compositing is gated on `cloud_quality.raymarch && volumetric_clouds.published() && volumetric_clouds.output() != nullptr` so unpublished cloud states never sample a fallback environment texture.
 
 The full-resolution cloud output stores premultiplied cloud radiance masked by scene-depth visibility:
 

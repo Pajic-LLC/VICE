@@ -469,7 +469,7 @@ void vice_planetary_opaque_aerial_transport(
     const float3 camera_up = normalize(-weather_planet_center.xyz);
     const float3 local_up = normalize(point_from_centre);
     const float3 sun_direction = normalize(atmosphere_sun_direction_intensity.xyz);
-    const float turbidity = clamp((1.0 + 7.0 * saturate(weather_environment_parameters.y)), 0.25, 8.0);
+    const float turbidity = clamp((1.0 + 7.0 * saturate(weather_environment_parameters.y)) / 2.0, 0.25, 8.0);
     if (cloud_shadow_camera.w >= 0.5) {
         const float3 from_camera = vice_pbr_atmosphere_lut_sample(
             atmosphere_transmittance_lut, camera_altitude, dot(ray, camera_up));
@@ -1528,7 +1528,8 @@ float4 vice_gpu_pbr_fs(VertexOut input, bool front_face : SV_IsFrontFace) : SV_T
     }
 
     if (cloud_shadow_camera.z >= 0.5) {
-        const uint cloud_width, cloud_height;
+        uint cloud_width = 1u;
+        uint cloud_height = 1u;
         scene_cloud_volume.GetDimensions(cloud_width, cloud_height);
         const int2 pixel = clamp(int2(input.position.xy), int2(0, 0),
             int2(max((int)cloud_width - 1, 0), max((int)cloud_height - 1, 0)));

@@ -4951,7 +4951,8 @@ bool RuntimeSceneRenderer::render_legacy(
         gpu_pbr_constants.cloud_shadow_camera[0] = static_cast<float>(camera_global_position.y);
         gpu_pbr_constants.cloud_shadow_camera[1] =
             cloud_shadow_frame.visible ? 1.0F : 0.0F;
-        gpu_pbr_constants.cloud_shadow_camera[2] = cloud_quality.raymarch ? 1.0F : 0.0F;
+        // Patched after volumetric_clouds.dispatch once published() is known.
+        gpu_pbr_constants.cloud_shadow_camera[2] = 0.0F;
         gpu_pbr_constants.cloud_shadow_camera[3] = atmosphere_gpu.lut_enabled ? 1.0F : 0.0F;
         for (std::size_t layer_index = 0U; layer_index < runtime_weather_layer_count; ++layer_index) {
             const auto& layer = weather_frame.state.layers[layer_index];
@@ -5924,6 +5925,20 @@ bool RuntimeSceneRenderer::render_legacy(
         )) {
         return false;
     }
+    const bool scene_cloud_composite_active =
+        cloud_quality.raymarch &&
+        state_->volumetric_clouds.published() &&
+        state_->volumetric_clouds.output() != nullptr;
+    if (state_->gpu_pbr_frame != nullptr) {
+        const float cloud_composite_flag = scene_cloud_composite_active ? 1.0F : 0.0F;
+        if (!state_->gpu_pbr_frame->write(
+                offsetof(GpuPbrSceneConstants, cloud_shadow_camera) + 2U * sizeof(float),
+                std::as_bytes(std::span{&cloud_composite_flag, 1})
+            )) {
+            set_diagnostics(diagnostics, "VICE Runtime could not update GPU PBR cloud composite flag.");
+            return false;
+        }
+    }
     const auto lit_constants = make_gpu_pbr_scene_constants(
         view_projection, runtime_camera, runtime_lights, shadow_view,
         point_shadow_views, atmosphere, global_environment
@@ -5964,7 +5979,7 @@ bool RuntimeSceneRenderer::render_legacy(
     fallback_frame.cloud_shadow_animation[3] = static_cast<float>(camera_global_position.z);
     fallback_frame.cloud_shadow_camera[0] = static_cast<float>(camera_global_position.y);
     fallback_frame.cloud_shadow_camera[1] = cloud_shadow_frame.visible ? 1.0F : 0.0F;
-    fallback_frame.cloud_shadow_camera[2] = cloud_quality.raymarch ? 1.0F : 0.0F;
+    fallback_frame.cloud_shadow_camera[2] = scene_cloud_composite_active ? 1.0F : 0.0F;
     fallback_frame.cloud_shadow_camera[3] = atmosphere_gpu.lut_enabled ? 1.0F : 0.0F;
     for (std::size_t layer_index = 0U; layer_index < runtime_weather_layer_count; ++layer_index) {
         const auto& layer = weather_frame.state.layers[layer_index];

@@ -309,20 +309,40 @@ int main() {
     assert(commands.pipeline_binds == 1U);
     assert(commands.constant_binds == 2U);
     assert(commands.texture_binds == 7U);
-    // 2 fallback textures from initialize + 2 cached LUTs for upload slot 0.
+    // Terrain no longer allocates its own LUTs; only the 2 fallback textures
+    // from initialize() exist on the terrain renderer.
     const std::uint32_t textures_after_first_draw = device.created_textures;
-    assert(textures_after_first_draw == 4U);
+    assert(textures_after_first_draw == 2U);
 
-    // Repeating draw on the same upload slot with unchanged planet/turbidity/tier
-    // must reuse the cached LUTs without reallocating.
+    // Shared scene-owned LUT cache allocates one pair per active slot, reuses
+    // on unchanged profile, and allocates zero LUTs on Low tier.
+    runtime::PlanetaryAtmosphereGpuCache atmosphere_cache;
+    assert(atmosphere_cache.allocated_texture_count() == 0U);
+    assert(atmosphere_cache.update(
+        device, static_cast<float>(body.equatorial_radius_m), 0.2F,
+        runtime::RenderQualityTier::medium, true, &diagnostics
+    ));
+    assert(atmosphere_cache.allocated_texture_count() == 2U);
+    const std::uint32_t textures_after_lut = device.created_textures;
+    assert(textures_after_lut == 4U);
+
+    runtime::PlanetaryTerrainWeather shared_weather{};
+    shared_weather.atmosphere_tier = runtime::RenderQualityTier::medium;
+    shared_weather.atmosphere_transmittance = atmosphere_cache.current().transmittance;
+    shared_weather.atmosphere_multiscatter = atmosphere_cache.current().multiscatter;
     TestCommandList cached_commands;
     const auto cached_draw = renderer.draw(
-        cached_commands, cache, draw_tiles, body, *pose, camera, material
+        cached_commands, cache, draw_tiles, body, *pose, camera, material, &shared_weather
     );
     assert(cached_draw);
-    assert(device.created_textures == textures_after_first_draw);
+    assert(device.created_textures == textures_after_lut);
 
-    // Low tier must allocate zero LUT textures and release cached ones.
+    // Low tier releases the active slot's LUTs and allocates zero new textures.
+    assert(atmosphere_cache.update(
+        device, static_cast<float>(body.equatorial_radius_m), 0.2F,
+        runtime::RenderQualityTier::low, true, &diagnostics
+    ));
+    assert(atmosphere_cache.allocated_texture_count() == 0U);
     runtime::PlanetaryTerrainWeather low_weather{};
     low_weather.atmosphere_tier = runtime::RenderQualityTier::low;
     TestCommandList low_commands;
@@ -330,7 +350,7 @@ int main() {
         low_commands, cache, draw_tiles, body, *pose, camera, material, &low_weather
     );
     assert(low_draw);
-    assert(device.created_textures == textures_after_first_draw);
+    assert(device.created_textures == textures_after_lut);
     assert(commands.vertex_binds == 1U);
     assert(commands.index_binds == 1U);
     assert(commands.indexed_draws == 1U);

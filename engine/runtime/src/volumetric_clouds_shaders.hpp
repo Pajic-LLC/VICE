@@ -460,7 +460,7 @@ float3 vice_cloud_scatter(
         const float point_altitude = max(vice_cloud_altitude_at(cloud_position), 0.0);
         const float3 local_up = normalize(cloud_position - planet_center_from_camera.xyz);
         const float3 camera_up = normalize(-planet_center_from_camera.xyz);
-        const float turbidity = clamp((1.0 + 7.0 * saturate(sun_color_turbidity.w)), 0.25, 8.0);
+        const float turbidity = clamp((1.0 + 7.0 * saturate(sun_color_turbidity.w)) / 2.0, 0.25, 8.0);
         if (atmosphere_parameters.x > 0.5) {
             const float3 ray = normalize(cloud_position);
             const float3 from_camera = vice_cloud_atmosphere_lut_sample(atmosphere_transmittance,
@@ -995,7 +995,7 @@ float3 vice_cloud_scatter(
         const float point_altitude = max(vice_cloud_altitude_at(cloud_position, frame), 0.0f);
         const float3 local_up = normalize(cloud_position - frame.planet_center_from_camera.xyz);
         const float3 camera_up = normalize(-frame.planet_center_from_camera.xyz);
-        const float turbidity = clamp((1.0f + 7.0f * clamp(frame.sun_color_turbidity.w, 0.0f, 1.0f)), 0.25f, 8.0f);
+        const float turbidity = clamp((1.0f + 7.0f * clamp(frame.sun_color_turbidity.w, 0.0f, 1.0f)) / 2.0f, 0.25f, 8.0f);
         if (frame.atmosphere_parameters.x > 0.5f) {
             const float3 ray = normalize(cloud_position);
             const float3 from_camera = vice_cloud_atmosphere_lut_sample(atmosphere_transmittance,

@@ -374,7 +374,7 @@ float3 vice_sky_radiance(float3 view_direction) {
                 atmosphere_transmittance_lut, 80000.0, dot(ray, local_up));
             const float3 transmittance = saturate(from_camera / max(to_shell, 0.0001));
             const float mean_altitude = 0.5 * (camera_altitude + 80000.0);
-            const float turbidity = clamp((1.0 + 7.0 * saturate(cloud_planet_parameters.y)), 0.25, 8.0);
+            const float turbidity = clamp((1.0 + 7.0 * saturate(cloud_planet_parameters.y)) / 2.0, 0.25, 8.0);
             const float rayleigh_density = exp(-mean_altitude / 8500.0);
             const float mie_density = exp(-mean_altitude / 1200.0) * turbidity;
             const float ozone_delta = (mean_altitude - 25000.0) / 15000.0;
@@ -724,7 +724,7 @@ float3 vice_sky_radiance(float3 view_direction, constant SkyFrame& frame,
                 atmosphere_transmittance_lut, 80000.0f, dot(ray, local_up));
             const float3 transmittance = clamp(from_camera / max(to_shell, 0.0001f), 0.0f, 1.0f);
             const float mean_altitude = 0.5f * (camera_altitude + 80000.0f);
-            const float turbidity = clamp((1.0f + 7.0f * clamp(frame.cloud_planet_parameters.y, 0.0f, 1.0f)), 0.25f, 8.0f);
+            const float turbidity = clamp((1.0f + 7.0f * clamp(frame.cloud_planet_parameters.y, 0.0f, 1.0f)) / 2.0f, 0.25f, 8.0f);
             const float rayleigh_density = exp(-mean_altitude / 8500.0f);
             const float mie_density = exp(-mean_altitude / 1200.0f) * turbidity;
             const float ozone_delta = (mean_altitude - 25000.0f) / 15000.0f;

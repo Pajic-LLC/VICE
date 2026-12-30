@@ -473,7 +473,7 @@ float4 vice_runtime_mesh_fs(VertexOut input) : SV_Target0 {
         const float3 ray = normalize(camera_relative);
         const float3 camera_up = normalize(-weather_planet_center.xyz);
         const float3 local_up = normalize(point_from_centre);
-        const float turbidity = clamp((1.0 + 7.0 * saturate(weather_environment_parameters.y)), 0.25, 8.0);
+        const float turbidity = clamp((1.0 + 7.0 * saturate(weather_environment_parameters.y)) / 2.0, 0.25, 8.0);
         float3 sun_direction = float3(0.431934, 0.863868, 0.259161);
         float3 sun_color = float3(1.0, 0.952381, 0.880952);
         float sun_intensity = 4.2;
@@ -543,7 +543,12 @@ float4 vice_runtime_mesh_fs(VertexOut input) : SV_Target0 {
         }
     }
     if (cloud_shadow_camera.z >= 0.5) {
-        const float4 cloud = fallback_cloud_volume.Load(int3(int2(input.position.xy), 0));
+        uint cloud_width = 1u;
+        uint cloud_height = 1u;
+        fallback_cloud_volume.GetDimensions(cloud_width, cloud_height);
+        const int2 cloud_pixel = clamp(int2(input.position.xy), int2(0, 0),
+            int2(max((int)cloud_width - 1, 0), max((int)cloud_height - 1, 0)));
+        const float4 cloud = fallback_cloud_volume.Load(int3(cloud_pixel, 0));
         surface = max(cloud.rgb, 0.0) + surface * (1.0 - saturate(cloud.a));
     }
     return float4(surface,1);
@@ -977,7 +982,7 @@ fragment float4 vice_runtime_mesh_fs(VertexOut input [[stage_in]],constant Scene
         const float3 ray = normalize(camera_relative);
         const float3 camera_up = normalize(-f.weather_planet_center.xyz);
         const float3 local_up = normalize(point_from_centre);
-        const float turbidity = clamp((1.0f + 7.0f * clamp(f.weather_environment_parameters.y, 0.0f, 1.0f)), 0.25f, 8.0f);
+        const float turbidity = clamp((1.0f + 7.0f * clamp(f.weather_environment_parameters.y, 0.0f, 1.0f)) / 2.0f, 0.25f, 8.0f);
         float3 sun_direction = float3(0.431934f, 0.863868f, 0.259161f);
         float3 sun_color = float3(1.0f, 0.952381f, 0.880952f);
         float sun_intensity = 4.2f;
@@ -1047,7 +1052,9 @@ fragment float4 vice_runtime_mesh_fs(VertexOut input [[stage_in]],constant Scene
         }
     }
     if (f.cloud_shadow_camera.z >= 0.5f) {
-        const float4 cloud = cloud_volume.read(uint2(input.position.xy));
+        const uint2 cloud_pixel = min(uint2(input.position.xy),
+            uint2(max(cloud_volume.get_width(), 1U) - 1U, max(cloud_volume.get_height(), 1U) - 1U));
+        const float4 cloud = cloud_volume.read(cloud_pixel);
         surface = max(cloud.rgb, float3(0.0f)) + surface * (1.0f - clamp(cloud.a, 0.0f, 1.0f));
     }
     return float4(surface,1);
