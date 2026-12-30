@@ -115,6 +115,30 @@ int main(){
         g::ServiceBrake service;
         const auto first = service.step(v, 1, 20000, 1, .6F);
         ck(first.pressure > 0 && first.pressure < .25F && first.grip_use == 0, "progressive bite");
+        for (int ticks : {6, 12}) for (float pedal : {.1F, .2F, 1.F}) {
+            g::ServiceBrake tap;
+            g::BrakeResponse response;
+            for (int i = 0; i < ticks; ++i) response = tap.step(v, pedal, 20000, 1, .6F);
+            const float target = sdk::gameplay::brake_pedal_curve(pedal);
+            ck(std::abs(response.pressure - target) < .0001F, "service brake tap reaches curved pedal");
+            if (pedal < 1) ck(target > pedal && target * 1.05F >= .1F && target * 1.05F <= .3F,
+                              "service brake light pedal");
+            const auto release = tap.step(v, 0, 20000, 1, .6F);
+            ck(release.pressure < response.pressure &&
+               std::abs(release.pressure - std::max(0.F, response.pressure - 9.F / 120.F)) < .0001F,
+               "service brake gradual release");
+        }
+        {
+            g::ServiceBrake custom;
+            sdk::gameplay::BrakePedalSettings settings;
+            settings.early_bite = 0;
+            ck(custom.configure(settings), "configure service brake");
+            ck(std::abs(custom.step(v, .02F, 20000, 1, .6F).pressure - .02F) < .0001F,
+               "service brake custom linear curve");
+            settings.early_bite = 2;
+            ck(!custom.configure(settings) && custom.settings().early_bite == 0,
+               "reject invalid service brake settings");
+        }
         for (int i = 0; i < 60; ++i) service.step(v, 1, 20000, 1, .6F);
         const auto full = service.step(v, 1, 20000, 1, .6F);
         ck(full.pressure > .99F, "full service effort");

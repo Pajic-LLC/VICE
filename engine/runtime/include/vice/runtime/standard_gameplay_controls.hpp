@@ -117,10 +117,41 @@ struct FootFollow {
 
 struct Command { float throttle=0, steer=0, brake=0; bool reverse_gear=false, service_brake=false; };
 
+// Shared hydraulic-style pedal response. Rates are normalized pressure per second.
+struct BrakePedalSettings {
+    float attack_rate_per_s = 25.F;       // Full stroke in 40 ms.
+    float release_rate_per_s = 9.F;       // Full release in about 111 ms.
+    float handbrake_attack_rate_per_s = 10.F;
+    float coast_attack_rate_per_s = 5.7F;
+    // Blends linear travel toward a curve that rises faster at light input.
+    // Zero is linear; one gives the strongest early bite allowed here.
+    float early_bite = .45F;
+};
+
+inline bool valid(const BrakePedalSettings& s) noexcept {
+    const auto rate=[](float x){return std::isfinite(x)&&x>=.1F&&x<=1000.F;};
+    return rate(s.attack_rate_per_s)&&rate(s.release_rate_per_s)&&
+        rate(s.handbrake_attack_rate_per_s)&&rate(s.coast_attack_rate_per_s)&&
+        std::isfinite(s.early_bite)&&s.early_bite>=0&&s.early_bite<=1;
+}
+
+inline float brake_pedal_curve(float pedal,const BrakePedalSettings& s={}) noexcept {
+    if(!std::isfinite(pedal))return 0;
+    const float x=std::clamp(pedal,0.F,1.F);
+    const float bite=valid(s)?s.early_bite:BrakePedalSettings{}.early_bite;
+    return std::clamp(x+bite*x*(1.F-x),0.F,1.F);
+}
+
 // Game-side steering rack, powertrain and assists. Inputs are intentions, never
 // world transforms: the VICE four-contact tyre/suspension solver still owns motion.
 struct Handling {
-    void reset() noexcept { *this=Handling{}; }
+    void reset() noexcept {const auto saved=pedal_;*this=Handling{};pedal_=saved;}
+    // Failed configuration leaves the previous settings unchanged.
+    bool configure_brakes(const BrakePedalSettings& settings) noexcept {
+        if(!valid(settings))return false;
+        pedal_=settings;return true;
+    }
+    const BrakePedalSettings& brake_settings() const noexcept {return pedal_;}
     // Optional gear/torque controller. The signed pedal retains direction,
     // service-brake/reverse interlock, reverse speed and skid authority but
     // does not inherit the legacy fixed-force speed attenuation/ramp.
@@ -145,6 +176,7 @@ private:
     int direction_=1;
     bool service_brake_=false;
     float transmission_pedal_=0;
+    BrakePedalSettings pedal_{};
     static float finite(float v) noexcept {return std::isfinite(v)?v:0.f;}
     static float unit(float v) noexcept {return std::clamp(finite(v),0.f,1.f);}
     static float approach(float x,float goal,float rate,float dt) noexcept {
@@ -204,12 +236,17 @@ private:
         // Service brake is the resolved driver request, not coast drag,
         // handbrake, post-release smoothing, or negative throttle.
         service_brake_=(demand!=0 || (accel>.025f && brake_reverse>.025f)) && service>0;
+        if(service_brake_)service=brake_pedal_curve(service,pedal_);
         if(hand){ requested=0; service=std::max(service,.88f); shift_wait_=0;transmission_pedal_=0; }
         if(service_brake_)transmission_pedal_=0;
         // Opposing trigger always commands braking before reversing the driven wheels.
         if(service>.09f || requested*power_<0) power_=0;
         power_=approach(power_,requested,std::abs(requested)>std::abs(power_)?2.45f:7.f,dt);
-        brake_=approach(brake_,service,service>brake_?(hand?10.f:5.7f):9.f,dt);
+        float brake_rate=pedal_.coast_attack_rate_per_s;
+        if(service<=brake_)brake_rate=pedal_.release_rate_per_s;
+        else if(hand)brake_rate=service_brake_?std::max(pedal_.handbrake_attack_rate_per_s,pedal_.attack_rate_per_s):pedal_.handbrake_attack_rate_per_s;
+        else if(service_brake_)brake_rate=pedal_.attack_rate_per_s;
+        brake_=approach(brake_,service,brake_rate,dt);
         if(requested!=0 && brake_>.10f) power_=0; // no power surge on brake release
     }
 };
