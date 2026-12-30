@@ -75,23 +75,39 @@ body-to-world streaming remain separate increments.
 
 ## Spherical terrain and LOD
 
-Planetary terrain must use a cube-sphere or equivalently seam-managed hierarchy,
-not a single giant mesh or a flat map projected around the camera. The proposed
-tile identity is `(body_id, face, level, x, y)`. Adjacent faces and parent/child
-tiles need deterministic edge coordinates and matching height sampling.
+The first cube-sphere tile foundation is implemented in
+`vice/world/planetary_terrain.hpp` and `planetary_terrain.cpp`:
+
+- Six consistently oriented cube faces map to normalized body-fixed sphere
+  directions. Shared face edges evaluate the same cube-space rays.
+- A tile ID is `(body PersistentId, face, level, x, y)`, with validated
+  integer coordinates and a bounded hierarchy depth.
+- The tile builder samples a shared geodetic elevation callback, generates
+  double-precision ellipsoid/height vertices, terrain-aware finite-difference
+  normals, indexed triangles and radial skirts. Skirts hide mixed-level edge
+  cracks. Vertex count and input heights are bounded.
+- The selector uses projected geometric error, camera FOV, viewport height,
+  nearest tile distance, a maximum depth, a per-face tile budget, horizon
+  visibility and split/merge hysteresis. The source's conservative level-zero
+  geometric error is an explicit setting, not silently guessed.
+
+This is a CPU mesh builder and deterministic LOD selector. It does not yet
+schedule jobs, upload GPU resources, own resident parent/child tiles, decode
+height pages, or implement virtual-texture residency. The selector's skirts
+are the current transition seam; neighbour balancing and terrain source
+metadata remain required before production planetary coverage.
 
 LOD selection uses projected geometric error (screen-space error), camera FOV,
 render resolution and distance to the tile. Split/merge thresholds have
-hysteresis. The streamer requests children asynchronously, keeps a resident
-parent until all required children are ready, and never exposes an uncovered
-hole. Terrain data, conventional textures and virtual-texture tiles all count
-against explicit residency budgets.
+hysteresis. The later streamer must request children asynchronously, keep a
+resident parent until all required children are ready, and never expose an
+uncovered hole. Terrain data, conventional textures and virtual-texture tiles
+all count against explicit residency budgets.
 
 Collision is a separate near-field product. Only local, admitted collision
-patches enter the rigid-body simulation; far terrain is visual-only. Entering or
-leaving a high-fidelity region uses the existing World region ownership and
-handoff contracts. Planet-scale triangle meshes must never be handed to the
-near-field solver.
+patches enter the rigid-body simulation; far terrain is visual-only. World
+entities retain their existing global positions and the near-field solver
+must never receive a planet-scale triangle mesh.
 
 ## Atmosphere and space boundary
 
