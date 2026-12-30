@@ -426,12 +426,36 @@ public:
         return has_replacement && !replacement_complete(tile, required);
     }
 
+    // Previously published finer tiles stay resident only while a selected
+    // coarser tile has no resident self or ancestor. Published tiles that no
+    // longer cover any part of the current selection remain evictable.
     [[nodiscard]] bool published(
-        const world::PlanetaryTerrainTileId& tile
+        const world::PlanetaryTerrainTileId& tile,
+        const std::vector<world::PlanetaryTerrainTileId>& required
     ) const {
-        return std::find(
-            published_draw_tiles.begin(), published_draw_tiles.end(), tile
-        ) != published_draw_tiles.end();
+        if (std::find(
+                published_draw_tiles.begin(), published_draw_tiles.end(), tile
+            ) == published_draw_tiles.end()) {
+            return false;
+        }
+        for (const auto& selected : required) {
+            if (tile.level <= selected.level || !is_ancestor(selected, tile) ||
+                !world::planetary_terrain_tile_id_valid(selected)) {
+                continue;
+            }
+            bool covered = false;
+            for (int level = static_cast<int>(selected.level); level >= 0; --level) {
+                const auto found = find(ancestor_at_level(
+                    selected, static_cast<std::uint8_t>(level)
+                ));
+                if (found != entries.end() && found->tile->valid()) {
+                    covered = true;
+                    break;
+                }
+            }
+            if (!covered) return true;
+        }
+        return false;
     }
 
     [[nodiscard]] bool evict_one(
@@ -442,7 +466,7 @@ public:
         for (auto entry = entries.begin(); entry != entries.end(); ++entry) {
             const auto& tile = entry->tile->tile();
             if (requested(tile, required) || pinned_parent(tile, required) ||
-                published(tile) ||
+                published(tile, required) ||
                 !submission_complete(*entry, completed)) {
                 continue;
             }
