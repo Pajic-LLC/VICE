@@ -165,7 +165,8 @@ int main() {
 
     assert(gpu_resident);
     assert(!frame.resident_meshes.empty());
-    assert(frame.draw_tiles.size() == frame.resident_meshes.size());
+    assert(frame.cpu_draw_tiles.size() == frame.resident_meshes.size());
+    assert(!frame.draw_tiles.empty());
     assert(frame.cpu_resident_tiles > 0U);
     assert(frame.cpu_resident_bytes > 0U);
     assert(frame.gpu_resident_bytes > 0U);
@@ -177,6 +178,19 @@ int main() {
     assert(device.created_buffers >= 2U);
     assert(world.gpu_cache().uses_device(device));
     assert(frame.pose.body_id == body.id);
+    for (const auto& cpu_tile : frame.cpu_draw_tiles) {
+        const bool gpu_covered = std::any_of(
+            frame.draw_tiles.begin(), frame.draw_tiles.end(),
+            [&](const auto& gpu_tile) {
+                if (gpu_tile.body != cpu_tile.body || gpu_tile.face != cpu_tile.face ||
+                    gpu_tile.level > cpu_tile.level) return false;
+                const auto shift = static_cast<std::uint8_t>(cpu_tile.level - gpu_tile.level);
+                return (cpu_tile.x >> shift) == gpu_tile.x &&
+                    (cpu_tile.y >> shift) == gpu_tile.y;
+            }
+        );
+        assert(gpu_covered);
+    }
 
     // Body rotation comes from deterministic simulation ticks, not wall time.
     input.clock.ticks = 25U * world::world_ticks_per_second;

@@ -13,6 +13,19 @@ namespace {
     return std::isfinite(value.x) && std::isfinite(value.y) && std::isfinite(value.z);
 }
 
+[[nodiscard]] bool is_ancestor(
+    const world::PlanetaryTerrainTileId& ancestor,
+    const world::PlanetaryTerrainTileId& descendant
+) noexcept {
+    if (ancestor.body != descendant.body || ancestor.face != descendant.face ||
+        ancestor.level > descendant.level) {
+        return false;
+    }
+    const auto shift = static_cast<std::uint8_t>(descendant.level - ancestor.level);
+    return (descendant.x >> shift) == ancestor.x &&
+        (descendant.y >> shift) == ancestor.y;
+}
+
 [[nodiscard]] bool same_body_geometry(
     const world::PlanetaryBodyDesc& left,
     const world::PlanetaryBodyDesc& right
@@ -209,9 +222,9 @@ PlanetaryTerrainWorldFrameResult PlanetaryTerrainWorld::update(
     result.published_tiles = pumped.published_tiles;
     result.failed_tiles = pumped.failed_tiles;
 
-    result.draw_tiles = impl_->streamer_->draw_tiles(result.selected_tiles);
-    result.resident_meshes.reserve(result.draw_tiles.size());
-    for (const auto& tile : result.draw_tiles) {
+    result.cpu_draw_tiles = impl_->streamer_->draw_tiles(result.selected_tiles);
+    result.resident_meshes.reserve(result.cpu_draw_tiles.size());
+    for (const auto& tile : result.cpu_draw_tiles) {
         auto mesh = impl_->streamer_->resident_mesh(tile);
         if (mesh) result.resident_meshes.push_back(std::move(mesh));
     }
@@ -260,10 +273,18 @@ PlanetaryTerrainWorldFrameResult PlanetaryTerrainWorld::update(
     }
     result.gpu_resident_tiles = static_cast<std::uint32_t>(gpu.resident_tiles);
     result.gpu_resident_bytes = gpu.resident_bytes;
-    const auto resolved = impl_->gpu_cache_->resolve(result.draw_tiles);
-    result.missing_gpu_tiles = static_cast<std::uint32_t>(
-        result.draw_tiles.size() - resolved.size()
-    );
+    result.draw_tiles = impl_->gpu_cache_->resolve_draw_tiles(result.cpu_draw_tiles);
+    std::size_t missing_gpu_tiles = 0U;
+    for (const auto& cpu_tile : result.cpu_draw_tiles) {
+        const bool covered = std::any_of(
+            result.draw_tiles.begin(), result.draw_tiles.end(),
+            [&](const auto& gpu_tile) {
+                return is_ancestor(gpu_tile, cpu_tile);
+            }
+        );
+        if (!covered) ++missing_gpu_tiles;
+    }
+    result.missing_gpu_tiles = static_cast<std::uint32_t>(missing_gpu_tiles);
 
     const auto cpu = impl_->streamer_->stats();
     result.cpu_resident_bytes = cpu.resident_bytes;

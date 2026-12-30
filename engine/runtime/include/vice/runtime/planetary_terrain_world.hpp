@@ -46,6 +46,9 @@ struct PlanetaryTerrainWorldFrameResult {
     world::PlanetaryBodyDesc body{};
     world::PlanetaryBodyPose pose{};
     std::vector<world::PlanetaryTerrainTileId> selected_tiles;
+    // CPU coverage chosen by the streamer, used for collision admission and GPU uploads.
+    std::vector<world::PlanetaryTerrainTileId> cpu_draw_tiles;
+    // Exact GPU-resident cover chosen from the CPU draw set, including parent fallbacks.
     std::vector<world::PlanetaryTerrainTileId> draw_tiles;
     std::vector<std::shared_ptr<const world::PlanetaryTerrainMesh>> resident_meshes;
     world::PlanetaryCollisionAdmissionPlan collision_plan{};
