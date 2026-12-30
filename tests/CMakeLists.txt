@@ -202,6 +202,18 @@ target_compile_features(vice_planetary_body_tests PRIVATE cxx_std_23)
 vice_enable_warnings(vice_planetary_body_tests)
 add_test(NAME vice_planetary_body_tests COMMAND vice_planetary_body_tests)
 
+add_executable(vice_planetary_orbit_tests planetary_orbit_tests.cpp)
+target_link_libraries(vice_planetary_orbit_tests PRIVATE VICE::World)
+target_compile_features(vice_planetary_orbit_tests PRIVATE cxx_std_23)
+vice_enable_warnings(vice_planetary_orbit_tests)
+add_test(NAME vice_planetary_orbit_tests COMMAND vice_planetary_orbit_tests)
+
+add_executable(vice_planetary_system_tests planetary_system_tests.cpp)
+target_link_libraries(vice_planetary_system_tests PRIVATE VICE::World)
+target_compile_features(vice_planetary_system_tests PRIVATE cxx_std_23)
+vice_enable_warnings(vice_planetary_system_tests)
+add_test(NAME vice_planetary_system_tests COMMAND vice_planetary_system_tests)
+
 add_executable(vice_planetary_terrain_tests planetary_terrain_tests.cpp)
 target_link_libraries(vice_planetary_terrain_tests PRIVATE VICE::World)
 target_compile_features(vice_planetary_terrain_tests PRIVATE cxx_std_23)
@@ -213,7 +225,6 @@ target_link_libraries(vice_planetary_collision_tests PRIVATE VICE::World)
 target_compile_features(vice_planetary_collision_tests PRIVATE cxx_std_23)
 vice_enable_warnings(vice_planetary_collision_tests)
 add_test(NAME vice_planetary_collision_tests COMMAND vice_planetary_collision_tests)
-
 
 add_executable(vice_planetary_terrain_gpu_tests planetary_terrain_gpu_tests.cpp)
 target_link_libraries(vice_planetary_terrain_gpu_tests PRIVATE VICE::Runtime)
