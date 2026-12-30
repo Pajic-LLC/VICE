@@ -1,6 +1,7 @@
 #include <vice/runtime/weather.hpp>
 #include <vice/runtime/visual_quality.hpp>
 
+#include <algorithm>
 #include <cassert>
 #include <cmath>
 #include <cstdint>
@@ -127,6 +128,90 @@ int main() {
         externally_authored, clear, 0.75F
     );
     assert(type_transition.layers[0].type == RuntimeCloudType::stratus);
+
+    // Integrated wind: a constant wind matches time * velocity from the seed.
+    {
+        RuntimeWeatherWindIntegrator integrator{};
+        RuntimeWeatherTransition steady{
+            .from = partly, .to = partly, .start_ticks = 0U,
+            .duration_ticks = 0U, .enabled = false,
+        };
+        const auto& layer = partly.layers[2];
+        auto frame = make_runtime_weather_frame(steady, vice::world::WorldClock{10'000'000U});
+        runtime_weather_integrate_wind(integrator, frame, RuntimeCloudWeatherSettings{}, 10'000'000U);
+        assert(std::abs(frame.layers[2].wind_offset_x_m - 10.0F * layer.wind_x_m_s) < 1.0e-3F);
+
+        // Reverse the wind abruptly. The offset must keep moving from where it
+        // was, never jump to time * new velocity.
+        RuntimeWeatherState reversed = partly;
+        for (auto& item : reversed.layers) {
+            item.wind_x_m_s = -item.wind_x_m_s;
+            item.wind_z_m_s = -item.wind_z_m_s;
+        }
+        steady.to = reversed;
+        const float before_change = frame.layers[2].wind_offset_x_m;
+        auto changed = make_runtime_weather_frame(steady, vice::world::WorldClock{11'000'000U});
+        runtime_weather_integrate_wind(integrator, changed, RuntimeCloudWeatherSettings{}, 11'000'000U);
+        const float expected = before_change + 0.5F * (layer.wind_x_m_s - layer.wind_x_m_s);
+        assert(std::abs(changed.layers[2].wind_offset_x_m - expected) < 1.0e-3F);
+        auto later = make_runtime_weather_frame(steady, vice::world::WorldClock{12'000'000U});
+        runtime_weather_integrate_wind(integrator, later, RuntimeCloudWeatherSettings{}, 12'000'000U);
+        assert(std::abs(later.layers[2].wind_offset_x_m - (before_change - layer.wind_x_m_s)) < 1.0e-3F);
+        // time * current velocity would have produced a large negative offset.
+        assert(later.layers[2].wind_offset_x_m > 0.0F || layer.wind_x_m_s <= 0.0F);
+
+        // A backward clock jump reseeds from the clock.
+        auto rewound = make_runtime_weather_frame(steady, vice::world::WorldClock{2'000'000U});
+        runtime_weather_integrate_wind(integrator, rewound, RuntimeCloudWeatherSettings{}, 2'000'000U);
+        assert(std::abs(rewound.layers[2].wind_offset_x_m - 2.0F * -layer.wind_x_m_s) < 1.0e-3F);
+
+        // Determinism: the same tick sequence gives the same offsets.
+        RuntimeWeatherWindIntegrator again{};
+        auto repeat = make_runtime_weather_frame(steady, vice::world::WorldClock{2'000'000U});
+        runtime_weather_integrate_wind(again, repeat, RuntimeCloudWeatherSettings{}, 2'000'000U);
+        assert(repeat.layers[2].wind_offset_x_m == rewound.layers[2].wind_offset_x_m);
+    }
+
+    // Sample offsets are negated so shaders that add them move clouds with the wind.
+    assert(std::abs(runtime_cloud_sample_offset_m(100.0, 1'000.0) - 900.0F) < 1.0e-3F);
+    assert(std::abs(runtime_cloud_sample_offset_m(-100.0, 1'000.0) - 100.0F) < 1.0e-3F);
+    {
+        RuntimeCloudWeatherSettings windy{};
+        windy.wind_speed_m_s = 10.0F;
+        windy.wind_direction_x = 1.0F;
+        windy.wind_direction_z = 0.0F;
+        windy.feature_size_m = 1'000.0F;
+        const double integrated[2] = {100.0, 0.0};
+        const auto analytic = make_runtime_cloud_shadow_frame(
+            vice::world::WorldClock{0U}, 1.0F, windy, true, integrated
+        );
+        // Cloud at world x is sampled at x + offset. After the wind carries it
+        // to x + 100, the sample must land where the cloud started.
+        const float sample = 100.0F + analytic.wind_offset_x_m;
+        assert(std::abs(sample) < 1.0e-3F || std::abs(sample - 32'000.0F) < 1.0e-3F);
+    }
+
+    // Planet frame: altitude is radial from the body centre, flat fallback uses Y.
+    {
+        const auto planet = runtime_weather_planet_frame(
+            true, 0.0, 0.0, 0.0, 6'371'000.0, 6'372'000.0, 0.0, 0.0
+        );
+        assert(planet.spherical);
+        assert(std::abs(planet.camera_altitude_m - 1'000.0) < 1.0e-6);
+        assert(std::abs(planet.center_from_camera_x + 6'372'000.0) < 1.0e-6);
+        const auto flat = runtime_weather_planet_frame(
+            false, 0.0, 0.0, 0.0, 0.0, 0.0, 250.0, 0.0
+        );
+        assert(!flat.spherical);
+        assert(std::abs(flat.camera_altitude_m - 250.0) < 1.0e-6);
+    }
+
+    {
+        auto jumped = partly;
+        jumped.layers[2].coverage = std::min(1.0F, partly.layers[2].coverage + 0.5F);
+        assert(runtime_weather_state_jumped(partly, jumped));
+        assert(!runtime_weather_state_jumped(partly, partly));
+    }
 
     return 0;
 }

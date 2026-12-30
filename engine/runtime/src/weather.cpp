@@ -246,22 +246,9 @@ RuntimeWeatherFrame make_runtime_weather_frame(
 ) noexcept {
     RuntimeWeatherFrame frame;
     frame.state = runtime_weather_transition_state(transition, clock.ticks);
-    const double seconds = static_cast<double>(clock.ticks) /
-        static_cast<double>(world::world_ticks_per_second);
-    for (std::size_t index = 0U; index < frame.layers.size(); ++index) {
-        const auto& layer = frame.state.layers[index];
-        const double period = cloud_period_cells * static_cast<double>(layer.feature_size_m);
-        const double x = positive_modulo(seconds * static_cast<double>(layer.wind_x_m_s), period);
-        const double y = positive_modulo(
-            seconds * static_cast<double>(layer.wind_y_m_s), period
-        );
-        const double z = positive_modulo(seconds * static_cast<double>(layer.wind_z_m_s), period);
-        frame.layers[index] = RuntimeWeatherLayerFrame{
-            .wind_offset_x_m = static_cast<float>(x),
-            .wind_offset_y_m = static_cast<float>(y),
-            .wind_offset_z_m = static_cast<float>(z),
-        };
-    }
+    // Wind offsets are integrated by RuntimeWeatherWindIntegrator, which the
+    // scene renderer owns, so they are left at zero here.
+    static_cast<void>(clock);
     frame.direct_sun_transmittance = runtime_weather_sun_transmittance(frame.state);
     frame.sky_ambient_factor = runtime_weather_sky_ambient_factor(frame.state);
     frame.haze = std::clamp(
@@ -390,6 +377,146 @@ RuntimeCloudWeatherSettings runtime_cloud_settings_from_weather_state(
         .wind_direction_x = wind_speed > 1.0e-5F ? average_x * inverse_speed : 1.0F,
         .wind_direction_z = wind_speed > 1.0e-5F ? average_z * inverse_speed : 0.0F,
     };
+}
+
+
+namespace {
+
+} // namespace
+
+void runtime_weather_integrate_wind(
+    RuntimeWeatherWindIntegrator& integrator,
+    RuntimeWeatherFrame& frame,
+    const RuntimeCloudWeatherSettings& analytic,
+    const std::uint64_t world_ticks
+) noexcept {
+    constexpr double ticks_per_second = static_cast<double>(world::world_ticks_per_second);
+    const double seconds = static_cast<double>(world_ticks) / ticks_per_second;
+
+    std::array<double, runtime_weather_layer_count> wind_x{};
+    std::array<double, runtime_weather_layer_count> wind_y{};
+    std::array<double, runtime_weather_layer_count> wind_z{};
+    for (std::size_t index = 0U; index < runtime_weather_layer_count; ++index) {
+        const auto& layer = frame.state.layers[index];
+        wind_x[index] = std::isfinite(layer.wind_x_m_s) ? layer.wind_x_m_s : 0.0;
+        wind_y[index] = std::isfinite(layer.wind_y_m_s) ? layer.wind_y_m_s : 0.0;
+        wind_z[index] = std::isfinite(layer.wind_z_m_s) ? layer.wind_z_m_s : 0.0;
+    }
+    double analytic_x = 0.0;
+    double analytic_z = 0.0;
+    if (runtime_cloud_weather_settings_valid(analytic)) {
+        const double length = std::sqrt(
+            static_cast<double>(analytic.wind_direction_x) * analytic.wind_direction_x +
+            static_cast<double>(analytic.wind_direction_z) * analytic.wind_direction_z
+        );
+        if (length > 1.0e-6) {
+            analytic_x = analytic.wind_speed_m_s * analytic.wind_direction_x / length;
+            analytic_z = analytic.wind_speed_m_s * analytic.wind_direction_z / length;
+        }
+    }
+
+    const bool reseed = !integrator.seeded || world_ticks < integrator.last_ticks;
+    if (reseed) {
+        for (std::size_t index = 0U; index < runtime_weather_layer_count; ++index) {
+            integrator.offset_x_m[index] = seconds * wind_x[index];
+            integrator.offset_y_m[index] = seconds * wind_y[index];
+            integrator.offset_z_m[index] = seconds * wind_z[index];
+        }
+        integrator.analytic_offset_x_m = seconds * analytic_x;
+        integrator.analytic_offset_z_m = seconds * analytic_z;
+    } else if (world_ticks > integrator.last_ticks) {
+        const double dt = static_cast<double>(world_ticks - integrator.last_ticks) / ticks_per_second;
+        // Trapezoidal integration: exact for constant wind and for linear wind
+        // ramps, and continuous when the wind changes.
+        for (std::size_t index = 0U; index < runtime_weather_layer_count; ++index) {
+            integrator.offset_x_m[index] +=
+                0.5 * (integrator.previous_wind_x_m_s[index] + wind_x[index]) * dt;
+            integrator.offset_y_m[index] +=
+                0.5 * (integrator.previous_wind_y_m_s[index] + wind_y[index]) * dt;
+            integrator.offset_z_m[index] +=
+                0.5 * (integrator.previous_wind_z_m_s[index] + wind_z[index]) * dt;
+        }
+        integrator.analytic_offset_x_m +=
+            0.5 * (integrator.previous_analytic_wind_x_m_s + analytic_x) * dt;
+        integrator.analytic_offset_z_m +=
+            0.5 * (integrator.previous_analytic_wind_z_m_s + analytic_z) * dt;
+    }
+    integrator.seeded = true;
+    integrator.last_ticks = world_ticks;
+    for (std::size_t index = 0U; index < runtime_weather_layer_count; ++index) {
+        integrator.previous_wind_x_m_s[index] = wind_x[index];
+        integrator.previous_wind_y_m_s[index] = wind_y[index];
+        integrator.previous_wind_z_m_s[index] = wind_z[index];
+        frame.layers[index].wind_offset_x_m = static_cast<float>(integrator.offset_x_m[index]);
+        frame.layers[index].wind_offset_y_m = static_cast<float>(integrator.offset_y_m[index]);
+        frame.layers[index].wind_offset_z_m = static_cast<float>(integrator.offset_z_m[index]);
+    }
+    integrator.previous_analytic_wind_x_m_s = analytic_x;
+    integrator.previous_analytic_wind_z_m_s = analytic_z;
+}
+
+float runtime_cloud_sample_offset_m(const double wind_offset_m, const double period_m) noexcept {
+    if (!std::isfinite(wind_offset_m)) return 0.0F;
+    if (!(period_m > 0.0) || !std::isfinite(period_m)) {
+        return static_cast<float>(-wind_offset_m);
+    }
+    return static_cast<float>(positive_modulo(-wind_offset_m, period_m));
+}
+
+RuntimeWeatherPlanetFrame runtime_weather_planet_frame(
+    const bool has_planet,
+    const double center_x,
+    const double center_y,
+    const double center_z,
+    const double radius_m,
+    const double camera_x,
+    const double camera_y,
+    const double camera_z
+) noexcept {
+    RuntimeWeatherPlanetFrame result;
+    const bool finite_inputs = std::isfinite(center_x) && std::isfinite(center_y) &&
+        std::isfinite(center_z) && std::isfinite(radius_m) && std::isfinite(camera_x) &&
+        std::isfinite(camera_y) && std::isfinite(camera_z);
+    if (!has_planet || !finite_inputs || radius_m < 1'000.0) {
+        result.spherical = false;
+        result.camera_altitude_m = std::isfinite(camera_y) ? camera_y : 0.0;
+        return result;
+    }
+    result.spherical = true;
+    result.radius_m = static_cast<float>(radius_m);
+    result.center_from_camera_x = center_x - camera_x;
+    result.center_from_camera_y = center_y - camera_y;
+    result.center_from_camera_z = center_z - camera_z;
+    const double distance = std::sqrt(
+        result.center_from_camera_x * result.center_from_camera_x +
+        result.center_from_camera_y * result.center_from_camera_y +
+        result.center_from_camera_z * result.center_from_camera_z
+    );
+    result.camera_altitude_m = distance - radius_m;
+    return result;
+}
+
+bool runtime_weather_state_jumped(
+    const RuntimeWeatherState& previous,
+    const RuntimeWeatherState& current
+) noexcept {
+    if (std::abs(previous.precipitation_mm_h - current.precipitation_mm_h) > 5.0F ||
+        std::abs(previous.turbidity - current.turbidity) > 0.25F) {
+        return true;
+    }
+    for (std::size_t index = 0U; index < runtime_weather_layer_count; ++index) {
+        const auto& a = previous.layers[index];
+        const auto& b = current.layers[index];
+        if (a.type != b.type ||
+            std::abs(a.coverage - b.coverage) > 0.2F ||
+            std::abs(a.density - b.density) > 0.2F ||
+            std::abs(a.base_altitude_m - b.base_altitude_m) > 250.0F ||
+            std::abs(a.top_altitude_m - b.top_altitude_m) > 500.0F ||
+            std::abs(a.feature_size_m - b.feature_size_m) > 0.25F * std::max(a.feature_size_m, 1.0F)) {
+            return true;
+        }
+    }
+    return false;
 }
 
 } // namespace vice::runtime

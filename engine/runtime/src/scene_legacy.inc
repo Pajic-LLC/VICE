@@ -2485,6 +2485,10 @@ struct RuntimeSceneRenderer::State {
         .enabled = false,
     };
     RuntimeVolumetricCloudPass volumetric_clouds{};
+    RuntimeWeatherWindIntegrator weather_wind{};
+    RuntimeWeatherState previous_weather_state{};
+    bool previous_weather_state_valid = false;
+    RuntimeWeatherPlanetFrame weather_planet{};
     float background_blur_pixels = 0.0F;
     float uploaded_blur_pixels = 0.0F;
     bool initialized = false;
@@ -4195,11 +4199,32 @@ bool RuntimeSceneRenderer::render_legacy(
         });
     }
     auto atmosphere = runtime_atmosphere_frame(runtime_lights);
-    const RuntimeWeatherFrame weather_frame = make_runtime_weather_frame(
+    RuntimeWeatherFrame weather_frame = make_runtime_weather_frame(
         state_->weather_transition, world.world_clock()
     );
     const RuntimeCloudWeatherSettings weather_cloud_settings =
         runtime_cloud_settings_from_weather_state(weather_frame.state);
+    // Integrate wind over WorldClock deltas so wind changes never teleport
+    // clouds, for the volumetric layers and the Low tier analytic layer.
+    runtime_weather_integrate_wind(
+        state_->weather_wind, weather_frame, weather_cloud_settings, world.world_clock().ticks
+    );
+    [[maybe_unused]] const bool weather_jumped = state_->previous_weather_state_valid &&
+        runtime_weather_state_jumped(state_->previous_weather_state, weather_frame.state);
+    state_->previous_weather_state = weather_frame.state;
+    state_->previous_weather_state_valid = true;
+    const bool has_planet = state_->planetary_body.has_value() &&
+        state_->planetary_body_pose.has_value();
+    state_->weather_planet = runtime_weather_planet_frame(
+        has_planet,
+        has_planet ? state_->planetary_body_pose->center.x : 0.0,
+        has_planet ? state_->planetary_body_pose->center.y : 0.0,
+        has_planet ? state_->planetary_body_pose->center.z : 0.0,
+        has_planet ? state_->planetary_body->equatorial_radius_m : 0.0,
+        camera_global_position.x,
+        camera_global_position.y,
+        camera_global_position.z
+    );
     atmosphere.settings.planetary_radius_m = static_cast<float>(state_->astronomy_settings.planetary_radius_m);
     atmosphere.settings.rayleigh_scale_height_m =
         static_cast<float>(state_->astronomy_settings.atmospheric_scale_height_m);
@@ -4245,11 +4270,16 @@ bool RuntimeSceneRenderer::render_legacy(
         camera_altitude_m, atmosphere.settings
     );
     const auto sun_shadow_quality = runtime_sun_shadow_quality_settings(visual_quality().tier);
+    const std::array<double, 2U> analytic_wind_offset{
+        state_->weather_wind.analytic_offset_x_m,
+        state_->weather_wind.analytic_offset_z_m,
+    };
     const auto cloud_shadow_frame = make_runtime_cloud_shadow_frame(
         world.world_clock(),
         atmospheric_density,
         weather_cloud_settings,
-        !cloud_quality.raymarch
+        !cloud_quality.raymarch,
+        analytic_wind_offset.data()
     );
     const float space_t = std::clamp((atmospheric_density - 0.001F) / 0.009F, 0.0F, 1.0F);
     const float space_visibility = 1.0F - space_t * space_t * (3.0F - 2.0F * space_t);

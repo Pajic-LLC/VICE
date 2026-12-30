@@ -131,6 +131,76 @@ struct RuntimeWeatherHistorySignature {
 [[nodiscard]] float runtime_weather_sky_ambient_factor(
     const RuntimeWeatherState& state
 ) noexcept;
+// Per-layer wind displacement integrated over WorldClock deltas. Offsets are
+// metres travelled along each world axis. Because every step adds
+// velocity * dt, changing the wind changes the drift rate but never moves the
+// clouds discontinuously. The first update and a backward clock jump (seek or
+// replay) seed the offsets from the clock, matching time * velocity there.
+struct RuntimeWeatherWindIntegrator {
+    bool seeded = false;
+    std::uint64_t last_ticks = 0U;
+    std::array<double, runtime_weather_layer_count> offset_x_m{};
+    std::array<double, runtime_weather_layer_count> offset_y_m{};
+    std::array<double, runtime_weather_layer_count> offset_z_m{};
+    std::array<double, runtime_weather_layer_count> previous_wind_x_m_s{};
+    std::array<double, runtime_weather_layer_count> previous_wind_y_m_s{};
+    std::array<double, runtime_weather_layer_count> previous_wind_z_m_s{};
+    // Low tier analytic layer (#606 settings), integrated the same way.
+    double analytic_offset_x_m = 0.0;
+    double analytic_offset_z_m = 0.0;
+    double previous_analytic_wind_x_m_s = 0.0;
+    double previous_analytic_wind_z_m_s = 0.0;
+};
+
+// Planet placement for cloud shells, camera-relative and in double precision
+// until uploaded. spherical is false for flat worlds without a planet body;
+// clouds then use the global +Y up fallback.
+struct RuntimeWeatherPlanetFrame {
+    bool spherical = false;
+    double center_from_camera_x = 0.0;
+    double center_from_camera_y = 0.0;
+    double center_from_camera_z = 0.0;
+    float radius_m = 6'371'000.0F;
+    // Altitude of the camera above the planet surface (spherical) or its
+    // global Y (flat fallback).
+    double camera_altitude_m = 0.0;
+};
+
+// Advances the integrator to world_ticks and writes wrapped per-layer offsets
+// into frame.layers. analytic receives the Low tier layer wind.
+void runtime_weather_integrate_wind(
+    RuntimeWeatherWindIntegrator& integrator,
+    RuntimeWeatherFrame& frame,
+    const RuntimeCloudWeatherSettings& analytic,
+    std::uint64_t world_ticks
+) noexcept;
+
+// Sample-space offset uploaded to shaders. Shaders add it to the sample
+// position, so it is the negated wind displacement wrapped into the noise
+// period: the cloud pattern then travels WITH the wind vector.
+[[nodiscard]] float runtime_cloud_sample_offset_m(
+    double wind_offset_m,
+    double period_m
+) noexcept;
+
+[[nodiscard]] RuntimeWeatherPlanetFrame runtime_weather_planet_frame(
+    bool has_planet,
+    double center_x,
+    double center_y,
+    double center_z,
+    double radius_m,
+    double camera_x,
+    double camera_y,
+    double camera_z
+) noexcept;
+
+// True when coverage, density, type, altitudes or feature size changed enough
+// between two frames to invalidate volumetric temporal history.
+[[nodiscard]] bool runtime_weather_state_jumped(
+    const RuntimeWeatherState& previous,
+    const RuntimeWeatherState& current
+) noexcept;
+
 [[nodiscard]] RuntimeWeatherState runtime_weather_state_from_cloud_settings(
     const RuntimeCloudWeatherSettings& settings
 ) noexcept;
