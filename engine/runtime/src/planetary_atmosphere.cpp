@@ -385,13 +385,47 @@ PlanetaryAerialPerspective evaluate_planetary_aerial_perspective(
             0.0F, 1.0F
         );
     }
-    const float sun_mu = dot3(normalized(sun_direction), camera_up);
+    const auto sun = normalized(sun_direction);
+    const float sun_mu = dot3(sun, camera_up);
     const auto multiple = sample_planetary_multiscatter(
         lut, camera_altitude, sun_mu
     );
+
+    const float mean_altitude = std::max(
+        0.5F * (camera_altitude + point_altitude), 0.0F
+    );
+    const float rayleigh = density_rayleigh(mean_altitude, lut.profile) *
+        lut.profile.rayleigh_strength;
+    const float mie = density_mie(mean_altitude, lut.profile) *
+        lut.profile.mie_strength *
+        std::clamp(lut.profile.turbidity / 2.0F, 0.25F, 8.0F);
+    const float ozone = density_ozone(mean_altitude, lut.profile) *
+        lut.profile.ozone_strength;
+    const float mu = std::clamp(-dot3(ray_direction, sun), -1.0F, 1.0F);
+    constexpr float phase_pi = 3.14159265358979323846F;
+    const float rayleigh_phase = (3.0F / (16.0F * phase_pi)) * (1.0F + mu * mu);
+    constexpr float mie_g = 0.76F;
+    const float mie_denominator = std::max(
+        1.0F + mie_g * mie_g - 2.0F * mie_g * mu, 1.0e-4F
+    );
+    const float mie_phase = ((1.0F - mie_g * mie_g) / (4.0F * phase_pi)) /
+        std::pow(mie_denominator, 1.5F);
+    const float solar_elevation = dot3(sun, point_up);
+    const float solar_t = clamp01((solar_elevation + 0.06F) / 0.085F);
+    const float solar_visibility = solar_t * solar_t * (3.0F - 2.0F * solar_t);
+
     for (std::size_t channel = 0U; channel < 3U; ++channel) {
-        result.in_scattering[channel] = multiple[channel] *
-            (1.0F - result.transmittance[channel]);
+        const float beta_r = beta_rayleigh[channel] * rayleigh;
+        const float beta_m = beta_mie_base * mie;
+        const float beta_o = beta_ozone_base * ozone *
+            (channel == 0U ? 0.72F : (channel == 1U ? 1.0F : 0.18F));
+        const float extinction = std::max(beta_r + beta_m + beta_o, 1.0e-8F);
+        const float single_scattering =
+            (beta_r * rayleigh_phase + beta_m * mie_phase) / extinction;
+        result.in_scattering[channel] =
+            single_scattering * (1.0F - result.transmittance[channel]) *
+                solar_visibility +
+            multiple[channel] * (1.0F - result.transmittance[channel]);
     }
     return result;
 }
