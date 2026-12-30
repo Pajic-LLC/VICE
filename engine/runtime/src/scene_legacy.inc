@@ -3742,6 +3742,28 @@ bool RuntimeSceneRenderer::render_legacy(
         return false;
     }
     auto& resident_scene = resident_scene_build.scene;
+    if (!state_->planetary_terrain_instances.empty()) {
+        world::RegionId terrain_region{std::numeric_limits<std::uint64_t>::max()};
+        const auto region_in_use = [&](const world::RegionId candidate) {
+            return std::any_of(
+                resident_scene.residency.regions.begin(),
+                resident_scene.residency.regions.end(),
+                [candidate](const auto& region) { return region.region == candidate; }
+            );
+        };
+        while (!terrain_region.valid() || region_in_use(terrain_region)) {
+            --terrain_region.value;
+        }
+        resident_scene.residency.regions.push_back(RuntimeRenderResidentRegion{
+            .region = terrain_region,
+            .cell = {},
+            .fidelity = world::RegionFidelity::full,
+        });
+        for (auto instance : state_->planetary_terrain_instances) {
+            instance.spatial.region = terrain_region;
+            resident_scene.meshes.push_back(std::move(instance));
+        }
+    }
     auto resource_residency_build = build_runtime_render_resource_residency(
         resident_scene,
         state_->catalog,
@@ -3820,11 +3842,27 @@ bool RuntimeSceneRenderer::render_legacy(
             );
             return false;
         }
-        // One lease per first upload or reupload. It owns the exact decoded
-        // streams until both synchronous buffer writes have completed.
+        // Runtime-generated planetary tiles already own validated in-memory
+        // dense streams. Authored files retain their exact decode lease and
+        // tangent companion verification path.
         render::MeshAssetDecodeResult lease;
-        const auto* upload = detail::acquire_static_mesh_upload(*record, lease, diagnostics);
-        if (!upload || !detail::validate_authored_tangent_upload(*record, *upload, diagnostics)) return false;
+        const render::MeshAsset* upload = nullptr;
+        if (record->runtime_generated) {
+            upload = &record->asset;
+            if (upload->stable_id != resource.value.bytes() ||
+                upload->vertices.empty() || upload->indices.empty()) {
+                set_diagnostics(diagnostics,
+                    "VICE Runtime rejected malformed runtime-generated mesh " +
+                    resource.value.to_string() + ".");
+                return false;
+            }
+        } else {
+            upload = detail::acquire_static_mesh_upload(*record, lease, diagnostics);
+            if (!upload ||
+                !detail::validate_authored_tangent_upload(*record, *upload, diagnostics)) {
+                return false;
+            }
+        }
         auto vertices = create_buffer_with_data(
             *state_->device,
             render::BufferUsage::vertex,
