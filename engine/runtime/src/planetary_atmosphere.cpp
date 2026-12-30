@@ -165,36 +165,87 @@ bool planetary_atmosphere_profile_valid(
         std::isfinite(p.turbidity) && p.turbidity >= 0.0F;
 }
 
+PlanetaryAtmosphereTierPlan planetary_atmosphere_tier_plan(
+    const RenderQualityTier tier
+) noexcept {
+    switch (tier) {
+    case RenderQualityTier::low:
+        return {
+            .analytic_only = true,
+            .transmittance_width = 1U, .transmittance_height = 1U,
+            .multiscatter_width = 1U, .multiscatter_height = 1U,
+            .cloud_resolution_scale = 1U, .cloud_view_steps = 0U,
+            .cloud_light_steps = 0U,
+            .target_terrain_atmosphere_ms = 0.25F, .target_cloud_ms = 0.0F,
+        };
+    case RenderQualityTier::automatic:
+    case RenderQualityTier::medium:
+        return {
+            .analytic_only = false,
+            .transmittance_width = 128U, .transmittance_height = 32U,
+            .multiscatter_width = 32U, .multiscatter_height = 16U,
+            .cloud_resolution_scale = 4U, .cloud_view_steps = 12U,
+            .cloud_light_steps = 2U,
+            .target_terrain_atmosphere_ms = 0.8F, .target_cloud_ms = 2.0F,
+        };
+    case RenderQualityTier::high:
+        return {
+            .analytic_only = false,
+            .transmittance_width = 256U, .transmittance_height = 64U,
+            .multiscatter_width = 64U, .multiscatter_height = 32U,
+            .cloud_resolution_scale = 2U, .cloud_view_steps = 32U,
+            .cloud_light_steps = 5U,
+            .target_terrain_atmosphere_ms = 1.6F, .target_cloud_ms = 3.8F,
+        };
+    case RenderQualityTier::ultra:
+        return {
+            .analytic_only = false,
+            .transmittance_width = 512U, .transmittance_height = 128U,
+            .multiscatter_width = 128U, .multiscatter_height = 64U,
+            .cloud_resolution_scale = 1U, .cloud_view_steps = 48U,
+            .cloud_light_steps = 8U,
+            .target_terrain_atmosphere_ms = 2.5F, .target_cloud_ms = 6.0F,
+        };
+    }
+    return planetary_atmosphere_tier_plan(RenderQualityTier::medium);
+}
+
 bool build_planetary_atmosphere_luts(
     const PlanetaryAtmosphereProfile& profile,
     PlanetaryAtmosphereLutData& output,
+    const RenderQualityTier tier,
     std::string* const diagnostics
 ) {
     if (!planetary_atmosphere_profile_valid(profile)) {
         if (diagnostics != nullptr) *diagnostics = "Planetary atmosphere profile is invalid.";
         return false;
     }
+    const PlanetaryAtmosphereTierPlan plan = planetary_atmosphere_tier_plan(tier);
     PlanetaryAtmosphereLutData next;
     next.profile = profile;
+    next.transmittance_width = plan.transmittance_width;
+    next.transmittance_height = plan.transmittance_height;
+    next.multiscatter_width = plan.multiscatter_width;
+    next.multiscatter_height = plan.multiscatter_height;
     next.transmittance.resize(
-        static_cast<std::size_t>(PlanetaryAtmosphereLutData::transmittance_width) *
-        PlanetaryAtmosphereLutData::transmittance_height
+        static_cast<std::size_t>(next.transmittance_width) *
+        next.transmittance_height
     );
     next.multiscatter.resize(
-        static_cast<std::size_t>(PlanetaryAtmosphereLutData::multiscatter_width) *
-        PlanetaryAtmosphereLutData::multiscatter_height
+        static_cast<std::size_t>(next.multiscatter_width) *
+        next.multiscatter_height
     );
 
-    for (std::uint32_t y = 0U; y < PlanetaryAtmosphereLutData::transmittance_height; ++y) {
+    for (std::uint32_t y = 0U; y < next.transmittance_height; ++y) {
         const float altitude = profile.atmosphere_height_m *
             static_cast<float>(y) /
-            static_cast<float>(PlanetaryAtmosphereLutData::transmittance_height - 1U);
-        for (std::uint32_t x = 0U; x < PlanetaryAtmosphereLutData::transmittance_width; ++x) {
+            static_cast<float>(next.transmittance_height - 1U);
+        for (std::uint32_t x = 0U; x < next.transmittance_width; ++x) {
             const float mu = -1.0F + 2.0F * static_cast<float>(x) /
-                static_cast<float>(PlanetaryAtmosphereLutData::transmittance_width - 1U);
+                static_cast<float>(next.transmittance_width - 1U);
             const auto value = transmittance_at(profile, altitude, mu);
             next.transmittance[static_cast<std::size_t>(y) *
-                PlanetaryAtmosphereLutData::transmittance_width + x] =
+                next.transmittance_width + x] =
                 {value[0], value[1], value[2], 1.0F};
         }
     }
@@ -206,13 +257,13 @@ bool build_planetary_atmosphere_luts(
     constexpr std::array<float, 8> angular_samples{
         -0.91F, -0.68F, -0.42F, -0.14F, 0.14F, 0.42F, 0.68F, 0.91F,
     };
-    for (std::uint32_t y = 0U; y < PlanetaryAtmosphereLutData::multiscatter_height; ++y) {
+    for (std::uint32_t y = 0U; y < next.multiscatter_height; ++y) {
         const float altitude = profile.atmosphere_height_m *
             static_cast<float>(y) /
-            static_cast<float>(PlanetaryAtmosphereLutData::multiscatter_height - 1U);
-        for (std::uint32_t x = 0U; x < PlanetaryAtmosphereLutData::multiscatter_width; ++x) {
+            static_cast<float>(next.multiscatter_height - 1U);
+        for (std::uint32_t x = 0U; x < next.multiscatter_width; ++x) {
             const float sun_mu = -1.0F + 2.0F * static_cast<float>(x) /
-                static_cast<float>(PlanetaryAtmosphereLutData::multiscatter_width - 1U);
+                static_cast<float>(next.multiscatter_width - 1U);
             const auto sun_t = transmittance_at(profile, altitude, sun_mu);
             std::array<float, 3> integrated{};
             for (const float view_mu : angular_samples) {
@@ -228,7 +279,7 @@ bool build_planetary_atmosphere_luts(
             const float scale = 1.0F / static_cast<float>(angular_samples.size());
             auto& texel = next.multiscatter[
                 static_cast<std::size_t>(y) *
-                    PlanetaryAtmosphereLutData::multiscatter_width + x
+                    next.multiscatter_width + x
             ];
             texel = {
                 std::clamp(integrated[0] * scale, 0.0F, 1.0F),
@@ -243,6 +294,16 @@ bool build_planetary_atmosphere_luts(
     return true;
 }
 
+bool build_planetary_atmosphere_luts(
+    const PlanetaryAtmosphereProfile& profile,
+    PlanetaryAtmosphereLutData& output,
+    std::string* const diagnostics
+) {
+    return build_planetary_atmosphere_luts(
+        profile, output, RenderQualityTier::medium, diagnostics
+    );
+}
+
 std::array<float, 3> sample_planetary_transmittance(
     const PlanetaryAtmosphereLutData& lut,
     const float altitude_m,
@@ -252,8 +313,8 @@ std::array<float, 3> sample_planetary_transmittance(
         std::max(lut.profile.atmosphere_height_m, 1.0F));
     const float zenith_uv = clamp01(view_zenith_cosine * 0.5F + 0.5F);
     return bilinear_sample(lut.transmittance,
-        PlanetaryAtmosphereLutData::transmittance_width,
-        PlanetaryAtmosphereLutData::transmittance_height,
+        lut.transmittance_width,
+        lut.transmittance_height,
         zenith_uv, altitude_uv);
 }
 
@@ -266,8 +327,8 @@ std::array<float, 3> sample_planetary_multiscatter(
         std::max(lut.profile.atmosphere_height_m, 1.0F));
     const float sun_uv = clamp01(sun_zenith_cosine * 0.5F + 0.5F);
     return bilinear_sample(lut.multiscatter,
-        PlanetaryAtmosphereLutData::multiscatter_width,
-        PlanetaryAtmosphereLutData::multiscatter_height,
+        lut.multiscatter_width,
+        lut.multiscatter_height,
         sun_uv, altitude_uv);
 }
 
