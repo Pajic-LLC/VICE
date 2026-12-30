@@ -284,12 +284,13 @@ int main() {
 
     // Partial child uploads under a full cache must keep the parent drawable.
     runtime::PlanetaryTerrainGpuCacheBudgets handoff_budgets;
-    handoff_budgets.maximum_cached_tiles = 5U;
+    handoff_budgets.maximum_cached_tiles = 8U;
     handoff_budgets.maximum_uploads_per_sync = 1U;
     handoff_budgets.maximum_vertex_offset_m = 20'000.0;
     std::array<world::PlanetaryTerrainTileId, 4U> child_ids{};
     std::array<std::shared_ptr<const world::PlanetaryTerrainMesh>, 4U> child_meshes{};
     std::uint64_t maximum_tile_bytes = 0U;
+    std::uint64_t prefill_resident_bytes = 0U;
     for (std::uint32_t quadrant = 0U; quadrant < 4U; ++quadrant) {
         child_ids[quadrant] = world::PlanetaryTerrainTileId{
             .body = body.id,
@@ -334,13 +335,15 @@ int main() {
         );
         assert(pressure_packed.has_value());
         maximum_tile_bytes = std::max(maximum_tile_bytes, pressure_packed->gpu_bytes);
+        prefill_resident_bytes += pressure_packed->gpu_bytes;
     }
     const auto parent_packed = runtime::pack_planetary_terrain_gpu_mesh(
         build.mesh, handoff_budgets.maximum_vertex_offset_m, &diagnostics
     );
     assert(parent_packed.has_value());
     maximum_tile_bytes = std::max(maximum_tile_bytes, parent_packed->gpu_bytes);
-    handoff_budgets.maximum_resident_bytes = maximum_tile_bytes * 5U;
+    prefill_resident_bytes += parent_packed->gpu_bytes;
+    handoff_budgets.maximum_resident_bytes = prefill_resident_bytes;
     handoff_budgets.maximum_single_tile_bytes = maximum_tile_bytes;
 
     runtime::PlanetaryTerrainGpuCache handoff_cache{handoff_budgets};
