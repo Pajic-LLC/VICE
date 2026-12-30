@@ -12,6 +12,7 @@
 #include <vice/runtime/screen_space_ambient_occlusion.hpp>
 #include <vice/runtime/ray_tracing_scene_executor.hpp>
 #include <vice/runtime/render_streaming.hpp>
+#include <vice/runtime/planetary_terrain_rendering.hpp>
 
 #include "runtime_light_transform.hpp"
 #include "vehicle_lamp_projection.hpp"
