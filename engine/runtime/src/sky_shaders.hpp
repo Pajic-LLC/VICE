@@ -19,9 +19,12 @@ struct SkyConstants {
     float celestial_moon_direction_illumination[4]{};
     float celestial_star_transform[4]{};
     float celestial_parameters[4]{};
+    float cloud_layer_parameters[4]{};
+    float cloud_animation[4]{};
+    float cloud_camera_height[4]{};
 };
 
-static_assert(sizeof(SkyConstants) == 176U);
+static_assert(sizeof(SkyConstants) == 224U);
 
 inline constexpr render::ShaderBindingKey sky_constants_binding{
     .register_class = render::ShaderRegisterClass::constant_buffer,
@@ -71,6 +74,9 @@ cbuffer SkyFrame : register(b0, space0) {
     float4 celestial_moon_direction_illumination;
     float4 celestial_star_transform;
     float4 celestial_parameters;
+    float4 cloud_layer_parameters;
+    float4 cloud_animation;
+    float4 cloud_camera_height;
 };
 Texture2D<float4> sky_panorama : register(t0, space0);
 SamplerState sky_sampler : register(s0, space0);
@@ -164,6 +170,50 @@ float3 vice_moon_radiance(float3 view_direction) {
     return float3(0.72, 0.75, 0.79) * radiance;
 }
 
+float vice_cloud_hash(float2 p) {
+    p = p - floor(p / 32.0) * 32.0;
+    return frac(sin(dot(p, float2(127.1, 311.7))) * 43758.5453);
+}
+
+float vice_cloud_value_noise(float2 p) {
+    const float2 cell = floor(p);
+    float2 f = frac(p);
+    f = f * f * (3.0 - 2.0 * f);
+    const float a = vice_cloud_hash(cell);
+    const float b = vice_cloud_hash(cell + float2(1.0, 0.0));
+    const float c = vice_cloud_hash(cell + float2(0.0, 1.0));
+    const float d = vice_cloud_hash(cell + float2(1.0, 1.0));
+    return lerp(lerp(a, b, f.x), lerp(c, d, f.x), f.y);
+}
+
+float vice_cloud_density(float2 world_xz) {
+    const float2 p = world_xz * max(cloud_layer_parameters.w, 0.000001);
+    const float n0 = vice_cloud_value_noise(p);
+    const float n1 = vice_cloud_value_noise(p * 2.0 + float2(19.7, -11.3));
+    const float n2 = vice_cloud_value_noise(p * 4.0 + float2(-7.1, 31.9));
+    const float density = n0 * 0.58 + n1 * 0.29 + n2 * 0.13;
+    const float coverage = pow(saturate(cloud_layer_parameters.x), 1.6);
+    const float threshold = lerp(1.0, 0.0, coverage);
+    return smoothstep(threshold - 0.05, threshold + 0.05, density);
+}
+
+float3 vice_apply_cloud_layer(float3 radiance, float3 view_direction) {
+    if (cloud_layer_parameters.y <= 0.001 || view_direction.y <= 0.035) return radiance;
+    const float camera_height = cloud_camera_height.x;
+    const float cloud_height = cloud_layer_parameters.z;
+    if (camera_height >= cloud_height) return radiance;
+    const float distance_to_layer = (cloud_height - camera_height) / view_direction.y;
+    if (distance_to_layer <= 0.0 || distance_to_layer > 180000.0) return radiance;
+    const float2 camera_xz = cloud_animation.zw;
+    const float2 sample_xz = camera_xz + view_direction.xz * distance_to_layer +
+        cloud_animation.xy;
+    const float density = vice_cloud_density(sample_xz);
+    const float opacity = saturate(density * cloud_layer_parameters.y);
+    const float sun_height = saturate(sun_direction_mie.y * 1.5 + 0.12);
+    const float3 cloud_color = lerp(float3(0.22, 0.24, 0.28), float3(0.94, 0.95, 0.97), sun_height);
+    return lerp(radiance, cloud_color, opacity);
+}
+
 float3 vice_sky_radiance(float3 view_direction) {
     view_direction = normalize(view_direction);
     const float3 sun_direction = normalize(sun_direction_mie.xyz);
@@ -219,6 +269,7 @@ float3 vice_sky_radiance(float3 view_direction) {
         radiance += vice_procedural_stars(view_direction) *
             saturate(celestial_parameters.y) * sky_weight;
     }
+    radiance = vice_apply_cloud_layer(radiance, view_direction);
     return max(radiance, 0.0);
 }
 
@@ -264,6 +315,9 @@ struct SkyFrame {
     float4 celestial_moon_direction_illumination;
     float4 celestial_star_transform;
     float4 celestial_parameters;
+    float4 cloud_layer_parameters;
+    float4 cloud_animation;
+    float4 cloud_camera_height;
 };
 
 struct SkyVertexOut {
@@ -355,6 +409,52 @@ float3 vice_moon_radiance(float3 view_direction, constant SkyFrame& frame) {
     return float3(0.72f, 0.75f, 0.79f) * radiance;
 }
 
+float vice_cloud_hash(float2 p) {
+    p = p - floor(p / 32.0f) * 32.0f;
+    return fract(sin(dot(p, float2(127.1f, 311.7f))) * 43758.5453f);
+}
+
+float vice_cloud_value_noise(float2 p) {
+    const float2 cell = floor(p);
+    float2 f = fract(p);
+    f = f * f * (3.0f - 2.0f * f);
+    const float a = vice_cloud_hash(cell);
+    const float b = vice_cloud_hash(cell + float2(1.0f, 0.0f));
+    const float c = vice_cloud_hash(cell + float2(0.0f, 1.0f));
+    const float d = vice_cloud_hash(cell + float2(1.0f, 1.0f));
+    return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+}
+
+float vice_cloud_density(float2 world_xz, constant SkyFrame& frame) {
+    const float2 p = world_xz * max(frame.cloud_layer_parameters.w, 0.000001f);
+    const float n0 = vice_cloud_value_noise(p);
+    const float n1 = vice_cloud_value_noise(p * 2.0f + float2(19.7f, -11.3f));
+    const float n2 = vice_cloud_value_noise(p * 4.0f + float2(-7.1f, 31.9f));
+    const float density = n0 * 0.58f + n1 * 0.29f + n2 * 0.13f;
+    const float coverage = pow(clamp(frame.cloud_layer_parameters.x, 0.0f, 1.0f), 1.6f);
+    const float threshold = mix(1.0f, 0.0f, coverage);
+    return smoothstep(threshold - 0.05f, threshold + 0.05f, density);
+}
+
+float3 vice_apply_cloud_layer(float3 radiance, float3 view_direction, constant SkyFrame& frame) {
+    if (frame.cloud_layer_parameters.y <= 0.001f || view_direction.y <= 0.035f) return radiance;
+    const float camera_height = frame.cloud_camera_height.x;
+    const float cloud_height = frame.cloud_layer_parameters.z;
+    if (camera_height >= cloud_height) return radiance;
+    const float distance_to_layer = (cloud_height - camera_height) / view_direction.y;
+    if (distance_to_layer <= 0.0f || distance_to_layer > 180000.0f) return radiance;
+    const float2 camera_xz = frame.cloud_animation.zw;
+    const float2 sample_xz = camera_xz + view_direction.xz * distance_to_layer +
+        frame.cloud_animation.xy;
+    const float density = vice_cloud_density(sample_xz, frame);
+    const float opacity = clamp(density * frame.cloud_layer_parameters.y, 0.0f, 1.0f);
+    const float sun_height = clamp(frame.sun_direction_mie.y * 1.5f + 0.12f, 0.0f, 1.0f);
+    const float3 cloud_color = mix(
+        float3(0.22f, 0.24f, 0.28f), float3(0.94f, 0.95f, 0.97f), sun_height
+    );
+    return mix(radiance, cloud_color, opacity);
+}
+
 float3 vice_sky_radiance(float3 view_direction, constant SkyFrame& frame) {
     view_direction = normalize(view_direction);
     const float3 sun_direction = normalize(frame.sun_direction_mie.xyz);
@@ -409,6 +509,7 @@ float3 vice_sky_radiance(float3 view_direction, constant SkyFrame& frame) {
         radiance += vice_procedural_stars(view_direction, frame) *
             clamp(frame.celestial_parameters.y, 0.0f, 1.0f) * sky_weight;
     }
+    radiance = vice_apply_cloud_layer(radiance, view_direction, frame);
     return max(radiance, float3(0.0f));
 }
 
