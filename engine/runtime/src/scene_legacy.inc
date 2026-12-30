@@ -3590,13 +3590,22 @@ bool RuntimeSceneRenderer::set_planetary_terrain(
         state_->planetary_terrain_renderer = std::move(renderer);
     }
 
-    if (state_->planetary_body.has_value() &&
-        state_->planetary_body->id != body.id) {
+    if ((state_->planetary_body.has_value() &&
+         (state_->planetary_body->id != body.id ||
+          state_->planetary_body->equatorial_radius_m != body.equatorial_radius_m ||
+          state_->planetary_body->polar_radius_m != body.polar_radius_m)) ||
+        (state_->planetary_terrain_cache != nullptr &&
+         state_->planetary_terrain_cache != &cache)) {
         state_->previous_planetary_body.reset();
         state_->previous_planetary_body_pose.reset();
         state_->previous_planetary_camera.reset();
     }
     const auto resolved_draw_tiles = cache.resolve_draw_tiles(draw_tiles);
+    if (resolved_draw_tiles.empty()) {
+        state_->previous_planetary_body.reset();
+        state_->previous_planetary_body_pose.reset();
+        state_->previous_planetary_camera.reset();
+    }
     state_->planetary_terrain_cache = &cache;
     state_->planetary_body = body;
     state_->planetary_body_pose = pose;
@@ -3611,6 +3620,9 @@ void RuntimeSceneRenderer::clear_planetary_terrain() noexcept {
     state_->planetary_terrain_cache = nullptr;
     state_->planetary_body.reset();
     state_->planetary_body_pose.reset();
+    state_->previous_planetary_body.reset();
+    state_->previous_planetary_body_pose.reset();
+    state_->previous_planetary_camera.reset();
     state_->planetary_draw_tiles.clear();
 }
 
