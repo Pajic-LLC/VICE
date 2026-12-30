@@ -1396,9 +1396,21 @@ bool CookedMeshCatalog::upsert_runtime_record(
                 return false;
             }
         }
+        for (const float value : vertex.color) {
+            if (!std::isfinite(value)) {
+                set_diagnostics(diagnostics, "Runtime-generated mesh record contains a non-finite color.");
+                return false;
+            }
+        }
         for (const float value : vertex.normal) {
             if (!std::isfinite(value)) {
                 set_diagnostics(diagnostics, "Runtime-generated mesh record contains a non-finite normal.");
+                return false;
+            }
+        }
+        for (const float value : vertex.uv) {
+            if (!std::isfinite(value)) {
+                set_diagnostics(diagnostics, "Runtime-generated mesh record contains non-finite UV coordinates.");
                 return false;
             }
         }
