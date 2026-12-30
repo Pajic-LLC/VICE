@@ -489,6 +489,10 @@ public:
 
     bool destroy_body(simulation::ParticipantId participant);
     bool set_body_active(simulation::ParticipantId participant, bool active);
+    // Updates the local pose of an existing body without changing its velocity.
+    // Static bodies may be repositioned for moving planetary reference frames.
+    bool set_body_pose(simulation::ParticipantId participant, math::Vec3 position,
+                       math::Quat orientation, bool activate = false);
     // Dynamic and kinematic bodies only; wakes the body without changing domain fidelity.
     bool set_body_velocity(simulation::ParticipantId participant, math::Vec3 linear, math::Vec3 angular);
     // World-space impulse and application point in the domain's local frame.

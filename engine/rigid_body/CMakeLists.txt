@@ -78,6 +78,7 @@ add_library(
     src/world_box_orchestration.cpp
     src/world_bridge.cpp
     src/world_orchestration.cpp
+    src/planetary_terrain_physics.cpp
 )
 
 add_library(VICE::RigidBodyWorld ALIAS vice_rigid_body_world)

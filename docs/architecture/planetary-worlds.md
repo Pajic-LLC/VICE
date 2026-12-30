@@ -70,8 +70,37 @@ replace `GlobalPosition`. It is not yet wired into entity attachment, the
 rigid-body solver, or the renderer. Gravity is point-mass only (no J2 or
 terrain mass distribution); oblate geometry does not imply an oblate gravity
 field. The current contract admits oblate or spherical reference bodies.
-Tides, precession, triaxial shapes, multi-body gravity, orbital mechanics and
-body-to-world streaming remain separate increments.
+Tides, precession, triaxial shapes, multi-body gravity and body-to-world
+streaming remain separate increments.
+
+## Elliptic orbital propagation
+
+`vice/world/planetary_orbit.hpp` provides deterministic two-body propagation
+from osculating elliptic elements: semi-major axis, eccentricity, inclination,
+ascending node, argument of periapsis and mean anomaly at an explicit epoch.
+It returns parent-relative position and velocity in metres and metres per
+second. Callers can supply an explicit Unix timestamp or a `WorldClock` plus
+the simulation's Unix epoch; no host wall clock is sampled.
+
+The inertial reference pole is +Y, and a zero-inclination prograde orbit moves
+from +X toward -Z. The propagator is deliberately a Kepler two-body solver:
+it does not model N-body perturbations, precession, non-spherical gravity,
+atmospheric drag, thrust or time-varying orbital elements. Hosts compose
+parent-relative states into the global ephemeris and remain responsible for
+source element accuracy. It is a simulation building block, not a flight
+navigation ephemeris.
+
+`vice/world/planetary_system.hpp` composes these parent-relative states into a
+hierarchy of roots, planets, moons and other elliptic children. Every child
+inherits the parent's global position and velocity, then adds its evaluated
+relative orbit; body spin is independently evaluated from each body's own
+rotation epoch and period. Evaluation accepts arbitrary input order, detects
+duplicate IDs, missing parents, incomplete orbit definitions and cycles, and
+returns body descriptors with global centres and poses in input order.
+A root uses its authored global centre as a fixed inertial anchor; multiple
+independent roots are supported. The system evaluator is suitable for a
+deterministic visual/gameplay solar-system approximation, but is not an
+N-body barycentric integrator.
 
 ## Spherical terrain and LOD
 
@@ -155,9 +184,10 @@ Solar and lunar discs must use the same ephemeris as directional lighting.
 1. Deterministic World-clock astronomy and the initial visual Sun/Moon/stars (implemented).
 2. Explicit project-authored observer/body settings and persistence (implemented).
 3. Planetary body frames, reference shape and point-mass gravity query (implemented).
-4. Cube-sphere CPU tile generation, screen-space-error LOD and bounded asynchronous CPU cache (implemented).
-5. Near-field collision patch selection and conservative budgets (implemented as an admission plan only); Jolt static-body submission and region handoff remain.
-6. GPU tile upload/render integration, full atmospheric transport, planet occlusion and space-scale rendering.
+4. Deterministic elliptic two-body orbit propagation from WorldClock or explicit simulation time (implemented).
+5. Cube-sphere CPU tile generation, screen-space-error LOD and bounded asynchronous CPU cache (implemented).
+6. Near-field collision patch selection and conservative budgets (implemented as an admission plan only); Jolt static-body submission and region handoff remain.
+7. GPU tile upload/render integration, full atmospheric transport, planet occlusion and space-scale rendering.
 
 A later phase does not silently float an engine dependency or bypass native
 consumer validation. Game projects pin an exact validated VICE revision.
