@@ -2328,6 +2328,9 @@ struct RuntimeSceneRenderer::State {
     PlanetaryTerrainGpuCache* planetary_terrain_cache = nullptr;
     std::optional<world::PlanetaryBodyDesc> planetary_body;
     std::optional<world::PlanetaryBodyPose> planetary_body_pose;
+    std::optional<world::PlanetaryBodyDesc> previous_planetary_body;
+    std::optional<world::PlanetaryBodyPose> previous_planetary_body_pose;
+    std::optional<PlanetaryTerrainCameraFrame> previous_planetary_camera;
     std::vector<world::PlanetaryTerrainTileId> planetary_draw_tiles;
     PlanetaryTerrainMaterial planetary_material{};
     CookedMeshCatalog catalog;
@@ -2529,6 +2532,9 @@ bool RuntimeSceneRenderer::initialize(
     state_->planetary_terrain_cache = nullptr;
     state_->planetary_body.reset();
     state_->planetary_body_pose.reset();
+    state_->previous_planetary_body.reset();
+    state_->previous_planetary_body_pose.reset();
+    state_->previous_planetary_camera.reset();
     state_->planetary_draw_tiles.clear();
     state_->uploaded_blur_pixels = 0.0F;
     state_->point_history = {};
@@ -3584,10 +3590,17 @@ bool RuntimeSceneRenderer::set_planetary_terrain(
         state_->planetary_terrain_renderer = std::move(renderer);
     }
 
+    if (state_->planetary_body.has_value() &&
+        state_->planetary_body->id != body.id) {
+        state_->previous_planetary_body.reset();
+        state_->previous_planetary_body_pose.reset();
+        state_->previous_planetary_camera.reset();
+    }
+    const auto resolved_draw_tiles = cache.resolve_draw_tiles(draw_tiles);
     state_->planetary_terrain_cache = &cache;
     state_->planetary_body = body;
     state_->planetary_body_pose = pose;
-    state_->planetary_draw_tiles.assign(draw_tiles.begin(), draw_tiles.end());
+    state_->planetary_draw_tiles = resolved_draw_tiles;
     state_->planetary_material = material;
     if (diagnostics != nullptr) diagnostics->clear();
     return true;
@@ -3917,6 +3930,29 @@ bool RuntimeSceneRenderer::render_legacy(
         if (const auto spatial = local_camera_spatial(world,*camera_entity); spatial.has_value()) {
             camera_global_position = spatial->global_position;
         }
+    }
+    std::optional<PlanetaryTerrainCameraFrame> planetary_camera_frame;
+    if (state_->planetary_terrain_renderer != nullptr &&
+        state_->planetary_terrain_cache != nullptr &&
+        state_->planetary_body.has_value() &&
+        state_->planetary_body_pose.has_value() &&
+        !state_->planetary_draw_tiles.empty()) {
+        const math::Mat4 terrain_projection = runtime_apply_projection_jitter(
+            math::perspective_rh_zo(
+                runtime_camera.camera.vertical_fov_radians,
+                runtime_camera.aspect_ratio,
+                runtime_camera.camera.near_plane,
+                runtime_camera.camera.far_plane
+            ),
+            jitter
+        );
+        planetary_camera_frame = PlanetaryTerrainCameraFrame{
+            .camera_position = camera_global_position,
+            .clip_from_camera = terrain_projection,
+            .world_to_camera_rotation = math::look_at_rh(
+                {}, runtime_camera.forward, runtime_camera.up
+            ),
+        };
     }
     if (state_->previous_camera_lens) {
         const auto& previous = *state_->previous_camera_lens;
@@ -5022,6 +5058,42 @@ bool RuntimeSceneRenderer::render_legacy(
                 }
             }
         }
+        if (planetary_camera_frame.has_value() &&
+            state_->planetary_terrain_renderer != nullptr &&
+            state_->planetary_terrain_cache != nullptr &&
+            state_->planetary_body.has_value() &&
+            state_->planetary_body_pose.has_value() &&
+            !state_->planetary_draw_tiles.empty()) {
+            const bool use_previous_terrain_frame = temporal_frame.history_valid &&
+                state_->previous_planetary_body.has_value() &&
+                state_->previous_planetary_body_pose.has_value() &&
+                state_->previous_planetary_camera.has_value();
+            const auto& previous_body = use_previous_terrain_frame
+                ? *state_->previous_planetary_body : *state_->planetary_body;
+            const auto& previous_pose = use_previous_terrain_frame
+                ? *state_->previous_planetary_body_pose : *state_->planetary_body_pose;
+            const auto& previous_camera = use_previous_terrain_frame
+                ? *state_->previous_planetary_camera : *planetary_camera_frame;
+            const auto terrain_motion = state_->planetary_terrain_renderer->draw_motion_vectors(
+                *commands,
+                *state_->planetary_terrain_cache,
+                state_->planetary_draw_tiles,
+                *state_->planetary_body,
+                *state_->planetary_body_pose,
+                *planetary_camera_frame,
+                previous_body,
+                previous_pose,
+                previous_camera
+            );
+            if (!terrain_motion) {
+                set_diagnostics(
+                    diagnostics,
+                    "VICE Runtime could not encode planetary terrain motion vectors: " +
+                        terrain_motion.diagnostics
+                );
+                return false;
+            }
+        }
         if (!commands->end_render_pass()) {
             set_diagnostics(diagnostics, "VICE Runtime could not finish the motion-vector render pass.");
             return false;
@@ -5177,6 +5249,29 @@ bool RuntimeSceneRenderer::render_legacy(
             if (binding.skin_guide_pipeline && ray_diffuse_gi_settings().enabled) {
                 skin_receiver_draws.push_back({binding, slice.buffer, slice.offset, mesh.vertices.get(),
                     mesh.indices.get(), mesh.index_count});
+            }
+        }
+        if (planetary_camera_frame.has_value() &&
+            state_->planetary_terrain_renderer != nullptr &&
+            state_->planetary_terrain_cache != nullptr &&
+            state_->planetary_body.has_value() &&
+            state_->planetary_body_pose.has_value() &&
+            !state_->planetary_draw_tiles.empty()) {
+            const auto terrain_depth = state_->planetary_terrain_renderer->draw_depth(
+                *commands,
+                *state_->planetary_terrain_cache,
+                state_->planetary_draw_tiles,
+                *state_->planetary_body,
+                *state_->planetary_body_pose,
+                *planetary_camera_frame
+            );
+            if (!terrain_depth) {
+                set_diagnostics(
+                    diagnostics,
+                    "VICE Runtime could not encode planetary terrain depth: " +
+                        terrain_depth.diagnostics
+                );
+                return false;
             }
         }
         if (!commands->end_render_pass()) {
@@ -5596,34 +5691,19 @@ bool RuntimeSceneRenderer::render_legacy(
         return false;
     }
 
-    if (state_->planetary_terrain_renderer != nullptr &&
+    if (planetary_camera_frame.has_value() &&
+        state_->planetary_terrain_renderer != nullptr &&
         state_->planetary_terrain_cache != nullptr &&
         state_->planetary_body.has_value() &&
         state_->planetary_body_pose.has_value() &&
         !state_->planetary_draw_tiles.empty()) {
-        const math::Mat4 projection = runtime_apply_projection_jitter(
-            math::perspective_rh_zo(
-                runtime_camera.camera.vertical_fov_radians,
-                runtime_camera.aspect_ratio,
-                runtime_camera.camera.near_plane,
-                runtime_camera.camera.far_plane
-            ),
-            jitter
-        );
-        const PlanetaryTerrainCameraFrame planetary_camera{
-            .camera_position = camera_global_position,
-            .clip_from_camera = projection,
-            .world_to_camera_rotation = math::look_at_rh(
-                {}, runtime_camera.forward, runtime_camera.up
-            ),
-        };
         const auto planetary_draw = state_->planetary_terrain_renderer->draw(
             *commands,
             *state_->planetary_terrain_cache,
             state_->planetary_draw_tiles,
             *state_->planetary_body,
             *state_->planetary_body_pose,
-            planetary_camera,
+            *planetary_camera_frame,
             state_->planetary_material
         );
         if (!planetary_draw) {
@@ -6804,6 +6884,13 @@ bool RuntimeSceneRenderer::render_legacy(
         state_->planetary_terrain_cache->mark_submitted(
             state_->planetary_draw_tiles, submission
         );
+    }
+    if (planetary_camera_frame.has_value() &&
+        state_->planetary_body.has_value() &&
+        state_->planetary_body_pose.has_value()) {
+        state_->previous_planetary_body = state_->planetary_body;
+        state_->previous_planetary_body_pose = state_->planetary_body_pose;
+        state_->previous_planetary_camera = planetary_camera_frame;
     }
     const bool defer_completion = swapchain != nullptr && target == nullptr && !capture_visibility;
     if (defer_completion) {
