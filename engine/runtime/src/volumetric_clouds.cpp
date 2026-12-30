@@ -34,6 +34,25 @@ struct CloudFrameConstants {
     float planet_center_from_camera[4]{};
 };
 static_assert(sizeof(CloudFrameConstants) == 496U);
+static_assert(offsetof(CloudFrameConstants, camera_position_near) == 0U);
+static_assert(offsetof(CloudFrameConstants, camera_forward_far) == 16U);
+static_assert(offsetof(CloudFrameConstants, camera_right_tan_half_fov) == 32U);
+static_assert(offsetof(CloudFrameConstants, camera_up_aspect) == 48U);
+static_assert(offsetof(CloudFrameConstants, target_size_jitter) == 64U);
+static_assert(offsetof(CloudFrameConstants, trace_parameters) == 80U);
+static_assert(offsetof(CloudFrameConstants, history_parameters) == 96U);
+static_assert(offsetof(CloudFrameConstants, sun_direction_intensity) == 112U);
+static_assert(offsetof(CloudFrameConstants, sun_color_turbidity) == 128U);
+static_assert(offsetof(CloudFrameConstants, weather_layer_parameters) == 144U);
+static_assert(offsetof(CloudFrameConstants, weather_layer_shape) == 224U);
+static_assert(offsetof(CloudFrameConstants, weather_layer_origin) == 304U);
+static_assert(offsetof(CloudFrameConstants, weather_environment_parameters) == 384U);
+static_assert(offsetof(CloudFrameConstants, previous_camera_offset) == 400U);
+static_assert(offsetof(CloudFrameConstants, previous_camera_forward) == 416U);
+static_assert(offsetof(CloudFrameConstants, previous_camera_right_tan_half_fov) == 432U);
+static_assert(offsetof(CloudFrameConstants, previous_camera_up_aspect) == 448U);
+static_assert(offsetof(CloudFrameConstants, cloud_planet_parameters) == 464U);
+static_assert(offsetof(CloudFrameConstants, planet_center_from_camera) == 480U);
 
 [[nodiscard]] std::uint32_t dispatch_groups(const std::uint32_t extent) noexcept {
     return std::max(1U, (extent + detail::volumetric_cloud_group_size - 1U) /
