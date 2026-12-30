@@ -17,6 +17,7 @@ add_library(
     src/physical_rig.cpp
     src/dependency.cpp
     src/persistent_id.cpp
+    src/planetary_body.cpp
     src/primitives.cpp
     src/snapshot_file.cpp
     src/world.cpp

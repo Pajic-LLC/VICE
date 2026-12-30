@@ -44,24 +44,34 @@ not a navigation or flight-planning ephemeris. Authored directional lighting rem
 authoritative. An authored HDR global environment remains authoritative for
 the sky background and suppresses automatic Moon/star overlays.
 
-## Planet body contract
+## Planet body frames and reference shape
 
-A future `PlanetaryBodyDesc` must be stable authored data with:
+The first body-coordinate contract is implemented in
+`vice/world/planetary_body.hpp` and `planetary_body.cpp`:
 
-- persistent body identity and an inertial/global centre position
-- a spherical or ellipsoidal reference shape and mean/equatorial radii
-- spin-axis orientation, rotation period, and prime-meridian epoch
-- optional atmosphere profile, ground datum, and gravitational parameter
-- terrain source identity and bounded geometric/texture residency budgets
+- `PlanetaryBodyDesc` carries a stable body ID, double-precision global
+  centre, oblate reference radii, equatorial-axis orientation, prime-meridian
+  angle and epoch, signed sidereal rotation period, and gravitational
+  parameter.
+- `PlanetaryBodyPose` evaluates deterministic body-to-global and inverse
+  rotations at an explicitly supplied Unix simulation time. Positive periods
+  mean prograde/eastward spin; negative periods mean retrograde spin.
+- Geodetic latitude/longitude/height convert to and from the oblate
+  body-fixed surface frame, then to the engine's double-precision
+  `GlobalPosition`. The body-local axes are +Y north, +X at the prime
+  meridian, and +Z west; positive east longitude grows toward -Z.
+- Global surface normals are computed from the ellipsoid normal and transformed
+  through the body pose.
+- A point-mass Newtonian gravity query returns acceleration in m/s² from the
+  global centre and configured gravitational parameter.
 
-A body's rotation defines a body-fixed frame. Geodetic latitude/longitude/height
-are converted to a body-fixed surface frame, then to the engine's global frame.
-World entities retain their existing persistent IDs and global positions;
-body attachment is an explicit relationship, not an alternate transform store.
-
-The first body should be spherical with a documented Earth-like preset. More
-complex ellipsoids, tides, precession, multi-body gravity and orbital mechanics
-must be separate increments with independent validation.
+The API keeps body transforms separate from entity identity and does not
+replace `GlobalPosition`. It is not yet wired into entity attachment, the
+rigid-body solver, or the renderer. Gravity is point-mass only (no J2 or
+terrain mass distribution); oblate geometry does not imply an oblate gravity
+field. The current contract admits oblate or spherical reference bodies.
+Tides, precession, triaxial shapes, multi-body gravity, orbital mechanics and
+body-to-world streaming remain separate increments.
 
 ## Spherical terrain and LOD
 
@@ -115,7 +125,7 @@ Solar and lunar discs must use the same ephemeris as directional lighting.
 
 1. Deterministic World-clock astronomy and the initial visual Sun/Moon/stars.
 2. Explicit project-authored observer/body settings and persistence.
-3. Planetary body frames, reference shape and gravity contracts.
+3. Planetary body frames, reference shape and point-mass gravity query (implemented).
 4. Cube-sphere terrain cooker, hierarchical LOD and bounded asynchronous streamer.
 5. Near-field collision patch admission and region handoff.
 6. Full atmospheric transport, planet occlusion and space-scale rendering.
