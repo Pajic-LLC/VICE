@@ -1099,6 +1099,60 @@ void set_diagnostics(std::string* const diagnostics, std::string message) {
 
 } // namespace
 
+namespace {
+
+[[nodiscard]] bool ensure_atmosphere_luts(
+    render::Device& device, float radius_m, float turbidity,
+    std::unique_ptr<render::Texture>& trans_texture,
+    std::unique_ptr<render::Texture>& multi_texture,
+    float& cached_radius, float& cached_turbidity,
+    std::string* diagnostics
+) {
+    turbidity = std::clamp(turbidity, 0.1f, 8.0f);
+    if (trans_texture && multi_texture && std::abs(cached_radius - radius_m) < 0.5f &&
+        std::abs(cached_turbidity - turbidity) < 0.001f) return true;
+    PlanetaryAtmosphereProfile profile;
+    profile.planet_radius_m = radius_m;
+    profile.turbidity = turbidity;
+    profile.mie_strength = 0.35f * turbidity / 2.0f;
+    PlanetaryAtmosphereLutData lut;
+    if (!build_planetary_atmosphere_luts(profile, lut, diagnostics)) return false;
+    auto trans = create_atmosphere_lut_texture(device,
+        PlanetaryAtmosphereLutData::transmittance_width,
+        PlanetaryAtmosphereLutData::transmittance_height, "VICE planetary atmosphere transmittance");
+    auto multi = create_atmosphere_lut_texture(device,
+        PlanetaryAtmosphereLutData::multiscatter_width,
+        PlanetaryAtmosphereLutData::multiscatter_height, "VICE planetary atmosphere multiple scattering");
+    if (!trans || !multi) {
+        if (diagnostics) *diagnostics = "Could not allocate planetary atmosphere LUTs.";
+        return false;
+    }
+    const auto encode = [](const auto& texels) {
+        std::vector<std::uint16_t> pixels(texels.size() * 4U);
+        for (std::size_t i = 0U; i < texels.size(); ++i)
+            for (std::size_t c = 0U; c < 4U; ++c)
+                pixels[i * 4U + c] = float_to_half(texels[i][c]);
+        return pixels;
+    };
+    const auto trans_pixels = encode(lut.transmittance);
+    const auto multi_pixels = encode(lut.multiscatter);
+    if (!trans->write_2d(std::as_bytes(std::span{trans_pixels}),
+            PlanetaryAtmosphereLutData::transmittance_width * 4U * sizeof(std::uint16_t), 0U) ||
+        !multi->write_2d(std::as_bytes(std::span{multi_pixels}),
+            PlanetaryAtmosphereLutData::multiscatter_width * 4U * sizeof(std::uint16_t), 0U)) {
+        if (diagnostics) *diagnostics = "Could not upload planetary atmosphere LUTs.";
+        return false;
+    }
+    trans_texture = std::move(trans);
+    multi_texture = std::move(multi);
+    cached_radius = radius_m;
+    cached_turbidity = turbidity;
+    if (diagnostics) diagnostics->clear();
+    return true;
+}
+
+} // namespace
+
 class PlanetaryTerrainRenderer::Impl final {
 public:
     explicit Impl(const PlanetaryTerrainRenderSettings requested) : settings{requested} {
@@ -1123,6 +1177,10 @@ public:
     std::unique_ptr<render::Buffer> frame_constants;
     std::unique_ptr<render::Buffer> motion_constants;
     std::unique_ptr<render::Buffer> weather_constants;
+    std::array<std::unique_ptr<render::Texture>, render::max_frames_in_flight> atmosphere_transmittance{};
+    std::array<std::unique_ptr<render::Texture>, render::max_frames_in_flight> atmosphere_multiscatter{};
+    std::array<float, render::max_frames_in_flight> atmosphere_radius_m{};
+    std::array<float, render::max_frames_in_flight> atmosphere_turbidity{};
 };
 
 PlanetaryTerrainRenderer::PlanetaryTerrainRenderer(
@@ -1277,7 +1335,7 @@ bool PlanetaryTerrainRenderer::initialize(
     impl_->frame_constants = std::move(constants);
     impl_->motion_constants = std::move(motion_constants);
     auto weather_constants = render::create_frame_buffered_uniform(
-        device, 2U * constant_stride, "VICE planetary terrain weather constants"
+        device, 3U * constant_stride, "VICE planetary terrain weather constants"
     );
     if (weather_constants == nullptr) {
         set_diagnostics(diagnostics, "Could not allocate frame-buffered planetary terrain weather constants.");
@@ -1353,6 +1411,17 @@ PlanetaryTerrainRenderResult PlanetaryTerrainRenderer::draw(
     const auto resolved = cache.resolve(draw_tiles);
     result.missing_gpu_tiles = count_uncovered_tiles(draw_tiles, resolved);
     if (resolved.empty()) return result;
+    const std::uint32_t upload_slot = render::frame_upload_slot();
+    if (upload_slot >= render::max_frames_in_flight) {
+        result.diagnostics = "Planetary atmosphere upload slot is outside the in-flight ring.";
+        return result;
+    }
+    const float turbidity = weather != nullptr && weather->weather_environment_parameters[1] > 0.0f
+        ? weather->weather_environment_parameters[1] : 2.0f;
+    if (!ensure_atmosphere_luts(*impl_->device, static_cast<float>(body.equatorial_radius_m), turbidity,
+            impl_->atmosphere_transmittance[upload_slot], impl_->atmosphere_multiscatter[upload_slot],
+            impl_->atmosphere_radius_m[upload_slot], impl_->atmosphere_turbidity[upload_slot],
+            &result.diagnostics)) return result;
 
     struct PreparedDraw {
         const PlanetaryTerrainGpuTile* tile = nullptr;
@@ -1443,6 +1512,12 @@ PlanetaryTerrainRenderResult PlanetaryTerrainRenderer::draw(
         }
         copy4(weather_constants.weather_environment_parameters, weather->weather_environment_parameters);
         copy4(weather_constants.weather_planet_center, weather->weather_planet_center);
+        for (std::size_t cascade = 0U; cascade < 4U; ++cascade) {
+            weather_constants.sun_shadow_view_projection[cascade] = weather->sun_shadow_view_projection[cascade];
+            weather_constants.sun_shadow_cascade_splits[cascade] = weather->sun_shadow_cascade_splits[cascade];
+        }
+        copy4(weather_constants.sun_shadow_metadata, weather->sun_shadow_metadata);
+        copy4(weather_constants.sun_shadow_quality_parameters, weather->sun_shadow_quality_parameters);
     }
     // Rows of the camera-to-world rotation (transpose of world-to-camera).
     const math::Mat4& world_to_camera = camera.world_to_camera_rotation;
@@ -1476,6 +1551,16 @@ PlanetaryTerrainRenderResult PlanetaryTerrainRenderer::draw(
         return result;
     }
 
+    if (weather != nullptr) {
+        for (std::size_t cascade = 0U; cascade < terrain_shadow_bindings.size(); ++cascade) {
+            if (weather->sun_shadow_maps[cascade] != nullptr &&
+                !commands.set_graphics_texture(terrain_shadow_bindings[cascade],
+                    *weather->sun_shadow_maps[cascade])) {
+                result.diagnostics = "Could not bind a planetary terrain sun-shadow cascade.";
+                return result;
+            }
+        }
+    }
     for (const auto& draw : prepared) {
         const std::uint64_t constant_offset =
             static_cast<std::uint64_t>(result.drawn_tiles) * constant_stride;
