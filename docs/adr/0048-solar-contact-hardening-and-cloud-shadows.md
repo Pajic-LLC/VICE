@@ -10,9 +10,15 @@ The procedural planetary sky derives the Sun from the simulation clock. Ground l
 
 ## Decision
 
-Keep the existing cascaded depth maps and add a quality-tiered contact-hardening filter in the GPU PBR receiver. Medium and higher tiers perform a small blocker search, estimate blocker-to-receiver separation from orthographic cascade depth, and derive filter radius from the existing physical solar angular radius. The variable-size disk filter is capped in cascade texels to protect the M2 Pro path. Low keeps the existing fixed 3 by 3 filter.
+Keep the existing cascaded depth maps and add a quality-tiered contact-hardening filter in the GPU PBR receiver. Medium and higher tiers perform a blocker search, estimate blocker-to-receiver separation from orthographic cascade depth, and derive filter radius from the existing physical solar angular radius. The variable-size disk filter is capped in cascade texels to protect the M2 Pro path. Low keeps the existing fixed 3 by 3 filter.
 
-Use one analytic two-dimensional cloud field in the procedural sky and the directional-light receiver. Sky rays intersect a deterministic cloud layer. Ground receivers sample that same field at the point where the sun ray crosses the cloud layer. The field shares a coverage threshold, altitude, world-space scale, and simulation-time wind offset. Its 32-cell periodic noise domain matches the advection wrap distance, so the phase wrap is spatially continuous. Its visibility fade is derived from the same atmospheric density factor supplied to the sky. Authored panorama backgrounds do not synthesize an additional cloud layer.
+The blocker search radius is at least the tier's maximum penumbra radius, so pixels in the outer penumbra still find their blockers. Search and filter radii are measured in real cascade texels, not the widened legacy PCF spacing, so the world-space penumbra for a given blocker distance is the same in every cascade. The shared 3 by 3 receiver-plane kernel, including its texel-center snapping, is unchanged and still serves the low tier and the other material paths.
+
+Clouds come from an engine-level weather input, RuntimeCloudWeatherSettings, set through RuntimeSceneRenderer::set_cloud_weather. It holds coverage, density, altitude, feature size, wind speed and wind direction. The setter only stores CPU state. Each frame builds one cloud frame from that state and the WorldClock, and uploads it to the active ring slot after the slot wait. A later volumetric weather system is expected to drive the same struct, with this analytic field kept as the low-cost fallback.
+
+Use one analytic two-dimensional cloud field in the procedural sky and the directional-light receiver. Sky rays intersect the cloud layer. Ground receivers sample that same field at the point where the sun ray crosses the cloud layer. Receivers are shaded in camera-relative space, so the ground path adds the camera global position before sampling. Sky and ground therefore read the same global field wherever the camera is. The field shares coverage, altitude, feature size and simulation-time wind offset. Its 32-cell periodic noise domain matches the advection wrap distance of 32 feature sizes, so the phase wrap is spatially continuous for any feature size.
+
+Coverage shapes the density threshold. Coverage 0 places the threshold above the noise maximum, so the sky is fully clear. Coverage 1 places it below the noise minimum, so the layer is fully overcast. Cloud opacity is the weather density times the atmospheric density factor. Density 1 under full coverage gives near-total sun occlusion, and the sky opacity and the ground shadow use the same value. Authored panorama backgrounds do not synthesize an additional cloud layer.
 
 Cloud advection is a pure function of the WorldClock tick count. Wall-clock time and frame delta are not inputs. Per-frame solar, shadow, and cloud constants are written to the active frame-buffered slot only after the scene renderer completes the submission using that slot. Setters continue to store CPU state only.
 
@@ -20,19 +26,21 @@ Both HLSL/D3D12 and Metal shader sources implement the same equations and parame
 
 ## Quality tiers
 
-- Low: existing fixed 3 by 3 directional PCF, no cloud shadow sampling.
-- Medium: four blocker taps, four variable-radius filter taps, cloud shadow sampling.
-- High: eight blocker taps, twelve filter taps, larger bounded penumbrae and cloud sampling.
-- Ultra: twelve blocker taps, sixteen filter taps, the largest bounded penumbrae and cloud sampling.
+- Low: existing fixed 3 by 3 directional PCF, no sky clouds and no cloud shadow sampling, so the low tier look is unchanged.
+- Medium: four blocker taps, four variable-radius filter taps, sky clouds and cloud shadow sampling.
+- High: eight blocker taps, twelve filter taps, larger bounded penumbrae, sky clouds and cloud sampling.
+- Ultra: twelve blocker taps, sixteen filter taps, the largest bounded penumbrae, sky clouds and cloud sampling.
 
 ## Consequences
 
 The filter softens shadows only when blocker/receiver separation is positive. The Sun's angular radius controls the penumbra growth, so contact regions remain sharp. The maximum radius prevents very distant blockers from turning a cascade into a broad wash.
 
-Clouds are a procedural analytic layer, not a weather simulation or volumetric cloud renderer. The visible layer and its ground attenuation remain phase-locked to the WorldClock. The cloud field adds no texture residency or resource lifetime.
+Clouds are a procedural analytic layer, not a weather simulation or volumetric cloud renderer. Weather is an explicit input rather than a simulation. The visible layer and its ground attenuation remain phase-locked to the WorldClock. The cloud field adds no texture residency or resource lifetime.
+
+Contact hardening and cloud shadows apply to the GPU PBR material path. The fallback and stock surface paths keep the shared 3 by 3 filter, and the planetary terrain pass has its own unshadowed lighting.
 
 Medium is budgeted for roughly 0.5 to 1.0 ms extra at the dynamically scaled scene resolution on the M2 Pro class target. This is an estimate, not a measured qualification result. Native Metal and D3D12 GPU timing remains a release gate.
 
 ## Validation
 
-Unit tests cover tier budgets, solar penumbra scaling, deterministic WorldClock advection, and active ring-slot selection. Shader validation and CI must pass for both backend source variants. A native M2 Pro 16 GB capture must confirm the medium GPU-time budget before promotion.
+Unit tests cover tier budgets, the blocker search covering the maximum penumbra, cascade-independent penumbra size, solar penumbra scaling, deterministic WorldClock advection and wrap, weather validation, clear and overcast coverage endpoints, near-total occlusion at coverage 1 and density 1, low tier cloud disabling, and sky and ground cloud alignment away from the origin. Shader validation and CI must pass for both backend source variants. A native M2 Pro 16 GB capture must confirm the medium GPU-time budget before promotion.

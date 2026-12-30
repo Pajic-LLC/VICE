@@ -192,8 +192,9 @@ float vice_cloud_density(float2 world_xz) {
     const float n1 = vice_cloud_value_noise(p * 2.0 + float2(19.7, -11.3));
     const float n2 = vice_cloud_value_noise(p * 4.0 + float2(-7.1, 31.9));
     const float density = n0 * 0.58 + n1 * 0.29 + n2 * 0.13;
-    const float threshold = lerp(0.78, 0.43, saturate(cloud_layer_parameters.x));
-    return smoothstep(threshold - 0.05, threshold + 0.14, density);
+    const float coverage = pow(saturate(cloud_layer_parameters.x), 1.6);
+    const float threshold = lerp(1.0, 0.0, coverage);
+    return smoothstep(threshold - 0.05, threshold + 0.05, density);
 }
 
 float3 vice_apply_cloud_layer(float3 radiance, float3 view_direction) {
@@ -207,7 +208,7 @@ float3 vice_apply_cloud_layer(float3 radiance, float3 view_direction) {
     const float2 sample_xz = camera_xz + view_direction.xz * distance_to_layer +
         cloud_animation.xy;
     const float density = vice_cloud_density(sample_xz);
-    const float opacity = saturate(density * cloud_layer_parameters.y * 0.92);
+    const float opacity = saturate(density * cloud_layer_parameters.y);
     const float sun_height = saturate(sun_direction_mie.y * 1.5 + 0.12);
     const float3 cloud_color = lerp(float3(0.22, 0.24, 0.28), float3(0.94, 0.95, 0.97), sun_height);
     return lerp(radiance, cloud_color, opacity);
@@ -430,8 +431,9 @@ float vice_cloud_density(float2 world_xz, constant SkyFrame& frame) {
     const float n1 = vice_cloud_value_noise(p * 2.0f + float2(19.7f, -11.3f));
     const float n2 = vice_cloud_value_noise(p * 4.0f + float2(-7.1f, 31.9f));
     const float density = n0 * 0.58f + n1 * 0.29f + n2 * 0.13f;
-    const float threshold = mix(0.78f, 0.43f, clamp(frame.cloud_layer_parameters.x, 0.0f, 1.0f));
-    return smoothstep(threshold - 0.05f, threshold + 0.14f, density);
+    const float coverage = pow(clamp(frame.cloud_layer_parameters.x, 0.0f, 1.0f), 1.6f);
+    const float threshold = mix(1.0f, 0.0f, coverage);
+    return smoothstep(threshold - 0.05f, threshold + 0.05f, density);
 }
 
 float3 vice_apply_cloud_layer(float3 radiance, float3 view_direction, constant SkyFrame& frame) {
@@ -445,7 +447,7 @@ float3 vice_apply_cloud_layer(float3 radiance, float3 view_direction, constant S
     const float2 sample_xz = camera_xz + view_direction.xz * distance_to_layer +
         frame.cloud_animation.xy;
     const float density = vice_cloud_density(sample_xz, frame);
-    const float opacity = clamp(density * frame.cloud_layer_parameters.y * 0.92f, 0.0f, 1.0f);
+    const float opacity = clamp(density * frame.cloud_layer_parameters.y, 0.0f, 1.0f);
     const float sun_height = clamp(frame.sun_direction_mie.y * 1.5f + 0.12f, 0.0f, 1.0f);
     const float3 cloud_color = mix(
         float3(0.22f, 0.24f, 0.28f), float3(0.94f, 0.95f, 0.97f), sun_height

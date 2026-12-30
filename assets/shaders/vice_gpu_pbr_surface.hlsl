@@ -509,23 +509,26 @@ float vice_cloud_density(float2 world_xz) {
     const float n1 = vice_cloud_value_noise(p * 2.0 + float2(19.7, -11.3));
     const float n2 = vice_cloud_value_noise(p * 4.0 + float2(-7.1, 31.9));
     const float density = n0 * 0.58 + n1 * 0.29 + n2 * 0.13;
-    const float threshold = lerp(0.78, 0.43, saturate(cloud_shadow_parameters.x));
-    return smoothstep(threshold - 0.05, threshold + 0.14, density);
+    const float coverage = pow(saturate(cloud_shadow_parameters.x), 1.6);
+    const float threshold = lerp(1.0, 0.0, coverage);
+    return smoothstep(threshold - 0.05, threshold + 0.05, density);
 }
 
 float vice_cloud_shadow_visibility(float3 world_position) {
     if (cloud_shadow_camera.y < 0.5 || cloud_shadow_parameters.y <= 0.001) return 1.0;
-    const float3 sun_direction = normalize(atmosphere_sun_direction_intensity.xyz);
+    const float sun_length = length(atmosphere_sun_direction_intensity.xyz);
+    if (!(sun_length > 0.000001)) return 1.0;
+    const float3 sun_direction = atmosphere_sun_direction_intensity.xyz / sun_length;
     if (sun_direction.y <= 0.04) return 1.0;
-    const float receiver_height = world_position.y;
+    const float receiver_height = world_position.y + cloud_shadow_camera.x;
     const float cloud_height = cloud_shadow_parameters.z;
     if (receiver_height >= cloud_height) return 1.0;
     const float ray_distance = (cloud_height - receiver_height) / sun_direction.y;
     if (ray_distance <= 0.0 || ray_distance > 180000.0) return 1.0;
-    const float2 cloud_xz = world_position.xz + sun_direction.xz * ray_distance +
-        cloud_shadow_animation.xy;
+    const float2 cloud_xz = world_position.xz + cloud_shadow_animation.zw +
+        sun_direction.xz * ray_distance + cloud_shadow_animation.xy;
     const float density = vice_cloud_density(cloud_xz);
-    return saturate(1.0 - density * cloud_shadow_parameters.y * 0.78);
+    return saturate(1.0 - density * saturate(cloud_shadow_parameters.y));
 }
 
 float directional_shadow_cascade_visibility(
@@ -599,25 +602,10 @@ float directional_shadow_cascade_visibility_contact(uint cascade_index, float3 w
     const float texel = shadow_metadata.z * (1.0 + .25 * cascade_index);
     const float texel_metres = 2.0 * shadow_metadata.z / max(length(x_axis), 0.000001);
     const float bias = depth_per_metre * max(.006, .42 * texel_metres);
-    if (sun_shadow_quality_parameters.y < 0.5) {
-        float visibility = 0.0;
-        [unroll]
-        for (int y = -1; y <= 1; ++y) {
-            [unroll]
-            for (int x = -1; x <= 1; ++x) {
-                const float2 offset = float2((float)x, (float)y) * texel;
-                const float2 tap = clamp(uv + offset, .5 * shadow_metadata.z,
-                    1.0 - .5 * shadow_metadata.z);
-                const float stored_depth = directional_shadow_depth(cascade_index, tap);
-                const float compare_depth = projected.z + dot(depth_per_uv, tap - uv) - bias;
-                visibility += compare_depth <= stored_depth ? 1.0 : 0.0;
-            }
-        }
-        return visibility / 9.0;
-    }
-
     const uint blocker_samples = clamp((uint)round(sun_shadow_parameters.w), 1u, 12u);
-    const float search_radius = max(sun_shadow_parameters.y, 0.5) * texel;
+    const float shadow_texel = max(shadow_metadata.z, 0.0000001);
+    const float search_radius = max(max(sun_shadow_parameters.y, 0.5),
+        sun_shadow_parameters.z) * shadow_texel;
     float blocker_depth_sum = 0.0;
     uint blocker_count = 0u;
     [loop]
@@ -647,7 +635,7 @@ float directional_shadow_cascade_visibility_contact(uint cascade_index, float3 w
         0.2,
         max(sun_shadow_parameters.z, 0.2)
     );
-    const float filter_radius = penumbra_texels * texel;
+    const float filter_radius = penumbra_texels * shadow_texel;
     const uint filter_samples = clamp((uint)round(sun_shadow_quality_parameters.x), 4u, 16u);
     float visibility = 0.0;
     [loop]

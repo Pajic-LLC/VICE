@@ -558,7 +558,7 @@ static_assert(sizeof(SceneLightConstants) == 48U);
 static_assert(sizeof(SceneReflectionProjectionConstants) == 96U);
 static_assert(sizeof(ScenePointShadowConstants) == 464U);
 static_assert(sizeof(SceneConstants) == 2272U);
-static_assert(sizeof(GpuPbrSceneConstants) == 2208U);
+static_assert(sizeof(GpuPbrSceneConstants) == 2288U);
 static_assert(sizeof(MotionConstants) == 128U);
 static_assert(sizeof(TaaConstants) == 64U);
 
@@ -2463,6 +2463,7 @@ struct RuntimeSceneRenderer::State {
     RuntimeColorGradeSettings color_grade = default_runtime_color_grade();
     RuntimeVisualQualitySettings visual_quality =
         runtime_visual_quality_settings(RenderQualityTier::medium);
+    RuntimeCloudWeatherSettings cloud_weather{};
     float background_blur_pixels = 0.0F;
     float uploaded_blur_pixels = 0.0F;
     bool initialized = false;
@@ -3498,6 +3499,29 @@ RuntimeVisualQualitySettings RuntimeSceneRenderer::visual_quality() const noexce
         : state_->visual_quality;
 }
 
+bool RuntimeSceneRenderer::set_cloud_weather(
+    const RuntimeCloudWeatherSettings settings,
+    std::string* const diagnostics
+) {
+    if (state_ == nullptr) {
+        set_diagnostics(diagnostics, "Runtime scene renderer is not initialized.");
+        return false;
+    }
+    if (!runtime_cloud_weather_settings_valid(settings)) {
+        set_diagnostics(diagnostics, "Runtime cloud weather settings must be finite, with coverage and density in [0, 1] and a positive feature size.");
+        return false;
+    }
+    // Store CPU state only. The next frame uploads the cloud constants to the
+    // active ring slot after that slot's submission has completed.
+    state_->cloud_weather = settings;
+    if (diagnostics != nullptr) diagnostics->clear();
+    return true;
+}
+
+RuntimeCloudWeatherSettings RuntimeSceneRenderer::cloud_weather() const noexcept {
+    return state_ == nullptr ? RuntimeCloudWeatherSettings{} : state_->cloud_weather;
+}
+
 bool RuntimeSceneRenderer::set_vignette(
     const float intensity,
     std::string* const diagnostics
@@ -3552,12 +3576,6 @@ bool RuntimeSceneRenderer::render_legacy(
     const auto frame_slot = render::frame_upload_slot_for_index(state_->scene_frame_index);
     render::set_frame_upload_slot(frame_slot);
     if (!complete_pending_scene_slot(frame_slot, diagnostics)) {
-        return false;
-    }
-    if (!runtime_sun_shadow_ring_slot_matches(
-            state_->scene_frame_index, render::frame_upload_slot()
-        )) {
-        set_diagnostics(diagnostics, "VICE Runtime sun-shadow constants selected an inactive frame ring slot.");
         return false;
     }
     if (metrics.drawable_width == 0U || metrics.drawable_height == 0U) {
@@ -4023,7 +4041,9 @@ bool RuntimeSceneRenderer::render_legacy(
     const auto sun_shadow_quality = runtime_sun_shadow_quality_settings(visual_quality().tier);
     const auto cloud_shadow_frame = make_runtime_cloud_shadow_frame(
         world.world_clock(),
-        global_environment.authored ? 0.0F : atmospheric_density
+        global_environment.authored ? 0.0F : atmospheric_density,
+        state_->cloud_weather,
+        sun_shadow_quality.cloud_shadows
     );
     const float space_t = std::clamp((atmospheric_density - 0.001F) / 0.009F, 0.0F, 1.0F);
     const float space_visibility = 1.0F - space_t * space_t * (3.0F - 2.0F * space_t);
@@ -4554,70 +4574,74 @@ bool RuntimeSceneRenderer::render_legacy(
         gpu_cluster_default_batch_result = state_->gpu_cluster_default_draw_batches.result();
     }
     if (state_->gpu_pbr_frame != nullptr) {
-    GpuPbrSceneConstants gpu_pbr_constants = make_gpu_pbr_scene_constants(
-        view_projection,
-        runtime_camera,
-        runtime_lights,
-        shadow_view,
-        point_shadow_views,
-        atmosphere,
-        global_environment
-    );
-    const std::array local_metadata{
-        gpu_pbr_constants.environment_secondary_metadata,
-        gpu_pbr_constants.environment_tertiary_metadata,
-    };
-    for (std::size_t index = 0; index < indexed_probes.size(); ++index) {
-        const auto* probe = indexed_probes[index];
-        if (!probe) continue;
-        const auto& binding = indexed_environments[index];
-        float* metadata = local_metadata[index];
-        metadata[0] = binding.intensity;
-        metadata[1] = binding.rotation_radians;
-        metadata[2] = binding.max_specular_lod;
-        metadata[3] = probe->probe.blend_distance;
-        auto& space = gpu_pbr_constants.environment_projections[index + 1U];
-        const auto& rotation = probe->authored.rotation;
-        const auto inverse = math::rotation({-rotation.x, -rotation.y, -rotation.z, rotation.w});
-        const auto offset = math::translation({
-            static_cast<float>(camera_global_position.x - probe->position.x),
-            static_cast<float>(camera_global_position.y - probe->position.y),
-            static_cast<float>(camera_global_position.z - probe->position.z),
-        });
-        space.probe_from_model = math::multiply(inverse, offset);
-        space.half_extents_enabled[0] = probe->probe.half_extents.x * probe->authored.scale.x;
-        space.half_extents_enabled[1] = probe->probe.half_extents.y * probe->authored.scale.y;
-        space.half_extents_enabled[2] = probe->probe.half_extents.z * probe->authored.scale.z;
-        space.half_extents_enabled[3] = 1.0F;
-        space.rotation[0] = rotation.x;
-        space.rotation[1] = rotation.y;
-        space.rotation[2] = rotation.z;
-        space.rotation[3] = rotation.w;
-    }
-    gpu_pbr_constants.ambient_occlusion_metadata[3] = static_cast<float>(lighting_view_);
-    gpu_pbr_constants.sun_shadow_parameters[0] = atmosphere.settings.sun_angular_radius;
-    gpu_pbr_constants.sun_shadow_parameters[1] = sun_shadow_quality.blocker_search_radius_texels;
-    gpu_pbr_constants.sun_shadow_parameters[2] = sun_shadow_quality.maximum_penumbra_radius_texels;
-    gpu_pbr_constants.sun_shadow_parameters[3] =
-        static_cast<float>(sun_shadow_quality.blocker_search_samples);
-    gpu_pbr_constants.sun_shadow_quality_parameters[0] =
-        static_cast<float>(sun_shadow_quality.filter_samples);
-    gpu_pbr_constants.sun_shadow_quality_parameters[1] =
-        sun_shadow_quality.blocker_search_samples > 0U ? 1.0F : 0.0F;
-    gpu_pbr_constants.cloud_shadow_parameters[0] = cloud_shadow_frame.coverage;
-    gpu_pbr_constants.cloud_shadow_parameters[1] = cloud_shadow_frame.fade;
-    gpu_pbr_constants.cloud_shadow_parameters[2] = cloud_shadow_frame.cloud_height_m;
-    gpu_pbr_constants.cloud_shadow_parameters[3] = cloud_shadow_frame.noise_scale_per_metre;
-    gpu_pbr_constants.cloud_shadow_animation[0] = cloud_shadow_frame.wind_offset_x_m;
-    gpu_pbr_constants.cloud_shadow_animation[1] = cloud_shadow_frame.wind_offset_z_m;
-    gpu_pbr_constants.cloud_shadow_camera[0] = 0.0F;
-    gpu_pbr_constants.cloud_shadow_camera[1] =
-        sun_shadow_quality.cloud_shadows && !global_environment.authored ? 1.0F : 0.0F;
-    if (!state_->gpu_pbr_frame->write(
-            0U, std::as_bytes(std::span{&gpu_pbr_constants, 1})
-        )) {
-        set_diagnostics(diagnostics, "VICE Runtime could not update GPU PBR scene constants.");
-        return false;
+        GpuPbrSceneConstants gpu_pbr_constants = make_gpu_pbr_scene_constants(
+            view_projection,
+            runtime_camera,
+            runtime_lights,
+            shadow_view,
+            point_shadow_views,
+            atmosphere,
+            global_environment
+        );
+        const std::array local_metadata{
+            gpu_pbr_constants.environment_secondary_metadata,
+            gpu_pbr_constants.environment_tertiary_metadata,
+        };
+        for (std::size_t index = 0; index < indexed_probes.size(); ++index) {
+            const auto* probe = indexed_probes[index];
+            if (!probe) continue;
+            const auto& binding = indexed_environments[index];
+            float* metadata = local_metadata[index];
+            metadata[0] = binding.intensity;
+            metadata[1] = binding.rotation_radians;
+            metadata[2] = binding.max_specular_lod;
+            metadata[3] = probe->probe.blend_distance;
+            auto& space = gpu_pbr_constants.environment_projections[index + 1U];
+            const auto& rotation = probe->authored.rotation;
+            const auto inverse = math::rotation({-rotation.x, -rotation.y, -rotation.z, rotation.w});
+            const auto offset = math::translation({
+                static_cast<float>(camera_global_position.x - probe->position.x),
+                static_cast<float>(camera_global_position.y - probe->position.y),
+                static_cast<float>(camera_global_position.z - probe->position.z),
+            });
+            space.probe_from_model = math::multiply(inverse, offset);
+            space.half_extents_enabled[0] = probe->probe.half_extents.x * probe->authored.scale.x;
+            space.half_extents_enabled[1] = probe->probe.half_extents.y * probe->authored.scale.y;
+            space.half_extents_enabled[2] = probe->probe.half_extents.z * probe->authored.scale.z;
+            space.half_extents_enabled[3] = 1.0F;
+            space.rotation[0] = rotation.x;
+            space.rotation[1] = rotation.y;
+            space.rotation[2] = rotation.z;
+            space.rotation[3] = rotation.w;
+        }
+        gpu_pbr_constants.ambient_occlusion_metadata[3] = static_cast<float>(lighting_view_);
+        gpu_pbr_constants.sun_shadow_parameters[0] = atmosphere.settings.sun_angular_radius;
+        gpu_pbr_constants.sun_shadow_parameters[1] = sun_shadow_quality.blocker_search_radius_texels;
+        gpu_pbr_constants.sun_shadow_parameters[2] = sun_shadow_quality.maximum_penumbra_radius_texels;
+        gpu_pbr_constants.sun_shadow_parameters[3] =
+            static_cast<float>(sun_shadow_quality.blocker_search_samples);
+        gpu_pbr_constants.sun_shadow_quality_parameters[0] =
+            static_cast<float>(sun_shadow_quality.filter_samples);
+        gpu_pbr_constants.sun_shadow_quality_parameters[1] =
+            sun_shadow_quality.blocker_search_samples > 0U ? 1.0F : 0.0F;
+        gpu_pbr_constants.cloud_shadow_parameters[0] = cloud_shadow_frame.coverage;
+        gpu_pbr_constants.cloud_shadow_parameters[1] = cloud_shadow_frame.fade;
+        gpu_pbr_constants.cloud_shadow_parameters[2] = cloud_shadow_frame.cloud_height_m;
+        gpu_pbr_constants.cloud_shadow_parameters[3] = cloud_shadow_frame.noise_scale_per_metre;
+        gpu_pbr_constants.cloud_shadow_animation[0] = cloud_shadow_frame.wind_offset_x_m;
+        gpu_pbr_constants.cloud_shadow_animation[1] = cloud_shadow_frame.wind_offset_z_m;
+        // Receivers are shaded in camera-relative space. Pass the camera global
+        // position so ground shadows sample the same global cloud field as the sky.
+        gpu_pbr_constants.cloud_shadow_animation[2] = static_cast<float>(camera_global_position.x);
+        gpu_pbr_constants.cloud_shadow_animation[3] = static_cast<float>(camera_global_position.z);
+        gpu_pbr_constants.cloud_shadow_camera[0] = static_cast<float>(camera_global_position.y);
+        gpu_pbr_constants.cloud_shadow_camera[1] =
+            cloud_shadow_frame.visible && !global_environment.authored ? 1.0F : 0.0F;
+        if (!state_->gpu_pbr_frame->write(
+                0U, std::as_bytes(std::span{&gpu_pbr_constants, 1})
+            )) {
+            set_diagnostics(diagnostics, "VICE Runtime could not update GPU PBR scene constants.");
+            return false;
         }
     }
     if (!gpu_pbr_plan.batches.empty()) {

@@ -12,6 +12,7 @@
 #include <vice/runtime/directional_shadow.hpp>
 #include <vice/runtime/material_cache_telemetry.hpp>
 #include <vice/runtime/render_resolution.hpp>
+#include <vice/runtime/sun_shadow.hpp>
 #include <vice/runtime/ray_diffuse_gi_settings.hpp>
 #include <vice/runtime/ray_tracing_telemetry.hpp>
 #include <vice/runtime/visibility.hpp>
@@ -489,6 +490,14 @@ public:
         std::string* diagnostics = nullptr
     );
     [[nodiscard]] RuntimeVisualQualitySettings visual_quality() const noexcept;
+
+    // Weather input for the analytic cloud layer and its ground shadows.
+    // Stores state only; constants are uploaded per frame after the slot wait.
+    [[nodiscard]] bool set_cloud_weather(
+        RuntimeCloudWeatherSettings settings,
+        std::string* diagnostics = nullptr
+    );
+    [[nodiscard]] RuntimeCloudWeatherSettings cloud_weather() const noexcept;
 
     [[nodiscard]] bool set_vignette(
         float intensity,
