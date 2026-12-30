@@ -101,6 +101,12 @@ public:
     [[nodiscard]] AttachmentControlResult detach_character(world::PersistentId character,math::Vec3 exit_offset,float max_speed,float max_drop);
     [[nodiscard]] VehicleControlResult control_vehicle(world::PersistentId owner, float throttle, float steering, float brake,
                                                        const TireControl* tires = nullptr);
+    // Changes only the brake profile and fixed brake force. The authored mass is never touched.
+    [[nodiscard]] VehicleControlResult set_vehicle_brakes(world::PersistentId owner,const world::VehicleBrakes& brakes,
+                                                          float fixed_brake_force);
+    // Sets the authored chassis mass in kg; 0 returns to volume times material density.
+    // The live physics body takes the new mass and scaled inertia immediately.
+    [[nodiscard]] VehicleControlResult set_vehicle_mass(world::PersistentId owner,float mass_kg);
     [[nodiscard]] std::optional<VehicleObservation> vehicle(world::PersistentId owner) const noexcept;
     [[nodiscard]] std::size_t vehicle_count() const noexcept;
     [[nodiscard]] std::optional<SwingTwistObservation>

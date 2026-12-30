@@ -90,6 +90,7 @@ std::optional<MaterialSurface> World::material_surface(EntityId entity) const no
         const auto h=s.rigid_box->half_extents;
         result.volume=8.0*static_cast<double>(h.x)*scale.x*static_cast<double>(h.y)*scale.y*static_cast<double>(h.z)*scale.z;
         if(s.rigid_box->motion==RigidMotion::dynamic_body)result.mass=result.volume*result.density;
+        if(s.rigid_box->motion==RigidMotion::dynamic_body && s.vehicle && s.vehicle->mass_kg>0)result.mass=s.vehicle->mass_kg;
         if(!std::isfinite(result.volume) || !std::isfinite(result.mass))return std::nullopt;
     }
     return result;

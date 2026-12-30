@@ -495,6 +495,8 @@ public:
                        math::Quat orientation, bool activate = false);
     // Dynamic and kinematic bodies only; wakes the body without changing domain fidelity.
     bool set_body_velocity(simulation::ParticipantId participant, math::Vec3 linear, math::Vec3 angular);
+    // Dynamic bodies only. Sets the mass and scales inertia by the same ratio, keeping velocity.
+    bool set_body_mass(simulation::ParticipantId participant, float mass);
     // World-space impulse and application point in the domain's local frame.
     // Dynamic bodies only. Does not change fidelity; callers own step policy.
     bool apply_body_impulse(simulation::ParticipantId participant, math::Vec3 impulse, math::Vec3 point);

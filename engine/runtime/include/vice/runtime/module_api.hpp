@@ -1,5 +1,6 @@
 #pragma once
 #define VICE_GAME_MODULE_HAS_CLIP_CONTACT_V1 1
+#define VICE_GAME_MODULE_HAS_VEHICLE_BRAKES_V1 1
 
 #include <cstddef>
 #include <cstdint>
@@ -337,6 +338,33 @@ struct TireProfile {
     float effective_mass=100, handbrake=0;
 };
 struct TireMotion { float spin_mps[4]{}, side_mps[4]{}; };
+// Persisted brake configuration. Mode: 0 automatic, 1 mass-derived,
+// 2 fixed force, 3 physical torque, 4 legacy.
+struct VehicleBrakeProfile {
+    std::uint32_t size=sizeof(VehicleBrakeProfile);
+    std::uint32_t mode=0;
+    float front_bias=.65F;
+    float deceleration_g=1.10F;
+    float front_torque_nm=4000.F;
+    float rear_torque_nm=2150.F;
+    std::uint32_t abs=1;
+    std::uint32_t distribute_by_load=1;
+    std::uint32_t authored_bias_only=0;
+    float locked_grip=.75F;
+    float brake_force=12000.F;
+    // Read-only authored chassis mass in kg. Zero means volume times material density.
+    // Writing a brake profile never changes the mass; use VehicleMassApi.
+    float mass_kg=0;
+};
+struct VehicleBrakeApi {
+    std::uint32_t size=sizeof(VehicleBrakeApi);
+    Result (*read)(void*,EntityId,VehicleBrakeProfile*) noexcept=nullptr;
+    Result (*write)(void*,EntityId,const VehicleBrakeProfile*) noexcept=nullptr;
+    // Appended mass access. Check size before calling. Mass in kg; 0 returns to density-derived mass.
+    // A written mass applies to the live physics body immediately.
+    Result (*read_mass)(void*,EntityId,float*) noexcept=nullptr;
+    Result (*write_mass)(void*,EntityId,float) noexcept=nullptr;
+};
 struct VehicleSnapshot {
     std::uint32_t size=sizeof(VehicleSnapshot);
     float throttle=0,steering=0,brake=0,forward_speed=0;
@@ -932,6 +960,7 @@ struct HostApi {
     const PuppetAlignmentApi* puppet_alignment=nullptr;
     Result (*use_clipped_puppet_support)(void*, EntityId) noexcept=nullptr;
     const ClipContactApi* clip_contact=nullptr;
+    const VehicleBrakeApi* vehicle_brakes=nullptr;
 };
 
 inline constexpr std::size_t host_api_v1_size = offsetof(HostApi, read_entity);
@@ -986,6 +1015,11 @@ static_assert(offsetof(HostApi,use_clipped_puppet_support)==host_api_v1_puppet_a
 inline constexpr const char* clip_contact_v1_opt_in="vice_enable_module_clip_contact_v1";
 inline constexpr std::size_t host_api_v1_clip_contact_extent=offsetof(HostApi,clip_contact)+sizeof(decltype(HostApi::clip_contact));
 static_assert(offsetof(HostApi,clip_contact)==host_api_v1_puppet_support_extent);
+
+inline constexpr const char* vehicle_brakes_v1_opt_in="vice_enable_vehicle_brakes_v1";
+inline constexpr std::size_t host_api_v1_vehicle_brakes_extent=
+    offsetof(HostApi,vehicle_brakes)+sizeof(decltype(HostApi::vehicle_brakes));
+static_assert(offsetof(HostApi,vehicle_brakes)==host_api_v1_clip_contact_extent);
 
 struct ModuleApi {
     std::uint32_t abi_version = module::abi_version;
@@ -1199,6 +1233,28 @@ public:
     [[nodiscard]] Result control_vehicle(EntityId id,float throttle,float steering,float brake) const noexcept {
         if(!host_ || host_->size<offsetof(HostApi,control_vehicle)+sizeof(host_->control_vehicle) || !host_->control_vehicle)return Result::unavailable;
         return host_->control_vehicle(host_->context,id,throttle,steering,brake);
+    }
+    [[nodiscard]] Result read_vehicle_brakes(EntityId id,VehicleBrakeProfile& output) const noexcept {
+        if(!host_||host_->size<host_api_v1_vehicle_brakes_extent||!host_->vehicle_brakes||
+           host_->vehicle_brakes->size<sizeof(VehicleBrakeApi)||!host_->vehicle_brakes->read)return Result::unavailable;
+        return host_->vehicle_brakes->read(host_->context,id,&output);
+    }
+    [[nodiscard]] Result set_vehicle_brakes(EntityId id,const VehicleBrakeProfile& profile) const noexcept {
+        if(!host_||host_->size<host_api_v1_vehicle_brakes_extent||!host_->vehicle_brakes||
+           host_->vehicle_brakes->size<sizeof(VehicleBrakeApi)||!host_->vehicle_brakes->write)return Result::unavailable;
+        return host_->vehicle_brakes->write(host_->context,id,&profile);
+    }
+    [[nodiscard]] Result read_vehicle_mass(EntityId id,float& mass_kg) const noexcept {
+        if(!host_||host_->size<host_api_v1_vehicle_brakes_extent||!host_->vehicle_brakes||
+           host_->vehicle_brakes->size<offsetof(VehicleBrakeApi,read_mass)+sizeof(decltype(VehicleBrakeApi::read_mass))||
+           !host_->vehicle_brakes->read_mass)return Result::unavailable;
+        return host_->vehicle_brakes->read_mass(host_->context,id,&mass_kg);
+    }
+    // Sets the authored chassis mass in kg on the live physics body. Zero returns to volume times density.
+    [[nodiscard]] Result set_vehicle_mass(EntityId id,float mass_kg) const noexcept {
+        if(!host_||host_->size<host_api_v1_vehicle_brakes_extent||!host_->vehicle_brakes||
+           host_->vehicle_brakes->size<sizeof(VehicleBrakeApi)||!host_->vehicle_brakes->write_mass)return Result::unavailable;
+        return host_->vehicle_brakes->write_mass(host_->context,id,mass_kg);
     }
     // Persisted per carrier (no global toggle, new ABI slots or input binding).
     // Adopt authored/saved state when switching cars; submit only resolved modes.
