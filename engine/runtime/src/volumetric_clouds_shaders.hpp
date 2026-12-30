@@ -413,9 +413,41 @@ float3 vice_cloud_scatter(
 
     opacity = saturate(1.0 - transmittance);
     if (weighted_distance > 0.0001) mean_distance = distance_weight / weighted_distance;
-    const float aerial = exp(-haze * max(ray_end, 0.0) * 0.0000012);
-    accumulated *= aerial;
-    accumulated += float3(0.30, 0.37, 0.45) * haze * (1.0 - aerial) * opacity;
+    if (cloud_planet_parameters.y > 0.5) {
+        const float camera_altitude = max(vice_cloud_camera_altitude(), 0.0);
+        const float3 cloud_position = ray_direction * mean_distance;
+        const float point_altitude = max(vice_cloud_altitude_at(cloud_position), 0.0);
+        const float mean_altitude = 0.5 * (camera_altitude + point_altitude);
+        const float rayleigh_density = exp(-mean_altitude / 8500.0);
+        const float turbidity = clamp(sun_color_turbidity.w / 2.0, 0.25, 8.0);
+        const float mie_density = exp(-mean_altitude / 1200.0) * turbidity;
+        const float ozone_delta = (mean_altitude - 25000.0) / 15000.0;
+        const float ozone_density = exp(-0.5 * ozone_delta * ozone_delta);
+        const float3 beta_rayleigh = float3(5.8e-6, 1.35e-5, 3.31e-5) * rayleigh_density;
+        const float3 beta_mie = float3(2.1e-5, 2.1e-5, 2.1e-5) * mie_density;
+        const float3 beta_ozone = float3(0.72, 1.0, 0.18) * (6.5e-7 * ozone_density);
+        const float3 extinction = beta_rayleigh + beta_mie + beta_ozone;
+        const float3 air_transmittance = exp(-min(extinction * mean_distance, 80.0));
+        const float3 cloud_from_centre = cloud_position - planet_center_from_camera.xyz;
+        const float3 local_up = normalize(cloud_from_centre);
+        const float solar_visibility = smoothstep(-0.06, 0.025, dot(sun_direction, local_up));
+        const float mu = clamp(dot(-ray_direction, sun_direction), -1.0, 1.0);
+        const float rayleigh_phase = (3.0 / (16.0 * VICE_CLOUD_PI)) * (1.0 + mu * mu);
+        const float mie_g = 0.76;
+        const float mie_denominator = max(1.0 + mie_g * mie_g - 2.0 * mie_g * mu, 0.0001);
+        const float mie_phase = ((1.0 - mie_g * mie_g) / (4.0 * VICE_CLOUD_PI)) /
+            pow(mie_denominator, 1.5);
+        const float3 scattering = beta_rayleigh * rayleigh_phase + beta_mie * mie_phase;
+        const float3 air_source = sun_color * sun_intensity * scattering /
+            max(extinction, float3(1.0e-8, 1.0e-8, 1.0e-8));
+        const float3 air_in_scattering = air_source * (1.0 - air_transmittance) *
+            solar_visibility * opacity;
+        accumulated = accumulated * air_transmittance + air_in_scattering;
+    } else {
+        const float aerial = exp(-haze * max(ray_end, 0.0) * 0.0000012);
+        accumulated *= aerial;
+        accumulated += float3(0.30, 0.37, 0.45) * haze * (1.0 - aerial) * opacity;
+    }
     return max(accumulated, 0.0);
 }
 
@@ -862,9 +894,41 @@ float3 vice_cloud_scatter(
 
     opacity = clamp(1.0f - transmittance, 0.0f, 1.0f);
     if (weighted_distance > 0.0001f) mean_distance = distance_weight / weighted_distance;
-    const float aerial = exp(-haze * max(ray_end, 0.0f) * 0.0000012f);
-    accumulated *= aerial;
-    accumulated += float3(0.30f, 0.37f, 0.45f) * haze * (1.0f - aerial) * opacity;
+    if (frame.cloud_planet_parameters.y > 0.5f) {
+        const float camera_altitude = max(vice_cloud_camera_altitude(frame), 0.0f);
+        const float3 cloud_position = ray_direction * mean_distance;
+        const float point_altitude = max(vice_cloud_altitude_at(cloud_position, frame), 0.0f);
+        const float mean_altitude = 0.5f * (camera_altitude + point_altitude);
+        const float rayleigh_density = exp(-mean_altitude / 8500.0f);
+        const float turbidity = clamp(frame.sun_color_turbidity.w / 2.0f, 0.25f, 8.0f);
+        const float mie_density = exp(-mean_altitude / 1200.0f) * turbidity;
+        const float ozone_delta = (mean_altitude - 25000.0f) / 15000.0f;
+        const float ozone_density = exp(-0.5f * ozone_delta * ozone_delta);
+        const float3 beta_rayleigh = float3(5.8e-6f, 1.35e-5f, 3.31e-5f) * rayleigh_density;
+        const float3 beta_mie = float3(2.1e-5f) * mie_density;
+        const float3 beta_ozone = float3(0.72f, 1.0f, 0.18f) * (6.5e-7f * ozone_density);
+        const float3 extinction = beta_rayleigh + beta_mie + beta_ozone;
+        const float3 air_transmittance = exp(-min(extinction * mean_distance, float3(80.0f)));
+        const float3 cloud_from_centre = cloud_position - frame.planet_center_from_camera.xyz;
+        const float3 local_up = normalize(cloud_from_centre);
+        const float solar_visibility = smoothstep(-0.06f, 0.025f, dot(sun_direction, local_up));
+        const float mu = clamp(dot(-ray_direction, sun_direction), -1.0f, 1.0f);
+        const float rayleigh_phase = (3.0f / (16.0f * VICE_CLOUD_PI)) * (1.0f + mu * mu);
+        const float mie_g = 0.76f;
+        const float mie_denominator = max(1.0f + mie_g * mie_g - 2.0f * mie_g * mu, 0.0001f);
+        const float mie_phase = ((1.0f - mie_g * mie_g) / (4.0f * VICE_CLOUD_PI)) /
+            pow(mie_denominator, 1.5f);
+        const float3 scattering = beta_rayleigh * rayleigh_phase + beta_mie * mie_phase;
+        const float3 air_source = sun_color * sun_intensity * scattering /
+            max(extinction, float3(1.0e-8f));
+        const float3 air_in_scattering = air_source * (1.0f - air_transmittance) *
+            solar_visibility * opacity;
+        accumulated = accumulated * air_transmittance + air_in_scattering;
+    } else {
+        const float aerial = exp(-haze * max(ray_end, 0.0f) * 0.0000012f);
+        accumulated *= aerial;
+        accumulated += float3(0.30f, 0.37f, 0.45f) * haze * (1.0f - aerial) * opacity;
+    }
     return max(accumulated, float3(0.0f));
 }
 
