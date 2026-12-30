@@ -6,7 +6,7 @@
 
 namespace vice::runtime {
 
-// SSAO and contact-occlusion knobs derived from the runtime quality tier.
+// Screen-space AO, reflections, and diffuse-GI budgets derived from the runtime quality tier.
 // Tier identity stays on RenderQualityTier from ADR 0041.
 struct RuntimeVisualQualitySettings {
     RenderQualityTier tier = RenderQualityTier::medium;
@@ -21,6 +21,12 @@ struct RuntimeVisualQualitySettings {
     bool ssr_half_resolution = false;
     std::uint32_t ssr_step_count = 16U;
     float ssr_max_roughness = 0.42F;
+    std::uint32_t screen_space_diffuse_gi_rays = 2U;
+    std::uint32_t screen_space_diffuse_gi_steps = 32U;
+    float screen_space_diffuse_gi_max_distance = 20.0F;
+    float screen_space_diffuse_gi_history_weight = 0.90F;
+    float screen_space_diffuse_gi_depth_tolerance = 0.03F;
+    bool screen_space_diffuse_gi_half_resolution = true;
 };
 
 [[nodiscard]] RuntimeVisualQualitySettings runtime_visual_quality_settings(

@@ -3924,7 +3924,8 @@ bool RuntimeSceneRenderer::render_legacy(
         (shadow_view.has_value() && runtime_directional_shadow_requires_depth_prepass(directional_shadow_path)) ||
         detail::runtime_ray_ambient_occlusion_needs_camera_depth_prepass() ||
         detail::runtime_reflection_surface_guide_needs_camera_depth_prepass(state_->device) ||
-        detail::runtime_screen_space_reflections_needed_for(*this);
+        detail::runtime_screen_space_reflections_needed_for(*this) ||
+        detail::runtime_screen_space_diffuse_gi_needed_for(*this);
     const float camera_world_height_m = static_cast<float>(std::max(
         camera_global_position.y, 0.0
     ));
