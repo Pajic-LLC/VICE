@@ -1366,7 +1366,7 @@ void set_diagnostics(std::string* const diagnostics, std::string message) {
 namespace {
 
 [[nodiscard]] bool ensure_atmosphere_luts(
-    render::Device& device, float radius_m, float turbidity,
+    render::Device& device, float radius_m, float turbidity, RenderQualityTier tier,
     std::unique_ptr<render::Texture>& trans_texture,
     std::unique_ptr<render::Texture>& multi_texture,
     float& cached_radius, float& cached_turbidity,
@@ -1380,13 +1380,13 @@ namespace {
     profile.turbidity = turbidity;
     profile.mie_strength = 0.35f * turbidity / 2.0f;
     PlanetaryAtmosphereLutData lut;
-    if (!build_planetary_atmosphere_luts(profile, lut, diagnostics)) return false;
+    if (!build_planetary_atmosphere_luts(profile, lut, tier, diagnostics)) return false;
     auto trans = create_atmosphere_lut_texture(device,
-        PlanetaryAtmosphereLutData::transmittance_width,
-        PlanetaryAtmosphereLutData::transmittance_height, "VICE planetary atmosphere transmittance");
+        lut.transmittance_width, lut.transmittance_height,
+        "VICE planetary atmosphere transmittance");
     auto multi = create_atmosphere_lut_texture(device,
-        PlanetaryAtmosphereLutData::multiscatter_width,
-        PlanetaryAtmosphereLutData::multiscatter_height, "VICE planetary atmosphere multiple scattering");
+        lut.multiscatter_width, lut.multiscatter_height,
+        "VICE planetary atmosphere multiple scattering");
     if (!trans || !multi) {
         if (diagnostics) *diagnostics = "Could not allocate planetary atmosphere LUTs.";
         return false;
@@ -1401,9 +1401,9 @@ namespace {
     const auto trans_pixels = encode(lut.transmittance);
     const auto multi_pixels = encode(lut.multiscatter);
     if (!trans->write_2d(std::as_bytes(std::span{trans_pixels}),
-            PlanetaryAtmosphereLutData::transmittance_width * 4U * sizeof(std::uint16_t), 0U) ||
+            lut.transmittance_width * 4U * sizeof(std::uint16_t), 0U) ||
         !multi->write_2d(std::as_bytes(std::span{multi_pixels}),
-            PlanetaryAtmosphereLutData::multiscatter_width * 4U * sizeof(std::uint16_t), 0U)) {
+            lut.multiscatter_width * 4U * sizeof(std::uint16_t), 0U)) {
         if (diagnostics) *diagnostics = "Could not upload planetary atmosphere LUTs.";
         return false;
     }
@@ -1414,7 +1414,6 @@ namespace {
     if (diagnostics) diagnostics->clear();
     return true;
 }
-
 } // namespace
 
 class PlanetaryTerrainRenderer::Impl final {
@@ -1701,8 +1700,10 @@ PlanetaryTerrainRenderResult PlanetaryTerrainRenderer::draw(
     }
     const float turbidity = weather != nullptr && weather->weather_environment_parameters[1] > 0.0f
         ? weather->weather_environment_parameters[1] : 2.0f;
+    const RenderQualityTier atmosphere_tier = weather != nullptr
+        ? weather->atmosphere_tier : RenderQualityTier::medium;
     if (!ensure_atmosphere_luts(*impl_->device, static_cast<float>(body.equatorial_radius_m), turbidity,
-            impl_->atmosphere_transmittance[upload_slot], impl_->atmosphere_multiscatter[upload_slot],
+            atmosphere_tier, impl_->atmosphere_transmittance[upload_slot], impl_->atmosphere_multiscatter[upload_slot],
             impl_->atmosphere_radius_m[upload_slot], impl_->atmosphere_turbidity[upload_slot],
             &result.diagnostics)) return result;
 
