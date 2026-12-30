@@ -1,8 +1,10 @@
 #include <vice/runtime/planetary_terrain_renderer.hpp>
 
 #include <vice/render/constant_ring.hpp>
+#include <vice/runtime/planetary_atmosphere.hpp>
 
 #include <algorithm>
+#include <bit>
 #include <array>
 #include <cmath>
 #include <cstddef>
@@ -37,10 +39,31 @@ inline constexpr std::array terrain_fragment_shader_resources{
     terrain_shader_resources[0],
     render::ShaderResourceBindingDesc{
         .register_class = render::ShaderRegisterClass::constant_buffer,
-        .binding = 1U,
-        .space = 0U,
-        .count = 1U,
-        .unbounded = false,
+        .binding = 1U, .space = 0U, .count = 1U, .unbounded = false,
+    },
+    render::ShaderResourceBindingDesc{
+        .register_class = render::ShaderRegisterClass::shader_resource,
+        .binding = 0U, .space = 0U, .count = 1U, .unbounded = false,
+    },
+    render::ShaderResourceBindingDesc{
+        .register_class = render::ShaderRegisterClass::shader_resource,
+        .binding = 1U, .space = 0U, .count = 1U, .unbounded = false,
+    },
+    render::ShaderResourceBindingDesc{
+        .register_class = render::ShaderRegisterClass::shader_resource,
+        .binding = 2U, .space = 0U, .count = 1U, .unbounded = false,
+    },
+    render::ShaderResourceBindingDesc{
+        .register_class = render::ShaderRegisterClass::shader_resource,
+        .binding = 3U, .space = 0U, .count = 1U, .unbounded = false,
+    },
+    render::ShaderResourceBindingDesc{
+        .register_class = render::ShaderRegisterClass::shader_resource,
+        .binding = 4U, .space = 0U, .count = 1U, .unbounded = false,
+    },
+    render::ShaderResourceBindingDesc{
+        .register_class = render::ShaderRegisterClass::shader_resource,
+        .binding = 5U, .space = 0U, .count = 1U, .unbounded = false,
     },
 };
 
@@ -63,18 +86,38 @@ struct PlanetaryTerrainWeatherConstants {
     float weather_environment_parameters[4]{};
     float weather_planet_center[4]{};
     float camera_to_world_rows[3][4]{};
+    math::Mat4 sun_shadow_view_projection[4]{};
+    float sun_shadow_cascade_splits[4]{};
+    float sun_shadow_metadata[4]{};
+    float sun_shadow_quality_parameters[4]{};
 };
-static_assert(sizeof(PlanetaryTerrainWeatherConstants) == 368U);
+static_assert(sizeof(PlanetaryTerrainWeatherConstants) == 672U);
 static_assert(offsetof(PlanetaryTerrainWeatherConstants, weather_layer_parameters) == 48U);
 static_assert(offsetof(PlanetaryTerrainWeatherConstants, weather_planet_center) == 304U);
 static_assert(offsetof(PlanetaryTerrainWeatherConstants, camera_to_world_rows) == 320U);
-static_assert(sizeof(PlanetaryTerrainWeatherConstants) <= 2U * constant_stride);
+static_assert(offsetof(PlanetaryTerrainWeatherConstants, sun_shadow_view_projection) == 368U);
+static_assert(offsetof(PlanetaryTerrainWeatherConstants, sun_shadow_cascade_splits) == 624U);
+static_assert(offsetof(PlanetaryTerrainWeatherConstants, sun_shadow_metadata) == 640U);
+static_assert(offsetof(PlanetaryTerrainWeatherConstants, sun_shadow_quality_parameters) == 656U);
+static_assert(sizeof(PlanetaryTerrainWeatherConstants) <= 3U * constant_stride);
 
 constexpr render::ShaderBindingKey terrain_weather_binding{
     .register_class = render::ShaderRegisterClass::constant_buffer,
-    .binding = 1U,
-    .space = 0U,
-    .array_element = 0U,
+    .binding = 1U, .space = 0U, .array_element = 0U,
+};
+constexpr render::ShaderBindingKey terrain_atmosphere_transmittance_binding{
+    .register_class = render::ShaderRegisterClass::shader_resource,
+    .binding = 0U, .space = 0U, .array_element = 0U,
+};
+constexpr render::ShaderBindingKey terrain_atmosphere_multiscatter_binding{
+    .register_class = render::ShaderRegisterClass::shader_resource,
+    .binding = 1U, .space = 0U, .array_element = 0U,
+};
+constexpr std::array terrain_shadow_bindings{
+    render::ShaderBindingKey{.register_class=render::ShaderRegisterClass::shader_resource,.binding=2U,.space=0U,.array_element=0U},
+    render::ShaderBindingKey{.register_class=render::ShaderRegisterClass::shader_resource,.binding=3U,.space=0U,.array_element=0U},
+    render::ShaderBindingKey{.register_class=render::ShaderRegisterClass::shader_resource,.binding=4U,.space=0U,.array_element=0U},
+    render::ShaderBindingKey{.register_class=render::ShaderRegisterClass::shader_resource,.binding=5U,.space=0U,.array_element=0U},
 };
 
 struct PlanetaryTerrainMotionConstants {
@@ -87,6 +130,35 @@ static_assert(sizeof(PlanetaryTerrainFrameConstants) == 176U);
 static_assert(sizeof(PlanetaryTerrainFrameConstants) <= constant_stride);
 static_assert(sizeof(PlanetaryTerrainMotionConstants) == 128U);
 static_assert(sizeof(PlanetaryTerrainMotionConstants) <= constant_stride);
+
+[[nodiscard]] std::uint16_t float_to_half(const float value) noexcept {
+    const std::uint32_t bits = std::bit_cast<std::uint32_t>(value);
+    const std::uint32_t sign = (bits >> 16U) & 0x8000U;
+    const int exponent = static_cast<int>((bits >> 23U) & 0xffU) - 127 + 15;
+    const std::uint32_t mantissa = bits & 0x7fffffU;
+    if (exponent <= 0) {
+        if (exponent < -10) return static_cast<std::uint16_t>(sign);
+        const std::uint32_t shifted = (mantissa | 0x800000U) >> (1 - exponent);
+        return static_cast<std::uint16_t>(sign | ((shifted + 0x1000U) >> 13U));
+    }
+    if (exponent >= 31) return static_cast<std::uint16_t>(sign | 0x7c00U);
+    return static_cast<std::uint16_t>(sign |
+        (static_cast<std::uint32_t>(exponent) << 10U) |
+        ((mantissa + 0x1000U) >> 13U));
+}
+
+[[nodiscard]] std::unique_ptr<render::Texture> create_atmosphere_lut_texture(
+    render::Device& device, const std::uint32_t width, const std::uint32_t height,
+    const char* const name
+) {
+    render::TextureDesc desc;
+    desc.width = width;
+    desc.height = height;
+    desc.format = render::TextureFormat::rgba16_float;
+    desc.usage = render::TextureUsage::sampled | render::TextureUsage::copy_destination;
+    desc.debug_name = name;
+    return device.create_texture(desc);
+}
 
 constexpr std::string_view terrain_hlsl_source = R"(
 static const float VICE_TERRAIN_PI = 3.14159265358979323846;
