@@ -550,7 +550,8 @@ void vice_volumetric_cloud_upsample_cs(uint3 id : SV_DispatchThreadID) {
         }
     }
     const float4 result = total_weight > 0.00001 ? accumulated / total_weight : best;
-    const float mean_distance = cloud_mean_distance.Load(int3(base, 0));
+    const int2 distance_pixel = clamp(base, int2(0, 0), int2((int)trace_width - 1, (int)trace_height - 1));
+    const float mean_distance = cloud_mean_distance.Load(int3(distance_pixel, 0));
     const float current_view_depth = current_depth < 0.999999
         ? camera_position_near.w * camera_forward_far.w /
             max(camera_forward_far.w - current_depth *
@@ -876,7 +877,6 @@ kernel void vice_volumetric_cloud_trace_cs(
     texture2d<float> cloud_depth_history [[texture(3)]],
     texture2d<float, access::write> radiance_out [[texture(5)]],
     texture2d<float, access::write> cloud_depth_out [[texture(6)]],
-    texture2d<float, access::write> upsampled_clouds_out [[texture(7)]],
     texture2d<float, access::write> cloud_mean_distance_out [[texture(8)]],
     uint2 id [[thread_position_in_grid]]
 ) {
@@ -1022,7 +1022,8 @@ kernel void vice_volumetric_cloud_upsample_cs(
         }
     }
     const float4 result = total_weight > 0.00001f ? accumulated / total_weight : best;
-    const float mean_distance = cloud_mean_distance.read(uint2(base)).x;
+    const uint2 distance_pixel = uint2(clamp(base, int2(0), int2((int)trace_width - 1, (int)trace_height - 1)));
+    const float mean_distance = cloud_mean_distance.read(distance_pixel).x;
     const float current_view_depth = current_depth < 0.999999f
         ? frame.camera_position_near.w * frame.camera_forward_far.w /
             max(frame.camera_forward_far.w - current_depth *
