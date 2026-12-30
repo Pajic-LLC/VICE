@@ -77,6 +77,11 @@ cbuffer SceneFrame : register(b0, space0) {
     column_major float4x4 point_shadow_face_1_4;
     column_major float4x4 point_shadow_face_1_5;
     float4 ambient_occlusion_metadata;
+    float4 sun_shadow_parameters;
+    float4 sun_shadow_quality_parameters;
+    float4 cloud_shadow_parameters;
+    float4 cloud_shadow_animation;
+    float4 cloud_shadow_camera;
 };
 
 struct ViceInstanceModel { column_major float4x4 transform; };
@@ -482,6 +487,46 @@ float directional_shadow_split(uint cascade_index) {
     return shadow_cascade_splits.w;
 }
 
+float vice_cloud_hash(float2 p) {
+    return frac(sin(dot(p, float2(127.1, 311.7))) * 43758.5453);
+}
+
+float vice_cloud_value_noise(float2 p) {
+    const float2 cell = floor(p);
+    float2 f = frac(p);
+    f = f * f * (3.0 - 2.0 * f);
+    const float a = vice_cloud_hash(cell);
+    const float b = vice_cloud_hash(cell + float2(1.0, 0.0));
+    const float c = vice_cloud_hash(cell + float2(0.0, 1.0));
+    const float d = vice_cloud_hash(cell + float2(1.0, 1.0));
+    return lerp(lerp(a, b, f.x), lerp(c, d, f.x), f.y);
+}
+
+float vice_cloud_density(float2 world_xz) {
+    const float2 p = world_xz * max(cloud_shadow_parameters.w, 0.000001);
+    const float n0 = vice_cloud_value_noise(p);
+    const float n1 = vice_cloud_value_noise(p * 2.03 + float2(19.7, -11.3));
+    const float n2 = vice_cloud_value_noise(p * 4.11 + float2(-7.1, 31.9));
+    const float density = n0 * 0.58 + n1 * 0.29 + n2 * 0.13;
+    const float threshold = lerp(0.78, 0.43, saturate(cloud_shadow_parameters.x));
+    return smoothstep(threshold - 0.05, threshold + 0.14, density);
+}
+
+float vice_cloud_shadow_visibility(float3 world_position) {
+    if (cloud_shadow_camera.y < 0.5 || cloud_shadow_parameters.y <= 0.001) return 1.0;
+    const float3 sun_direction = normalize(atmosphere_sun_direction_intensity.xyz);
+    if (sun_direction.y <= 0.04) return 1.0;
+    const float receiver_height = world_position.y;
+    const float cloud_height = cloud_shadow_parameters.z;
+    if (receiver_height >= cloud_height) return 1.0;
+    const float ray_distance = (cloud_height - receiver_height) / sun_direction.y;
+    if (ray_distance <= 0.0 || ray_distance > 180000.0) return 1.0;
+    const float2 cloud_xz = world_position.xz + sun_direction.xz * ray_distance +
+        cloud_shadow_animation.xy;
+    const float density = vice_cloud_density(cloud_xz);
+    return saturate(1.0 - density * cloud_shadow_parameters.y * 0.78);
+}
+
 float directional_shadow_cascade_visibility(uint cascade_index, float3 world_position, float3 world_normal) {
     const float4x4 shadow_matrix = directional_shadow_matrix(cascade_index);
     const float4 shadow_position = mul(shadow_matrix, float4(world_position, 1.0));
@@ -490,36 +535,82 @@ float directional_shadow_cascade_visibility(uint cascade_index, float3 world_pos
     if (projected.z < 0.0 || projected.z > 1.0) return 1.0;
     const float2 uv = float2(projected.x * 0.5 + 0.5, projected.y * -0.5 + 0.5);
     if (uv.x <= 0.0 || uv.x >= 1.0 || uv.y <= 0.0 || uv.y >= 1.0) return 1.0;
-    // Compare each tap on the receiver plane. A fixed normalized bias across
-    // wide cascades can shift contact shadows by several tenths of a metre.
     const float3 depth_axis = shadow_matrix[2].xyz;
-    const float depth_per_metre = length(depth_axis);
+    const float depth_per_metre = max(length(depth_axis), 0.000001);
     const float3 normal = normalize(world_normal);
     const float n_depth = dot(normal, depth_axis / depth_per_metre);
     const float safe_depth = n_depth < 0.0 ? min(n_depth, -.25) : max(n_depth, .25);
     const float3 x_axis = shadow_matrix[0].xyz;
     const float3 y_axis = shadow_matrix[1].xyz;
     const float2 depth_per_uv = (-2.0 * depth_per_metre / safe_depth) *
-        float2(dot(normal, x_axis) / dot(x_axis, x_axis),
-              -dot(normal, y_axis) / dot(y_axis, y_axis));
+        float2(dot(normal, x_axis) / max(dot(x_axis, x_axis), 0.000001),
+              -dot(normal, y_axis) / max(dot(y_axis, y_axis), 0.000001));
     const float texel = shadow_metadata.z * (1.0 + .25 * cascade_index);
-    const float texel_metres = 2.0 * shadow_metadata.z / length(x_axis);
+    const float texel_metres = 2.0 * shadow_metadata.z / max(length(x_axis), 0.000001);
     const float bias = depth_per_metre * max(.006, .42 * texel_metres);
-    float visibility = 0.0;
-    [unroll]
-    for (int y = -1; y <= 1; ++y) {
+    if (sun_shadow_quality_parameters.y < 0.5) {
+        float visibility = 0.0;
         [unroll]
-        for (int x = -1; x <= 1; ++x) {
-            const float2 offset = float2((float)x, (float)y) * texel;
-            const float pixel_size = shadow_metadata.z;
-            const float2 tap = clamp((floor((uv + offset) / pixel_size) + .5) * pixel_size,
-                                     .5 * pixel_size, 1.0 - .5 * pixel_size);
-            const float stored_depth = directional_shadow_depth(cascade_index, tap);
-            const float compare_depth = projected.z + dot(depth_per_uv, tap - uv) - bias;
-            visibility += compare_depth <= stored_depth ? 1.0 : 0.0;
+        for (int y = -1; y <= 1; ++y) {
+            [unroll]
+            for (int x = -1; x <= 1; ++x) {
+                const float2 offset = float2((float)x, (float)y) * texel;
+                const float2 tap = clamp(uv + offset, .5 * shadow_metadata.z,
+                    1.0 - .5 * shadow_metadata.z);
+                const float stored_depth = directional_shadow_depth(cascade_index, tap);
+                const float compare_depth = projected.z + dot(depth_per_uv, tap - uv) - bias;
+                visibility += compare_depth <= stored_depth ? 1.0 : 0.0;
+            }
+        }
+        return visibility / 9.0;
+    }
+
+    const uint blocker_samples = clamp((uint)round(sun_shadow_parameters.w), 1u, 12u);
+    const float search_radius = max(sun_shadow_parameters.y, 0.5) * texel;
+    float blocker_depth_sum = 0.0;
+    uint blocker_count = 0u;
+    [loop]
+    for (uint sample_index = 0u; sample_index < blocker_samples; ++sample_index) {
+        const float angle = (float(sample_index) + 0.5) * 2.39996323;
+        const float radius = sqrt((float(sample_index) + 0.5) /
+            float(blocker_samples)) * search_radius;
+        const float2 tap = clamp(uv + float2(cos(angle), sin(angle)) * radius,
+            .5 * shadow_metadata.z, 1.0 - .5 * shadow_metadata.z);
+        const float compare_depth = projected.z + dot(depth_per_uv, tap - uv) - bias;
+        const float stored_depth = directional_shadow_depth(cascade_index, tap);
+        if (compare_depth > stored_depth) {
+            blocker_depth_sum += stored_depth - dot(depth_per_uv, tap - uv);
+            ++blocker_count;
         }
     }
-    return visibility / 9.0;
+    if (blocker_count == 0u) return 1.0;
+
+    const float average_blocker_depth = blocker_depth_sum / float(blocker_count);
+    const float blocker_receiver_distance = max(
+        (projected.z - average_blocker_depth - bias) / depth_per_metre, 0.0
+    );
+    const float physical_penumbra_metres = blocker_receiver_distance *
+        tan(clamp(sun_shadow_parameters.x, 0.00001, 0.2));
+    const float penumbra_texels = clamp(
+        physical_penumbra_metres / max(texel_metres, 0.00001),
+        0.2,
+        max(sun_shadow_parameters.z, 0.2)
+    );
+    const float filter_radius = penumbra_texels * texel;
+    const uint filter_samples = clamp((uint)round(sun_shadow_quality_parameters.x), 4u, 16u);
+    float visibility = 0.0;
+    [loop]
+    for (uint sample_index = 0u; sample_index < filter_samples; ++sample_index) {
+        const float angle = (float(sample_index) + 0.5) * 2.39996323;
+        const float radius = sqrt((float(sample_index) + 0.5) /
+            float(filter_samples)) * filter_radius;
+        const float2 tap = clamp(uv + float2(cos(angle), sin(angle)) * radius,
+            .5 * shadow_metadata.z, 1.0 - .5 * shadow_metadata.z);
+        const float stored_depth = directional_shadow_depth(cascade_index, tap);
+        const float compare_depth = projected.z + dot(depth_per_uv, tap - uv) - bias;
+        visibility += compare_depth <= stored_depth ? 1.0 : 0.0;
+    }
+    return visibility / float(filter_samples);
 }
 
 float directional_shadow_visibility(float3 world_position, float3 world_normal) {
@@ -970,6 +1061,7 @@ float4 vice_gpu_pbr_fs(VertexOut input, bool front_face : SV_IsFrontFace) : SV_T
                 );
             } else {
                 visibility = directional_shadow_visibility(input.world_position, input.world_normal);
+                visibility *= vice_cloud_shadow_visibility(input.world_position);
             }
         } else if (lights[index].position_or_direction.w >= 0.5) {
             if (point_shadow_metadata_0.x >= 0.5 && index == (uint)point_shadow_metadata_0.y) {
