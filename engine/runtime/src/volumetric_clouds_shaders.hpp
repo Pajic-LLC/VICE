@@ -332,8 +332,11 @@ float vice_cloud_henyey_greenstein(float cosine_angle, float anisotropy) {
 }
 
 float vice_cloud_light_transmittance(float3 position, float3 sun_direction, uint light_steps) {
-    if (sun_direction.y <= 0.025) return 0.35;
-    const float light_distance = 13500.0 / max(sun_direction.y, 0.18);
+    const float3 local_up = cloud_planet_parameters.y > 0.5
+        ? normalize(position - planet_center_from_camera.xyz) : float3(0.0, 1.0, 0.0);
+    const float solar_elevation = dot(sun_direction, local_up);
+    if (solar_elevation <= 0.025) return 0.35;
+    const float light_distance = 13500.0 / max(solar_elevation, 0.18);
     const float step_length = light_distance / max((float)light_steps, 1.0);
     float optical_depth = 0.0;
     [loop] for (uint sample_index = 0u; sample_index < light_steps; ++sample_index) {
@@ -811,8 +814,12 @@ float vice_cloud_henyey_greenstein(float cosine_angle, float anisotropy) {
 float vice_cloud_light_transmittance(
     float3 position, float3 sun_direction, uint light_steps, constant CloudFrame& frame
 ) {
-    if (sun_direction.y <= 0.025f) return 0.35f;
-    const float light_distance = 13500.0f / max(sun_direction.y, 0.18f);
+    const float3 local_up = frame.cloud_planet_parameters.y > 0.5f
+        ? normalize(position - frame.planet_center_from_camera.xyz)
+        : float3(0.0f, 1.0f, 0.0f);
+    const float solar_elevation = dot(sun_direction, local_up);
+    if (solar_elevation <= 0.025f) return 0.35f;
+    const float light_distance = 13500.0f / max(solar_elevation, 0.18f);
     const float step_length = light_distance / max((float)light_steps, 1.0f);
     float optical_depth = 0.0f;
     for (uint sample_index = 0u; sample_index < light_steps; ++sample_index) {
