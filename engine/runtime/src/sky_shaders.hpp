@@ -22,9 +22,14 @@ struct SkyConstants {
     float cloud_layer_parameters[4]{};
     float cloud_animation[4]{};
     float cloud_camera_height[4]{};
+    float cloud_volume_parameters[4]{};
+    // xyz: planet centre relative to the camera, w: planet radius.
+    float cloud_planet_center[4]{};
+    // x: 1 when a planet body exists, otherwise flat-world global +Y up.
+    float cloud_planet_parameters[4]{};
 };
 
-static_assert(sizeof(SkyConstants) == 224U);
+static_assert(sizeof(SkyConstants) == 272U);
 
 inline constexpr render::ShaderBindingKey sky_constants_binding{
     .register_class = render::ShaderRegisterClass::constant_buffer,
@@ -33,10 +38,24 @@ inline constexpr render::ShaderBindingKey sky_constants_binding{
     .array_element = 0,
 };
 
+inline constexpr render::ShaderBindingKey sky_cloud_volume_binding{
+    .register_class = render::ShaderRegisterClass::shader_resource,
+    .binding = 1,
+    .space = 0,
+    .array_element = 0,
+};
+
 inline constexpr std::array sky_fragment_resources{
     render::ShaderResourceBindingDesc{
         .register_class = render::ShaderRegisterClass::constant_buffer,
         .binding = 0,
+        .space = 0,
+        .count = 1,
+        .unbounded = false,
+    },
+    render::ShaderResourceBindingDesc{
+        .register_class = render::ShaderRegisterClass::shader_resource,
+        .binding = 1,
         .space = 0,
         .count = 1,
         .unbounded = false,
@@ -51,6 +70,7 @@ inline constexpr render::ShaderBindingKey sky_background_sampler_binding{
 };
 inline constexpr std::array sky_background_fragment_resources{
     sky_fragment_resources[0],
+    sky_fragment_resources[1],
     render::ShaderResourceBindingDesc{
         .register_class = render::ShaderRegisterClass::shader_resource, .binding = 0, .count = 1,
     },
@@ -77,8 +97,14 @@ cbuffer SkyFrame : register(b0, space0) {
     float4 cloud_layer_parameters;
     float4 cloud_animation;
     float4 cloud_camera_height;
+    float4 cloud_volume_parameters;
+    // xyz: planet centre relative to the camera, w: planet radius.
+    float4 cloud_planet_center;
+    // x: 1 when a planet body exists, otherwise flat-world global +Y up.
+    float4 cloud_planet_parameters;
 };
 Texture2D<float4> sky_panorama : register(t0, space0);
+Texture2D<float4> cloud_volume_texture : register(t1, space0);
 SamplerState sky_sampler : register(s0, space0);
 
 struct SkyVertexOut {
@@ -197,12 +223,36 @@ float vice_cloud_density(float2 world_xz) {
     return smoothstep(threshold - 0.05, threshold + 0.05, density);
 }
 
-float3 vice_apply_cloud_layer(float3 radiance, float3 view_direction) {
-    if (cloud_layer_parameters.y <= 0.001 || view_direction.y <= 0.035) return radiance;
-    const float camera_height = cloud_camera_height.x;
+// Distance from the camera along a view ray to the analytic cloud shell.
+// Returns a negative value when the ray misses the shell ahead of the camera.
+float vice_cloud_shell_hit(float3 view_direction) {
     const float cloud_height = cloud_layer_parameters.z;
-    if (camera_height >= cloud_height) return radiance;
-    const float distance_to_layer = (cloud_height - camera_height) / view_direction.y;
+    if (cloud_planet_parameters.x > 0.5) {
+        const float radius = max(cloud_planet_center.w, 100000.0);
+        const float3 centre = cloud_planet_center.xyz;
+        const float shell_radius = radius + cloud_height;
+        const float camera_radius = length(centre);
+        const float b = dot(view_direction, centre);
+        const float c = dot(centre, centre) - shell_radius * shell_radius;
+        const float discriminant = b * b - c;
+        if (discriminant < 0.0) return -1.0;
+        const float root = sqrt(discriminant);
+        if (camera_radius < shell_radius) {
+            // Below the shell, rays pointing down into the planet miss it.
+            if (dot(view_direction, -centre) <= 0.0f) return -1.0f;
+            return b + root;
+        }
+        const float near_root = b - root;
+        return near_root > 0.0 ? near_root : -1.0;
+    }
+    const float camera_height = cloud_camera_height.x;
+    if (camera_height >= cloud_height || view_direction.y <= 0.035) return -1.0;
+    return (cloud_height - camera_height) / view_direction.y;
+}
+
+float3 vice_apply_cloud_layer(float3 radiance, float3 view_direction) {
+    if (cloud_layer_parameters.y <= 0.001) return radiance;
+    const float distance_to_layer = vice_cloud_shell_hit(view_direction);
     if (distance_to_layer <= 0.0 || distance_to_layer > 180000.0) return radiance;
     const float2 camera_xz = cloud_animation.zw;
     const float2 sample_xz = camera_xz + view_direction.xz * distance_to_layer +
@@ -284,8 +334,15 @@ float3 vice_sky_view_direction(SkyVertexOut input) {
     );
 }
 
+float3 vice_sky_composite_cloud_volume(float3 radiance, float2 pixel_position) {
+    if (cloud_volume_parameters.x < 0.5) return radiance;
+    const float4 cloud = cloud_volume_texture.Load(int3(int2(pixel_position), 0));
+    return radiance * (1.0 - saturate(cloud.a)) + max(cloud.rgb, 0.0);
+}
+
 float4 vice_runtime_sky_fs(SkyVertexOut input) : SV_Target0 {
-    return float4(vice_sky_radiance(vice_sky_view_direction(input)), 1.0);
+    const float3 radiance = vice_sky_radiance(vice_sky_view_direction(input));
+    return float4(vice_sky_composite_cloud_volume(radiance, input.position.xy), 1.0);
 }
 
 float4 vice_runtime_panorama_fs(SkyVertexOut input) : SV_Target0 {
@@ -293,7 +350,8 @@ float4 vice_runtime_panorama_fs(SkyVertexOut input) : SV_Target0 {
     const float longitude = atan2(direction.z, direction.x) + background_parameters.x;
     const float latitude = acos(clamp(direction.y, -1.0, 1.0));
     const float2 uv = float2(frac(longitude / (2.0 * VICE_PI) + 0.5), latitude / VICE_PI);
-    return float4(sky_panorama.SampleLevel(sky_sampler, uv, 0.0).rgb * background_parameters.y, 1.0);
+    const float3 radiance = sky_panorama.SampleLevel(sky_sampler, uv, 0.0).rgb * background_parameters.y;
+    return float4(vice_sky_composite_cloud_volume(radiance, input.position.xy), 1.0);
 }
 )";
 
@@ -318,6 +376,11 @@ struct SkyFrame {
     float4 cloud_layer_parameters;
     float4 cloud_animation;
     float4 cloud_camera_height;
+    float4 cloud_volume_parameters;
+    // xyz: planet centre relative to the camera, w: planet radius.
+    float4 cloud_planet_center;
+    // x: 1 when a planet body exists, otherwise flat-world global +Y up.
+    float4 cloud_planet_parameters;
 };
 
 struct SkyVertexOut {
@@ -436,12 +499,36 @@ float vice_cloud_density(float2 world_xz, constant SkyFrame& frame) {
     return smoothstep(threshold - 0.05f, threshold + 0.05f, density);
 }
 
-float3 vice_apply_cloud_layer(float3 radiance, float3 view_direction, constant SkyFrame& frame) {
-    if (frame.cloud_layer_parameters.y <= 0.001f || view_direction.y <= 0.035f) return radiance;
-    const float camera_height = frame.cloud_camera_height.x;
+// Distance from the camera along a view ray to the analytic cloud shell.
+// Returns a negative value when the ray misses the shell ahead of the camera.
+float vice_cloud_shell_hit(float3 view_direction, constant SkyFrame& frame) {
     const float cloud_height = frame.cloud_layer_parameters.z;
-    if (camera_height >= cloud_height) return radiance;
-    const float distance_to_layer = (cloud_height - camera_height) / view_direction.y;
+    if (frame.cloud_planet_parameters.x > 0.5) {
+        const float radius = max(frame.cloud_planet_center.w, 100000.0);
+        const float3 centre = frame.cloud_planet_center.xyz;
+        const float shell_radius = radius + cloud_height;
+        const float camera_radius = length(centre);
+        const float b = dot(view_direction, centre);
+        const float c = dot(centre, centre) - shell_radius * shell_radius;
+        const float discriminant = b * b - c;
+        if (discriminant < 0.0) return -1.0;
+        const float root = sqrt(discriminant);
+        if (camera_radius < shell_radius) {
+            // Below the shell, rays pointing down into the planet miss it.
+            if (dot(view_direction, -centre) <= 0.0f) return -1.0f;
+            return b + root;
+        }
+        const float near_root = b - root;
+        return near_root > 0.0 ? near_root : -1.0;
+    }
+    const float camera_height = frame.cloud_camera_height.x;
+    if (camera_height >= cloud_height || view_direction.y <= 0.035) return -1.0;
+    return (cloud_height - camera_height) / view_direction.y;
+}
+
+float3 vice_apply_cloud_layer(float3 radiance, float3 view_direction, constant SkyFrame& frame) {
+    if (frame.cloud_layer_parameters.y <= 0.001f) return radiance;
+    const float distance_to_layer = vice_cloud_shell_hit(view_direction, frame);
     if (distance_to_layer <= 0.0f || distance_to_layer > 180000.0f) return radiance;
     const float2 camera_xz = frame.cloud_animation.zw;
     const float2 sample_xz = camera_xz + view_direction.xz * distance_to_layer +
@@ -524,22 +611,40 @@ float3 vice_sky_view_direction(SkyVertexOut input, constant SkyFrame& frame) {
     );
 }
 
+float3 vice_sky_composite_cloud_volume(
+    float3 radiance, float2 pixel_position,
+    constant SkyFrame& frame, texture2d<float> cloud_volume_texture
+) {
+    if (frame.cloud_volume_parameters.x < 0.5f) return radiance;
+    const float4 cloud = cloud_volume_texture.read(uint2(pixel_position));
+    return radiance * (1.0f - clamp(cloud.a, 0.0f, 1.0f)) + max(cloud.rgb, float3(0.0f));
+}
+
 fragment float4 vice_runtime_sky_fs(
     SkyVertexOut input [[stage_in]],
-    constant SkyFrame& frame [[buffer(0)]]) {
-    return float4(vice_sky_radiance(vice_sky_view_direction(input, frame), frame), 1.0f);
+    constant SkyFrame& frame [[buffer(0)]],
+    texture2d<float> cloud_volume_texture [[texture(1)]]) {
+    const float3 radiance = vice_sky_radiance(vice_sky_view_direction(input, frame), frame);
+    return float4(vice_sky_composite_cloud_volume(
+        radiance, input.position.xy, frame, cloud_volume_texture
+    ), 1.0f);
 }
 
 fragment float4 vice_runtime_panorama_fs(
     SkyVertexOut input [[stage_in]],
     constant SkyFrame& frame [[buffer(0)]],
     texture2d<float> sky_panorama [[texture(0)]],
+    texture2d<float> cloud_volume_texture [[texture(1)]],
     sampler sky_sampler [[sampler(0)]]) {
     const float3 direction = vice_sky_view_direction(input, frame);
     const float longitude = atan2(direction.z, direction.x) + frame.background_parameters.x;
     const float latitude = acos(clamp(direction.y, -1.0f, 1.0f));
     const float2 uv = float2(fract(longitude / (2.0f * VICE_PI) + .5f), latitude / VICE_PI);
-    return float4(sky_panorama.sample(sky_sampler, uv, level(0.0f)).rgb * frame.background_parameters.y, 1.0f);
+    const float3 radiance =
+        sky_panorama.sample(sky_sampler, uv, level(0.0f)).rgb * frame.background_parameters.y;
+    return float4(vice_sky_composite_cloud_volume(
+        radiance, input.position.xy, frame, cloud_volume_texture
+    ), 1.0f);
 }
 )";
 

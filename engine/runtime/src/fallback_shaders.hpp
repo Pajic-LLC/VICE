@@ -37,6 +37,17 @@ cbuffer SceneFrame : register(b0) {
     float4 shadow_splits;
     float4 camera_forward;
     float4 environment_metadata;
+    float4 cloud_shadow_parameters;
+    float4 cloud_shadow_animation;
+    float4 cloud_shadow_camera;
+    float4 weather_layer_parameters[5];
+    float4 weather_layer_shape[5];
+    float4 weather_layer_origin[5];
+    float4 weather_environment_parameters;
+    float4 weather_planet_center;
+    // xyz: camera global position. Fallback receivers are shaded in global
+    // space, so the shader converts them to camera-relative positions.
+    float4 weather_camera_global;
 };
 StructuredBuffer<float4x4> instance_models : register(t1);
 StructuredBuffer<uint> compacted_instance_indices : register(t2);
@@ -112,6 +123,227 @@ float visibility_smith_ggx(float normal_view, float normal_light, float alpha) {
 float3 fresnel_schlick(float cosine, float3 f0) {
     return f0 + (1.0 - f0) * pow(1.0 - saturate(cosine), 5.0);
 }
+float vice_cloud_hash(float2 p) {
+    p = p - floor(p / 32.0) * 32.0;
+    return frac(sin(dot(p, float2(127.1, 311.7))) * 43758.5453);
+}
+
+float vice_cloud_value_noise(float2 p) {
+    const float2 cell = floor(p);
+    float2 f = frac(p);
+    f = f * f * (3.0 - 2.0 * f);
+    const float a = vice_cloud_hash(cell);
+    const float b = vice_cloud_hash(cell + float2(1.0, 0.0));
+    const float c = vice_cloud_hash(cell + float2(0.0, 1.0));
+    const float d = vice_cloud_hash(cell + float2(1.0, 1.0));
+    return lerp(lerp(a, b, f.x), lerp(c, d, f.x), f.y);
+}
+
+float vice_cloud_density(float2 world_xz) {
+    const float2 p = world_xz * max(cloud_shadow_parameters.w, 0.000001);
+    const float n0 = vice_cloud_value_noise(p);
+    const float n1 = vice_cloud_value_noise(p * 2.0 + float2(19.7, -11.3));
+    const float n2 = vice_cloud_value_noise(p * 4.0 + float2(-7.1, 31.9));
+    const float density = n0 * 0.58 + n1 * 0.29 + n2 * 0.13;
+    const float coverage = pow(saturate(cloud_shadow_parameters.x), 1.6);
+    const float threshold = lerp(1.0, 0.0, coverage);
+    return smoothstep(threshold - 0.05, threshold + 0.05, density);
+}
+
+float vice_weather_cloud_hash3(float3 p) {
+    p = p - floor(p / 32.0) * 32.0;
+    float3 q = frac(p * 0.1031);
+    q += dot(q, q.yzx + 33.33);
+    return frac((q.x + q.y) * q.z);
+}
+
+float vice_weather_cloud_noise3(float3 p) {
+    const float3 cell = floor(p);
+    float3 f = frac(p);
+    f = f * f * (3.0 - 2.0 * f);
+    const float c000 = vice_weather_cloud_hash3(cell);
+    const float c100 = vice_weather_cloud_hash3(cell + float3(1.0, 0.0, 0.0));
+    const float c010 = vice_weather_cloud_hash3(cell + float3(0.0, 1.0, 0.0));
+    const float c110 = vice_weather_cloud_hash3(cell + float3(1.0, 1.0, 0.0));
+    const float c001 = vice_weather_cloud_hash3(cell + float3(0.0, 0.0, 1.0));
+    const float c101 = vice_weather_cloud_hash3(cell + float3(1.0, 0.0, 1.0));
+    const float c011 = vice_weather_cloud_hash3(cell + float3(0.0, 1.0, 1.0));
+    const float c111 = vice_weather_cloud_hash3(cell + float3(1.0, 1.0, 1.0));
+    return lerp(
+        lerp(lerp(c000, c100, f.x), lerp(c010, c110, f.x), f.y),
+        lerp(lerp(c001, c101, f.x), lerp(c011, c111, f.x), f.y),
+        f.z
+    );
+}
+
+float vice_weather_cloud_vertical_profile(float height, uint type) {
+    const float bottom = smoothstep(0.015, 0.22, height);
+    const float top = 1.0 - smoothstep(0.76, 1.0, height);
+    if (type == 0u) return bottom * top * 0.88 + 0.12 * top;
+    if (type == 1u) return bottom * top;
+    if (type == 2u) return smoothstep(0.04, 0.30, height) *
+        (1.0 - smoothstep(0.76, 1.0, height));
+    if (type == 3u) return smoothstep(0.01, 0.18, height) *
+        (1.0 - smoothstep(0.86, 1.0, height));
+    return smoothstep(0.0, 0.32, height) *
+        (1.0 - smoothstep(0.88, 1.0, height));
+}
+
+// Altitude of a camera-relative position above the planet surface. With a
+// planet body this is radial from the planet centre; otherwise global +Y is up.
+float vice_weather_altitude_at(float3 relative_position) {
+    const float radius = max(weather_environment_parameters.w, 100000.0);
+    if (weather_planet_center.w > 0.5) {
+        return length(relative_position - weather_planet_center.xyz) - radius;
+    }
+    return relative_position.y + cloud_shadow_camera.x +
+        dot(relative_position.xz, relative_position.xz) / (2.0 * radius);
+}
+
+float3 vice_weather_local_up(float3 relative_position) {
+    if (weather_planet_center.w > 0.5) {
+        const float3 radial = relative_position - weather_planet_center.xyz;
+        const float radial_length = length(radial);
+        return radial_length > 0.001 ? radial / radial_length : float3(0.0, 1.0, 0.0);
+    }
+    return float3(0.0, 1.0, 0.0);
+}
+
+// Distances from `origin` (camera-relative) along `direction` where the cloud
+// altitude equals `altitude`. Returns sorted roots and their count.
+int vice_weather_shell_roots(
+    float3 origin, float3 direction, float altitude, out float first, out float second
+) {
+    const float radius = max(weather_environment_parameters.w, 100000.0);
+    first = -1.0;
+    second = -1.0;
+    if (weather_planet_center.w > 0.5) {
+        const float3 centre = weather_planet_center.xyz - origin;
+        const float shell_radius = radius + altitude;
+        const float b = dot(direction, centre);
+        const float c = dot(centre, centre) - shell_radius * shell_radius;
+        const float discriminant = b * b - c;
+        if (discriminant < 0.0) return 0;
+        const float root = sqrt(discriminant);
+        first = b - root;
+        second = b + root;
+        return 2;
+    }
+    const float curvature = (1.0 - direction.y * direction.y) / (2.0 * radius);
+    const float offset = origin.y + cloud_shadow_camera.x - altitude;
+    if (curvature < 1.0e-9) {
+        if (abs(direction.y) < 1.0e-6) return 0;
+        first = -offset / direction.y;
+        return 1;
+    }
+    const float discriminant = direction.y * direction.y - 4.0 * curvature * offset;
+    if (discriminant < 0.0) return 0;
+    const float root = sqrt(discriminant);
+    const float r0 = (-direction.y - root) / (2.0 * curvature);
+    const float r1 = (-direction.y + root) / (2.0 * curvature);
+    first = min(r0, r1);
+    second = max(r0, r1);
+    return 2;
+}
+
+float vice_weather_cloud_density(float3 relative_position, float receiver_height, uint layer_index) {
+    const float4 parameters = weather_layer_parameters[layer_index];
+    const float4 shape = weather_layer_shape[layer_index];
+    const float coverage = saturate(parameters.x);
+    const float density = saturate(parameters.y);
+    if (coverage <= 0.0001 || density <= 0.0001 ||
+        receiver_height < parameters.z || receiver_height > parameters.w) return 0.0;
+    const float normalized_height = saturate(
+        (receiver_height - parameters.z) / max(parameters.w - parameters.z, 1.0)
+    );
+    const float feature = max(shape.x, 50.0);
+    const float3 p = (relative_position + weather_layer_origin[layer_index].xyz) / feature;
+    float coverage_mask = 1.0;
+    if (coverage < 0.999) {
+        const float base_shape = vice_weather_cloud_noise3(p * 0.72 + float3(7.1, 19.3, 2.7));
+        const float erosion = vice_weather_cloud_noise3(p * 4.2 + float3(11.3, 47.1, 29.7));
+        const float shape_value = saturate(base_shape * 0.78 - erosion * 0.22);
+        const float threshold = 1.0 - pow(coverage, 1.6);
+        coverage_mask = smoothstep(threshold - 0.16, threshold + 0.14, shape_value);
+    }
+    const float type_profile = vice_weather_cloud_vertical_profile(
+        normalized_height, (uint)clamp(shape.y, 0.0, 4.0)
+    );
+    return coverage_mask * type_profile * density;
+}
+
+// Cloud shadow along the sun ray from a camera-relative receiver. Works for
+// receivers below, inside or above a layer.
+float vice_weather_cloud_shadow_visibility(float3 world_position, float3 sun_direction) {
+    const float3 local_up = vice_weather_local_up(world_position);
+    if (dot(sun_direction, local_up) <= 0.025) return 1.0;
+    const float receiver_height = vice_weather_altitude_at(world_position);
+    float optical_depth = 0.0;
+    [unroll] for (uint layer = 0u; layer < 5u; ++layer) {
+        const float4 parameters = weather_layer_parameters[layer];
+        if (parameters.x <= 0.0001 || parameters.y <= 0.0001) continue;
+        if (receiver_height >= parameters.w) continue;
+        float b0, b1, t0, t1;
+        const int base_count = vice_weather_shell_roots(
+            world_position, sun_direction, parameters.z, b0, b1
+        );
+        const int top_count = vice_weather_shell_roots(
+            world_position, sun_direction, parameters.w, t0, t1
+        );
+        float start = 0.0;
+        if (receiver_height < parameters.z) {
+            start = -1.0;
+            if (base_count > 0 && b0 > 0.0) start = b0;
+            else if (base_count > 1 && b1 > 0.0) start = b1;
+            if (start < 0.0) continue;
+        }
+        float end = 1.0e30;
+        if (base_count > 0 && b0 > start + 0.01) end = min(end, b0);
+        if (base_count > 1 && b1 > start + 0.01) end = min(end, b1);
+        if (top_count > 0 && t0 > start + 0.01) end = min(end, t0);
+        if (top_count > 1 && t1 > start + 0.01) end = min(end, t1);
+        if (end > 1.0e29 || end <= start) continue;
+        const float layer_length = end - start;
+        // Two samples per layer keep thick layers stable.
+        [unroll] for (int tap = 0; tap < 2; ++tap) {
+            const float distance = start + layer_length * (tap == 0 ? 0.3 : 0.7);
+            const float3 sample_position = world_position + sun_direction * distance;
+            optical_depth += vice_weather_cloud_density(
+                sample_position, vice_weather_altitude_at(sample_position), layer
+            ) * layer_length * 0.00045;
+        }
+        if (optical_depth > 12.0) break;
+    }
+    return exp(-min(optical_depth, 80.0));
+}
+
+float vice_cloud_shadow_visibility(float3 world_position, float3 sun_direction) {
+    if (cloud_shadow_camera.z >= 0.5) {
+        return vice_weather_cloud_shadow_visibility(world_position, sun_direction);
+    }
+    if (cloud_shadow_camera.y < 0.5 || cloud_shadow_parameters.y <= 0.001) return 1.0;
+    const float3 local_up = vice_weather_local_up(world_position);
+    if (dot(sun_direction, local_up) <= 0.04) return 1.0;
+    const float receiver_height = vice_weather_altitude_at(world_position);
+    const float cloud_height = cloud_shadow_parameters.z;
+    if (receiver_height >= cloud_height) return 1.0;
+    float ray_distance = (cloud_height - receiver_height) / sun_direction.y;
+    if (weather_planet_center.w > 0.5) {
+        float s0, s1;
+        const int hits = vice_weather_shell_roots(
+            world_position, sun_direction, cloud_height, s0, s1
+        );
+        ray_distance = -1.0;
+        if (hits > 0 && s0 > 0.0) ray_distance = s0;
+        else if (hits > 1 && s1 > 0.0) ray_distance = s1;
+    }
+    if (ray_distance <= 0.0 || ray_distance > 180000.0) return 1.0;
+    const float2 cloud_xz = world_position.xz + cloud_shadow_animation.zw +
+        sun_direction.xz * ray_distance + cloud_shadow_animation.xy;
+    const float density = vice_cloud_density(cloud_xz);
+    return saturate(1.0 - density * saturate(cloud_shadow_parameters.y));
+}
+
 float4 vice_runtime_mesh_fs(VertexOut input) : SV_Target0 {
     float3 n=normalize(input.normal);
     float3 v=normalize(camera_position.xyz-input.world);
@@ -137,6 +369,10 @@ float4 vice_runtime_mesh_fs(VertexOut input) : SV_Target0 {
         float ndotl=saturate(dot(n,light_dir));
         float shadow=(shadow_metadata.x>.5 && i==(uint)shadow_metadata.y) ? visibility(input.world,ndotl) : 1;
         if(shadow_metadata.x>.5 && i==(uint)shadow_metadata.y) directional_visibility=shadow;
+        if(lights[i].position_or_direction.w < .5) {
+            shadow *= vice_cloud_shadow_visibility(
+                input.world - weather_camera_global.xyz, normalize(-lights[i].position_or_direction.xyz));
+        }
         if(ndotl<=0 || attenuation<=0) continue;
         float3 radiance=lights[i].color_intensity.rgb * lights[i].color_intensity.a * attenuation;
         float3 h=normalize(v+light_dir);
@@ -227,6 +463,17 @@ struct SceneFrame {
     float4 shadow_splits;
     float4 camera_forward;
     float4 environment_metadata;
+    float4 cloud_shadow_parameters;
+    float4 cloud_shadow_animation;
+    float4 cloud_shadow_camera;
+    float4 weather_layer_parameters[5];
+    float4 weather_layer_shape[5];
+    float4 weather_layer_origin[5];
+    float4 weather_environment_parameters;
+    float4 weather_planet_center;
+    // xyz: camera global position. Fallback receivers are shaded in global
+    // space, so the shader converts them to camera-relative positions.
+    float4 weather_camera_global;
 };
 struct VertexIn { float3 position [[attribute(11)]]; float3 color [[attribute(12)]]; float3 normal [[attribute(13)]]; };
 struct VertexOut { float4 position [[position]]; float3 color; float3 normal; float3 world; };
@@ -288,6 +535,227 @@ float visibility_smith_ggx(float normal_view, float normal_light, float alpha) {
 float3 fresnel_schlick(float cosine, float3 f0) {
     return f0 + (1.0f - f0) * pow(1.0f - saturate(cosine), 5.0f);
 }
+float vice_cloud_hash(float2 p, constant SceneFrame& f) {
+    p = p - floor(p / 32.0f) * 32.0f;
+    return fract(sin(dot(p, float2(127.1f, 311.7f))) * 43758.5453f);
+}
+
+float vice_cloud_value_noise(float2 p, constant SceneFrame& f) {
+    const float2 cell = floor(p);
+    float2 fr = fract(p);
+    fr = fr * fr * (3.0f - 2.0f * fr);
+    const float a = vice_cloud_hash(cell, f);
+    const float b = vice_cloud_hash(cell + float2(1.0f, 0.0f), f);
+    const float c = vice_cloud_hash(cell + float2(0.0f, 1.0f), f);
+    const float d = vice_cloud_hash(cell + float2(1.0f, 1.0f), f);
+    return mix(mix(a, b, fr.x), mix(c, d, fr.x), fr.y);
+}
+
+float vice_cloud_density(float2 world_xz, constant SceneFrame& f) {
+    const float2 p = world_xz * max(f.cloud_shadow_parameters.w, 0.000001f);
+    const float n0 = vice_cloud_value_noise(p, f);
+    const float n1 = vice_cloud_value_noise(p * 2.0f + float2(19.7f, -11.3f), f);
+    const float n2 = vice_cloud_value_noise(p * 4.0f + float2(-7.1f, 31.9f), f);
+    const float density = n0 * 0.58f + n1 * 0.29f + n2 * 0.13f;
+    const float coverage = pow(clamp(f.cloud_shadow_parameters.x, 0.0f, 1.0f), 1.6f);
+    const float threshold = mix(1.0f, 0.0f, coverage);
+    return smoothstep(threshold - 0.05f, threshold + 0.05f, density);
+}
+
+float vice_weather_cloud_hash3(float3 p, constant SceneFrame& f) {
+    p = p - floor(p / 32.0f) * 32.0f;
+    float3 q = fract(p * 0.1031f);
+    q += dot(q, q.yzx + 33.33f);
+    return fract((q.x + q.y) * q.z);
+}
+
+float vice_weather_cloud_noise3(float3 p, constant SceneFrame& f) {
+    const float3 cell = floor(p);
+    float3 fr = fract(p);
+    fr = fr * fr * (3.0f - 2.0f * fr);
+    const float c000 = vice_weather_cloud_hash3(cell, f);
+    const float c100 = vice_weather_cloud_hash3(cell + float3(1.0f, 0.0f, 0.0f), f);
+    const float c010 = vice_weather_cloud_hash3(cell + float3(0.0f, 1.0f, 0.0f), f);
+    const float c110 = vice_weather_cloud_hash3(cell + float3(1.0f, 1.0f, 0.0f), f);
+    const float c001 = vice_weather_cloud_hash3(cell + float3(0.0f, 0.0f, 1.0f), f);
+    const float c101 = vice_weather_cloud_hash3(cell + float3(1.0f, 0.0f, 1.0f), f);
+    const float c011 = vice_weather_cloud_hash3(cell + float3(0.0f, 1.0f, 1.0f), f);
+    const float c111 = vice_weather_cloud_hash3(cell + float3(1.0f, 1.0f, 1.0f), f);
+    return mix(
+        mix(mix(c000, c100, fr.x), mix(c010, c110, fr.x), fr.y),
+        mix(mix(c001, c101, fr.x), mix(c011, c111, fr.x), fr.y),
+        fr.z
+    );
+}
+
+float vice_weather_cloud_vertical_profile(float height, uint type, constant SceneFrame& f) {
+    const float bottom = smoothstep(0.015f, 0.22f, height);
+    const float top = 1.0f - smoothstep(0.76f, 1.0f, height);
+    if (type == 0u) return bottom * top * 0.88f + 0.12f * top;
+    if (type == 1u) return bottom * top;
+    if (type == 2u) return smoothstep(0.04f, 0.30f, height) *
+        (1.0f - smoothstep(0.76f, 1.0f, height));
+    if (type == 3u) return smoothstep(0.01f, 0.18f, height) *
+        (1.0f - smoothstep(0.86f, 1.0f, height));
+    return smoothstep(0.0f, 0.32f, height) *
+        (1.0f - smoothstep(0.88f, 1.0f, height));
+}
+
+// Altitude of a camera-relative position above the planet surface. With a
+// planet body this is radial from the planet centre; otherwise global +Y is up.
+float vice_weather_altitude_at(float3 relative_position, constant SceneFrame& f) {
+    const float radius = max(f.weather_environment_parameters.w, 100000.0f);
+    if (f.weather_planet_center.w > 0.5f) {
+        return length(relative_position - f.weather_planet_center.xyz) - radius;
+    }
+    return relative_position.y + f.cloud_shadow_camera.x +
+        dot(relative_position.xz, relative_position.xz) / (2.0f * radius);
+}
+
+float3 vice_weather_local_up(float3 relative_position, constant SceneFrame& f) {
+    if (f.weather_planet_center.w > 0.5f) {
+        const float3 radial = relative_position - f.weather_planet_center.xyz;
+        const float radial_length = length(radial);
+        return radial_length > 0.001f ? radial / radial_length : float3(0.0f, 1.0f, 0.0f);
+    }
+    return float3(0.0f, 1.0f, 0.0f);
+}
+
+// Distances from `origin` (camera-relative) along `direction` where the cloud
+// altitude equals `altitude`. Returns sorted roots and their count.
+int vice_weather_shell_roots(
+    float3 origin, float3 direction, float altitude, thread float& first, thread float& second,
+    constant SceneFrame& f) {
+    const float radius = max(f.weather_environment_parameters.w, 100000.0f);
+    first = -1.0f;
+    second = -1.0f;
+    if (f.weather_planet_center.w > 0.5f) {
+        const float3 centre = f.weather_planet_center.xyz - origin;
+        const float shell_radius = radius + altitude;
+        const float b = dot(direction, centre);
+        const float c = dot(centre, centre) - shell_radius * shell_radius;
+        const float discriminant = b * b - c;
+        if (discriminant < 0.0f) return 0;
+        const float root = sqrt(discriminant);
+        first = b - root;
+        second = b + root;
+        return 2;
+    }
+    const float curvature = (1.0f - direction.y * direction.y) / (2.0f * radius);
+    const float offset = origin.y + f.cloud_shadow_camera.x - altitude;
+    if (curvature < 1.0e-9f) {
+        if (abs(direction.y) < 1.0e-6f) return 0;
+        first = -offset / direction.y;
+        return 1;
+    }
+    const float discriminant = direction.y * direction.y - 4.0f * curvature * offset;
+    if (discriminant < 0.0f) return 0;
+    const float root = sqrt(discriminant);
+    const float r0 = (-direction.y - root) / (2.0f * curvature);
+    const float r1 = (-direction.y + root) / (2.0f * curvature);
+    first = min(r0, r1);
+    second = max(r0, r1);
+    return 2;
+}
+
+float vice_weather_cloud_density(float3 relative_position, float receiver_height, uint layer_index, constant SceneFrame& f) {
+    const float4 parameters = f.weather_layer_parameters[layer_index];
+    const float4 shape = f.weather_layer_shape[layer_index];
+    const float coverage = clamp(parameters.x, 0.0f, 1.0f);
+    const float density = clamp(parameters.y, 0.0f, 1.0f);
+    if (coverage <= 0.0001f || density <= 0.0001f ||
+        receiver_height < parameters.z || receiver_height > parameters.w) return 0.0f;
+    const float normalized_height = clamp(
+        (receiver_height - parameters.z) / max(parameters.w - parameters.z, 1.0f)
+    , 0.0f, 1.0f);
+    const float feature = max(shape.x, 50.0f);
+    const float3 p = (relative_position + f.weather_layer_origin[layer_index].xyz) / feature;
+    float coverage_mask = 1.0f;
+    if (coverage < 0.999f) {
+        const float base_shape = vice_weather_cloud_noise3(p * 0.72f + float3(7.1f, 19.3f, 2.7f), f);
+        const float erosion = vice_weather_cloud_noise3(p * 4.2f + float3(11.3f, 47.1f, 29.7f), f);
+        const float shape_value = clamp(base_shape * 0.78f - erosion * 0.22f, 0.0f, 1.0f);
+        const float threshold = 1.0f - pow(coverage, 1.6f);
+        coverage_mask = smoothstep(threshold - 0.16f, threshold + 0.14f, shape_value);
+    }
+    const float type_profile = vice_weather_cloud_vertical_profile(
+        normalized_height, (uint)clamp(shape.y, 0.0f, 4.0f)
+    , f);
+    return coverage_mask * type_profile * density;
+}
+
+// Cloud shadow along the sun ray from a camera-relative receiver. Works for
+// receivers below, inside or above a layer.
+float vice_weather_cloud_shadow_visibility(float3 world_position, float3 sun_direction, constant SceneFrame& f) {
+    const float3 local_up = vice_weather_local_up(world_position, f);
+    if (dot(sun_direction, local_up) <= 0.025f) return 1.0f;
+    const float receiver_height = vice_weather_altitude_at(world_position, f);
+    float optical_depth = 0.0f;
+    for (uint layer = 0u; layer < 5u; ++layer) {
+        const float4 parameters = f.weather_layer_parameters[layer];
+        if (parameters.x <= 0.0001f || parameters.y <= 0.0001f) continue;
+        if (receiver_height >= parameters.w) continue;
+        float b0, b1, t0, t1;
+        const int base_count = vice_weather_shell_roots(
+            world_position, sun_direction, parameters.z, b0, b1
+        , f);
+        const int top_count = vice_weather_shell_roots(
+            world_position, sun_direction, parameters.w, t0, t1
+        , f);
+        float start = 0.0f;
+        if (receiver_height < parameters.z) {
+            start = -1.0f;
+            if (base_count > 0 && b0 > 0.0f) start = b0;
+            else if (base_count > 1 && b1 > 0.0f) start = b1;
+            if (start < 0.0f) continue;
+        }
+        float end = 1.0e30f;
+        if (base_count > 0 && b0 > start + 0.01f) end = min(end, b0);
+        if (base_count > 1 && b1 > start + 0.01f) end = min(end, b1);
+        if (top_count > 0 && t0 > start + 0.01f) end = min(end, t0);
+        if (top_count > 1 && t1 > start + 0.01f) end = min(end, t1);
+        if (end > 1.0e29f || end <= start) continue;
+        const float layer_length = end - start;
+        // Two samples per layer keep thick layers stable.
+        for (int tap = 0; tap < 2; ++tap) {
+            const float distance = start + layer_length * (tap == 0 ? 0.3f : 0.7f);
+            const float3 sample_position = world_position + sun_direction * distance;
+            optical_depth += vice_weather_cloud_density(
+                sample_position, vice_weather_altitude_at(sample_position, f), layer
+            , f) * layer_length * 0.00045f;
+        }
+        if (optical_depth > 12.0f) break;
+    }
+    return exp(-min(optical_depth, 80.0f));
+}
+
+float vice_cloud_shadow_visibility(float3 world_position, float3 sun_direction, constant SceneFrame& f) {
+    if (f.cloud_shadow_camera.z >= 0.5f) {
+        return vice_weather_cloud_shadow_visibility(world_position, sun_direction, f);
+    }
+    if (f.cloud_shadow_camera.y < 0.5f || f.cloud_shadow_parameters.y <= 0.001f) return 1.0f;
+    const float3 local_up = vice_weather_local_up(world_position, f);
+    if (dot(sun_direction, local_up) <= 0.04f) return 1.0f;
+    const float receiver_height = vice_weather_altitude_at(world_position, f);
+    const float cloud_height = f.cloud_shadow_parameters.z;
+    if (receiver_height >= cloud_height) return 1.0f;
+    float ray_distance = (cloud_height - receiver_height) / sun_direction.y;
+    if (f.weather_planet_center.w > 0.5f) {
+        float s0, s1;
+        const int hits = vice_weather_shell_roots(
+            world_position, sun_direction, cloud_height, s0, s1
+        , f);
+        ray_distance = -1.0f;
+        if (hits > 0 && s0 > 0.0f) ray_distance = s0;
+        else if (hits > 1 && s1 > 0.0f) ray_distance = s1;
+    }
+    if (ray_distance <= 0.0f || ray_distance > 180000.0f) return 1.0f;
+    const float2 cloud_xz = world_position.xz + f.cloud_shadow_animation.zw +
+        sun_direction.xz * ray_distance + f.cloud_shadow_animation.xy;
+    const float density = vice_cloud_density(cloud_xz, f);
+    return clamp(1.0f - density * clamp(f.cloud_shadow_parameters.y, 0.0f, 1.0f), 0.0f, 1.0f);
+}
+
 fragment float4 vice_runtime_mesh_fs(VertexOut input [[stage_in]],constant SceneFrame& f [[buffer(0)]],depth2d<float> s0 [[texture(3)]],depth2d<float> s1 [[texture(4)]],depth2d<float> s2 [[texture(5)]],depth2d<float> s3 [[texture(6)]],sampler samp [[sampler(1)]], texture2d<float> env_irradiance [[texture(7)]], texture2d<float> env_specular [[texture(8)]], texture2d<float> env_brdf [[texture(9)]], texture2d<float> ssr_radiance [[texture(10)]], sampler env_sampler [[sampler(2)]]) {
     float3 n=normalize(input.normal);
     float3 v=normalize(f.camera_position.xyz-input.world);
@@ -313,6 +781,10 @@ fragment float4 vice_runtime_mesh_fs(VertexOut input [[stage_in]],constant Scene
         float ndotl=clamp(dot(n,light_dir),0.0,1.0);
         float shadow=(f.shadow_metadata.x>.5 && i==uint(f.shadow_metadata.y)) ? visibility(input.world,ndotl,f,s0,s1,s2,s3,samp) : 1;
         if(f.shadow_metadata.x>.5 && i==uint(f.shadow_metadata.y)) directional_visibility=shadow;
+        if(f.lights[i].position_or_direction.w < .5f) {
+            shadow *= vice_cloud_shadow_visibility(
+                input.world - f.weather_camera_global.xyz, normalize(-f.lights[i].position_or_direction.xyz), f);
+        }
         if(ndotl<=0 || attenuation<=0) continue;
         float3 radiance=f.lights[i].color_intensity.rgb*f.lights[i].color_intensity.a*attenuation;
         float3 h=normalize(v+light_dir);

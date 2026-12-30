@@ -476,8 +476,24 @@ struct GpuFallbackFrame {
     float shadow_splits[4]{};
     float camera_forward[4]{};
     float environment_metadata[4]{};
+    // Appended weather/cloud shadow data, identical to the PBR scene frame so
+    // fallback materials receive the same analytic cloud shadow pattern.
+    float cloud_shadow_parameters[4]{};
+    float cloud_shadow_animation[4]{};
+    float cloud_shadow_camera[4]{};
+    float weather_layer_parameters[runtime_weather_layer_count][4]{};
+    float weather_layer_shape[runtime_weather_layer_count][4]{};
+    float weather_layer_origin[runtime_weather_layer_count][4]{};
+    float weather_environment_parameters[4]{};
+    float weather_planet_center[4]{};
+    // xyz: camera global position (fallback receivers are in global space).
+    float weather_camera_global[4]{};
 };
-static_assert(sizeof(GpuFallbackFrame) == 800U);
+static_assert(sizeof(GpuFallbackFrame) == 1136U);
+static_assert(offsetof(GpuFallbackFrame, cloud_shadow_parameters) == 800U);
+static_assert(offsetof(GpuFallbackFrame, weather_layer_parameters) == 848U);
+static_assert(offsetof(GpuFallbackFrame, weather_planet_center) == 1104U);
+static_assert(offsetof(GpuFallbackFrame, weather_camera_global) == 1120U);
 
 struct SceneConstants {
     math::Mat4 view_projection{};
@@ -531,6 +547,13 @@ struct GpuPbrSceneConstants {
     float cloud_shadow_parameters[4]{};
     float cloud_shadow_animation[4]{};
     float cloud_shadow_camera[4]{};
+    float weather_layer_parameters[runtime_weather_layer_count][4]{};
+    float weather_layer_shape[runtime_weather_layer_count][4]{};
+    float weather_layer_origin[runtime_weather_layer_count][4]{};
+    float weather_environment_parameters[4]{};
+    // xyz: planet centre relative to the camera. w: 1 when a planet body
+    // exists, 0 for the flat-world global +Y fallback.
+    float weather_planet_center[4]{};
 };
 
 struct MotionConstants {
@@ -558,7 +581,7 @@ static_assert(sizeof(SceneLightConstants) == 48U);
 static_assert(sizeof(SceneReflectionProjectionConstants) == 96U);
 static_assert(sizeof(ScenePointShadowConstants) == 464U);
 static_assert(sizeof(SceneConstants) == 2272U);
-static_assert(sizeof(GpuPbrSceneConstants) == 2288U);
+static_assert(sizeof(GpuPbrSceneConstants) == 2560U);
 static_assert(sizeof(MotionConstants) == 128U);
 static_assert(sizeof(TaaConstants) == 64U);
 
@@ -2473,6 +2496,18 @@ struct RuntimeSceneRenderer::State {
     RuntimeVisualQualitySettings visual_quality =
         runtime_visual_quality_settings(RenderQualityTier::medium);
     RuntimeCloudWeatherSettings cloud_weather{};
+    RuntimeWeatherTransition weather_transition{
+        .from = runtime_weather_state_from_cloud_settings(RuntimeCloudWeatherSettings{}),
+        .to = runtime_weather_state_from_cloud_settings(RuntimeCloudWeatherSettings{}),
+        .start_ticks = 0U,
+        .duration_ticks = 0U,
+        .enabled = false,
+    };
+    RuntimeVolumetricCloudPass volumetric_clouds{};
+    RuntimeWeatherWindIntegrator weather_wind{};
+    RuntimeWeatherState previous_weather_state{};
+    bool previous_weather_state_valid = false;
+    RuntimeWeatherPlanetFrame weather_planet{};
     float background_blur_pixels = 0.0F;
     float uploaded_blur_pixels = 0.0F;
     bool initialized = false;
@@ -2792,8 +2827,9 @@ bool RuntimeSceneRenderer::initialize(
         }
     }
     state_->sky_constants = create_sky_constant_buffer(device);
-    if (!state_->sky_pipeline || !state_->sky_constants) {
-        set_diagnostics(diagnostics, "VICE Runtime could not create sky/atmosphere resources.");
+    if (!state_->sky_pipeline || !state_->sky_constants ||
+        !state_->volumetric_clouds.initialize(device, diagnostics)) {
+        set_diagnostics(diagnostics, "VICE Runtime could not create sky/atmosphere or volumetric cloud resources.");
         return false;
     }
 
@@ -3531,12 +3567,63 @@ bool RuntimeSceneRenderer::set_cloud_weather(
     // Store CPU state only. The next frame uploads the cloud constants to the
     // active ring slot after that slot's submission has completed.
     state_->cloud_weather = settings;
+    const RuntimeWeatherState weather = runtime_weather_state_from_cloud_settings(settings);
+    state_->weather_transition = RuntimeWeatherTransition{
+        .from = weather, .to = weather, .start_ticks = 0U,
+        .duration_ticks = 0U, .enabled = false,
+    };
     if (diagnostics != nullptr) diagnostics->clear();
     return true;
 }
 
 RuntimeCloudWeatherSettings RuntimeSceneRenderer::cloud_weather() const noexcept {
     return state_ == nullptr ? RuntimeCloudWeatherSettings{} : state_->cloud_weather;
+}
+
+bool RuntimeSceneRenderer::set_weather_state(
+    RuntimeWeatherState settings,
+    std::string* const diagnostics
+) {
+    if (state_ == nullptr) {
+        set_diagnostics(diagnostics, "Runtime scene renderer is not initialized.");
+        return false;
+    }
+    if (!runtime_weather_state_valid(settings)) {
+        set_diagnostics(diagnostics, "Runtime weather state contains invalid layer or atmospheric values.");
+        return false;
+    }
+    state_->cloud_weather = runtime_cloud_settings_from_weather_state(settings);
+    state_->weather_transition = RuntimeWeatherTransition{
+        .from = settings, .to = settings, .start_ticks = 0U,
+        .duration_ticks = 0U, .enabled = false,
+    };
+    if (diagnostics != nullptr) diagnostics->clear();
+    return true;
+}
+
+bool RuntimeSceneRenderer::set_weather_transition(
+    RuntimeWeatherTransition transition,
+    std::string* const diagnostics
+) {
+    if (state_ == nullptr) {
+        set_diagnostics(diagnostics, "Runtime scene renderer is not initialized.");
+        return false;
+    }
+    if (!runtime_weather_state_valid(transition.from) ||
+        !runtime_weather_state_valid(transition.to)) {
+        set_diagnostics(diagnostics, "Runtime weather transition endpoints must be valid.");
+        return false;
+    }
+    state_->cloud_weather = runtime_cloud_settings_from_weather_state(transition.to);
+    state_->weather_transition = std::move(transition);
+    if (diagnostics != nullptr) diagnostics->clear();
+    return true;
+}
+
+RuntimeWeatherState RuntimeSceneRenderer::weather_state() const noexcept {
+    return state_ == nullptr
+        ? runtime_weather_preset(RuntimeWeatherPreset::partly_cloudy)
+        : state_->weather_transition.to;
 }
 
 bool RuntimeSceneRenderer::set_vignette(
@@ -3687,6 +3774,14 @@ bool RuntimeSceneRenderer::render_legacy(
         return true;
     }
     if (!resize(metrics, diagnostics)) return false;
+    const RuntimeVolumetricCloudQualitySettings cloud_quality{
+        .raymarch = state_->visual_quality.volumetric_clouds,
+        .resolution_scale = state_->visual_quality.cloud_resolution_scale,
+        .view_steps = state_->visual_quality.cloud_view_steps,
+        .light_steps = state_->visual_quality.cloud_light_steps,
+        .history_weight = state_->visual_quality.cloud_history_weight,
+        .depth_aware_upsample = state_->visual_quality.volumetric_clouds,
+    };
     // The live swapchain rotates independently allocated uniform buffers.
     // A global blur-dirty flag cannot establish which slot holds valid values.
     const ToneMapConstants frame_tone_map = make_tone_map_constants(
@@ -4123,6 +4218,32 @@ bool RuntimeSceneRenderer::render_legacy(
         });
     }
     auto atmosphere = runtime_atmosphere_frame(runtime_lights);
+    RuntimeWeatherFrame weather_frame = make_runtime_weather_frame(
+        state_->weather_transition, world.world_clock()
+    );
+    const RuntimeCloudWeatherSettings weather_cloud_settings =
+        runtime_cloud_settings_from_weather_state(weather_frame.state);
+    // Integrate wind over WorldClock deltas so wind changes never teleport
+    // clouds, for the volumetric layers and the Low tier analytic layer.
+    runtime_weather_integrate_wind(
+        state_->weather_wind, weather_frame, weather_cloud_settings, world.world_clock().ticks
+    );
+    const bool weather_jumped = state_->previous_weather_state_valid &&
+        runtime_weather_state_jumped(state_->previous_weather_state, weather_frame.state);
+    state_->previous_weather_state = weather_frame.state;
+    state_->previous_weather_state_valid = true;
+    const bool has_planet = state_->planetary_body.has_value() &&
+        state_->planetary_body_pose.has_value();
+    state_->weather_planet = runtime_weather_planet_frame(
+        has_planet,
+        has_planet ? state_->planetary_body_pose->center.x : 0.0,
+        has_planet ? state_->planetary_body_pose->center.y : 0.0,
+        has_planet ? state_->planetary_body_pose->center.z : 0.0,
+        has_planet ? state_->planetary_body->equatorial_radius_m : 0.0,
+        camera_global_position.x,
+        camera_global_position.y,
+        camera_global_position.z
+    );
     atmosphere.settings.planetary_radius_m = static_cast<float>(state_->astronomy_settings.planetary_radius_m);
     atmosphere.settings.rayleigh_scale_height_m =
         static_cast<float>(state_->astronomy_settings.atmospheric_scale_height_m);
@@ -4136,6 +4257,8 @@ bool RuntimeSceneRenderer::render_legacy(
     // The camera's resolved global sky, never a local reflection volume, owns transport.
     if (global_environment.authored && global_environment.aerial_density_per_meter)
         atmosphere.settings.aerial_density = *global_environment.aerial_density_per_meter;
+    atmosphere.settings.mie_strength *= 1.0F + weather_frame.haze * 0.85F;
+    atmosphere.settings.aerial_density *= 1.0F + weather_frame.haze * 2.5F;
     if (global_environment.authored && std::none_of(runtime_lights.begin(), runtime_lights.end(),
             [](const RuntimeLight& light) {
                 return light.light.enabled && light.light.type == world::LightType::directional &&
@@ -4166,11 +4289,16 @@ bool RuntimeSceneRenderer::render_legacy(
         camera_altitude_m, atmosphere.settings
     );
     const auto sun_shadow_quality = runtime_sun_shadow_quality_settings(visual_quality().tier);
+    const std::array<double, 2U> analytic_wind_offset{
+        state_->weather_wind.analytic_offset_x_m,
+        state_->weather_wind.analytic_offset_z_m,
+    };
     const auto cloud_shadow_frame = make_runtime_cloud_shadow_frame(
         world.world_clock(),
-        global_environment.authored ? 0.0F : atmospheric_density,
-        state_->cloud_weather,
-        sun_shadow_quality.cloud_shadows
+        atmospheric_density,
+        weather_cloud_settings,
+        !cloud_quality.raymarch,
+        analytic_wind_offset.data()
     );
     const float space_t = std::clamp((atmospheric_density - 0.001F) / 0.009F, 0.0F, 1.0F);
     const float space_visibility = 1.0F - space_t * space_t * (3.0F - 2.0F * space_t);
@@ -4763,7 +4891,50 @@ bool RuntimeSceneRenderer::render_legacy(
         gpu_pbr_constants.cloud_shadow_animation[3] = static_cast<float>(camera_global_position.z);
         gpu_pbr_constants.cloud_shadow_camera[0] = static_cast<float>(camera_global_position.y);
         gpu_pbr_constants.cloud_shadow_camera[1] =
-            cloud_shadow_frame.visible && !global_environment.authored ? 1.0F : 0.0F;
+            cloud_shadow_frame.visible ? 1.0F : 0.0F;
+        gpu_pbr_constants.cloud_shadow_camera[2] = cloud_quality.raymarch ? 1.0F : 0.0F;
+        for (std::size_t layer_index = 0U; layer_index < runtime_weather_layer_count; ++layer_index) {
+            const auto& layer = weather_frame.state.layers[layer_index];
+            const auto& animation = weather_frame.layers[layer_index];
+            const double period = static_cast<double>(std::max(layer.feature_size_m, 50.0F)) * 32.0;
+            const auto positive_mod = [period](const double value) {
+                double result = std::fmod(value, period);
+                return result < 0.0 ? result + period : result;
+            };
+            gpu_pbr_constants.weather_layer_parameters[layer_index][0] = layer.coverage;
+            gpu_pbr_constants.weather_layer_parameters[layer_index][1] = layer.density;
+            gpu_pbr_constants.weather_layer_parameters[layer_index][2] = layer.base_altitude_m;
+            gpu_pbr_constants.weather_layer_parameters[layer_index][3] = layer.top_altitude_m;
+            gpu_pbr_constants.weather_layer_shape[layer_index][0] = layer.feature_size_m;
+            gpu_pbr_constants.weather_layer_shape[layer_index][1] = static_cast<float>(layer.type);
+            gpu_pbr_constants.weather_layer_shape[layer_index][2] = animation.wind_offset_x_m;
+            gpu_pbr_constants.weather_layer_shape[layer_index][3] = animation.wind_offset_z_m;
+            gpu_pbr_constants.weather_layer_origin[layer_index][0] = static_cast<float>(
+                positive_mod(camera_global_position.x) +
+                runtime_cloud_sample_offset_m(animation.wind_offset_x_m, period)
+            );
+            gpu_pbr_constants.weather_layer_origin[layer_index][1] = static_cast<float>(
+                positive_mod(camera_global_position.y) +
+                runtime_cloud_sample_offset_m(animation.wind_offset_y_m, period)
+            );
+            gpu_pbr_constants.weather_layer_origin[layer_index][2] = static_cast<float>(
+                positive_mod(camera_global_position.z) +
+                runtime_cloud_sample_offset_m(animation.wind_offset_z_m, period)
+            );
+        }
+        gpu_pbr_constants.weather_environment_parameters[0] = weather_frame.state.precipitation_mm_h;
+        gpu_pbr_constants.weather_environment_parameters[1] = weather_frame.state.turbidity;
+        gpu_pbr_constants.weather_environment_parameters[2] = weather_frame.sky_ambient_factor;
+        gpu_pbr_constants.weather_environment_parameters[3] = state_->weather_planet.spherical
+            ? state_->weather_planet.radius_m
+            : static_cast<float>(state_->astronomy_settings.planetary_radius_m);
+        gpu_pbr_constants.weather_planet_center[0] =
+            static_cast<float>(state_->weather_planet.center_from_camera_x);
+        gpu_pbr_constants.weather_planet_center[1] =
+            static_cast<float>(state_->weather_planet.center_from_camera_y);
+        gpu_pbr_constants.weather_planet_center[2] =
+            static_cast<float>(state_->weather_planet.center_from_camera_z);
+        gpu_pbr_constants.weather_planet_center[3] = state_->weather_planet.spherical ? 1.0F : 0.0F;
         if (!state_->gpu_pbr_frame->write(
                 0U, std::as_bytes(std::span{&gpu_pbr_constants, 1})
             )) {
@@ -5655,6 +5826,43 @@ bool RuntimeSceneRenderer::render_legacy(
     }
 
     const math::Vec3 camera_right = math::normalize(math::cross(runtime_camera.forward, runtime_camera.up));
+    const RuntimeVolumetricCloudView cloud_view{
+        .camera_x = camera_global_position.x,
+        .camera_y = camera_global_position.y,
+        .camera_z = camera_global_position.z,
+        .forward = runtime_camera.forward,
+        .right = camera_right,
+        .up = runtime_camera.up,
+        .sun_direction = atmosphere.sun_direction,
+        .sun_color = atmosphere.sun_color,
+        .sun_intensity = atmosphere.sun_intensity,
+        .tan_half_fov = std::tan(runtime_camera.camera.vertical_fov_radians * 0.5F),
+        .aspect_ratio = runtime_camera.aspect_ratio,
+        .near_plane = runtime_camera.camera.near_plane,
+        .far_plane = runtime_camera.camera.far_plane,
+        .planet_radius_m = state_->weather_planet.spherical
+            ? state_->weather_planet.radius_m
+            : static_cast<float>(state_->astronomy_settings.planetary_radius_m),
+        .planet_center_from_camera_x = state_->weather_planet.center_from_camera_x,
+        .planet_center_from_camera_y = state_->weather_planet.center_from_camera_y,
+        .planet_center_from_camera_z = state_->weather_planet.center_from_camera_z,
+        .planet_spherical = state_->weather_planet.spherical,
+        .weather_jumped = weather_jumped,
+        .jitter_x_ndc = jitter.x_ndc,
+        .jitter_y_ndc = jitter.y_ndc,
+    };
+    if (!state_->volumetric_clouds.resize(
+            current_depth->width(), current_depth->height(), cloud_quality, diagnostics
+        )) {
+        return false;
+    }
+    if (!state_->volumetric_clouds.dispatch(
+            *commands, *current_depth, state_->motion_vectors.get(), cloud_view,
+            weather_frame, cloud_quality, state_->scene_frame_index,
+            temporal_frame.history_valid, diagnostics
+        )) {
+        return false;
+    }
     const auto lit_constants = make_gpu_pbr_scene_constants(
         view_projection, runtime_camera, runtime_lights, shadow_view,
         point_shadow_views, atmosphere, global_environment
@@ -5664,13 +5872,19 @@ bool RuntimeSceneRenderer::render_legacy(
     std::copy_n(lit_constants.light_metadata, 4, fallback_frame.light_metadata);
     // x remains light count. Use existing spare lanes to keep the frame ABI stable.
     fallback_frame.light_metadata[3] = static_cast<float>(lighting_view_);
-    fallback_frame.environment_metadata[0] = global_environment.intensity;
+    fallback_frame.environment_metadata[0] =
+        global_environment.intensity * weather_frame.sky_ambient_factor;
     fallback_frame.environment_metadata[1] = global_environment.rotation_radians;
     fallback_frame.environment_metadata[2] = global_environment.max_specular_lod;
     fallback_frame.environment_metadata[3] = global_environment.available ? 1.0F : 0.0F;
     fallback_frame.light_metadata[1] = atmosphere.settings.aerial_density;
     fallback_frame.light_metadata[2] = atmosphere.settings.height_falloff;
     fallback_frame.lights = lit_constants.lights;
+    for (auto& light : fallback_frame.lights) {
+        if (light.position_or_direction[3] < 0.5F) {
+            light.color_intensity[3] *= weather_frame.direct_sun_transmittance;
+        }
+    }
     if (shadow_view) {
         for (std::size_t i = 0; i < runtime_shadow_cascade_count; ++i) {
             fallback_frame.shadow_matrices[i] = shadow_view->cascades[i].view_projection;
@@ -5679,6 +5893,62 @@ bool RuntimeSceneRenderer::render_legacy(
         std::copy_n(lit_constants.shadow_metadata, 4, fallback_frame.shadow_metadata);
         std::copy_n(lit_constants.shadow_camera_forward, 4, fallback_frame.camera_forward);
     }
+    fallback_frame.cloud_shadow_parameters[0] = cloud_shadow_frame.coverage;
+    fallback_frame.cloud_shadow_parameters[1] = cloud_shadow_frame.fade;
+    fallback_frame.cloud_shadow_parameters[2] = cloud_shadow_frame.cloud_height_m;
+    fallback_frame.cloud_shadow_parameters[3] = cloud_shadow_frame.noise_scale_per_metre;
+    fallback_frame.cloud_shadow_animation[0] = cloud_shadow_frame.wind_offset_x_m;
+    fallback_frame.cloud_shadow_animation[1] = cloud_shadow_frame.wind_offset_z_m;
+    fallback_frame.cloud_shadow_animation[2] = static_cast<float>(camera_global_position.x);
+    fallback_frame.cloud_shadow_animation[3] = static_cast<float>(camera_global_position.z);
+    fallback_frame.cloud_shadow_camera[0] = static_cast<float>(camera_global_position.y);
+    fallback_frame.cloud_shadow_camera[1] = cloud_shadow_frame.visible ? 1.0F : 0.0F;
+    fallback_frame.cloud_shadow_camera[2] = cloud_quality.raymarch ? 1.0F : 0.0F;
+    for (std::size_t layer_index = 0U; layer_index < runtime_weather_layer_count; ++layer_index) {
+        const auto& layer = weather_frame.state.layers[layer_index];
+        const auto& animation = weather_frame.layers[layer_index];
+        const double period = static_cast<double>(std::max(layer.feature_size_m, 50.0F)) * 32.0;
+        const auto positive_mod = [period](const double value) {
+            double result = std::fmod(value, period);
+            return result < 0.0 ? result + period : result;
+        };
+        fallback_frame.weather_layer_parameters[layer_index][0] = layer.coverage;
+        fallback_frame.weather_layer_parameters[layer_index][1] = layer.density;
+        fallback_frame.weather_layer_parameters[layer_index][2] = layer.base_altitude_m;
+        fallback_frame.weather_layer_parameters[layer_index][3] = layer.top_altitude_m;
+        fallback_frame.weather_layer_shape[layer_index][0] = layer.feature_size_m;
+        fallback_frame.weather_layer_shape[layer_index][1] = static_cast<float>(layer.type);
+        fallback_frame.weather_layer_shape[layer_index][2] = animation.wind_offset_x_m;
+        fallback_frame.weather_layer_shape[layer_index][3] = animation.wind_offset_z_m;
+        fallback_frame.weather_layer_origin[layer_index][0] = static_cast<float>(
+            positive_mod(camera_global_position.x) +
+            runtime_cloud_sample_offset_m(animation.wind_offset_x_m, period)
+        );
+        fallback_frame.weather_layer_origin[layer_index][1] = static_cast<float>(
+            positive_mod(camera_global_position.y) +
+            runtime_cloud_sample_offset_m(animation.wind_offset_y_m, period)
+        );
+        fallback_frame.weather_layer_origin[layer_index][2] = static_cast<float>(
+            positive_mod(camera_global_position.z) +
+            runtime_cloud_sample_offset_m(animation.wind_offset_z_m, period)
+        );
+    }
+    fallback_frame.weather_environment_parameters[0] = weather_frame.state.precipitation_mm_h;
+    fallback_frame.weather_environment_parameters[1] = weather_frame.state.turbidity;
+    fallback_frame.weather_environment_parameters[2] = weather_frame.sky_ambient_factor;
+    fallback_frame.weather_environment_parameters[3] = state_->weather_planet.spherical
+        ? state_->weather_planet.radius_m
+        : static_cast<float>(state_->astronomy_settings.planetary_radius_m);
+    fallback_frame.weather_planet_center[0] =
+        static_cast<float>(state_->weather_planet.center_from_camera_x);
+    fallback_frame.weather_planet_center[1] =
+        static_cast<float>(state_->weather_planet.center_from_camera_y);
+    fallback_frame.weather_planet_center[2] =
+        static_cast<float>(state_->weather_planet.center_from_camera_z);
+    fallback_frame.weather_planet_center[3] = state_->weather_planet.spherical ? 1.0F : 0.0F;
+    fallback_frame.weather_camera_global[0] = static_cast<float>(camera_global_position.x);
+    fallback_frame.weather_camera_global[1] = static_cast<float>(camera_global_position.y);
+    fallback_frame.weather_camera_global[2] = static_cast<float>(camera_global_position.z);
     if (!state_->gpu_default_frame->write(0U, std::as_bytes(std::span{&fallback_frame, 1}))) {
         set_diagnostics(diagnostics, "VICE Runtime could not update fallback lighting constants.");
         return false;
@@ -5704,7 +5974,11 @@ bool RuntimeSceneRenderer::render_legacy(
     sky_constants.sun_color_intensity[0] = atmosphere.sun_color.x;
     sky_constants.sun_color_intensity[1] = atmosphere.sun_color.y;
     sky_constants.sun_color_intensity[2] = atmosphere.sun_color.z;
-    sky_constants.sun_color_intensity[3] = atmosphere.sun_intensity;
+    // The sky background is diffuse scattered light. Direct transmittance would
+    // darken it globally (and double-count composited clouds), crushing dark
+    // ground pixels to black. Surfaces still use direct sun transmittance.
+    sky_constants.sun_color_intensity[3] =
+        atmosphere.sun_intensity * weather_frame.sky_ambient_factor;
     sky_constants.atmosphere_parameters[0] = atmosphere.settings.mie_anisotropy;
     sky_constants.atmosphere_parameters[1] = atmosphere.settings.sun_angular_radius;
     sky_constants.atmosphere_parameters[2] = atmosphere.settings.aerial_density;
@@ -5742,6 +6016,18 @@ bool RuntimeSceneRenderer::render_legacy(
     sky_constants.cloud_animation[2] = static_cast<float>(camera_global_position.x);
     sky_constants.cloud_animation[3] = static_cast<float>(camera_global_position.z);
     sky_constants.cloud_camera_height[0] = static_cast<float>(camera_global_position.y);
+    sky_constants.cloud_volume_parameters[0] =
+        cloud_quality.raymarch && state_->volumetric_clouds.published() ? 1.0F : 0.0F;
+    sky_constants.cloud_volume_parameters[1] = static_cast<float>(metrics.drawable_width);
+    sky_constants.cloud_volume_parameters[2] = static_cast<float>(metrics.drawable_height);
+    sky_constants.cloud_planet_center[0] =
+        static_cast<float>(state_->weather_planet.center_from_camera_x);
+    sky_constants.cloud_planet_center[1] =
+        static_cast<float>(state_->weather_planet.center_from_camera_y);
+    sky_constants.cloud_planet_center[2] =
+        static_cast<float>(state_->weather_planet.center_from_camera_z);
+    sky_constants.cloud_planet_center[3] = state_->weather_planet.radius_m;
+    sky_constants.cloud_planet_parameters[0] = state_->weather_planet.spherical ? 1.0F : 0.0F;
     if (!state_->sky_constants->write(0U, std::as_bytes(std::span{&sky_constants, 1}))) {
         set_diagnostics(diagnostics, "VICE Runtime could not update sky/atmosphere constants.");
         return false;
@@ -5768,6 +6054,16 @@ bool RuntimeSceneRenderer::render_legacy(
             *state_->sky_constants,
             0U,
             sizeof(detail::SkyConstants)
+        ) ||
+        (state_->volumetric_clouds.output() == nullptr && state_->motion_vectors == nullptr) ||
+        !commands->set_graphics_texture(
+            detail::sky_cloud_volume_binding,
+            // Low tier owns no cloud textures; bind the existing motion-vector
+            // texture at slot 1. The sky shader skips it while
+            // cloud_volume_parameters.x is below 0.5.
+            state_->volumetric_clouds.output() != nullptr
+                ? *state_->volumetric_clouds.output()
+                : *state_->motion_vectors
         ) ||
         (show_panorama &&
             (global_environment.specular == nullptr || global_environment.sampler == nullptr ||
@@ -5803,6 +6099,23 @@ bool RuntimeSceneRenderer::render_legacy(
         return false;
     }
 
+    PlanetaryTerrainWeather terrain_weather;
+    {
+        const auto copy4 = [](std::array<float, 4>& destination, const float (&source)[4]) {
+            std::copy_n(source, 4, destination.begin());
+        };
+        copy4(terrain_weather.cloud_shadow_parameters, fallback_frame.cloud_shadow_parameters);
+        copy4(terrain_weather.cloud_shadow_animation, fallback_frame.cloud_shadow_animation);
+        copy4(terrain_weather.cloud_shadow_camera, fallback_frame.cloud_shadow_camera);
+        for (std::size_t layer_index = 0U; layer_index < runtime_weather_layer_count; ++layer_index) {
+            copy4(terrain_weather.weather_layer_parameters[layer_index], fallback_frame.weather_layer_parameters[layer_index]);
+            copy4(terrain_weather.weather_layer_shape[layer_index], fallback_frame.weather_layer_shape[layer_index]);
+            copy4(terrain_weather.weather_layer_origin[layer_index], fallback_frame.weather_layer_origin[layer_index]);
+        }
+        copy4(terrain_weather.weather_environment_parameters, fallback_frame.weather_environment_parameters);
+        copy4(terrain_weather.weather_planet_center, fallback_frame.weather_planet_center);
+    }
+
     if (planetary_camera_frame.has_value() &&
         state_->planetary_terrain_renderer != nullptr &&
         state_->planetary_terrain_cache != nullptr &&
@@ -5816,7 +6129,8 @@ bool RuntimeSceneRenderer::render_legacy(
             *state_->planetary_body,
             *state_->planetary_body_pose,
             *planetary_camera_frame,
-            state_->planetary_material
+            state_->planetary_material,
+            &terrain_weather
         );
         if (!planetary_draw) {
             set_diagnostics(

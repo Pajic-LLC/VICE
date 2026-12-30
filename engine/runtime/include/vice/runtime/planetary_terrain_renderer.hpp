@@ -4,6 +4,7 @@
 #include <vice/render/rhi.hpp>
 #include <vice/world/planetary_body.hpp>
 #include <vice/runtime/planetary_terrain_gpu.hpp>
+#include <vice/runtime/weather.hpp>
 
 #include <cstddef>
 #include <cstdint>
@@ -16,6 +17,20 @@ namespace vice::runtime {
 struct PlanetaryTerrainRenderSettings {
     std::uint32_t maximum_draw_tiles = 256U;
     double maximum_camera_relative_anchor_m = 20'000'000.0;
+};
+
+// Weather and cloud shadow inputs for the terrain HDR pass, bound as a
+// separate constant buffer (b1 / Metal buffer 1). Layout matches the PBR
+// scene frame weather block so terrain receives the same cloud shadow.
+struct PlanetaryTerrainWeather {
+    std::array<float, 4> cloud_shadow_parameters{};
+    std::array<float, 4> cloud_shadow_animation{};
+    std::array<float, 4> cloud_shadow_camera{};
+    std::array<std::array<float, 4>, runtime_weather_layer_count> weather_layer_parameters{};
+    std::array<std::array<float, 4>, runtime_weather_layer_count> weather_layer_shape{};
+    std::array<std::array<float, 4>, runtime_weather_layer_count> weather_layer_origin{};
+    std::array<float, 4> weather_environment_parameters{};
+    std::array<float, 4> weather_planet_center{};
 };
 
 struct PlanetaryTerrainMaterial {
@@ -81,7 +96,8 @@ public:
         const world::PlanetaryBodyDesc& body,
         const world::PlanetaryBodyPose& pose,
         const PlanetaryTerrainCameraFrame& camera,
-        const PlanetaryTerrainMaterial& material = {}
+        const PlanetaryTerrainMaterial& material = {},
+        const PlanetaryTerrainWeather* weather = nullptr
     );
 
     // Records terrain depth into the scene depth prepass for temporal consumers.

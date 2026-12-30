@@ -144,11 +144,23 @@ namespace detail {
     return detail::runtime_cloud_smoothstep(threshold - 0.05F, threshold + 0.05F, noise);
 }
 
+namespace detail {
+
+[[nodiscard]] inline double wrap_period(const double value, const double period) noexcept {
+    if (!(period > 0.0) || !std::isfinite(value)) return 0.0;
+    double wrapped = std::fmod(value, period);
+    if (wrapped < 0.0) wrapped += period;
+    return wrapped;
+}
+
+} // namespace detail
+
 [[nodiscard]] inline RuntimeCloudShadowFrame make_runtime_cloud_shadow_frame(
     const world::WorldClock clock,
     const float atmospheric_fade,
     const RuntimeCloudWeatherSettings& weather,
-    const bool tier_clouds_enabled
+    const bool tier_clouds_enabled,
+    const double* integrated_wind_offset_xz_m = nullptr
 ) noexcept {
     constexpr double ticks_per_second =
         static_cast<double>(world::world_ticks_per_second);
@@ -173,9 +185,24 @@ namespace detail {
         wind_z = 0.0;
     }
 
+    // Integrated displacement when the caller owns a wind integrator; the
+    // time * speed fallback only holds while the wind never changes.
     const double simulation_seconds = static_cast<double>(clock.ticks) / ticks_per_second;
-    double travelled = std::fmod(simulation_seconds * wind_speed, wrap_distance_metres);
-    if (travelled < 0.0) travelled += wrap_distance_metres;
+    // The scalar travelled distance wraps at one noise period, as before, so
+    // the offsets stay small. With an integrated displacement the distance is
+    // the integrator's accumulated travel instead of time * current speed.
+    double scalar_travelled = std::fmod(simulation_seconds * wind_speed, wrap_distance_metres);
+    if (scalar_travelled < 0.0) scalar_travelled += wrap_distance_metres;
+    // Shaders add this offset to the sample position, so negate the wind
+    // displacement: the cloud pattern then travels with the wind instead of
+    // against it. The integrated displacement is a vector that can reverse, so
+    // each component wraps on its own within the periodic noise.
+    const double offset_x = integrated_wind_offset_xz_m != nullptr
+        ? detail::wrap_period(-integrated_wind_offset_xz_m[0], wrap_distance_metres)
+        : scalar_travelled * wind_x == 0.0 ? 0.0 : detail::wrap_period(-scalar_travelled * wind_x, wrap_distance_metres);
+    const double offset_z = integrated_wind_offset_xz_m != nullptr
+        ? detail::wrap_period(-integrated_wind_offset_xz_m[1], wrap_distance_metres)
+        : scalar_travelled * wind_z == 0.0 ? 0.0 : detail::wrap_period(-scalar_travelled * wind_z, wrap_distance_metres);
 
     const float safe_coverage = std::clamp(
         std::isfinite(weather.coverage) ? weather.coverage : 0.0F, 0.0F, 1.0F
@@ -194,8 +221,8 @@ namespace detail {
         .fade = tier_clouds_enabled ? opacity : 0.0F,
         .cloud_height_m = altitude,
         .noise_scale_per_metre = 1.0F / feature_size,
-        .wind_offset_x_m = static_cast<float>(travelled * wind_x),
-        .wind_offset_z_m = static_cast<float>(travelled * wind_z),
+        .wind_offset_x_m = static_cast<float>(offset_x),
+        .wind_offset_z_m = static_cast<float>(offset_z),
         .visible = tier_clouds_enabled && opacity > 0.001F && safe_coverage > 0.0F,
     };
 }

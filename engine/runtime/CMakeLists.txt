@@ -38,6 +38,8 @@ add_library(
     src/screen_space_reflections.cpp
     src/screen_space_diffuse_gi.cpp
     src/visual_quality.cpp
+    src/weather.cpp
+    src/volumetric_clouds.cpp
     src/ray_diffuse_gi.cpp
     src/ray_diffuse_gi_bridge.cpp
     src/ray_diffuse_gi_denoise.cpp

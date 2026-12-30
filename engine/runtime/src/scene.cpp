@@ -17,6 +17,7 @@
 #include "runtime_light_transform.hpp"
 #include "vehicle_lamp_projection.hpp"
 #include <vice/runtime/scene.hpp>
+#include <vice/runtime/volumetric_clouds.hpp>
 
 #include <cstdlib>
 #include <string_view>
@@ -30,6 +31,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>

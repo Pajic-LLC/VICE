@@ -277,7 +277,7 @@ int main() {
     assert(drawn.missing_gpu_tiles == 0U);
     assert(drawn.triangles == built.mesh.indices.size() / 3U);
     assert(commands.pipeline_binds == 1U);
-    assert(commands.constant_binds == 1U);
+    assert(commands.constant_binds == 2U);
     assert(commands.vertex_binds == 1U);
     assert(commands.index_binds == 1U);
     assert(commands.indexed_draws == 1U);
