@@ -4,6 +4,7 @@ add_library(
     src/astronomy.cpp
     src/planetary_terrain_streaming.cpp
     src/planetary_terrain_gpu.cpp
+    src/planetary_terrain_renderer.cpp
     src/dade.cpp
     src/directional_ray_shadow.cpp
     src/environment_pipeline.cpp

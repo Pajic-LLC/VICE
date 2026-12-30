@@ -1,0 +1,337 @@
+#include <vice/runtime/planetary_terrain_renderer.hpp>
+#include <vice/render/constant_ring.hpp>
+
+#include <algorithm>
+#include <array>
+#include <cassert>
+#include <cstddef>
+#include <cmath>
+#include <cstdint>
+#include <iostream>
+#include <memory>
+#include <span>
+#include <string>
+#include <vector>
+
+namespace {
+
+class TestBuffer final : public vice::render::Buffer {
+public:
+    explicit TestBuffer(const vice::render::BufferDesc& desc)
+        : bytes(static_cast<std::size_t>(desc.size)),
+          usage_value(desc.usage), memory_value(desc.memory) {}
+
+    std::uint64_t size() const noexcept override { return bytes.size(); }
+    vice::render::BufferUsage usage() const noexcept override { return usage_value; }
+    vice::render::MemoryLocation memory_location() const noexcept override {
+        return memory_value;
+    }
+    bool write(const std::uint64_t offset, const std::span<const std::byte> data) override {
+        if (offset > bytes.size() || data.size() > bytes.size() - offset) return false;
+        std::copy(data.begin(), data.end(),
+                  bytes.begin() + static_cast<std::ptrdiff_t>(offset));
+        return true;
+    }
+    bool read(const std::uint64_t offset, const std::span<std::byte> data) override {
+        if (offset > bytes.size() || data.size() > bytes.size() - offset) return false;
+        std::copy(bytes.begin() + static_cast<std::ptrdiff_t>(offset),
+                  bytes.begin() + static_cast<std::ptrdiff_t>(offset + data.size()),
+                  data.begin());
+        return true;
+    }
+
+    std::vector<std::byte> bytes;
+    vice::render::BufferUsage usage_value{};
+    vice::render::MemoryLocation memory_value{};
+};
+
+class TestShaderModule final : public vice::render::ShaderModule {
+public:
+    explicit TestShaderModule(const vice::render::ShaderStage value) : value_{value} {}
+    vice::render::ShaderStage stage() const noexcept override { return value_; }
+private:
+    vice::render::ShaderStage value_;
+};
+
+class TestGraphicsPipeline final : public vice::render::GraphicsPipeline {
+public:
+    vice::render::PrimitiveTopology topology() const noexcept override {
+        return vice::render::PrimitiveTopology::triangle_list;
+    }
+};
+
+class TestCommandList final : public vice::render::CommandList {
+public:
+    bool copy_buffer(vice::render::Buffer&, std::uint64_t,
+                     vice::render::Buffer&, std::uint64_t, std::uint64_t) override {
+        return true;
+    }
+    bool begin_render_pass(vice::render::Swapchain&,
+                           const vice::render::RenderPassDesc&) override { return true; }
+    bool begin_render_pass(vice::render::Texture&,
+                           const vice::render::RenderPassDesc&) override { return true; }
+    bool begin_depth_render_pass(vice::render::Texture&, float, bool) override { return true; }
+    bool set_viewport(const vice::render::Viewport&) override { return true; }
+    bool set_scissor_rect(const vice::render::ScissorRect&) override { return true; }
+    bool set_graphics_pipeline(vice::render::GraphicsPipeline&) override {
+        ++pipeline_binds;
+        return true;
+    }
+    bool set_vertex_buffer(std::uint32_t, vice::render::Buffer& buffer,
+                           std::uint64_t) override {
+        vertex_buffer = &buffer;
+        ++vertex_binds;
+        return true;
+    }
+    bool set_index_buffer(vice::render::Buffer& buffer, vice::render::IndexFormat format,
+                          std::uint64_t) override {
+        index_buffer = &buffer;
+        index_format = format;
+        ++index_binds;
+        return true;
+    }
+    bool set_graphics_constant_buffer(const vice::render::ShaderBindingKey&,
+                                      vice::render::Buffer& buffer,
+                                      const std::uint64_t offset,
+                                      const std::uint64_t size) override {
+        constant_buffer = &buffer;
+        constant_offset = offset;
+        constant_size = size;
+        ++constant_binds;
+        return true;
+    }
+    bool set_graphics_buffer(const vice::render::ShaderBindingKey&,
+                             vice::render::Buffer&,
+                             const vice::render::BufferViewDesc&) override { return true; }
+    bool set_graphics_storage_buffer(const vice::render::ShaderBindingKey&,
+                                     vice::render::Buffer&,
+                                     const vice::render::BufferViewDesc&) override { return true; }
+    bool set_graphics_texture(const vice::render::ShaderBindingKey&,
+                              vice::render::Texture&) override { return true; }
+    bool set_graphics_storage_texture(const vice::render::ShaderBindingKey&,
+                                      vice::render::Texture&) override { return true; }
+    bool set_graphics_sampler(const vice::render::ShaderBindingKey&,
+                              vice::render::Sampler&) override { return true; }
+    bool draw(std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t) override {
+        return true;
+    }
+    bool draw_indexed(const std::uint32_t count, std::uint32_t, std::uint32_t,
+                      std::int32_t, std::uint32_t) override {
+        ++indexed_draws;
+        last_index_count = count;
+        return true;
+    }
+    bool end_render_pass() override { return true; }
+    bool present(vice::render::Swapchain&) override { return true; }
+
+    std::uint32_t pipeline_binds = 0U;
+    std::uint32_t constant_binds = 0U;
+    std::uint32_t vertex_binds = 0U;
+    std::uint32_t index_binds = 0U;
+    std::uint32_t indexed_draws = 0U;
+    std::uint32_t last_index_count = 0U;
+    std::uint64_t constant_offset = 0U;
+    std::uint64_t constant_size = 0U;
+    vice::render::Buffer* constant_buffer = nullptr;
+    vice::render::Buffer* vertex_buffer = nullptr;
+    vice::render::Buffer* index_buffer = nullptr;
+    vice::render::IndexFormat index_format = vice::render::IndexFormat::uint16;
+};
+
+class TestDevice final : public vice::render::Device {
+public:
+    vice::render::Backend backend() const noexcept override {
+        return vice::render::Backend::metal;
+    }
+    vice::render::DeviceCapabilities capabilities() const noexcept override { return {}; }
+
+    std::unique_ptr<vice::render::Buffer> create_buffer(
+        const vice::render::BufferDesc& desc
+    ) override {
+        if (!vice::render::is_valid(desc)) return nullptr;
+        ++created_buffers;
+        return std::make_unique<TestBuffer>(desc);
+    }
+    std::unique_ptr<vice::render::Texture> create_texture(
+        const vice::render::TextureDesc&
+    ) override { return nullptr; }
+    std::unique_ptr<vice::render::Sampler> create_sampler(
+        const vice::render::SamplerDesc&
+    ) override { return nullptr; }
+    std::unique_ptr<vice::render::ShaderModule> create_shader_module(
+        const vice::render::ShaderModuleDesc& desc
+    ) override {
+        if (!vice::render::is_valid(desc)) return nullptr;
+        ++created_shaders;
+        return std::make_unique<TestShaderModule>(desc.stage);
+    }
+    std::unique_ptr<vice::render::ShaderModule> create_shader_module(
+        const vice::render::ShaderBinaryDesc&
+    ) override { return nullptr; }
+    std::unique_ptr<vice::render::GraphicsPipeline> create_graphics_pipeline(
+        const vice::render::GraphicsPipelineDesc& desc
+    ) override {
+        if (!vice::render::is_valid(desc)) return nullptr;
+        ++created_pipelines;
+        return std::make_unique<TestGraphicsPipeline>();
+    }
+    std::unique_ptr<vice::render::CommandList> create_command_list() override {
+        return std::make_unique<TestCommandList>();
+    }
+    vice::render::SubmissionId submit(
+        std::unique_ptr<vice::render::CommandList>
+    ) override { return 1U; }
+    vice::render::SubmissionId completed_submission() const noexcept override { return 1U; }
+    bool wait_for_submission(vice::render::SubmissionId) override { return true; }
+    bool wait_idle() override { return true; }
+    std::unique_ptr<vice::render::Swapchain> create_swapchain(
+        vice::platform::Window&
+    ) override { return nullptr; }
+
+    std::uint32_t created_buffers = 0U;
+    std::uint32_t created_shaders = 0U;
+    std::uint32_t created_pipelines = 0U;
+};
+
+} // namespace
+
+int main() {
+    using namespace vice;
+
+    world::PlanetaryBodyDesc body;
+    world::PersistentId::Bytes body_bytes{};
+    body_bytes[15] = 13U;
+    body.id = world::PersistentId{body_bytes};
+    body.center = {1.0e9, 1.0e8, -1.0e9};
+    body.equatorial_radius_m = 1'000.0;
+    body.polar_radius_m = 990.0;
+    body.rotation_period_seconds = 100.0;
+    body.gravitational_parameter_m3_s2 = 1.0e7;
+    const auto pose = world::evaluate_planetary_body_pose(
+        body, body.rotation_epoch_unix_seconds
+    );
+    assert(pose.has_value());
+
+    const world::PlanetaryTerrainTileId tile_id{
+        .body = body.id,
+        .face = world::PlanetaryCubeFace::positive_x,
+        .level = 0U,
+        .x = 0U,
+        .y = 0U,
+    };
+    world::PlanetaryTerrainBuildSettings build_settings;
+    build_settings.resolution = 9U;
+    build_settings.skirt_depth_m = 2.0;
+    build_settings.elevation_m = [](double latitude, double longitude) {
+        return 3.0 * std::sin(latitude * 0.017453292519943295) *
+            std::cos(longitude * 0.017453292519943295);
+    };
+    const auto built = world::build_planetary_terrain_tile(body, tile_id, build_settings);
+    assert(built);
+
+    TestDevice device;
+    runtime::PlanetaryTerrainGpuCache cache;
+    assert(cache.valid());
+    auto mesh = std::make_shared<const world::PlanetaryTerrainMesh>(built.mesh);
+    const std::array<std::shared_ptr<const world::PlanetaryTerrainMesh>, 1U> selected{mesh};
+    const auto uploaded = cache.sync(device, selected, 1U);
+    assert(uploaded.uploaded_tiles == 1U);
+    assert(uploaded.resident_tiles == 1U);
+    assert(cache.uses_device(device));
+
+    TestDevice foreign_device;
+    assert(!cache.uses_device(foreign_device));
+
+    runtime::PlanetaryTerrainRenderer renderer;
+    assert(renderer.valid());
+    std::string diagnostics;
+    assert(renderer.initialize(device, render::TextureFormat::rgba16_float, &diagnostics));
+    assert(diagnostics.empty());
+    assert(device.created_shaders == 2U);
+    assert(device.created_pipelines == 1U);
+
+    // The camera is placed just above the +X face. Camera-relative translation
+    // remains small even though the planet's global centre is at billion-metre
+    // coordinates.
+    runtime::PlanetaryTerrainCameraFrame camera;
+    camera.camera_position = {
+        body.center.x + body.equatorial_radius_m + 10.0,
+        body.center.y,
+        body.center.z,
+    };
+    camera.clip_from_camera = math::identity();
+    camera.world_to_camera_rotation = math::identity();
+
+    runtime::PlanetaryTerrainMaterial material;
+    material.base_color = {0.24F, 0.31F, 0.19F};
+    material.roughness = 0.88F;
+    material.sun_direction_camera = {-1.0F, 0.2F, 0.0F};
+    material.sun_intensity = 2.0F;
+
+    render::set_frame_upload_slot(0U);
+    TestCommandList commands;
+    const std::array<world::PlanetaryTerrainTileId, 1U> draw_tiles{tile_id};
+    const auto drawn = renderer.draw(commands, cache, draw_tiles, body, *pose, camera, material);
+    assert(drawn);
+    assert(drawn.drawn_tiles == 1U);
+    assert(drawn.missing_gpu_tiles == 0U);
+    assert(drawn.triangles == built.mesh.indices.size() / 3U);
+    assert(commands.pipeline_binds == 1U);
+    assert(commands.constant_binds == 1U);
+    assert(commands.vertex_binds == 1U);
+    assert(commands.index_binds == 1U);
+    assert(commands.indexed_draws == 1U);
+    assert(commands.last_index_count == built.mesh.indices.size());
+    assert(commands.constant_buffer != nullptr);
+    assert(commands.constant_size == 176U);
+    assert(commands.constant_offset == 0U);
+    assert(commands.index_format == render::IndexFormat::uint32);
+
+    // A second selected tile without GPU residency is counted, not dereferenced.
+    auto missing_tile = tile_id;
+    missing_tile.face = world::PlanetaryCubeFace::negative_x;
+    const std::array<world::PlanetaryTerrainTileId, 1U> missing_selection{missing_tile};
+    TestCommandList missing_commands;
+    const auto missing = renderer.draw(
+        missing_commands, cache, missing_selection, body, *pose, camera, material
+    );
+    assert(missing);
+    assert(missing.drawn_tiles == 0U);
+    assert(missing.missing_gpu_tiles == 1U);
+    assert(missing_commands.pipeline_binds == 0U);
+
+    // Reject distant camera-relative anchors before issuing any draws.
+    runtime::PlanetaryTerrainCameraFrame distant_camera = camera;
+    distant_camera.camera_position.x += 30'000'000.0;
+    TestCommandList distant_commands;
+    const auto out_of_range = renderer.draw(
+        distant_commands, cache, draw_tiles, body, *pose, distant_camera, material
+    );
+    assert(!out_of_range);
+    assert(out_of_range.drawn_tiles == 0U);
+    assert(distant_commands.indexed_draws == 0U);
+
+    // Invalid material input is rejected before touching the command list.
+    runtime::PlanetaryTerrainMaterial invalid_material = material;
+    invalid_material.roughness = 0.0F;
+    TestCommandList invalid_commands;
+    const auto invalid = renderer.draw(
+        invalid_commands, cache, draw_tiles, body, *pose, camera, invalid_material
+    );
+    assert(!invalid);
+    assert(invalid_commands.pipeline_binds == 0U);
+
+    // A cache whose buffers were allocated by another Device must be rejected.
+    runtime::PlanetaryTerrainGpuCache foreign_cache;
+    const auto foreign_upload = foreign_cache.sync(foreign_device, selected, 1U);
+    assert(foreign_upload.uploaded_tiles == 1U);
+    TestCommandList foreign_commands;
+    const auto foreign_result = renderer.draw(
+        foreign_commands, foreign_cache, draw_tiles, body, *pose, camera, material
+    );
+    assert(!foreign_result);
+    assert(foreign_commands.pipeline_binds == 0U);
+
+    std::cout << "planetary terrain HDR pipeline, camera-relative transforms and indexed draws passed\n";
+    return 0;
+}

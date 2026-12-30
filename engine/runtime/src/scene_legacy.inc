@@ -2324,6 +2324,12 @@ struct RuntimeSceneRenderer::State {
     };
 
     render::Device* device = nullptr;
+    std::unique_ptr<PlanetaryTerrainRenderer> planetary_terrain_renderer;
+    PlanetaryTerrainGpuCache* planetary_terrain_cache = nullptr;
+    std::optional<world::PlanetaryBodyDesc> planetary_body;
+    std::optional<world::PlanetaryBodyPose> planetary_body_pose;
+    std::vector<world::PlanetaryTerrainTileId> planetary_draw_tiles;
+    PlanetaryTerrainMaterial planetary_material{};
     CookedMeshCatalog catalog;
     RuntimeSkinningCache skinning;
     detail::RuntimeMaterialLibrary materials;
@@ -2519,6 +2525,11 @@ bool RuntimeSceneRenderer::initialize(
     if(!std::filesystem::is_directory(state_->builtin_shader_root,shader_path_error)) state_->builtin_shader_root.clear();
     detail::packaged_shader_root=state_->builtin_shader_root;
     state_->device = &device;
+    state_->planetary_terrain_renderer.reset();
+    state_->planetary_terrain_cache = nullptr;
+    state_->planetary_body.reset();
+    state_->planetary_body_pose.reset();
+    state_->planetary_draw_tiles.clear();
     state_->uploaded_blur_pixels = 0.0F;
     state_->point_history = {};
     state_->point_pending = {};
@@ -3522,6 +3533,72 @@ bool RuntimeSceneRenderer::set_resource_budgets(
     state_->resource_budgets = budgets;
     if (diagnostics != nullptr) diagnostics->clear();
     return true;
+}
+
+bool RuntimeSceneRenderer::set_planetary_terrain(
+    PlanetaryTerrainGpuCache& cache,
+    const world::PlanetaryBodyDesc& body,
+    const world::PlanetaryBodyPose& pose,
+    const std::span<const world::PlanetaryTerrainTileId> draw_tiles,
+    const PlanetaryTerrainMaterial material,
+    std::string* const diagnostics
+) {
+    if (state_ == nullptr || !state_->initialized || state_->device == nullptr) {
+        set_diagnostics(diagnostics, "Runtime scene renderer is not initialized.");
+        return false;
+    }
+    if (!world::planetary_body_desc_valid(body) ||
+        pose.body_id != body.id || pose.center != body.center ||
+        !world::planetary_quaternion_valid(pose.body_to_global) ||
+        !world::planetary_quaternion_valid(pose.global_to_body) ||
+        !cache.valid() ||
+        (!draw_tiles.empty() && !cache.uses_device(*state_->device))) {
+        set_diagnostics(diagnostics, "Invalid planetary body, pose or GPU cache for Runtime scene submission.");
+        return false;
+    }
+    if (draw_tiles.size() > 256U) {
+        set_diagnostics(diagnostics, "Runtime planetary terrain submission exceeds the 256-tile frame budget.");
+        return false;
+    }
+    for (std::size_t index = 0U; index < draw_tiles.size(); ++index) {
+        if (!world::planetary_terrain_tile_id_valid(draw_tiles[index]) ||
+            draw_tiles[index].body != body.id) {
+            set_diagnostics(diagnostics, "Runtime planetary terrain submission contains an invalid or foreign tile.");
+            return false;
+        }
+        for (std::size_t previous = 0U; previous < index; ++previous) {
+            if (draw_tiles[index] == draw_tiles[previous]) {
+                set_diagnostics(diagnostics, "Runtime planetary terrain submission contains duplicate tiles.");
+                return false;
+            }
+        }
+    }
+
+    if (state_->planetary_terrain_renderer == nullptr) {
+        auto renderer = std::make_unique<PlanetaryTerrainRenderer>();
+        if (!renderer->initialize(
+                *state_->device, render::TextureFormat::rgba16_float, diagnostics
+            )) {
+            return false;
+        }
+        state_->planetary_terrain_renderer = std::move(renderer);
+    }
+
+    state_->planetary_terrain_cache = &cache;
+    state_->planetary_body = body;
+    state_->planetary_body_pose = pose;
+    state_->planetary_draw_tiles.assign(draw_tiles.begin(), draw_tiles.end());
+    state_->planetary_material = material;
+    if (diagnostics != nullptr) diagnostics->clear();
+    return true;
+}
+
+void RuntimeSceneRenderer::clear_planetary_terrain() noexcept {
+    if (state_ == nullptr) return;
+    state_->planetary_terrain_cache = nullptr;
+    state_->planetary_body.reset();
+    state_->planetary_body_pose.reset();
+    state_->planetary_draw_tiles.clear();
 }
 
 bool RuntimeSceneRenderer::render_legacy(
@@ -5519,6 +5596,45 @@ bool RuntimeSceneRenderer::render_legacy(
         return false;
     }
 
+    if (state_->planetary_terrain_renderer != nullptr &&
+        state_->planetary_terrain_cache != nullptr &&
+        state_->planetary_body.has_value() &&
+        state_->planetary_body_pose.has_value() &&
+        !state_->planetary_draw_tiles.empty()) {
+        const math::Mat4 projection = runtime_apply_projection_jitter(
+            math::perspective_rh_zo(
+                runtime_camera.camera.vertical_fov_radians,
+                runtime_camera.aspect_ratio,
+                runtime_camera.camera.near_plane,
+                runtime_camera.camera.far_plane
+            ),
+            jitter
+        );
+        const PlanetaryTerrainCameraFrame planetary_camera{
+            .camera_position = camera_global_position,
+            .clip_from_camera = projection,
+            .world_to_camera_rotation = math::look_at_rh(
+                {}, runtime_camera.forward, runtime_camera.up
+            ),
+        };
+        const auto planetary_draw = state_->planetary_terrain_renderer->draw(
+            *commands,
+            *state_->planetary_terrain_cache,
+            state_->planetary_draw_tiles,
+            *state_->planetary_body,
+            *state_->planetary_body_pose,
+            planetary_camera,
+            state_->planetary_material
+        );
+        if (!planetary_draw) {
+            set_diagnostics(
+                diagnostics,
+                "VICE Runtime could not draw planetary terrain: " + planetary_draw.diagnostics
+            );
+            return false;
+        }
+    }
+
     if (!gpu_default_batches.empty()) {
         const auto instance_table = state_->gpu_instances.result();
         if (instance_table.models == nullptr || gpu_default_batch_result.compacted_instance_indices == nullptr ||
@@ -6682,6 +6798,12 @@ bool RuntimeSceneRenderer::render_legacy(
     if (submission == render::invalid_submission) {
         set_diagnostics(diagnostics, "VICE Runtime scene submission failed.");
         return false;
+    }
+    if (state_->planetary_terrain_cache != nullptr &&
+        !state_->planetary_draw_tiles.empty()) {
+        state_->planetary_terrain_cache->mark_submitted(
+            state_->planetary_draw_tiles, submission
+        );
     }
     const bool defer_completion = swapchain != nullptr && target == nullptr && !capture_visibility;
     if (defer_completion) {

@@ -1,0 +1,93 @@
+#pragma once
+
+#include <vice/math/math.hpp>
+#include <vice/render/rhi.hpp>
+#include <vice/world/planetary_body.hpp>
+#include <vice/runtime/planetary_terrain_gpu.hpp>
+
+#include <cstddef>
+#include <cstdint>
+#include <memory>
+#include <span>
+#include <string>
+
+namespace vice::runtime {
+
+struct PlanetaryTerrainRenderSettings {
+    std::uint32_t maximum_draw_tiles = 256U;
+    double maximum_camera_relative_anchor_m = 20'000'000.0;
+};
+
+struct PlanetaryTerrainMaterial {
+    math::Vec3 base_color{0.32F, 0.34F, 0.30F};
+    float roughness = 0.82F;
+    math::Vec3 sun_direction_camera{0.0F, 1.0F, 0.0F};
+    float sun_intensity = 1.0F;
+    math::Vec3 sun_color{1.0F, 0.96F, 0.88F};
+    float ambient_intensity = 0.12F;
+};
+
+// clip_from_camera is projection-only. world_to_camera_rotation must contain
+// camera orientation but no translation. The camera origin is supplied as a
+// double-precision GlobalPosition so tile anchors are rebased before float math.
+struct PlanetaryTerrainCameraFrame {
+    world::GlobalPosition camera_position{};
+    math::Mat4 clip_from_camera = math::identity();
+    math::Mat4 world_to_camera_rotation = math::identity();
+};
+
+struct PlanetaryTerrainRenderResult {
+    std::size_t drawn_tiles = 0U;
+    std::size_t missing_gpu_tiles = 0U;
+    std::uint64_t triangles = 0U;
+    std::string diagnostics;
+
+    [[nodiscard]] explicit operator bool() const noexcept {
+        return diagnostics.empty();
+    }
+};
+
+// Draws cached planetary terrain inside an already-open HDR color/depth pass.
+// Callers provide a camera-relative projection frame and one body pose. The
+// renderer rebases each tile anchor in double precision, then records float
+// camera-space transforms and indexed draws. It owns its shader/pipeline and
+// a frame-buffered constant ring; the Device must outlive this object.
+class PlanetaryTerrainRenderer final {
+public:
+    explicit PlanetaryTerrainRenderer(PlanetaryTerrainRenderSettings settings = {});
+    ~PlanetaryTerrainRenderer();
+
+    PlanetaryTerrainRenderer(const PlanetaryTerrainRenderer&) = delete;
+    PlanetaryTerrainRenderer& operator=(const PlanetaryTerrainRenderer&) = delete;
+    PlanetaryTerrainRenderer(PlanetaryTerrainRenderer&&) noexcept = default;
+    PlanetaryTerrainRenderer& operator=(PlanetaryTerrainRenderer&&) noexcept = default;
+
+    [[nodiscard]] bool initialize(
+        render::Device& device,
+        render::TextureFormat color_format,
+        std::string* diagnostics = nullptr
+    );
+
+    [[nodiscard]] bool valid() const noexcept;
+
+    // The caller must have begun the destination HDR render pass and must have
+    // set the frame upload slot for the current in-flight frame. Shadow maps,
+    // atmosphere transmittance and terrain textures can be layered in later.
+    [[nodiscard]] PlanetaryTerrainRenderResult draw(
+        render::CommandList& commands,
+        const PlanetaryTerrainGpuCache& cache,
+        std::span<const world::PlanetaryTerrainTileId> draw_tiles,
+        const world::PlanetaryBodyDesc& body,
+        const world::PlanetaryBodyPose& pose,
+        const PlanetaryTerrainCameraFrame& camera,
+        const PlanetaryTerrainMaterial& material = {}
+    );
+
+    [[nodiscard]] std::uint32_t maximum_draw_tiles() const noexcept;
+
+private:
+    class Impl;
+    std::unique_ptr<Impl> impl_;
+};
+
+} // namespace vice::runtime

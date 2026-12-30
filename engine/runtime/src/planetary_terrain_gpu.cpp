@@ -6,6 +6,7 @@
 #include <cmath>
 #include <cstddef>
 #include <limits>
+#include <optional>
 #include <utility>
 
 namespace vice::runtime {
@@ -86,8 +87,9 @@ std::optional<PlanetaryTerrainGpuUploadData> pack_planetary_terrain_gpu_mesh(
 
     world::BodyFixedPosition anchor{};
     const double inverse_vertex_count = 1.0 /
-        static_cast<double>(mesh.vertices.size());
-    for (const auto& vertex : mesh.vertices) {
+        static_cast<double>(mesh.surface_vertex_count);
+    for (std::size_t index = 0U; index < mesh.vertices.size(); ++index) {
+        const auto& vertex = mesh.vertices[index];
         if (!finite(vertex.position) ||
             !std::isfinite(vertex.normal.x) || !std::isfinite(vertex.normal.y) ||
             !std::isfinite(vertex.normal.z) ||
@@ -95,9 +97,11 @@ std::optional<PlanetaryTerrainGpuUploadData> pack_planetary_terrain_gpu_mesh(
             set_diagnostic(diagnostics, "Terrain GPU mesh contains non-finite vertex attributes.");
             return std::nullopt;
         }
-        anchor.x += vertex.position.x * inverse_vertex_count;
-        anchor.y += vertex.position.y * inverse_vertex_count;
-        anchor.z += vertex.position.z * inverse_vertex_count;
+        if (index < mesh.surface_vertex_count) {
+            anchor.x += vertex.position.x * inverse_vertex_count;
+            anchor.y += vertex.position.y * inverse_vertex_count;
+            anchor.z += vertex.position.z * inverse_vertex_count;
+        }
     }
     if (!finite(anchor)) {
         set_diagnostic(diagnostics, "Terrain GPU mesh anchor is non-finite.");
@@ -267,6 +271,7 @@ public:
         std::unique_ptr<PlanetaryTerrainGpuTile> tile;
         std::weak_ptr<const world::PlanetaryTerrainMesh> source_mesh;
         std::uint64_t last_used_frame = 0U;
+        render::SubmissionId last_submission = render::invalid_submission;
     };
 
     explicit Impl(const PlanetaryTerrainGpuCacheBudgets requested) : budgets{requested} {
@@ -291,6 +296,14 @@ public:
         });
     }
 
+    [[nodiscard]] static bool submission_complete(
+        const Entry& entry,
+        const render::SubmissionId completed
+    ) noexcept {
+        return entry.last_submission == render::invalid_submission ||
+            entry.last_submission <= completed;
+    }
+
     [[nodiscard]] bool requested(
         const world::PlanetaryTerrainTileId& tile,
         const std::vector<world::PlanetaryTerrainTileId>& required
@@ -299,11 +312,15 @@ public:
     }
 
     [[nodiscard]] bool evict_one(
-        const std::vector<world::PlanetaryTerrainTileId>& required
+        const std::vector<world::PlanetaryTerrainTileId>& required,
+        const render::SubmissionId completed
     ) {
         auto candidate = entries.end();
         for (auto entry = entries.begin(); entry != entries.end(); ++entry) {
-            if (requested(entry->tile->tile(), required)) continue;
+            if (requested(entry->tile->tile(), required) ||
+                !submission_complete(*entry, completed)) {
+                continue;
+            }
             if (candidate == entries.end() ||
                 entry->last_used_frame < candidate->last_used_frame) {
                 candidate = entry;
@@ -333,10 +350,18 @@ PlanetaryTerrainGpuCache::PlanetaryTerrainGpuCache(
     const PlanetaryTerrainGpuCacheBudgets budgets
 ) : impl_{std::make_unique<Impl>(budgets)} {}
 
-PlanetaryTerrainGpuCache::~PlanetaryTerrainGpuCache() = default;
+PlanetaryTerrainGpuCache::~PlanetaryTerrainGpuCache() {
+    clear();
+}
 
 bool PlanetaryTerrainGpuCache::valid() const noexcept {
     return impl_ && impl_->config_valid;
+}
+
+bool PlanetaryTerrainGpuCache::uses_device(
+    const render::Device& device
+) const noexcept {
+    return impl_ && impl_->device == &device;
 }
 
 PlanetaryTerrainGpuCacheResult PlanetaryTerrainGpuCache::sync(
@@ -354,6 +379,7 @@ PlanetaryTerrainGpuCacheResult PlanetaryTerrainGpuCache::sync(
         return result;
     }
     impl_->device = &device;
+    const render::SubmissionId completed_submission = device.completed_submission();
 
     std::vector<world::PlanetaryTerrainTileId> required;
     required.reserve(selected_meshes.size());
@@ -377,6 +403,10 @@ PlanetaryTerrainGpuCacheResult PlanetaryTerrainGpuCache::sync(
             const bool same_source = !source.owner_before(mesh) && !mesh.owner_before(source);
             if (same_source) {
                 existing->last_used_frame = frame_index;
+                continue;
+            }
+            if (!Impl::submission_complete(*existing, completed_submission)) {
+                ++result.deferred_tiles;
                 continue;
             }
         }
@@ -418,7 +448,7 @@ PlanetaryTerrainGpuCacheResult PlanetaryTerrainGpuCache::sync(
         while (impl_->entries.size() >= impl_->budgets.maximum_cached_tiles ||
                tile_bytes > impl_->budgets.maximum_resident_bytes -
                     std::min(impl_->resident_bytes, impl_->budgets.maximum_resident_bytes)) {
-            if (!impl_->evict_one(required)) break;
+            if (!impl_->evict_one(required, completed_submission)) break;
             ++result.evicted_tiles;
         }
         if (impl_->entries.size() >= impl_->budgets.maximum_cached_tiles ||
@@ -447,6 +477,7 @@ PlanetaryTerrainGpuCacheResult PlanetaryTerrainGpuCache::sync(
             .tile = std::move(gpu_tile),
             .source_mesh = mesh,
             .last_used_frame = frame_index,
+            .last_submission = render::invalid_submission,
         });
         ++uploads_this_sync;
         ++result.uploaded_tiles;
@@ -471,12 +502,33 @@ std::vector<const PlanetaryTerrainGpuTile*> PlanetaryTerrainGpuCache::resolve(
     return result;
 }
 
+void PlanetaryTerrainGpuCache::mark_submitted(
+    const std::span<const world::PlanetaryTerrainTileId> draw_tiles,
+    const render::SubmissionId submission
+) noexcept {
+    if (!impl_ || impl_->device == nullptr ||
+        submission == render::invalid_submission) {
+        return;
+    }
+    for (const auto& tile : draw_tiles) {
+        const auto found = impl_->find(tile);
+        if (found == impl_->entries.end()) continue;
+        if (found->last_submission == render::invalid_submission ||
+            submission > found->last_submission) {
+            found->last_submission = submission;
+        }
+    }
+}
+
 bool PlanetaryTerrainGpuCache::erase(
     const world::PlanetaryTerrainTileId& tile
 ) noexcept {
-    if (!impl_) return false;
+    if (!impl_ || impl_->device == nullptr) return false;
     const auto found = impl_->find(tile);
-    if (found == impl_->entries.end()) return false;
+    if (found == impl_->entries.end() ||
+        !Impl::submission_complete(*found, impl_->device->completed_submission())) {
+        return false;
+    }
     impl_->resident_bytes -= found->tile->gpu_bytes();
     impl_->entries.erase(found);
     return true;
@@ -484,6 +536,10 @@ bool PlanetaryTerrainGpuCache::erase(
 
 void PlanetaryTerrainGpuCache::clear() noexcept {
     if (!impl_) return;
+    if (!impl_->entries.empty() && impl_->device != nullptr &&
+        !impl_->device->wait_idle()) {
+        return;
+    }
     impl_->entries.clear();
     impl_->resident_bytes = 0U;
     impl_->device = nullptr;

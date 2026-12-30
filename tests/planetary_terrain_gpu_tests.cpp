@@ -79,12 +79,13 @@ public:
     std::unique_ptr<vice::render::GraphicsPipeline> create_graphics_pipeline(const vice::render::GraphicsPipelineDesc&) override { return nullptr; }
     std::unique_ptr<vice::render::CommandList> create_command_list() override { return std::make_unique<TestCommands>(); }
     vice::render::SubmissionId submit(std::unique_ptr<vice::render::CommandList>) override { return 1; }
-    vice::render::SubmissionId completed_submission() const noexcept override { return 1; }
+    vice::render::SubmissionId completed_submission() const noexcept override { return completed_id; }
     bool wait_for_submission(vice::render::SubmissionId) override { return true; }
     bool wait_idle() override { return true; }
     std::unique_ptr<vice::render::Swapchain> create_swapchain(vice::platform::Window&) override { return nullptr; }
     bool fail_next=false;
     std::uint32_t created=0;
+    vice::render::SubmissionId completed_id=0U;
 };
 }
 
@@ -125,6 +126,20 @@ int main() {
     assert(packed.has_value());
     assert(diagnostics.empty());
     assert(packed->tile == tile);
+    world::BodyFixedPosition surface_anchor{};
+    for (std::uint32_t index = 0U; index < build.mesh.surface_vertex_count; ++index) {
+        surface_anchor.x += build.mesh.vertices[index].position.x;
+        surface_anchor.y += build.mesh.vertices[index].position.y;
+        surface_anchor.z += build.mesh.vertices[index].position.z;
+    }
+    const double inverse_surface_count = 1.0 /
+        static_cast<double>(build.mesh.surface_vertex_count);
+    surface_anchor.x *= inverse_surface_count;
+    surface_anchor.y *= inverse_surface_count;
+    surface_anchor.z *= inverse_surface_count;
+    assert(std::abs(packed->body_fixed_anchor.x - surface_anchor.x) < 1.0e-8);
+    assert(std::abs(packed->body_fixed_anchor.y - surface_anchor.y) < 1.0e-8);
+    assert(std::abs(packed->body_fixed_anchor.z - surface_anchor.z) < 1.0e-8);
     assert(packed->vertices.size() == build.mesh.vertices.size());
     assert(packed->indices.size() == build.mesh.indices.size());
     assert(packed->gpu_bytes ==
@@ -203,6 +218,8 @@ int main() {
     assert(draw_tiles.size() == 1U);
     const auto* old_tile = draw_tiles.front();
     const auto old_tile_address = reinterpret_cast<std::uintptr_t>(old_tile);
+    cache.mark_submitted(draw_ids, 5U);
+    assert(!cache.erase(tile));
     TestCommands commands;
     assert(old_tile->draw(commands));
     assert(commands.vb != nullptr && commands.ib != nullptr);
@@ -215,13 +232,22 @@ int main() {
     auto changed = std::make_shared<world::PlanetaryTerrainMesh>(build.mesh);
     changed->vertices[0].position.x += 0.25;
     const std::array<std::shared_ptr<const world::PlanetaryTerrainMesh>,1U> changed_set{changed};
+
+    // Source replacement is held until the previous draw has completed.
+    const auto deferred_replace = cache.sync(device, changed_set, 3U);
+    assert(deferred_replace.deferred_tiles == 1U);
+    assert(deferred_replace.failed_tiles == 0U);
+    draw_tiles = cache.resolve(draw_ids);
+    assert(draw_tiles.size() == 1U && draw_tiles.front() == old_tile);
+
+    device.completed_id = 5U;
     device.fail_next = true;
-    const auto failed_replace = cache.sync(device, changed_set, 3U);
+    const auto failed_replace = cache.sync(device, changed_set, 4U);
     assert(failed_replace.failed_tiles == 1U);
     draw_tiles = cache.resolve(draw_ids);
     assert(draw_tiles.size() == 1U && draw_tiles.front() == old_tile);
 
-    const auto replaced = cache.sync(device, changed_set, 4U);
+    const auto replaced = cache.sync(device, changed_set, 5U);
     assert(replaced.uploaded_tiles == 1U && replaced.evicted_tiles == 1U);
     draw_tiles = cache.resolve(draw_ids);
     assert(draw_tiles.size() == 1U);
@@ -233,7 +259,17 @@ int main() {
     assert(second_build);
     auto second_mesh = std::make_shared<const world::PlanetaryTerrainMesh>(second_build.mesh);
     const std::array<std::shared_ptr<const world::PlanetaryTerrainMesh>,1U> second_set{second_mesh};
-    const auto evicted = cache.sync(device, second_set, 5U);
+
+    // A one-tile cache defers LRU eviction while the current GPU submission is live.
+    cache.mark_submitted(draw_ids, 8U);
+    device.completed_id = 7U;
+    const auto blocked_eviction = cache.sync(device, second_set, 6U);
+    assert(blocked_eviction.uploaded_tiles == 0U);
+    assert(blocked_eviction.deferred_tiles == 1U);
+    assert(cache.resolve(draw_ids).size() == 1U);
+
+    device.completed_id = 8U;
+    const auto evicted = cache.sync(device, second_set, 7U);
     assert(evicted.uploaded_tiles == 1U && evicted.evicted_tiles == 1U);
     const std::array<world::PlanetaryTerrainTileId,1U> second_draw_ids{second_tile};
     assert(cache.resolve(second_draw_ids).size() == 1U);
