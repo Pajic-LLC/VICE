@@ -4,6 +4,7 @@
 #include <cassert>
 #include <cmath>
 #include <iostream>
+#include <limits>
 #include <numbers>
 
 namespace {
@@ -64,7 +65,6 @@ int main() {
     assert(converted.record.asset.vertices.size() == tile.mesh.vertices.size());
     assert(converted.record.asset.indices == tile.mesh.indices);
     assert(converted.record.asset.source_fingerprint != 0U);
-    assert(converted.instance.entity == converted.instance.entity);
     assert(converted.instance.mesh == converted.record.resource_id);
     assert(converted.instance.spatial.global_position != body.center);
 
@@ -103,7 +103,20 @@ int main() {
     const auto repeated = runtime::build_runtime_planetary_terrain_mesh(body,*pose,tile.mesh);
     assert(repeated);
     assert(repeated.record.resource_id == converted.record.resource_id);
+    assert(repeated.instance.entity == converted.instance.entity);
     assert(repeated.record.asset.source_fingerprint == converted.record.asset.source_fingerprint);
+
+    CookedMeshCatalog catalog;
+    std::string catalog_diagnostics;
+    assert(catalog.upsert_runtime_record(converted.record, &catalog_diagnostics));
+    assert(catalog_diagnostics.empty());
+    assert(catalog.find(converted.record.resource_id) != nullptr);
+    auto malformed_record = converted.record;
+    malformed_record.asset.indices.front() = std::numeric_limits<std::uint32_t>::max();
+    assert(!catalog.upsert_runtime_record(std::move(malformed_record), &catalog_diagnostics));
+    assert(catalog.find(converted.record.resource_id) != nullptr);
+    assert(catalog.erase_runtime_record(converted.record.resource_id));
+    assert(catalog.find(converted.record.resource_id) == nullptr);
 
     // A missing or corrupt source surface is rejected before publication.
     auto invalid = tile.mesh;
