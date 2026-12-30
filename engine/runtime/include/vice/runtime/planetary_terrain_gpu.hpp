@@ -96,9 +96,10 @@ struct PlanetaryTerrainGpuCacheResult {
     std::string diagnostics;
 };
 
-// Bounded GPU residency for the non-overlapping tiles selected by
-// PlanetaryTerrainStreamer::draw_tiles(). The Device must outlive this cache.
-// Non-selected tiles remain eligible for LRU reuse until memory is needed.
+// Bounded GPU residency for planetary terrain. Parent tiles remain pinned
+// while GPU uploads complete a replacement child set. Draw resolution chooses
+// the nearest resident ancestor for each selected tile. The Device must outlive
+// this cache.
 class PlanetaryTerrainGpuCache final {
 public:
     explicit PlanetaryTerrainGpuCache(PlanetaryTerrainGpuCacheBudgets budgets = {});
@@ -116,6 +117,10 @@ public:
         std::span<const std::shared_ptr<const world::PlanetaryTerrainMesh>> selected_meshes,
         std::uint64_t frame_index
     );
+
+    [[nodiscard]] std::vector<world::PlanetaryTerrainTileId> resolve_draw_tiles(
+        std::span<const world::PlanetaryTerrainTileId> selected_tiles
+    ) const;
 
     [[nodiscard]] std::vector<const PlanetaryTerrainGpuTile*> resolve(
         std::span<const world::PlanetaryTerrainTileId> draw_tiles

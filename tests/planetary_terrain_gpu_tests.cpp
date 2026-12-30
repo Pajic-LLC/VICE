@@ -246,6 +246,103 @@ int main() {
     cache.clear();
     assert(cache.size() == 0U && cache.resident_bytes() == 0U);
 
-    std::cout << "planetary terrain GPU packing, local origins, index validation and vertex layout passed\n";
+    // Partial child uploads under a full cache must keep the parent drawable.
+    runtime::PlanetaryTerrainGpuCacheBudgets handoff_budgets;
+    handoff_budgets.maximum_cached_tiles = 5U;
+    handoff_budgets.maximum_uploads_per_sync = 1U;
+    handoff_budgets.maximum_vertex_offset_m = 20'000.0;
+    std::array<world::PlanetaryTerrainTileId, 4U> child_ids{};
+    std::array<std::shared_ptr<const world::PlanetaryTerrainMesh>, 4U> child_meshes{};
+    std::uint64_t maximum_tile_bytes = 0U;
+    for (std::uint32_t quadrant = 0U; quadrant < 4U; ++quadrant) {
+        child_ids[quadrant] = world::PlanetaryTerrainTileId{
+            .body = body.id,
+            .face = world::PlanetaryCubeFace::positive_x,
+            .level = 1U,
+            .x = quadrant & 1U,
+            .y = quadrant >> 1U,
+        };
+        const auto child_build = world::build_planetary_terrain_tile(
+            body, child_ids[quadrant], settings
+        );
+        assert(child_build);
+        child_meshes[quadrant] =
+            std::make_shared<const world::PlanetaryTerrainMesh>(child_build.mesh);
+        const auto child_packed = runtime::pack_planetary_terrain_gpu_mesh(
+            child_build.mesh, handoff_budgets.maximum_vertex_offset_m, &diagnostics
+        );
+        assert(child_packed.has_value());
+        maximum_tile_bytes = std::max(maximum_tile_bytes, child_packed->gpu_bytes);
+    }
+
+    std::array<world::PlanetaryTerrainTileId, 4U> pressure_ids{
+        tile,
+        tile,
+        tile,
+        tile,
+    };
+    pressure_ids[0].face = world::PlanetaryCubeFace::negative_x;
+    pressure_ids[1].face = world::PlanetaryCubeFace::positive_y;
+    pressure_ids[2].face = world::PlanetaryCubeFace::negative_y;
+    pressure_ids[3].face = world::PlanetaryCubeFace::positive_z;
+    std::array<std::shared_ptr<const world::PlanetaryTerrainMesh>, 4U> pressure_meshes{};
+    for (std::size_t index = 0U; index < pressure_ids.size(); ++index) {
+        const auto pressure_build = world::build_planetary_terrain_tile(
+            body, pressure_ids[index], settings
+        );
+        assert(pressure_build);
+        pressure_meshes[index] =
+            std::make_shared<const world::PlanetaryTerrainMesh>(pressure_build.mesh);
+        const auto pressure_packed = runtime::pack_planetary_terrain_gpu_mesh(
+            pressure_build.mesh, handoff_budgets.maximum_vertex_offset_m, &diagnostics
+        );
+        assert(pressure_packed.has_value());
+        maximum_tile_bytes = std::max(maximum_tile_bytes, pressure_packed->gpu_bytes);
+    }
+    const auto parent_packed = runtime::pack_planetary_terrain_gpu_mesh(
+        build.mesh, handoff_budgets.maximum_vertex_offset_m, &diagnostics
+    );
+    assert(parent_packed.has_value());
+    maximum_tile_bytes = std::max(maximum_tile_bytes, parent_packed->gpu_bytes);
+    handoff_budgets.maximum_resident_bytes = maximum_tile_bytes * 5U;
+    handoff_budgets.maximum_single_tile_bytes = maximum_tile_bytes;
+
+    runtime::PlanetaryTerrainGpuCache handoff_cache{handoff_budgets};
+    assert(handoff_cache.valid());
+    for (std::uint32_t index = 0U; index < 5U; ++index) {
+        const std::shared_ptr<const world::PlanetaryTerrainMesh> preload =
+            index == 0U
+                ? source
+                : pressure_meshes[index - 1U];
+        const std::array<std::shared_ptr<const world::PlanetaryTerrainMesh>, 1U> one{
+            preload
+        };
+        const auto preloaded = handoff_cache.sync(device, one, index + 1U);
+        assert(preloaded.uploaded_tiles == 1U);
+    }
+    assert(handoff_cache.size() == 5U);
+
+    for (std::uint32_t upload = 0U; upload < 4U; ++upload) {
+        const auto partial = handoff_cache.sync(
+            device, child_meshes, 10U + upload
+        );
+        assert(partial.uploaded_tiles == 1U);
+        assert(partial.evicted_tiles == 1U);
+        const auto gpu_draw_set = handoff_cache.resolve_draw_tiles(child_ids);
+        if (upload < 3U) {
+            assert(gpu_draw_set.size() == 1U);
+            assert(gpu_draw_set.front() == tile);
+            const std::array<world::PlanetaryTerrainTileId, 1U> parent_selection{tile};
+            assert(handoff_cache.resolve(parent_selection).size() == 1U);
+        } else {
+            assert(gpu_draw_set.size() == 4U);
+            for (const auto& child : child_ids) {
+                assert(std::find(gpu_draw_set.begin(), gpu_draw_set.end(), child) !=
+                    gpu_draw_set.end());
+            }
+        }
+    }
+
+    std::cout << "planetary terrain GPU packing, atomic parent-to-child residency and fallback coverage passed\n";
     return 0;
 }
