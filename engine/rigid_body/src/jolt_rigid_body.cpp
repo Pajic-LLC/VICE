@@ -1305,6 +1305,30 @@ bool Domain::apply_body_impulse(simulation::ParticipantId participant, math::Vec
     return true;
 }
 
+bool Domain::set_body_pose(
+    const simulation::ParticipantId participant,
+    const math::Vec3 position,
+    const math::Quat orientation,
+    const bool activate
+) {
+    auto* body = impl_->find(participant);
+    if (body == nullptr || !valid_pose(position, orientation)) {
+        return false;
+    }
+
+    const JPH::EActivation activation =
+        activate && body->motion != MotionType::static_body
+            ? JPH::EActivation::Activate
+            : JPH::EActivation::DontActivate;
+    impl_->physics_system_.GetBodyInterface().SetPositionAndRotation(
+        body->body_id,
+        jolt_position(position),
+        jolt_quaternion(orientation),
+        activation
+    );
+    return true;
+}
+
 bool Domain::set_body_velocity(const simulation::ParticipantId participant, const math::Vec3 linear, const math::Vec3 angular) {
     auto* body = impl_->find(participant);
     if (!body || body->motion == MotionType::static_body || !finite(linear) || !finite(angular)) return false;
