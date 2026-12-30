@@ -624,9 +624,30 @@ float4 vice_planetary_terrain_fs(PlanetaryTerrainVertexOut input) : SV_Target0 {
                    (planet_radius / max(planet_radius + camera_altitude, 1.0)));
         transmittance = (camera_mu < 0.0 && ground_limit >= 0.0)
             ? from_camera : saturate(from_camera / max(to_point, 0.001));
+        const float mean_altitude = max(0.5 * (camera_altitude + terrain_height), 0.0);
+        const float rayleigh_density = exp(-mean_altitude / 8500.0);
+        const float mie_density = exp(-mean_altitude / 1200.0) *
+            clamp(weather_environment_parameters.y / 2.0, 0.25, 8.0);
+        const float ozone_delta = (mean_altitude - 25000.0) / 15000.0;
+        const float ozone_density = exp(-0.5 * ozone_delta * ozone_delta);
+        const float3 beta_rayleigh = float3(5.8e-6, 1.35e-5, 3.31e-5) * rayleigh_density;
+        const float3 beta_mie = float3(2.1e-5, 2.1e-5, 2.1e-5) * mie_density;
+        const float3 beta_ozone = float3(0.72, 1.0, 0.18) * (6.5e-7 * ozone_density);
+        const float3 extinction = beta_rayleigh + beta_mie + beta_ozone;
+        const float mu = clamp(dot(-ray, world_light), -1.0, 1.0);
+        const float rayleigh_phase = (3.0 / (16.0 * VICE_TERRAIN_PI)) * (1.0 + mu * mu);
+        const float mie_g = 0.76;
+        const float mie_denominator = max(1.0 + mie_g * mie_g - 2.0 * mie_g * mu, 0.0001);
+        const float mie_phase = ((1.0 - mie_g * mie_g) / (4.0 * VICE_TERRAIN_PI)) /
+            pow(mie_denominator, 1.5);
+        const float3 single_scattering = (beta_rayleigh * rayleigh_phase +
+            beta_mie * mie_phase) / max(extinction, float3(1.0e-8, 1.0e-8, 1.0e-8));
+        const float solar_visibility = smoothstep(-0.06, 0.025, dot(world_light, local_up));
+        const float3 direct_sky = single_scattering * max(sun_color_ambient.rgb, 0.0) *
+            max(sun_direction_intensity.w, 0.0) * (1.0 - transmittance) * solar_visibility;
         const float3 multiple = vice_terrain_lut_sample(atmosphere_multiscatter, camera_altitude,
             dot(world_light, camera_up));
-        in_scattering = multiple * max(sun_color_ambient.rgb, 0.0) *
+        in_scattering = direct_sky + multiple * max(sun_color_ambient.rgb, 0.0) *
             (1.0 - transmittance) * max(sun_direction_intensity.w, 0.0);
     } else {
         const float camera_altitude = spherical
@@ -1098,9 +1119,30 @@ fragment float4 vice_planetary_terrain_fs(
                    (planet_radius / max(planet_radius + camera_altitude, 1.0f)));
         transmittance = (camera_mu < 0.0f && ground_limit >= 0.0f)
             ? from_camera : clamp(from_camera / max(to_point, 0.001f), 0.0f, 1.0f);
+        const float mean_altitude = max(0.5f * (camera_altitude + terrain_height), 0.0f);
+        const float rayleigh_density = exp(-mean_altitude / 8500.0f);
+        const float mie_density = exp(-mean_altitude / 1200.0f) *
+            clamp(weather.weather_environment_parameters.y / 2.0f, 0.25f, 8.0f);
+        const float ozone_delta = (mean_altitude - 25000.0f) / 15000.0f;
+        const float ozone_density = exp(-0.5f * ozone_delta * ozone_delta);
+        const float3 beta_rayleigh = float3(5.8e-6f, 1.35e-5f, 3.31e-5f) * rayleigh_density;
+        const float3 beta_mie = float3(2.1e-5f) * mie_density;
+        const float3 beta_ozone = float3(0.72f, 1.0f, 0.18f) * (6.5e-7f * ozone_density);
+        const float3 extinction = beta_rayleigh + beta_mie + beta_ozone;
+        const float mu = clamp(dot(-ray, world_light), -1.0f, 1.0f);
+        const float rayleigh_phase = (3.0f / (16.0f * VICE_TERRAIN_PI)) * (1.0f + mu * mu);
+        const float mie_g = 0.76f;
+        const float mie_denominator = max(1.0f + mie_g * mie_g - 2.0f * mie_g * mu, 0.0001f);
+        const float mie_phase = ((1.0f - mie_g * mie_g) / (4.0f * VICE_TERRAIN_PI)) /
+            pow(mie_denominator, 1.5f);
+        const float3 single_scattering = (beta_rayleigh * rayleigh_phase +
+            beta_mie * mie_phase) / max(extinction, float3(1.0e-8f));
+        const float solar_visibility = smoothstep(-0.06f, 0.025f, dot(world_light, local_up));
+        const float3 direct_sky = single_scattering * max(frame.sun_color_ambient.rgb, float3(0.0f)) *
+            max(frame.sun_direction_intensity.w, 0.0f) * (1.0f - transmittance) * solar_visibility;
         const float3 multiple = vice_terrain_lut_sample(atmosphere_multiscatter, camera_altitude,
             dot(world_light, camera_up));
-        in_scattering = multiple * max(frame.sun_color_ambient.rgb, float3(0.0f)) *
+        in_scattering = direct_sky + multiple * max(frame.sun_color_ambient.rgb, float3(0.0f)) *
             (1.0f - transmittance) * max(frame.sun_direction_intensity.w, 0.0f);
     } else {
         const float camera_altitude = spherical
