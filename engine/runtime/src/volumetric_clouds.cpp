@@ -31,8 +31,9 @@ struct CloudFrameConstants {
     float previous_camera_right_tan_half_fov[4]{};
     float previous_camera_up_aspect[4]{};
     float cloud_planet_parameters[4]{};
+    float planet_center_from_camera[4]{};
 };
-static_assert(sizeof(CloudFrameConstants) == 480U);
+static_assert(sizeof(CloudFrameConstants) == 496U);
 
 [[nodiscard]] std::uint32_t dispatch_groups(const std::uint32_t extent) noexcept {
     return std::max(1U, (extent + detail::volumetric_cloud_group_size - 1U) /
@@ -127,6 +128,10 @@ void set_diagnostics(std::string* const diagnostics, const char* const message) 
     constants.camera_position_near[1] = static_cast<float>(view.camera_y);
     constants.camera_position_near[3] = view.near_plane;
     constants.cloud_planet_parameters[0] = std::max(view.planet_radius_m, 100'000.0F);
+    constants.cloud_planet_parameters[1] = view.planet_spherical ? 1.0F : 0.0F;
+    constants.planet_center_from_camera[0] = static_cast<float>(view.planet_center_from_camera_x);
+    constants.planet_center_from_camera[1] = static_cast<float>(view.planet_center_from_camera_y);
+    constants.planet_center_from_camera[2] = static_cast<float>(view.planet_center_from_camera_z);
     constants.camera_forward_far[0] = view.forward.x;
     constants.camera_forward_far[1] = view.forward.y;
     constants.camera_forward_far[2] = view.forward.z;
@@ -174,13 +179,16 @@ void set_diagnostics(std::string* const diagnostics, const char* const message) 
         constants.weather_layer_shape[index][2] = animated.wind_offset_x_m;
         constants.weather_layer_shape[index][3] = animated.wind_offset_z_m;
         constants.weather_layer_origin[index][0] = static_cast<float>(
-            positive_modulo(view.camera_x, period) + animated.wind_offset_x_m
+            positive_modulo(view.camera_x, period) +
+                runtime_cloud_sample_offset_m(animated.wind_offset_x_m, period)
         );
         constants.weather_layer_origin[index][1] = static_cast<float>(
-            positive_modulo(view.camera_y, period) + animated.wind_offset_y_m
+            positive_modulo(view.camera_y, period) +
+                runtime_cloud_sample_offset_m(animated.wind_offset_y_m, period)
         );
         constants.weather_layer_origin[index][2] = static_cast<float>(
-            positive_modulo(view.camera_z, period) + animated.wind_offset_z_m
+            positive_modulo(view.camera_z, period) +
+                runtime_cloud_sample_offset_m(animated.wind_offset_z_m, period)
         );
     }
     constants.weather_environment_parameters[0] = weather.state.precipitation_mm_h;
@@ -464,14 +472,17 @@ bool RuntimeVolumetricCloudPass::dispatch(
     // render_legacy selected and waited for this frame slot before dispatch.
     if (!runtime_weather_ring_slot_matches(scene_frame_index, render::frame_upload_slot())) {
         reset_history();
-        if (diagnostics != nullptr) diagnostics->clear();
-        return true;
+        set_diagnostics(
+            diagnostics,
+            "VICE Runtime volumetric cloud constants target a different upload-ring slot than the scene frame."
+        );
+        return false;
     }
 
     const RuntimeWeatherHistorySignature current_signature = make_signature(
         view, state_->width, state_->height, state_->scale
     );
-    const bool reset = runtime_weather_history_requires_reset(
+    const bool reset = view.weather_jumped || runtime_weather_history_requires_reset(
         state_->signature, current_signature, !renderer_history_valid
     );
     if (reset) {

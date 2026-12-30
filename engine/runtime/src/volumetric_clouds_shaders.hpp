@@ -118,6 +118,7 @@ cbuffer CloudFrame : register(b0, space0) {
     float4 previous_camera_right_tan_half_fov;
     float4 previous_camera_up_aspect;
     float4 cloud_planet_parameters;
+    float4 planet_center_from_camera;
 };
 
 Texture2D<float> camera_depth : register(t0, space0);
@@ -165,30 +166,118 @@ float vice_cloud_vertical_profile(float height, uint type) {
         (1.0 - smoothstep(0.88, 1.0, height));
 }
 
-float vice_cloud_shell_distance(float altitude, float3 ray_direction) {
+// Cloud altitude model. With a planet body, altitude is the radial distance
+// from the planet centre (passed camera-relative) minus the planet radius, so
+// cloud shells follow the planet and local up is the radial direction. Without
+// a planet the flat-world fallback treats global +Y as up, with a curvature
+// correction.
+float vice_cloud_altitude_at(float3 camera_relative_position) {
     const float radius = max(cloud_planet_parameters.x, 100000.0);
-    const float curvature = (1.0 - ray_direction.y * ray_direction.y) / (2.0 * radius);
-    const float camera_height = camera_position_near.y;
-    const float offset = camera_height - altitude;
-    if (abs(curvature) < 1.0e-9) {
-        return abs(ray_direction.y) > 1.0e-6 ? -offset / ray_direction.y : -1.0;
+    if (cloud_planet_parameters.y > 0.5) {
+        return length(camera_relative_position - planet_center_from_camera.xyz) - radius;
     }
-    const float discriminant = ray_direction.y * ray_direction.y - 4.0 * curvature * offset;
-    if (discriminant < 0.0) return -1.0;
-    const float root = (-ray_direction.y + sqrt(discriminant)) / (2.0 * curvature);
-    if (root >= 0.0) return root;
-    const float second_root = (-ray_direction.y - sqrt(discriminant)) / (2.0 * curvature);
-    return second_root >= 0.0 ? second_root : -1.0;
-}
-
-float vice_cloud_density_at(float3 camera_relative_position) {
-    float total_density = 0.0;
-    const float radius = max(cloud_planet_parameters.x, 100000.0);
     const float curvature_height = dot(
         camera_relative_position.xz, camera_relative_position.xz
     ) / (2.0 * radius);
-    const float world_height = camera_position_near.y +
-        camera_relative_position.y + curvature_height;
+    return camera_position_near.y + camera_relative_position.y + curvature_height;
+}
+
+float vice_cloud_camera_altitude() {
+    return vice_cloud_altitude_at(float3(0.0));
+}
+
+// Distances along the view ray (origin at the camera) where the cloud altitude
+// equals `altitude`. Writes sorted roots and returns how many are real (0..2).
+int vice_cloud_shell_roots(
+    float altitude, float3 ray_direction, out float first, out float second
+) {
+    const float radius = max(cloud_planet_parameters.x, 100000.0);
+    first = -1.0;
+    second = -1.0;
+    if (cloud_planet_parameters.y > 0.5) {
+        // |t * d - centre|^2 = (radius + altitude)^2
+        const float3 centre = planet_center_from_camera.xyz;
+        const float shell_radius = radius + altitude;
+        const float b = dot(ray_direction, centre);
+        const float c = dot(centre, centre) - shell_radius * shell_radius;
+        const float discriminant = b * b - c;
+        if (discriminant < 0.0) return 0;
+        const float root = sqrt(discriminant);
+        first = b - root;
+        second = b + root;
+        return 2;
+    }
+    const float curvature = (1.0 - ray_direction.y * ray_direction.y) / (2.0 * radius);
+    const float offset = camera_position_near.y - altitude;
+    if (curvature < 1.0e-9) {
+        if (abs(ray_direction.y) < 1.0e-6) return 0;
+        first = -offset / ray_direction.y;
+        return 1;
+    }
+    const float discriminant = ray_direction.y * ray_direction.y - 4.0 * curvature * offset;
+    if (discriminant < 0.0) return 0;
+    const float root = sqrt(discriminant);
+    const float r0 = (-ray_direction.y - root) / (2.0 * curvature);
+    const float r1 = (-ray_direction.y + root) / (2.0 * curvature);
+    first = min(r0, r1);
+    second = max(r0, r1);
+    return 2;
+}
+
+// Ray interval inside one cloud layer, for rays looking up or down. The layer
+// lies between the base and top shells; the planet interior (below the base)
+// is excluded by taking the nearest boundary ahead of the camera.
+bool vice_cloud_layer_interval(
+    float base_altitude,
+    float top_altitude,
+    float camera_altitude,
+    float3 ray_direction,
+    out float start,
+    out float end
+) {
+    float b0, b1, t0, t1;
+    const int base_count = vice_cloud_shell_roots(base_altitude, ray_direction, b0, b1);
+    const int top_count = vice_cloud_shell_roots(top_altitude, ray_direction, t0, t1);
+    start = 0.0;
+    end = -1.0;
+    if (camera_altitude > top_altitude) {
+        // Above the layer: enter at the first top crossing ahead.
+        float entry = -1.0;
+        if (top_count > 0 && t0 >= 0.0) entry = t0;
+        else if (top_count > 1 && t1 >= 0.0) entry = t1;
+        if (entry < 0.0) return false;
+        start = entry;
+    } else if (camera_altitude < base_altitude) {
+        // Below the layer: enter at the first base crossing ahead.
+        float entry = -1.0;
+        if (base_count > 0 && b0 >= 0.0) entry = b0;
+        else if (base_count > 1 && b1 >= 0.0) entry = b1;
+        if (entry < 0.0) return false;
+        start = entry;
+    }
+    // Exit at the nearest boundary crossing beyond the entry.
+    float exit_distance = 1.0e30;
+    if (base_count > 0 && b0 > start + 0.01) exit_distance = min(exit_distance, b0);
+    if (base_count > 1 && b1 > start + 0.01) exit_distance = min(exit_distance, b1);
+    if (top_count > 0 && t0 > start + 0.01) exit_distance = min(exit_distance, t0);
+    if (top_count > 1 && t1 > start + 0.01) exit_distance = min(exit_distance, t1);
+    if (exit_distance > 1.0e29) {
+        // Flat fallback looking straight up or down from inside the layer.
+        if (cloud_planet_parameters.y < 0.5 && abs(ray_direction.y) > 1.0e-6) {
+            const float target = ray_direction.y > 0.0 ? top_altitude : base_altitude;
+            exit_distance = (target - camera_altitude) / ray_direction.y;
+        } else {
+            return false;
+        }
+    }
+    end = exit_distance;
+    return end > start;
+}
+
+
+float vice_cloud_density_at(float3 camera_relative_position) {
+    float total_density = 0.0;
+    const float world_height = vice_cloud_altitude_at(camera_relative_position);
     [unroll] for (uint layer = 0u; layer < 5u; ++layer) {
         const float4 parameters = weather_layer_parameters[layer];
         const float4 shape = weather_layer_shape[layer];
@@ -254,7 +343,7 @@ float3 vice_cloud_scatter(
 ) {
     opacity = 0.0;
     mean_distance = (ray_start + ray_end) * 0.5;
-    if (ray_direction.y <= 0.001 || ray_end <= ray_start) return 0.0;
+    if (ray_end <= ray_start) return 0.0;
 
     const uint view_steps = clamp((uint)trace_parameters.x, 8u, 96u);
     const uint light_steps = clamp((uint)trace_parameters.y, 1u, 10u);
@@ -326,14 +415,16 @@ void vice_volumetric_cloud_trace_cs(uint3 id : SV_DispatchThreadID) {
     const float3 ray_direction = vice_cloud_view_ray(uv);
     float ray_start = 1.0e30;
     float ray_end = 0.0;
-    if (ray_direction.y > 0.001) {
+    const float camera_altitude = vice_cloud_camera_altitude();
+    {
         [unroll] for (uint layer = 0u; layer < 5u; ++layer) {
             const float4 parameters = weather_layer_parameters[layer];
             if (parameters.x <= 0.0001 || parameters.y <= 0.0001) continue;
-            const float start = camera_position_near.y >= parameters.z &&
-                camera_position_near.y <= parameters.w
-                ? 0.0 : vice_cloud_shell_distance(parameters.z, ray_direction);
-            const float end = vice_cloud_shell_distance(parameters.w, ray_direction);
+            float start = 0.0;
+            float end = 0.0;
+            if (!vice_cloud_layer_interval(
+                parameters.z, parameters.w, camera_altitude, ray_direction, start, end
+            )) continue;
             const float safe_start = max(start, 0.0);
             if (end > safe_start && end > 0.0) {
                 ray_start = min(ray_start, safe_start);
@@ -463,6 +554,7 @@ struct CloudFrame {
     float4 previous_camera_right_tan_half_fov;
     float4 previous_camera_up_aspect;
     float4 cloud_planet_parameters;
+    float4 planet_center_from_camera;
 };
 
 float vice_cloud_hash3(float3 p) {
@@ -502,30 +594,118 @@ float vice_cloud_vertical_profile(float height, uint type) {
         (1.0f - smoothstep(0.88f, 1.0f, height));
 }
 
-float vice_cloud_shell_distance(float altitude, float3 ray_direction,
-                                     constant CloudFrame& frame) {
+// Cloud altitude model. With a planet body, altitude is the radial distance
+// from the planet centre (passed camera-relative) minus the planet radius, so
+// cloud shells follow the planet and local up is the radial direction. Without
+// a planet the flat-world fallback treats global +Y as up, with a curvature
+// correction.
+float vice_cloud_altitude_at(float3 camera_relative_position, constant CloudFrame& frame) {
     const float radius = max(frame.cloud_planet_parameters.x, 100000.0f);
-    const float curvature = (1.0f - ray_direction.y * ray_direction.y) / (2.0f * radius);
-    const float offset = frame.camera_position_near.y - altitude;
-    if (abs(curvature) < 1.0e-9f) {
-        return abs(ray_direction.y) > 1.0e-6f ? -offset / ray_direction.y : -1.0f;
+    if (frame.cloud_planet_parameters.y > 0.5f) {
+        return length(camera_relative_position - frame.planet_center_from_camera.xyz) - radius;
     }
-    const float discriminant = ray_direction.y * ray_direction.y - 4.0f * curvature * offset;
-    if (discriminant < 0.0f) return -1.0f;
-    const float root = (-ray_direction.y + sqrt(discriminant)) / (2.0f * curvature);
-    if (root >= 0.0f) return root;
-    const float second_root = (-ray_direction.y - sqrt(discriminant)) / (2.0f * curvature);
-    return second_root >= 0.0f ? second_root : -1.0f;
-}
-
-float vice_cloud_density_at(float3 camera_relative_position, constant CloudFrame& frame) {
-    float total_density = 0.0f;
-    const float radius = max(frame.cloud_planet_parameters.x, 100000.0f);
     const float curvature_height = dot(
         camera_relative_position.xz, camera_relative_position.xz
     ) / (2.0f * radius);
-    const float world_height = frame.camera_position_near.y +
-        camera_relative_position.y + curvature_height;
+    return frame.camera_position_near.y + camera_relative_position.y + curvature_height;
+}
+
+float vice_cloud_camera_altitude(constant CloudFrame& frame) {
+    return vice_cloud_altitude_at(float3(0.0f), frame);
+}
+
+// Distances along the view ray (origin at the camera) where the cloud altitude
+// equals `altitude`. Writes sorted roots and returns how many are real (0..2).
+int vice_cloud_shell_roots(
+    float altitude, float3 ray_direction, constant CloudFrame& frame, thread float& first, thread float& second
+) {
+    const float radius = max(frame.cloud_planet_parameters.x, 100000.0f);
+    first = -1.0f;
+    second = -1.0f;
+    if (frame.cloud_planet_parameters.y > 0.5f) {
+        // |t * d - centre|^2 = (radius + altitude)^2
+        const float3 centre = frame.planet_center_from_camera.xyz;
+        const float shell_radius = radius + altitude;
+        const float b = dot(ray_direction, centre);
+        const float c = dot(centre, centre) - shell_radius * shell_radius;
+        const float discriminant = b * b - c;
+        if (discriminant < 0.0f) return 0;
+        const float root = sqrt(discriminant);
+        first = b - root;
+        second = b + root;
+        return 2;
+    }
+    const float curvature = (1.0f - ray_direction.y * ray_direction.y) / (2.0f * radius);
+    const float offset = frame.camera_position_near.y - altitude;
+    if (curvature < 1.0e-9f) {
+        if (abs(ray_direction.y) < 1.0e-6f) return 0;
+        first = -offset / ray_direction.y;
+        return 1;
+    }
+    const float discriminant = ray_direction.y * ray_direction.y - 4.0f * curvature * offset;
+    if (discriminant < 0.0f) return 0;
+    const float root = sqrt(discriminant);
+    const float r0 = (-ray_direction.y - root) / (2.0f * curvature);
+    const float r1 = (-ray_direction.y + root) / (2.0f * curvature);
+    first = min(r0, r1);
+    second = max(r0, r1);
+    return 2;
+}
+
+// Ray interval inside one cloud layer, for rays looking up or down. The layer
+// lies between the base and top shells; the planet interior (below the base)
+// is excluded by taking the nearest boundary ahead of the camera.
+bool vice_cloud_layer_interval(
+    float base_altitude,
+    float top_altitude,
+    float camera_altitude,
+    float3 ray_direction, constant CloudFrame& frame,
+    thread float& start,
+    thread float& end
+) {
+    float b0, b1, t0, t1;
+    const int base_count = vice_cloud_shell_roots(base_altitude, ray_direction, frame, b0, b1);
+    const int top_count = vice_cloud_shell_roots(top_altitude, ray_direction, frame, t0, t1);
+    start = 0.0f;
+    end = -1.0f;
+    if (camera_altitude > top_altitude) {
+        // Above the layer: enter at the first top crossing ahead.
+        float entry = -1.0f;
+        if (top_count > 0 && t0 >= 0.0f) entry = t0;
+        else if (top_count > 1 && t1 >= 0.0f) entry = t1;
+        if (entry < 0.0f) return false;
+        start = entry;
+    } else if (camera_altitude < base_altitude) {
+        // Below the layer: enter at the first base crossing ahead.
+        float entry = -1.0f;
+        if (base_count > 0 && b0 >= 0.0f) entry = b0;
+        else if (base_count > 1 && b1 >= 0.0f) entry = b1;
+        if (entry < 0.0f) return false;
+        start = entry;
+    }
+    // Exit at the nearest boundary crossing beyond the entry.
+    float exit_distance = 1.0e30f;
+    if (base_count > 0 && b0 > start + 0.01f) exit_distance = min(exit_distance, b0);
+    if (base_count > 1 && b1 > start + 0.01f) exit_distance = min(exit_distance, b1);
+    if (top_count > 0 && t0 > start + 0.01f) exit_distance = min(exit_distance, t0);
+    if (top_count > 1 && t1 > start + 0.01f) exit_distance = min(exit_distance, t1);
+    if (exit_distance > 1.0e29f) {
+        // Flat fallback looking straight up or down from inside the layer.
+        if (frame.cloud_planet_parameters.y < 0.5f && abs(ray_direction.y) > 1.0e-6f) {
+            const float target = ray_direction.y > 0.0f ? top_altitude : base_altitude;
+            exit_distance = (target - camera_altitude) / ray_direction.y;
+        } else {
+            return false;
+        }
+    }
+    end = exit_distance;
+    return end > start;
+}
+
+
+float vice_cloud_density_at(float3 camera_relative_position, constant CloudFrame& frame) {
+    float total_density = 0.0f;
+    const float world_height = vice_cloud_altitude_at(camera_relative_position, frame);
     for (uint layer = 0u; layer < 5u; ++layer) {
         const float4 parameters = frame.weather_layer_parameters[layer];
         const float4 shape = frame.weather_layer_shape[layer];
@@ -595,7 +775,7 @@ float3 vice_cloud_scatter(
 ) {
     opacity = 0.0f;
     mean_distance = (ray_start + ray_end) * 0.5f;
-    if (ray_direction.y <= 0.001f || ray_end <= ray_start) return float3(0.0f);
+    if (ray_end <= ray_start) return float3(0.0f);
 
     const uint view_steps = clamp((uint)frame.trace_parameters.x, 8u, 96u);
     const uint light_steps = clamp((uint)frame.trace_parameters.y, 1u, 10u);
@@ -676,14 +856,16 @@ kernel void vice_volumetric_cloud_trace_cs(
     const float3 ray_direction = vice_cloud_view_ray(uv, frame);
     float ray_start = 1.0e30f;
     float ray_end = 0.0f;
-    if (ray_direction.y > 0.001f) {
+    const float camera_altitude = vice_cloud_camera_altitude(frame);
+    {
         for (uint layer = 0u; layer < 5u; ++layer) {
             const float4 parameters = frame.weather_layer_parameters[layer];
             if (parameters.x <= 0.0001f || parameters.y <= 0.0001f) continue;
-            const float start = frame.camera_position_near.y >= parameters.z &&
-                frame.camera_position_near.y <= parameters.w
-                ? 0.0f : vice_cloud_shell_distance(parameters.z, ray_direction, frame);
-            const float end = vice_cloud_shell_distance(parameters.w, ray_direction, frame);
+            float start = 0.0f;
+            float end = 0.0f;
+            if (!vice_cloud_layer_interval(
+                parameters.z, parameters.w, camera_altitude, ray_direction, frame, start, end
+            )) continue;
             const float safe_start = max(start, 0.0f);
             if (end > safe_start && end > 0.0f) {
                 ray_start = min(ray_start, safe_start);

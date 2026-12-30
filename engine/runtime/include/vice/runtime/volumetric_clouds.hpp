@@ -25,6 +25,14 @@ struct RuntimeVolumetricCloudView {
     float near_plane = 0.05F;
     float far_plane = 100'000.0F;
     float planet_radius_m = 6'371'000.0F;
+    // Planet centre relative to the camera, and whether a planet body exists.
+    // Without a planet the shaders fall back to global +Y as up.
+    double planet_center_from_camera_x = 0.0;
+    double planet_center_from_camera_y = -6'371'000.0;
+    double planet_center_from_camera_z = 0.0;
+    bool planet_spherical = false;
+    // Set when the weather state changed abruptly since the previous frame.
+    bool weather_jumped = false;
     float jitter_x_ndc = 0.0F;
     float jitter_y_ndc = 0.0F;
 };

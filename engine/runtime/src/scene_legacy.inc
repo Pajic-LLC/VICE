@@ -535,6 +535,9 @@ struct GpuPbrSceneConstants {
     float weather_layer_shape[runtime_weather_layer_count][4]{};
     float weather_layer_origin[runtime_weather_layer_count][4]{};
     float weather_environment_parameters[4]{};
+    // xyz: planet centre relative to the camera. w: 1 when a planet body
+    // exists, 0 for the flat-world global +Y fallback.
+    float weather_planet_center[4]{};
 };
 
 struct MotionConstants {
@@ -562,7 +565,7 @@ static_assert(sizeof(SceneLightConstants) == 48U);
 static_assert(sizeof(SceneReflectionProjectionConstants) == 96U);
 static_assert(sizeof(ScenePointShadowConstants) == 464U);
 static_assert(sizeof(SceneConstants) == 2272U);
-static_assert(sizeof(GpuPbrSceneConstants) == 2544U);
+static_assert(sizeof(GpuPbrSceneConstants) == 2560U);
 static_assert(sizeof(MotionConstants) == 128U);
 static_assert(sizeof(TaaConstants) == 64U);
 
@@ -4209,7 +4212,7 @@ bool RuntimeSceneRenderer::render_legacy(
     runtime_weather_integrate_wind(
         state_->weather_wind, weather_frame, weather_cloud_settings, world.world_clock().ticks
     );
-    [[maybe_unused]] const bool weather_jumped = state_->previous_weather_state_valid &&
+    const bool weather_jumped = state_->previous_weather_state_valid &&
         runtime_weather_state_jumped(state_->previous_weather_state, weather_frame.state);
     state_->previous_weather_state = weather_frame.state;
     state_->previous_weather_state_valid = true;
@@ -4891,20 +4894,31 @@ bool RuntimeSceneRenderer::render_legacy(
             gpu_pbr_constants.weather_layer_shape[layer_index][2] = animation.wind_offset_x_m;
             gpu_pbr_constants.weather_layer_shape[layer_index][3] = animation.wind_offset_z_m;
             gpu_pbr_constants.weather_layer_origin[layer_index][0] = static_cast<float>(
-                positive_mod(camera_global_position.x) + animation.wind_offset_x_m
+                positive_mod(camera_global_position.x) +
+                runtime_cloud_sample_offset_m(animation.wind_offset_x_m, period)
             );
             gpu_pbr_constants.weather_layer_origin[layer_index][1] = static_cast<float>(
-                positive_mod(camera_global_position.y) + animation.wind_offset_y_m
+                positive_mod(camera_global_position.y) +
+                runtime_cloud_sample_offset_m(animation.wind_offset_y_m, period)
             );
             gpu_pbr_constants.weather_layer_origin[layer_index][2] = static_cast<float>(
-                positive_mod(camera_global_position.z) + animation.wind_offset_z_m
+                positive_mod(camera_global_position.z) +
+                runtime_cloud_sample_offset_m(animation.wind_offset_z_m, period)
             );
         }
         gpu_pbr_constants.weather_environment_parameters[0] = weather_frame.state.precipitation_mm_h;
         gpu_pbr_constants.weather_environment_parameters[1] = weather_frame.state.turbidity;
         gpu_pbr_constants.weather_environment_parameters[2] = weather_frame.sky_ambient_factor;
-        gpu_pbr_constants.weather_environment_parameters[3] =
-            static_cast<float>(state_->astronomy_settings.planetary_radius_m);
+        gpu_pbr_constants.weather_environment_parameters[3] = state_->weather_planet.spherical
+            ? state_->weather_planet.radius_m
+            : static_cast<float>(state_->astronomy_settings.planetary_radius_m);
+        gpu_pbr_constants.weather_planet_center[0] =
+            static_cast<float>(state_->weather_planet.center_from_camera_x);
+        gpu_pbr_constants.weather_planet_center[1] =
+            static_cast<float>(state_->weather_planet.center_from_camera_y);
+        gpu_pbr_constants.weather_planet_center[2] =
+            static_cast<float>(state_->weather_planet.center_from_camera_z);
+        gpu_pbr_constants.weather_planet_center[3] = state_->weather_planet.spherical ? 1.0F : 0.0F;
         if (!state_->gpu_pbr_frame->write(
                 0U, std::as_bytes(std::span{&gpu_pbr_constants, 1})
             )) {
@@ -5810,7 +5824,14 @@ bool RuntimeSceneRenderer::render_legacy(
         .aspect_ratio = runtime_camera.aspect_ratio,
         .near_plane = runtime_camera.camera.near_plane,
         .far_plane = runtime_camera.camera.far_plane,
-        .planet_radius_m = static_cast<float>(state_->astronomy_settings.planetary_radius_m),
+        .planet_radius_m = state_->weather_planet.spherical
+            ? state_->weather_planet.radius_m
+            : static_cast<float>(state_->astronomy_settings.planetary_radius_m),
+        .planet_center_from_camera_x = state_->weather_planet.center_from_camera_x,
+        .planet_center_from_camera_y = state_->weather_planet.center_from_camera_y,
+        .planet_center_from_camera_z = state_->weather_planet.center_from_camera_z,
+        .planet_spherical = state_->weather_planet.spherical,
+        .weather_jumped = weather_jumped,
         .jitter_x_ndc = jitter.x_ndc,
         .jitter_y_ndc = jitter.y_ndc,
     };
@@ -5924,6 +5945,14 @@ bool RuntimeSceneRenderer::render_legacy(
         cloud_quality.raymarch && state_->volumetric_clouds.published() ? 1.0F : 0.0F;
     sky_constants.cloud_volume_parameters[1] = static_cast<float>(metrics.drawable_width);
     sky_constants.cloud_volume_parameters[2] = static_cast<float>(metrics.drawable_height);
+    sky_constants.cloud_planet_center[0] =
+        static_cast<float>(state_->weather_planet.center_from_camera_x);
+    sky_constants.cloud_planet_center[1] =
+        static_cast<float>(state_->weather_planet.center_from_camera_y);
+    sky_constants.cloud_planet_center[2] =
+        static_cast<float>(state_->weather_planet.center_from_camera_z);
+    sky_constants.cloud_planet_center[3] = state_->weather_planet.radius_m;
+    sky_constants.cloud_planet_parameters[0] = state_->weather_planet.spherical ? 1.0F : 0.0F;
     if (!state_->sky_constants->write(0U, std::as_bytes(std::span{&sky_constants, 1}))) {
         set_diagnostics(diagnostics, "VICE Runtime could not update sky/atmosphere constants.");
         return false;
