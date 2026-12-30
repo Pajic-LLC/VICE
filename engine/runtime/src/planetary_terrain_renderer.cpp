@@ -452,6 +452,19 @@ void set_diagnostics(std::string* const diagnostics, std::string message) {
     return true;
 }
 
+[[nodiscard]] bool terrain_tile_is_ancestor(
+    const world::PlanetaryTerrainTileId& ancestor,
+    const world::PlanetaryTerrainTileId& descendant
+) noexcept {
+    if (ancestor.body != descendant.body || ancestor.face != descendant.face ||
+        ancestor.level > descendant.level) {
+        return false;
+    }
+    const auto shift = static_cast<std::uint8_t>(descendant.level - ancestor.level);
+    return (descendant.x >> shift) == ancestor.x &&
+        (descendant.y >> shift) == ancestor.y;
+}
+
 [[nodiscard]] std::size_t count_uncovered_tiles(
     const std::span<const world::PlanetaryTerrainTileId> requested,
     const std::vector<const PlanetaryTerrainGpuTile*>& resolved
@@ -461,7 +474,7 @@ void set_diagnostics(std::string* const diagnostics, std::string message) {
         const bool covered = std::any_of(
             resolved.begin(), resolved.end(),
             [&](const PlanetaryTerrainGpuTile* gpu_tile) {
-                return gpu_tile != nullptr && is_ancestor(gpu_tile->tile(), tile);
+                return gpu_tile != nullptr && terrain_tile_is_ancestor(gpu_tile->tile(), tile);
             }
         );
         if (!covered) ++missing;

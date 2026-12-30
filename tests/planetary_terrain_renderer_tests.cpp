@@ -247,8 +247,8 @@ int main() {
     std::string diagnostics;
     assert(renderer.initialize(device, render::TextureFormat::rgba16_float, &diagnostics));
     assert(diagnostics.empty());
-    assert(device.created_shaders == 2U);
-    assert(device.created_pipelines == 1U);
+    assert(device.created_shaders == 4U);
+    assert(device.created_pipelines == 3U);
 
     // The camera is placed just above the +X face. Camera-relative translation
     // remains small even though the planet's global centre is at billion-metre
@@ -286,6 +286,31 @@ int main() {
     assert(commands.constant_size == 176U);
     assert(commands.constant_offset == 0U);
     assert(commands.index_format == render::IndexFormat::uint32);
+
+    TestCommandList depth_commands;
+    const auto depth_draw = renderer.draw_depth(
+        depth_commands, cache, draw_tiles, body, *pose, camera
+    );
+    assert(depth_draw);
+    assert(depth_draw.drawn_tiles == 1U);
+    assert(depth_draw.missing_gpu_tiles == 0U);
+    assert(depth_commands.pipeline_binds == 1U);
+    assert(depth_commands.indexed_draws == 1U);
+    assert(depth_commands.constant_size == 176U);
+
+    auto previous_camera = camera;
+    previous_camera.camera_position.x -= 1.0;
+    TestCommandList motion_commands;
+    const auto motion_draw = renderer.draw_motion_vectors(
+        motion_commands, cache, draw_tiles, body, *pose, camera,
+        body, *pose, previous_camera
+    );
+    assert(motion_draw);
+    assert(motion_draw.drawn_tiles == 1U);
+    assert(motion_draw.missing_gpu_tiles == 0U);
+    assert(motion_commands.pipeline_binds == 1U);
+    assert(motion_commands.indexed_draws == 1U);
+    assert(motion_commands.constant_size == 128U);
 
     // A second selected tile without GPU residency is counted, not dereferenced.
     auto missing_tile = tile_id;
