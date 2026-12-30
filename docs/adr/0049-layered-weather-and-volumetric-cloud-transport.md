@@ -32,6 +32,8 @@ Altitude and curvature are computed relative to the planet body centre and the l
 
 Cloud shadows reach every receiver. PBR materials, fallback materials and planetary terrain all evaluate the same analytic cloud shadow term, including planet-aware altitude and local up. Fallback materials receive the weather data appended to their frame constant buffer and convert their global-space positions to camera-relative positions. Terrain binds a separate weather constant buffer at b1 (Metal buffer 1), which does not collide with the per-tile frame at b0, and multiplies its sun term by the cloud shadow. Terrain shades in camera space, so the buffer carries the camera-to-world rotation. Struct sizes and offsets are checked with static_assert against the shader layouts.
 
+The procedural sky background is attenuated by the diffuse sky ambient factor, not by direct sun transmittance. Direct transmittance only attenuates direct sunlight on surfaces; the sky composite applies cloud coverage locally. This keeps the ground and sky from being crushed to black before tone mapping.
+
 Volumetric temporal history resets on weather jumps (runtime_weather_state_jumped) in addition to resize, camera cuts and discontinuities.
 
 Volumetric cloud resources are lazy. Pipelines, constant buffers and fallback textures are created on the first resize for a raymarch tier. Low tier releases them and creates none. On Low the sky pass binds the existing motion-vector texture at slot 1, which the shader does not read while the cloud volume flag is off.

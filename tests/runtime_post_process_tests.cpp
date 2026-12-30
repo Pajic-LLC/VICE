@@ -416,6 +416,13 @@ int main() {
                 const auto i = pixel*4U;
                 const auto sum = std::to_integer<unsigned>(pixels[i]) +
                     std::to_integer<unsigned>(pixels[i+1U]) + std::to_integer<unsigned>(pixels[i+2U]);
+                if (!(sum > 0U && std::to_integer<unsigned>(pixels[i+3U]) == 255U)) {
+                    std::cerr << "tone-map witness pixel " << pixel << " BGRA "
+                              << std::to_integer<unsigned>(pixels[i]) << ' '
+                              << std::to_integer<unsigned>(pixels[i+1U]) << ' '
+                              << std::to_integer<unsigned>(pixels[i+2U]) << ' '
+                              << std::to_integer<unsigned>(pixels[i+3U]) << '\n';
+                }
                 require(sum > 0U && std::to_integer<unsigned>(pixels[i+3U]) == 255U,
                     "tone-map covers every native corner and center (no cropped scene-sized viewport)");
             }

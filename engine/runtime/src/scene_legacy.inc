@@ -5974,8 +5974,11 @@ bool RuntimeSceneRenderer::render_legacy(
     sky_constants.sun_color_intensity[0] = atmosphere.sun_color.x;
     sky_constants.sun_color_intensity[1] = atmosphere.sun_color.y;
     sky_constants.sun_color_intensity[2] = atmosphere.sun_color.z;
+    // The sky background is diffuse scattered light. Direct transmittance would
+    // darken it globally (and double-count composited clouds), crushing dark
+    // ground pixels to black. Surfaces still use direct sun transmittance.
     sky_constants.sun_color_intensity[3] =
-        atmosphere.sun_intensity * weather_frame.direct_sun_transmittance;
+        atmosphere.sun_intensity * weather_frame.sky_ambient_factor;
     sky_constants.atmosphere_parameters[0] = atmosphere.settings.mie_anisotropy;
     sky_constants.atmosphere_parameters[1] = atmosphere.settings.sun_angular_radius;
     sky_constants.atmosphere_parameters[2] = atmosphere.settings.aerial_density;
