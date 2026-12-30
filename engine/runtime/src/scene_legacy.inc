@@ -6114,6 +6114,47 @@ bool RuntimeSceneRenderer::render_legacy(
         }
         copy4(terrain_weather.weather_environment_parameters, fallback_frame.weather_environment_parameters);
         copy4(terrain_weather.weather_planet_center, fallback_frame.weather_planet_center);
+        terrain_weather.cloud_volume =
+            (cloud_quality.raymarch && state_->volumetric_clouds.published())
+                ? state_->volumetric_clouds.output()
+                : nullptr;
+        terrain_weather.atmosphere_tier = state_->visual_quality.tier;
+        const PlanetaryAtmosphereTierPlan atmosphere_tier_plan =
+            planetary_atmosphere_tier_plan(terrain_weather.atmosphere_tier);
+        terrain_weather.sky_irradiance = {
+            atmosphere.sun_color.x * weather_frame.sky_ambient_factor,
+            atmosphere.sun_color.y * weather_frame.sky_ambient_factor,
+            atmosphere.sun_color.z * weather_frame.sky_ambient_factor,
+            atmosphere_tier_plan.analytic_only ? 1.0F : 0.0F,
+        };
+        terrain_weather.sun_shadow_metadata = {
+            shadow_view.has_value() ? 1.0F : 0.0F,
+            atmosphere.settings.sun_angular_radius,
+            sun_shadow_quality.blocker_search_radius_texels,
+            sun_shadow_quality.maximum_penumbra_radius_texels,
+        };
+        terrain_weather.sun_shadow_quality_parameters = {
+            1.0F / static_cast<float>(runtime_shadow_map_size),
+            0.0015F,
+            static_cast<float>(sun_shadow_quality.blocker_search_samples),
+            static_cast<float>(sun_shadow_quality.filter_samples),
+        };
+        const math::Mat4 camera_global_translation = math::translation(math::Vec3{
+            fallback_frame.weather_camera_global[0],
+            fallback_frame.weather_camera_global[1],
+            fallback_frame.weather_camera_global[2],
+        });
+        for (std::size_t cascade = 0U; cascade < runtime_shadow_cascade_count; ++cascade) {
+            terrain_weather.sun_shadow_maps[cascade] = state_->shadow_maps[cascade].get();
+            if (shadow_view.has_value()) {
+                terrain_weather.sun_shadow_view_projection[cascade] = math::multiply(
+                    shadow_view->cascades[cascade].view_projection,
+                    camera_global_translation
+                );
+                terrain_weather.sun_shadow_cascade_splits[cascade] =
+                    shadow_view->cascades[cascade].split_far;
+            }
+        }
     }
 
     if (planetary_camera_frame.has_value() &&

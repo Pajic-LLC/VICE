@@ -431,6 +431,48 @@ float vice_height_fog_optical_depth(float camera_height, float surface_height, f
     return density * exp(-falloff * camera_relative_height) * (1.0 - exp(-scaled)) / scaled * distance;
 }
 
+// Camera-relative spherical-atmosphere transport for opaque scene surfaces.
+// This analytic per-pixel path shares the terrain LUT's Rayleigh/Mie/ozone
+// coefficients and uses the local radial up vector at both segment endpoints.
+void vice_planetary_opaque_aerial_transport(
+    float3 camera_relative,
+    float distance_to_camera,
+    out float3 transmittance,
+    out float3 in_scattering
+) {
+    const float radius = max(weather_environment_parameters.w, 100000.0);
+    const float camera_radius = length(weather_planet_center.xyz);
+    const float camera_altitude = max(camera_radius - radius, 0.0);
+    const float3 point_from_centre = camera_relative - weather_planet_center.xyz;
+    const float point_altitude = max(length(point_from_centre) - radius, 0.0);
+    const float mean_altitude = max(0.5 * (camera_altitude + point_altitude), 0.0);
+    const float rayleigh_density = exp(-mean_altitude / 8500.0);
+    const float turbidity = clamp((1.0 + 7.0 * saturate(weather_environment_parameters.y)) / 2.0, 0.25, 8.0);
+    const float mie_density = exp(-mean_altitude / 1200.0) * turbidity;
+    const float ozone_delta = (mean_altitude - 25000.0) / 15000.0;
+    const float ozone_density = exp(-0.5 * ozone_delta * ozone_delta);
+    const float3 beta_rayleigh = float3(5.8e-6, 1.35e-5, 3.31e-5) * rayleigh_density;
+    const float3 beta_mie = float3(2.1e-5, 2.1e-5, 2.1e-5) * mie_density;
+    const float3 beta_ozone = float3(0.72, 1.0, 0.18) * (6.5e-7 * ozone_density);
+    const float3 extinction = beta_rayleigh + beta_mie + beta_ozone;
+    transmittance = exp(-min(extinction * distance_to_camera, 80.0));
+    const float3 view_direction = normalize(camera_relative);
+    const float3 sun_direction = normalize(atmosphere_sun_direction_intensity.xyz);
+    const float mu = clamp(dot(view_direction, sun_direction), -1.0, 1.0);
+    const float rayleigh_phase = (3.0 / (16.0 * VICE_PI)) * (1.0 + mu * mu);
+    const float mie_g = 0.76;
+    const float mie_denominator = max(1.0 + mie_g * mie_g - 2.0 * mie_g * mu, 0.0001);
+    const float mie_phase = ((1.0 - mie_g * mie_g) / (4.0 * VICE_PI)) /
+        pow(mie_denominator, 1.5);
+    const float3 scattering = beta_rayleigh * rayleigh_phase + beta_mie * mie_phase;
+    const float3 local_up = normalize(point_from_centre);
+    const float solar_visibility = smoothstep(-0.06, 0.025, dot(sun_direction, local_up));
+    const float3 source = max(atmosphere_sun_color.rgb, 0.0) *
+        max(atmosphere_sun_direction_intensity.w, 0.0) * scattering /
+        max(extinction, float3(1.0e-8, 1.0e-8, 1.0e-8));
+    in_scattering = source * (1.0 - transmittance) * solar_visibility;
+}
+
 float vice_specular_occlusion(float visibility, float normal_view, float roughness) {
     return saturate(
         pow(max(normal_view + visibility, 0.0), exp2(-16.0 * roughness - 1.0)) - 1.0 + visibility
@@ -1412,12 +1454,21 @@ float4 vice_gpu_pbr_fs(VertexOut input, bool front_face : SV_IsFrontFace) : SV_T
         const float3 camera_relative = input.world_position - camera_position.xyz;
         const float distance_to_camera = length(camera_relative);
         if (distance_to_camera > 0.0001) {
-            const float optical_depth = vice_height_fog_optical_depth(
-                camera_position.y, input.world_position.y, distance_to_camera
-            );
-            const float transmittance = exp(-optical_depth);
-            const float3 aerial_radiance = vice_aerial_radiance(normalize(camera_relative));
-            surface = surface * transmittance + aerial_radiance * (1.0 - transmittance);
+            if (weather_planet_center.w > 0.5) {
+                float3 transmittance;
+                float3 in_scattering;
+                vice_planetary_opaque_aerial_transport(
+                    camera_relative, distance_to_camera, transmittance, in_scattering
+                );
+                surface = surface * transmittance + in_scattering;
+            } else {
+                const float optical_depth = vice_height_fog_optical_depth(
+                    camera_position.y, input.world_position.y, distance_to_camera
+                );
+                const float transmittance = exp(-optical_depth);
+                const float3 aerial_radiance = vice_aerial_radiance(normalize(camera_relative));
+                surface = surface * transmittance + aerial_radiance * (1.0 - transmittance);
+            }
         }
     }
 

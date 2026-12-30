@@ -42,6 +42,14 @@ inline constexpr render::ShaderBindingKey volumetric_cloud_upsample_output_bindi
     .register_class = render::ShaderRegisterClass::unordered_access,
     .binding = 7U, .space = 0U, .array_element = 0U,
 };
+inline constexpr render::ShaderBindingKey volumetric_cloud_mean_distance_input_binding{
+    .register_class = render::ShaderRegisterClass::shader_resource,
+    .binding = 4U, .space = 0U, .array_element = 0U,
+};
+inline constexpr render::ShaderBindingKey volumetric_cloud_mean_distance_output_binding{
+    .register_class = render::ShaderRegisterClass::unordered_access,
+    .binding = 8U, .space = 0U, .array_element = 0U,
+};
 
 inline constexpr std::array volumetric_cloud_resources{
     render::ShaderResourceBindingDesc{
@@ -76,6 +84,14 @@ inline constexpr std::array volumetric_cloud_resources{
         .register_class = render::ShaderRegisterClass::unordered_access,
         .binding = 7U, .space = 0U, .count = 1U, .unbounded = false,
     },
+    render::ShaderResourceBindingDesc{
+        .register_class = render::ShaderRegisterClass::shader_resource,
+        .binding = 4U, .space = 0U, .count = 1U, .unbounded = false,
+    },
+    render::ShaderResourceBindingDesc{
+        .register_class = render::ShaderRegisterClass::unordered_access,
+        .binding = 8U, .space = 0U, .count = 1U, .unbounded = false,
+    },
 };
 
 inline constexpr std::array volumetric_cloud_trace_resources{
@@ -86,6 +102,7 @@ inline constexpr std::array volumetric_cloud_trace_resources{
     volumetric_cloud_resources[4],
     volumetric_cloud_resources[5],
     volumetric_cloud_resources[6],
+    volumetric_cloud_resources[9],
 };
 
 inline constexpr std::array volumetric_cloud_upsample_resources{
@@ -93,6 +110,7 @@ inline constexpr std::array volumetric_cloud_upsample_resources{
     volumetric_cloud_resources[1],
     volumetric_cloud_resources[3],
     volumetric_cloud_resources[4],
+    volumetric_cloud_resources[8],
     volumetric_cloud_resources[7],
 };
 
@@ -125,9 +143,11 @@ Texture2D<float> camera_depth : register(t0, space0);
 Texture2D<float4> motion_vectors : register(t1, space0);
 Texture2D<float4> radiance_history : register(t2, space0);
 Texture2D<float> cloud_depth_history : register(t3, space0);
+Texture2D<float> cloud_mean_distance : register(t4, space0);
 RWTexture2D<float4> radiance_out : register(u5, space0);
 RWTexture2D<float> cloud_depth_out : register(u6, space0);
 RWTexture2D<float4> upsampled_clouds_out : register(u7, space0);
+RWTexture2D<float> cloud_mean_distance_out : register(u8, space0);
 
 float vice_cloud_hash3(float3 p) {
     p = p - floor(p / 32.0) * 32.0;
@@ -312,8 +332,11 @@ float vice_cloud_henyey_greenstein(float cosine_angle, float anisotropy) {
 }
 
 float vice_cloud_light_transmittance(float3 position, float3 sun_direction, uint light_steps) {
-    if (sun_direction.y <= 0.025) return 0.35;
-    const float light_distance = 13500.0 / max(sun_direction.y, 0.18);
+    const float3 local_up = cloud_planet_parameters.y > 0.5
+        ? normalize(position - planet_center_from_camera.xyz) : float3(0.0, 1.0, 0.0);
+    const float solar_elevation = dot(sun_direction, local_up);
+    if (solar_elevation <= 0.025) return 0.35;
+    const float light_distance = 13500.0 / max(solar_elevation, 0.18);
     const float step_length = light_distance / max((float)light_steps, 1.0);
     float optical_depth = 0.0;
     [loop] for (uint sample_index = 0u; sample_index < light_steps; ++sample_index) {
@@ -393,9 +416,41 @@ float3 vice_cloud_scatter(
 
     opacity = saturate(1.0 - transmittance);
     if (weighted_distance > 0.0001) mean_distance = distance_weight / weighted_distance;
-    const float aerial = exp(-haze * max(ray_end, 0.0) * 0.0000012);
-    accumulated *= aerial;
-    accumulated += float3(0.30, 0.37, 0.45) * haze * (1.0 - aerial) * opacity;
+    if (cloud_planet_parameters.y > 0.5) {
+        const float camera_altitude = max(vice_cloud_camera_altitude(), 0.0);
+        const float3 cloud_position = ray_direction * mean_distance;
+        const float point_altitude = max(vice_cloud_altitude_at(cloud_position), 0.0);
+        const float mean_altitude = 0.5 * (camera_altitude + point_altitude);
+        const float rayleigh_density = exp(-mean_altitude / 8500.0);
+        const float turbidity = clamp((1.0 + 7.0 * saturate(sun_color_turbidity.w)) / 2.0, 0.25, 8.0);
+        const float mie_density = exp(-mean_altitude / 1200.0) * turbidity;
+        const float ozone_delta = (mean_altitude - 25000.0) / 15000.0;
+        const float ozone_density = exp(-0.5 * ozone_delta * ozone_delta);
+        const float3 beta_rayleigh = float3(5.8e-6, 1.35e-5, 3.31e-5) * rayleigh_density;
+        const float3 beta_mie = float3(2.1e-5, 2.1e-5, 2.1e-5) * mie_density;
+        const float3 beta_ozone = float3(0.72, 1.0, 0.18) * (6.5e-7 * ozone_density);
+        const float3 extinction = beta_rayleigh + beta_mie + beta_ozone;
+        const float3 air_transmittance = exp(-min(extinction * mean_distance, 80.0));
+        const float3 cloud_from_centre = cloud_position - planet_center_from_camera.xyz;
+        const float3 local_up = normalize(cloud_from_centre);
+        const float solar_visibility = smoothstep(-0.06, 0.025, dot(sun_direction, local_up));
+        const float mu = clamp(dot(ray_direction, sun_direction), -1.0, 1.0);
+        const float rayleigh_phase = (3.0 / (16.0 * VICE_CLOUD_PI)) * (1.0 + mu * mu);
+        const float mie_g = 0.76;
+        const float mie_denominator = max(1.0 + mie_g * mie_g - 2.0 * mie_g * mu, 0.0001);
+        const float mie_phase = ((1.0 - mie_g * mie_g) / (4.0 * VICE_CLOUD_PI)) /
+            pow(mie_denominator, 1.5);
+        const float3 scattering = beta_rayleigh * rayleigh_phase + beta_mie * mie_phase;
+        const float3 air_source = sun_color * sun_intensity * scattering /
+            max(extinction, float3(1.0e-8, 1.0e-8, 1.0e-8));
+        const float3 air_in_scattering = air_source * (1.0 - air_transmittance) *
+            solar_visibility * opacity;
+        accumulated = accumulated * air_transmittance + air_in_scattering;
+    } else {
+        const float aerial = exp(-haze * max(ray_end, 0.0) * 0.0000012);
+        accumulated *= aerial;
+        accumulated += float3(0.30, 0.37, 0.45) * haze * (1.0 - aerial) * opacity;
+    }
     return max(accumulated, 0.0);
 }
 
@@ -432,19 +487,9 @@ void vice_volumetric_cloud_trace_cs(uint3 id : SV_DispatchThreadID) {
             }
         }
         ray_end = min(ray_end, 250000.0);
-        // Depth clamp: never march past scene geometry. Clouds below the
-        // camera are still composited without per-sample depth (follow-up
-        // depth-aware composite), but segments behind opaque surfaces are cut.
-        if (device_depth < 0.999999) {
-            const float near_plane = max(camera_position_near.w, 0.0001);
-            const float far_plane = max(camera_forward_far.w, near_plane + 1.0);
-            const float view_depth = near_plane * far_plane /
-                max(far_plane - device_depth * (far_plane - near_plane), 0.0001);
-            const float ray_cosine = max(dot(ray_direction, camera_forward_far.xyz), 0.0001);
-            const float scene_distance = view_depth / ray_cosine;
-            ray_start = min(ray_start, scene_distance);
-            ray_end = min(ray_end, scene_distance);
-        }
+        // March the complete atmospheric segment. Opaque depth is applied
+        // later in the full-resolution composite so cloud layers behind and
+        // between the camera and terrain are not prematurely clipped.
     }
 
     float opacity = 0.0;
@@ -495,6 +540,7 @@ void vice_volumetric_cloud_trace_cs(uint3 id : SV_DispatchThreadID) {
 
     radiance_out[id.xy] = float4(radiance, opacity);
     cloud_depth_out[id.xy] = device_depth;
+    cloud_mean_distance_out[id.xy] = opacity > 0.001 ? mean_distance : 1.0e30;
 }
 
 [numthreads(8, 8, 1)]
@@ -538,7 +584,20 @@ void vice_volumetric_cloud_upsample_cs(uint3 id : SV_DispatchThreadID) {
         }
     }
     const float4 result = total_weight > 0.00001 ? accumulated / total_weight : best;
-    upsampled_clouds_out[id.xy] = result;
+    const int2 distance_pixel = clamp(base, int2(0, 0), int2((int)trace_width - 1, (int)trace_height - 1));
+    const float mean_distance = cloud_mean_distance.Load(int3(distance_pixel, 0));
+    const float current_view_depth = current_depth < 0.999999
+        ? camera_position_near.w * camera_forward_far.w /
+            max(camera_forward_far.w - current_depth *
+                (camera_forward_far.w - camera_position_near.w), 0.0001)
+        : camera_forward_far.w;
+    const float2 uv = (float2(id.xy) + 0.5) / float2(width, height) + target_size_jitter.zw;
+    const float3 ray = vice_cloud_view_ray(uv);
+    const float scene_distance = current_view_depth /
+        max(dot(ray, camera_forward_far.xyz), 0.0001);
+    const float visibility = current_depth < 0.999999
+        ? saturate((scene_distance - mean_distance + 25.0) / 50.0) : 1.0;
+    upsampled_clouds_out[id.xy] = float4(result.rgb * visibility, result.a * visibility);
 }
 )VICE_CLOUD_HLSL";
 
@@ -755,8 +814,12 @@ float vice_cloud_henyey_greenstein(float cosine_angle, float anisotropy) {
 float vice_cloud_light_transmittance(
     float3 position, float3 sun_direction, uint light_steps, constant CloudFrame& frame
 ) {
-    if (sun_direction.y <= 0.025f) return 0.35f;
-    const float light_distance = 13500.0f / max(sun_direction.y, 0.18f);
+    const float3 local_up = frame.cloud_planet_parameters.y > 0.5f
+        ? normalize(position - frame.planet_center_from_camera.xyz)
+        : float3(0.0f, 1.0f, 0.0f);
+    const float solar_elevation = dot(sun_direction, local_up);
+    if (solar_elevation <= 0.025f) return 0.35f;
+    const float light_distance = 13500.0f / max(solar_elevation, 0.18f);
     const float step_length = light_distance / max((float)light_steps, 1.0f);
     float optical_depth = 0.0f;
     for (uint sample_index = 0u; sample_index < light_steps; ++sample_index) {
@@ -838,9 +901,41 @@ float3 vice_cloud_scatter(
 
     opacity = clamp(1.0f - transmittance, 0.0f, 1.0f);
     if (weighted_distance > 0.0001f) mean_distance = distance_weight / weighted_distance;
-    const float aerial = exp(-haze * max(ray_end, 0.0f) * 0.0000012f);
-    accumulated *= aerial;
-    accumulated += float3(0.30f, 0.37f, 0.45f) * haze * (1.0f - aerial) * opacity;
+    if (frame.cloud_planet_parameters.y > 0.5f) {
+        const float camera_altitude = max(vice_cloud_camera_altitude(frame), 0.0f);
+        const float3 cloud_position = ray_direction * mean_distance;
+        const float point_altitude = max(vice_cloud_altitude_at(cloud_position, frame), 0.0f);
+        const float mean_altitude = 0.5f * (camera_altitude + point_altitude);
+        const float rayleigh_density = exp(-mean_altitude / 8500.0f);
+        const float turbidity = clamp((1.0f + 7.0f * clamp(frame.sun_color_turbidity.w, 0.0f, 1.0f)) / 2.0f, 0.25f, 8.0f);
+        const float mie_density = exp(-mean_altitude / 1200.0f) * turbidity;
+        const float ozone_delta = (mean_altitude - 25000.0f) / 15000.0f;
+        const float ozone_density = exp(-0.5f * ozone_delta * ozone_delta);
+        const float3 beta_rayleigh = float3(5.8e-6f, 1.35e-5f, 3.31e-5f) * rayleigh_density;
+        const float3 beta_mie = float3(2.1e-5f) * mie_density;
+        const float3 beta_ozone = float3(0.72f, 1.0f, 0.18f) * (6.5e-7f * ozone_density);
+        const float3 extinction = beta_rayleigh + beta_mie + beta_ozone;
+        const float3 air_transmittance = exp(-min(extinction * mean_distance, float3(80.0f)));
+        const float3 cloud_from_centre = cloud_position - frame.planet_center_from_camera.xyz;
+        const float3 local_up = normalize(cloud_from_centre);
+        const float solar_visibility = smoothstep(-0.06f, 0.025f, dot(sun_direction, local_up));
+        const float mu = clamp(dot(ray_direction, sun_direction), -1.0f, 1.0f);
+        const float rayleigh_phase = (3.0f / (16.0f * VICE_CLOUD_PI)) * (1.0f + mu * mu);
+        const float mie_g = 0.76f;
+        const float mie_denominator = max(1.0f + mie_g * mie_g - 2.0f * mie_g * mu, 0.0001f);
+        const float mie_phase = ((1.0f - mie_g * mie_g) / (4.0f * VICE_CLOUD_PI)) /
+            pow(mie_denominator, 1.5f);
+        const float3 scattering = beta_rayleigh * rayleigh_phase + beta_mie * mie_phase;
+        const float3 air_source = sun_color * sun_intensity * scattering /
+            max(extinction, float3(1.0e-8f));
+        const float3 air_in_scattering = air_source * (1.0f - air_transmittance) *
+            solar_visibility * opacity;
+        accumulated = accumulated * air_transmittance + air_in_scattering;
+    } else {
+        const float aerial = exp(-haze * max(ray_end, 0.0f) * 0.0000012f);
+        accumulated *= aerial;
+        accumulated += float3(0.30f, 0.37f, 0.45f) * haze * (1.0f - aerial) * opacity;
+    }
     return max(accumulated, float3(0.0f));
 }
 
@@ -852,7 +947,7 @@ kernel void vice_volumetric_cloud_trace_cs(
     texture2d<float> cloud_depth_history [[texture(3)]],
     texture2d<float, access::write> radiance_out [[texture(5)]],
     texture2d<float, access::write> cloud_depth_out [[texture(6)]],
-    texture2d<float, access::write> upsampled_clouds_out [[texture(7)]],
+    texture2d<float, access::write> cloud_mean_distance_out [[texture(8)]],
     uint2 id [[thread_position_in_grid]]
 ) {
     const uint width = (uint)frame.target_size_jitter.x;
@@ -886,17 +981,8 @@ kernel void vice_volumetric_cloud_trace_cs(
             }
         }
         ray_end = min(ray_end, 250000.0f);
-        // Depth clamp: never march past scene geometry.
-        if (device_depth < 0.999999f) {
-            const float near_plane = max(frame.camera_position_near.w, 0.0001f);
-            const float far_plane = max(frame.camera_forward_far.w, near_plane + 1.0f);
-            const float view_depth = near_plane * far_plane /
-                max(far_plane - device_depth * (far_plane - near_plane), 0.0001f);
-            const float ray_cosine = max(dot(ray_direction, frame.camera_forward_far.xyz), 0.0001f);
-            const float scene_distance = view_depth / ray_cosine;
-            ray_start = min(ray_start, scene_distance);
-            ray_end = min(ray_end, scene_distance);
-        }
+        // Keep the whole cloud-shell interval. Full-resolution depth-aware
+        // upsampling determines whether the cloud lies in front of the receiver.
     }
 
     float opacity = 0.0f;
@@ -947,6 +1033,7 @@ kernel void vice_volumetric_cloud_trace_cs(
 
     radiance_out.write(float4(radiance, opacity), id);
     cloud_depth_out.write(device_depth, id);
+    cloud_mean_distance_out.write(opacity > 0.001f ? mean_distance : 1.0e30f, id);
 }
 
 kernel void vice_volumetric_cloud_upsample_cs(
@@ -954,6 +1041,7 @@ kernel void vice_volumetric_cloud_upsample_cs(
     depth2d<float> camera_depth [[texture(0)]],
     texture2d<float> radiance_history [[texture(2)]],
     texture2d<float> cloud_depth_history [[texture(3)]],
+    texture2d<float> cloud_mean_distance [[texture(4)]],
     texture2d<float, access::write> upsampled_clouds_out [[texture(7)]],
     uint2 id [[thread_position_in_grid]]
 ) {
@@ -995,7 +1083,20 @@ kernel void vice_volumetric_cloud_upsample_cs(
         }
     }
     const float4 result = total_weight > 0.00001f ? accumulated / total_weight : best;
-    upsampled_clouds_out.write(result, id);
+    const uint2 distance_pixel = uint2(clamp(base, int2(0), int2((int)trace_width - 1, (int)trace_height - 1)));
+    const float mean_distance = cloud_mean_distance.read(distance_pixel).x;
+    const float current_view_depth = current_depth < 0.999999f
+        ? frame.camera_position_near.w * frame.camera_forward_far.w /
+            max(frame.camera_forward_far.w - current_depth *
+                (frame.camera_forward_far.w - frame.camera_position_near.w), 0.0001f)
+        : frame.camera_forward_far.w;
+    const float2 uv = (float2(id) + 0.5f) / float2(width, height) + frame.target_size_jitter.zw;
+    const float3 ray = vice_cloud_view_ray(uv, frame);
+    const float scene_distance = current_view_depth /
+        max(dot(ray, frame.camera_forward_far.xyz), 0.0001f);
+    const float visibility = current_depth < 0.999999f
+        ? clamp((scene_distance - mean_distance + 25.0f) / 50.0f, 0.0f, 1.0f) : 1.0f;
+    upsampled_clouds_out.write(float4(result.rgb * visibility, result.a * visibility), id);
 }
 )VICE_CLOUD_METAL";
 

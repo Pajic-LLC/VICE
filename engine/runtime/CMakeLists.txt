@@ -2,6 +2,7 @@ add_library(
   vice_runtime
   STATIC
     src/astronomy.cpp
+    src/planetary_atmosphere.cpp
     src/planetary_terrain_streaming.cpp
     src/planetary_terrain_gpu.cpp
     src/planetary_terrain_renderer.cpp
