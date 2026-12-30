@@ -97,7 +97,13 @@ struct PlanetaryTerrainWeatherConstants {
     float sky_irradiance[4]{};
 };
 static_assert(sizeof(PlanetaryTerrainWeatherConstants) == 688U);
+static_assert(offsetof(PlanetaryTerrainWeatherConstants, cloud_shadow_parameters) == 0U);
+static_assert(offsetof(PlanetaryTerrainWeatherConstants, cloud_shadow_animation) == 16U);
+static_assert(offsetof(PlanetaryTerrainWeatherConstants, cloud_shadow_camera) == 32U);
 static_assert(offsetof(PlanetaryTerrainWeatherConstants, weather_layer_parameters) == 48U);
+static_assert(offsetof(PlanetaryTerrainWeatherConstants, weather_layer_shape) == 128U);
+static_assert(offsetof(PlanetaryTerrainWeatherConstants, weather_layer_origin) == 208U);
+static_assert(offsetof(PlanetaryTerrainWeatherConstants, weather_environment_parameters) == 288U);
 static_assert(offsetof(PlanetaryTerrainWeatherConstants, weather_planet_center) == 304U);
 static_assert(offsetof(PlanetaryTerrainWeatherConstants, camera_to_world_rows) == 320U);
 static_assert(offsetof(PlanetaryTerrainWeatherConstants, sun_shadow_view_projection) == 368U);
@@ -137,8 +143,15 @@ struct PlanetaryTerrainMotionConstants {
 
 static_assert(sizeof(math::Mat4) == 64U);
 static_assert(sizeof(PlanetaryTerrainFrameConstants) == 176U);
+static_assert(offsetof(PlanetaryTerrainFrameConstants, clip_from_body) == 0U);
+static_assert(offsetof(PlanetaryTerrainFrameConstants, camera_from_body) == 64U);
+static_assert(offsetof(PlanetaryTerrainFrameConstants, base_color_roughness) == 128U);
+static_assert(offsetof(PlanetaryTerrainFrameConstants, sun_direction_intensity) == 144U);
+static_assert(offsetof(PlanetaryTerrainFrameConstants, sun_color_ambient) == 160U);
 static_assert(sizeof(PlanetaryTerrainFrameConstants) <= constant_stride);
 static_assert(sizeof(PlanetaryTerrainMotionConstants) == 128U);
+static_assert(offsetof(PlanetaryTerrainMotionConstants, current_clip_from_body) == 0U);
+static_assert(offsetof(PlanetaryTerrainMotionConstants, previous_clip_from_body) == 64U);
 static_assert(sizeof(PlanetaryTerrainMotionConstants) <= constant_stride);
 
 [[nodiscard]] std::uint16_t float_to_half(const float value) noexcept {
@@ -1393,12 +1406,12 @@ namespace {
     render::Device& device, float radius_m, float turbidity, RenderQualityTier tier,
     std::unique_ptr<render::Texture>& trans_texture,
     std::unique_ptr<render::Texture>& multi_texture,
-    float& cached_radius, float& cached_turbidity,
+    float& cached_radius, float& cached_turbidity, RenderQualityTier& cached_tier,
     std::string* diagnostics
 ) {
     turbidity = std::clamp(turbidity, 0.1f, 8.0f);
     if (trans_texture && multi_texture && std::abs(cached_radius - radius_m) < 0.5f &&
-        std::abs(cached_turbidity - turbidity) < 0.001f) return true;
+        std::abs(cached_turbidity - turbidity) < 0.001f && cached_tier == tier) return true;
     PlanetaryAtmosphereProfile profile;
     profile.planet_radius_m = radius_m;
     profile.turbidity = turbidity;
@@ -1435,6 +1448,7 @@ namespace {
     multi_texture = std::move(multi);
     cached_radius = radius_m;
     cached_turbidity = turbidity;
+    cached_tier = tier;
     if (diagnostics) diagnostics->clear();
     return true;
 }
@@ -1468,6 +1482,7 @@ public:
     std::array<std::unique_ptr<render::Texture>, render::max_frames_in_flight> atmosphere_multiscatter{};
     std::array<float, render::max_frames_in_flight> atmosphere_radius_m{};
     std::array<float, render::max_frames_in_flight> atmosphere_turbidity{};
+    std::array<RenderQualityTier, render::max_frames_in_flight> atmosphere_tier{};
     std::unique_ptr<render::Texture> empty_cloud_volume;
 };
 
@@ -1729,7 +1744,7 @@ PlanetaryTerrainRenderResult PlanetaryTerrainRenderer::draw(
     if (!ensure_atmosphere_luts(*impl_->device, static_cast<float>(body.equatorial_radius_m), turbidity,
             atmosphere_tier, impl_->atmosphere_transmittance[upload_slot], impl_->atmosphere_multiscatter[upload_slot],
             impl_->atmosphere_radius_m[upload_slot], impl_->atmosphere_turbidity[upload_slot],
-            &result.diagnostics)) return result;
+            impl_->atmosphere_tier[upload_slot], &result.diagnostics)) return result;
 
     struct PreparedDraw {
         const PlanetaryTerrainGpuTile* tile = nullptr;
