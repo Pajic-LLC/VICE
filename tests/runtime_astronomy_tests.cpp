@@ -41,7 +41,7 @@ int main() {
     CHECK(std::abs(half_day.moon_direction.y - noon.moon_direction.y) > 0.25F);
 
     const runtime::RuntimeAstronomySettings miami{
-        .epoch_unix_seconds = equator_noon.epoch_unix_seconds,
+        .epoch_unix_seconds = equator_noon.epoch_unix_seconds + 5.0 * 60.0 * 60.0,
         .observer_latitude_degrees = 25.7617,
         .observer_longitude_degrees = -80.1918,
     };
