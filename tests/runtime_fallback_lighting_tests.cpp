@@ -87,7 +87,7 @@ Texture2D<float4> image : register(t0); RWStructuredBuffer<float4> output : regi
     auto read_shader=device->create_shader_module(read_desc); CHECK(read_shader);
     auto read_pipeline=device->create_compute_pipeline({.compute_shader=read_shader.get(),.thread_group_size={8,8,1}}); CHECK(read_pipeline);
     auto buffer=[&](std::uint64_t bytes,BufferUsage usage,MemoryLocation memory) { return device->create_buffer({.size=bytes,.usage=usage,.memory=memory}); };
-    auto constant=buffer(800,BufferUsage::uniform,MemoryLocation::cpu_to_gpu);CHECK(constant);
+    auto constant=buffer(1136,BufferUsage::uniform,MemoryLocation::cpu_to_gpu);CHECK(constant);
     auto models=buffer(64,BufferUsage::storage|BufferUsage::copy_destination,MemoryLocation::gpu_only);CHECK(models);
     auto indices=buffer(4,BufferUsage::storage|BufferUsage::copy_destination,MemoryLocation::gpu_only);CHECK(indices);
     auto upload=buffer(68,BufferUsage::copy_source,MemoryLocation::cpu_to_gpu);CHECK(upload);
@@ -124,7 +124,7 @@ Texture2D<float4> image : register(t0); RWStructuredBuffer<float4> output : regi
     constexpr unsigned bytes=32*32*16;
     auto output=buffer(bytes,BufferUsage::storage|BufferUsage::copy_source,MemoryLocation::gpu_only);CHECK(output);
     auto readback=buffer(bytes,BufferUsage::copy_destination,MemoryLocation::gpu_to_cpu);CHECK(readback);
-    std::array<float,200> frame{};auto identity=math::identity();
+    std::array<float,284> frame{};auto identity=math::identity();
     const auto vp=math::multiply(math::perspective_rh_zo(1.05F,1.F,.05F,100.F),math::look_at_rh({0,0,3},{0,0,0},{0,1,0}));
     std::copy(vp.values.begin(),vp.values.end(),frame.begin());
     frame[18]=3;
@@ -141,7 +141,7 @@ Texture2D<float4> image : register(t0); RWStructuredBuffer<float4> output : regi
         auto commands=device->create_command_list();if(!commands)return false;
         if(!commands->copy_buffer(*upload,0,*models,0,64)||!commands->copy_buffer(*upload,64,*indices,0,4))return false;
         if(!commands->begin_depth_render_pass(*shadow,.1F,true)||!commands->end_render_pass())return false;
-        auto bind=[&](){return commands->set_graphics_constant_buffer(key(ShaderRegisterClass::constant_buffer,0),*constant,0,800)&&
+        auto bind=[&](){return commands->set_graphics_constant_buffer(key(ShaderRegisterClass::constant_buffer,0),*constant,0,1136)&&
             commands->set_graphics_buffer(key(ShaderRegisterClass::shader_resource,1),*models,{.size=64,.structure_stride=64})&&
             commands->set_graphics_buffer(key(ShaderRegisterClass::shader_resource,2),*indices,{.size=4,.structure_stride=4})&&commands->set_vertex_buffer(0,*vb);};
         if(!commands->begin_depth_render_pass(*depth,1,true)||!commands->set_graphics_pipeline(*depth_pipeline)||!bind()||!commands->draw(3)||!commands->end_render_pass())return false;
@@ -153,6 +153,9 @@ Texture2D<float4> image : register(t0); RWStructuredBuffer<float4> output : regi
            !commands->set_graphics_texture(key(ShaderRegisterClass::shader_resource,8),*specular)||
            !commands->set_graphics_texture(key(ShaderRegisterClass::shader_resource,9),*brdf)||
            !commands->set_graphics_texture(key(ShaderRegisterClass::shader_resource,10),*no_ssr)||
+           !commands->set_graphics_texture(key(ShaderRegisterClass::shader_resource,11),*no_ssr)||
+           !commands->set_graphics_texture(key(ShaderRegisterClass::shader_resource,12),*no_ssr)||
+           !commands->set_graphics_texture(key(ShaderRegisterClass::shader_resource,13),*no_ssr)||
            !commands->set_graphics_sampler(key(ShaderRegisterClass::sampler,2),*env_sampler)||
            !commands->draw(3)||!commands->end_render_pass())return false;
         if(!commands->set_compute_pipeline(*read_pipeline)||!commands->set_compute_texture(key(ShaderRegisterClass::shader_resource,0),*color)||!commands->set_compute_storage_buffer(key(ShaderRegisterClass::unordered_access,0),*output,{.size=bytes,.structure_stride=16})||!commands->dispatch({4,4,1})||!commands->copy_buffer(*output,0,*readback,0,bytes))return false;
