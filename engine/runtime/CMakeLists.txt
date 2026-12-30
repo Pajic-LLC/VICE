@@ -1,6 +1,7 @@
 add_library(
   vice_runtime
   STATIC
+    src/astronomy.cpp
     src/dade.cpp
     src/directional_ray_shadow.cpp
     src/environment_pipeline.cpp

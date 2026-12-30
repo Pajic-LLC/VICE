@@ -368,6 +368,7 @@ bool configure_gameplay_renderer(RuntimeSceneRenderer& renderer, const Applicati
             return false;
         }
     }
+    if (!renderer.set_astronomy_settings(config.astronomy, diagnostics)) return false;
     renderer.set_adaptive_exposure(config.adapt_exposure);
     if (!renderer.set_exposure(config.exposure, diagnostics)) return false;
 
@@ -506,7 +507,20 @@ int run_native_game(
         log(LogLevel::error, "VICE Runtime could not initialize the scene: " + scene_diagnostics);
         return 1;
     }
-    if (!configure_gameplay_renderer(scene_renderer, config, &scene_diagnostics)) {
+    auto renderer_config = config;
+    if (runtime_project.manifest.astronomy) {
+        renderer_config.astronomy = RuntimeAstronomySettings{
+            .epoch_unix_seconds = runtime_project.manifest.astronomy->epoch_unix_seconds,
+            .observer_latitude_degrees = runtime_project.manifest.astronomy->observer_latitude_degrees,
+            .observer_longitude_degrees = runtime_project.manifest.astronomy->observer_longitude_degrees,
+            .planetary_radius_m = runtime_project.manifest.astronomy->planetary_radius_m,
+            .atmospheric_scale_height_m = runtime_project.manifest.astronomy->atmospheric_scale_height_m,
+            .rotation_period_seconds = runtime_project.manifest.astronomy->rotation_period_seconds,
+            .axial_tilt_degrees = runtime_project.manifest.astronomy->axial_tilt_degrees,
+            .prime_meridian_degrees_at_j2000 = runtime_project.manifest.astronomy->prime_meridian_degrees_at_j2000,
+        };
+    }
+    if (!configure_gameplay_renderer(scene_renderer, renderer_config, &scene_diagnostics)) {
         log(LogLevel::error, "VICE Runtime could not configure gameplay rendering: " + scene_diagnostics);
         return 1;
     }

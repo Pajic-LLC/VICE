@@ -30,6 +30,20 @@ struct ProjectId {
     [[nodiscard]] std::string to_string() const;
 };
 
+struct AstronomySettings {
+    double epoch_unix_seconds = 1'735'732'800.0;
+    double observer_latitude_degrees = 0.0;
+    double observer_longitude_degrees = 0.0;
+    double planetary_radius_m = 6'371'000.0;
+    double atmospheric_scale_height_m = 8'500.0;
+    // Signed sidereal period supports retrograde rotation.
+    double rotation_period_seconds = 86'164.0905;
+    double axial_tilt_degrees = 23.439291;
+    double prime_meridian_degrees_at_j2000 = 280.46061837;
+
+    bool operator==(const AstronomySettings&) const = default;
+};
+
 struct Manifest {
     std::uint32_t version = project_manifest_version;
     ProjectId id{};
@@ -38,6 +52,7 @@ struct Manifest {
     std::string game_target;
     std::filesystem::path asset_root;
     std::filesystem::path startup_world;
+    std::optional<AstronomySettings> astronomy;
 
     bool operator==(const Manifest&) const = default;
 };

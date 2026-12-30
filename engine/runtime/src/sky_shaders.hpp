@@ -16,9 +16,12 @@ struct SkyConstants {
     float atmosphere_parameters[4]{};
     float ground_albedo[4]{};
     float background_parameters[4]{};
+    float celestial_moon_direction_illumination[4]{};
+    float celestial_star_transform[4]{};
+    float celestial_parameters[4]{};
 };
 
-static_assert(sizeof(SkyConstants) == 128U);
+static_assert(sizeof(SkyConstants) == 176U);
 
 inline constexpr render::ShaderBindingKey sky_constants_binding{
     .register_class = render::ShaderRegisterClass::constant_buffer,
@@ -65,6 +68,9 @@ cbuffer SkyFrame : register(b0, space0) {
     float4 atmosphere_parameters;
     float4 ground_albedo;
     float4 background_parameters;
+    float4 celestial_moon_direction_illumination;
+    float4 celestial_star_transform;
+    float4 celestial_parameters;
 };
 Texture2D<float4> sky_panorama : register(t0, space0);
 SamplerState sky_sampler : register(s0, space0);
@@ -91,6 +97,73 @@ SkyVertexOut vice_runtime_sky_vs(uint vertex_id : SV_VertexID) {
     return output;
 }
 
+float vice_star_hash(float3 value) {
+    return frac(sin(dot(value, float3(127.1, 311.7, 74.7))) * 43758.5453);
+}
+
+float3 vice_equatorial_star_direction(float3 view_direction) {
+    const float sin_latitude = celestial_star_transform.x;
+    const float cos_latitude = celestial_star_transform.y;
+    const float sin_sidereal = celestial_star_transform.z;
+    const float cos_sidereal = celestial_star_transform.w;
+    const float east = view_direction.x;
+    const float up = view_direction.y;
+    const float north = -view_direction.z;
+    return normalize(float3(
+        -sin_sidereal * east - sin_latitude * cos_sidereal * north +
+            cos_latitude * cos_sidereal * up,
+         cos_sidereal * east - sin_latitude * sin_sidereal * north +
+            cos_latitude * sin_sidereal * up,
+         cos_latitude * north + sin_latitude * up
+    ));
+}
+
+float3 vice_procedural_stars(float3 view_direction) {
+    const float3 equatorial = vice_equatorial_star_direction(view_direction);
+    const float3 cell = floor(equatorial * 220.0);
+    const float3 local = frac(equatorial * 220.0);
+    const float3 random_position = float3(
+        vice_star_hash(cell + 17.0),
+        vice_star_hash(cell + 43.0),
+        vice_star_hash(cell + 91.0)
+    );
+    const float selected = step(0.994, vice_star_hash(cell + 131.0));
+    const float distance_to_star = length(local - random_position);
+    const float star_disc = 1.0 - smoothstep(0.04, 0.19, distance_to_star);
+    const float magnitude = lerp(0.18, 1.35, vice_star_hash(cell + 197.0));
+    return float3(0.72, 0.82, 1.0) * star_disc * selected * magnitude;
+}
+
+float3 vice_moon_radiance(float3 view_direction) {
+    const float3 moon_direction = normalize(celestial_moon_direction_illumination.xyz);
+    const float radius = max(celestial_parameters.x, 0.0001);
+    const float alignment = dot(view_direction, moon_direction);
+    const float moon_mask = smoothstep(cos(radius), cos(radius * 0.94), alignment);
+    if (moon_mask <= 0.0001 || celestial_moon_direction_illumination.w <= 0.0001) {
+        return 0.0;
+    }
+
+    const float3 reference = abs(moon_direction.y) < 0.99
+        ? float3(0.0, 1.0, 0.0) : float3(1.0, 0.0, 0.0);
+    const float3 tangent = normalize(cross(reference, moon_direction));
+    const float3 bitangent = normalize(cross(moon_direction, tangent));
+    const float2 disc_position = float2(
+        dot(view_direction, tangent),
+        dot(view_direction, bitangent)
+    ) / radius;
+    const float surface_radius_squared = dot(disc_position, disc_position);
+    const float3 surface_normal = normalize(
+        -moon_direction * sqrt(max(1.0 - surface_radius_squared, 0.0)) +
+        tangent * disc_position.x + bitangent * disc_position.y
+    );
+    const float3 sun_direction = normalize(sun_direction_mie.xyz);
+    const float direct_illumination = saturate(dot(surface_normal, sun_direction));
+    const float phase = saturate(celestial_moon_direction_illumination.w);
+    const float radiance = moon_mask * (0.0015 + 0.075 * direct_illumination) *
+        (0.35 + 0.65 * phase);
+    return float3(0.72, 0.75, 0.79) * radiance;
+}
+
 float3 vice_sky_radiance(float3 view_direction) {
     view_direction = normalize(view_direction);
     const float3 sun_direction = normalize(sun_direction_mie.xyz);
@@ -115,11 +188,17 @@ float3 vice_sky_radiance(float3 view_direction) {
     const float3 extinction = exp(-(beta_rayleigh + beta_mie) * air_mass * 1.35);
     const float3 phase_scatter =
         beta_rayleigh * rayleigh_phase + beta_mie * mie_phase;
+    const float atmosphere_density = saturate(background_parameters.z);
+    const float horizon_dip_sine = max(background_parameters.w, 0.0);
+    const float solar_horizon_visibility = smoothstep(
+        -0.12, 0.04, sun_direction.y + horizon_dip_sine
+    );
     float3 sky = sun_color * sun_intensity * phase_scatter * air_mass * 24.0;
-    sky *= 0.35 + 0.65 * (1.0 - extinction);
+    sky *= (0.35 + 0.65 * (1.0 - extinction)) * atmosphere_density * solar_horizon_visibility;
 
     const float horizon = exp(-altitude / horizon_falloff);
-    sky += sun_color * sun_intensity * horizon * float3(0.018, 0.011, 0.006);
+    sky += sun_color * sun_intensity * horizon * float3(0.018, 0.011, 0.006) *
+        atmosphere_density * solar_horizon_visibility;
 
     const float disk_inner = cos(sun_radius * 0.55);
     const float disk_outer = cos(sun_radius * 2.2);
@@ -128,9 +207,19 @@ float3 vice_sky_radiance(float3 view_direction) {
 
     const float sun_height = saturate(sun_direction.y * 0.5 + 0.5);
     const float3 ground = max(ground_albedo.rgb, 0.0) *
-        sun_color * (0.12 + sun_intensity * 0.07 * sun_height);
-    const float sky_weight = smoothstep(-0.08, 0.025, view_direction.y);
-    return max(lerp(ground, sky, sky_weight), 0.0);
+        sun_color * (0.12 + sun_intensity * 0.07 * sun_height) * solar_horizon_visibility;
+    const float sky_weight = smoothstep(
+        -horizon_dip_sine - 0.08,
+        -horizon_dip_sine + 0.025,
+        view_direction.y
+    );
+    float3 radiance = lerp(ground, sky, sky_weight);
+    radiance += vice_moon_radiance(view_direction) * sky_weight;
+    if (celestial_parameters.y > 0.001) {
+        radiance += vice_procedural_stars(view_direction) *
+            saturate(celestial_parameters.y) * sky_weight;
+    }
+    return max(radiance, 0.0);
 }
 
 float3 vice_sky_view_direction(SkyVertexOut input) {
@@ -172,6 +261,9 @@ struct SkyFrame {
     float4 atmosphere_parameters;
     float4 ground_albedo;
     float4 background_parameters;
+    float4 celestial_moon_direction_illumination;
+    float4 celestial_star_transform;
+    float4 celestial_parameters;
 };
 
 struct SkyVertexOut {
@@ -194,6 +286,73 @@ vertex SkyVertexOut vice_runtime_sky_vs(uint vertex_id [[vertex_id]]) {
         1.0
     );
     return output;
+}
+
+float vice_star_hash(float3 value) {
+    return fract(sin(dot(value, float3(127.1f, 311.7f, 74.7f))) * 43758.5453f);
+}
+
+float3 vice_equatorial_star_direction(float3 view_direction, constant SkyFrame& frame) {
+    const float sin_latitude = frame.celestial_star_transform.x;
+    const float cos_latitude = frame.celestial_star_transform.y;
+    const float sin_sidereal = frame.celestial_star_transform.z;
+    const float cos_sidereal = frame.celestial_star_transform.w;
+    const float east = view_direction.x;
+    const float up = view_direction.y;
+    const float north = -view_direction.z;
+    return normalize(float3(
+        -sin_sidereal * east - sin_latitude * cos_sidereal * north +
+            cos_latitude * cos_sidereal * up,
+         cos_sidereal * east - sin_latitude * sin_sidereal * north +
+            cos_latitude * sin_sidereal * up,
+         cos_latitude * north + sin_latitude * up
+    ));
+}
+
+float3 vice_procedural_stars(float3 view_direction, constant SkyFrame& frame) {
+    const float3 equatorial = vice_equatorial_star_direction(view_direction, frame);
+    const float3 cell = floor(equatorial * 220.0f);
+    const float3 local = fract(equatorial * 220.0f);
+    const float3 random_position = float3(
+        vice_star_hash(cell + 17.0f),
+        vice_star_hash(cell + 43.0f),
+        vice_star_hash(cell + 91.0f)
+    );
+    const float selected = step(0.994f, vice_star_hash(cell + 131.0f));
+    const float distance_to_star = length(local - random_position);
+    const float star_disc = 1.0f - smoothstep(0.04f, 0.19f, distance_to_star);
+    const float magnitude = mix(0.18f, 1.35f, vice_star_hash(cell + 197.0f));
+    return float3(0.72f, 0.82f, 1.0f) * star_disc * selected * magnitude;
+}
+
+float3 vice_moon_radiance(float3 view_direction, constant SkyFrame& frame) {
+    const float3 moon_direction = normalize(frame.celestial_moon_direction_illumination.xyz);
+    const float radius = max(frame.celestial_parameters.x, 0.0001f);
+    const float alignment = dot(view_direction, moon_direction);
+    const float moon_mask = smoothstep(cos(radius), cos(radius * 0.94f), alignment);
+    if (moon_mask <= 0.0001f || frame.celestial_moon_direction_illumination.w <= 0.0001f) {
+        return float3(0.0f);
+    }
+
+    const float3 reference = abs(moon_direction.y) < 0.99f
+        ? float3(0.0f, 1.0f, 0.0f) : float3(1.0f, 0.0f, 0.0f);
+    const float3 tangent = normalize(cross(reference, moon_direction));
+    const float3 bitangent = normalize(cross(moon_direction, tangent));
+    const float2 disc_position = float2(
+        dot(view_direction, tangent),
+        dot(view_direction, bitangent)
+    ) / radius;
+    const float surface_radius_squared = dot(disc_position, disc_position);
+    const float3 surface_normal = normalize(
+        -moon_direction * sqrt(max(1.0f - surface_radius_squared, 0.0f)) +
+        tangent * disc_position.x + bitangent * disc_position.y
+    );
+    const float3 sun_direction = normalize(frame.sun_direction_mie.xyz);
+    const float direct_illumination = clamp(dot(surface_normal, sun_direction), 0.0f, 1.0f);
+    const float phase = clamp(frame.celestial_moon_direction_illumination.w, 0.0f, 1.0f);
+    const float radiance = moon_mask * (0.0015f + 0.075f * direct_illumination) *
+        (0.35f + 0.65f * phase);
+    return float3(0.72f, 0.75f, 0.79f) * radiance;
 }
 
 float3 vice_sky_radiance(float3 view_direction, constant SkyFrame& frame) {
@@ -219,11 +378,17 @@ float3 vice_sky_radiance(float3 view_direction, constant SkyFrame& frame) {
     const float3 beta_mie = float3(0.021f) * mie_strength;
     const float3 extinction = exp(-(beta_rayleigh + beta_mie) * air_mass * 1.35f);
     const float3 phase_scatter = beta_rayleigh * rayleigh_phase + beta_mie * mie_phase;
+    const float atmosphere_density = clamp(frame.background_parameters.z, 0.0f, 1.0f);
+    const float horizon_dip_sine = max(frame.background_parameters.w, 0.0f);
+    const float solar_horizon_visibility = smoothstep(
+        -0.12f, 0.04f, sun_direction.y + horizon_dip_sine
+    );
     float3 sky = sun_color * sun_intensity * phase_scatter * air_mass * 24.0f;
-    sky *= 0.35f + 0.65f * (1.0f - extinction);
+    sky *= (0.35f + 0.65f * (1.0f - extinction)) * atmosphere_density * solar_horizon_visibility;
 
     const float horizon = exp(-altitude / horizon_falloff);
-    sky += sun_color * sun_intensity * horizon * float3(0.018f, 0.011f, 0.006f);
+    sky += sun_color * sun_intensity * horizon * float3(0.018f, 0.011f, 0.006f) *
+        atmosphere_density * solar_horizon_visibility;
 
     const float disk_inner = cos(sun_radius * 0.55f);
     const float disk_outer = cos(sun_radius * 2.2f);
@@ -232,9 +397,19 @@ float3 vice_sky_radiance(float3 view_direction, constant SkyFrame& frame) {
 
     const float sun_height = clamp(sun_direction.y * 0.5f + 0.5f, 0.0f, 1.0f);
     const float3 ground = max(frame.ground_albedo.rgb, float3(0.0f)) *
-        sun_color * (0.12f + sun_intensity * 0.07f * sun_height);
-    const float sky_weight = smoothstep(-0.08f, 0.025f, view_direction.y);
-    return max(mix(ground, sky, sky_weight), float3(0.0f));
+        sun_color * (0.12f + sun_intensity * 0.07f * sun_height) * solar_horizon_visibility;
+    const float sky_weight = smoothstep(
+        -horizon_dip_sine - 0.08f,
+        -horizon_dip_sine + 0.025f,
+        view_direction.y
+    );
+    float3 radiance = mix(ground, sky, sky_weight);
+    radiance += vice_moon_radiance(view_direction, frame) * sky_weight;
+    if (frame.celestial_parameters.y > 0.001f) {
+        radiance += vice_procedural_stars(view_direction, frame) *
+            clamp(frame.celestial_parameters.y, 0.0f, 1.0f) * sky_weight;
+    }
+    return max(radiance, float3(0.0f));
 }
 
 float3 vice_sky_view_direction(SkyVertexOut input, constant SkyFrame& frame) {

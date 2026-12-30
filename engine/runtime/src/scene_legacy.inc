@@ -1501,9 +1501,33 @@ float runtime_atmosphere_transmittance(
     return runtime_atmosphere_height_transmittance(base, base, distance, settings);
 }
 
+float runtime_atmosphere_density_scale(
+    const float camera_altitude_m,
+    const RuntimeAtmosphereSettings& settings
+) noexcept {
+    const float altitude = std::isfinite(camera_altitude_m)
+        ? std::max(camera_altitude_m, 0.0F) : 0.0F;
+    const float scale_height = std::isfinite(settings.rayleigh_scale_height_m)
+        ? std::max(settings.rayleigh_scale_height_m, 1.0F) : 8'500.0F;
+    return std::clamp(std::exp(-altitude / scale_height), 0.0F, 1.0F);
+}
+
+float runtime_atmosphere_horizon_dip(
+    const float camera_altitude_m,
+    const RuntimeAtmosphereSettings& settings
+) noexcept {
+    const float altitude = std::isfinite(camera_altitude_m)
+        ? std::max(camera_altitude_m, 0.0F) : 0.0F;
+    const float radius = std::isfinite(settings.planetary_radius_m)
+        ? std::max(settings.planetary_radius_m, 1.0F) : 6'371'000.0F;
+    const float cosine = radius / (radius + altitude);
+    return std::acos(std::clamp(cosine, 0.0F, 1.0F));
+}
+
 math::Vec3 evaluate_runtime_sky_radiance(
     math::Vec3 view_direction,
     const RuntimeAtmosphereFrame& atmosphere,
+    const float camera_altitude_m,
     const bool include_sun_disk
 ) noexcept {
     constexpr float pi = 3.14159265358979323846F;
@@ -1521,6 +1545,8 @@ math::Vec3 evaluate_runtime_sky_radiance(
     const float g = std::clamp(settings.mie_anisotropy, 0.0F, 0.98F);
     const float sun_radius = std::max(settings.sun_angular_radius, 0.0001F);
     const float horizon_falloff = std::max(settings.horizon_falloff, 0.01F);
+    const float atmosphere_density = runtime_atmosphere_density_scale(camera_altitude_m, settings);
+    const float horizon_dip = runtime_atmosphere_horizon_dip(camera_altitude_m, settings);
     const float mu = std::clamp(math::dot(view_direction, sun_direction), -1.0F, 1.0F);
     const float rayleigh_phase = (3.0F / (16.0F * pi)) * (1.0F + mu * mu);
     const float mie_denominator = std::max(1.0F + g * g - 2.0F * g * mu, 0.0001F);
@@ -1538,7 +1564,12 @@ math::Vec3 evaluate_runtime_sky_radiance(
         1.0F
     );
     const float sun_disk = disk_t * disk_t * (3.0F - 2.0F * disk_t);
-    const float sky_t = std::clamp((view_direction.y + 0.08F) / 0.105F, 0.0F, 1.0F);
+    // A spherical planet lowers the visible horizon as the camera climbs.
+    const float sky_t = std::clamp(
+        (view_direction.y + std::sin(horizon_dip) + 0.08F) / 0.105F,
+        0.0F,
+        1.0F
+    );
     const float sky_weight = sky_t * sky_t * (3.0F - 2.0F * sky_t);
     const float sun_height = std::clamp(sun_direction.y * 0.5F + 0.5F, 0.0F, 1.0F);
 
@@ -1565,14 +1596,22 @@ math::Vec3 evaluate_runtime_sky_radiance(
         const float scatter =
             (beta_rayleigh[channel] * rayleigh_phase + beta_mie * mie_phase) *
             air_mass * 24.0F * (0.35F + 0.65F * (1.0F - extinction));
-        float sky = sun_color[channel] * sun_intensity * scatter;
+        const float solar_horizon_visibility = std::clamp(
+            (std::sin(horizon_dip) +
+             sun_direction.y + 0.12F) / 0.16F, 0.0F, 1.0F
+        );
+        const float solar_visibility_smooth = solar_horizon_visibility * solar_horizon_visibility *
+            (3.0F - 2.0F * solar_horizon_visibility);
+        float sky = sun_color[channel] * sun_intensity * scatter * atmosphere_density *
+            solar_visibility_smooth;
         const float horizon_tint = channel == 0U ? 0.018F : (channel == 1U ? 0.011F : 0.006F);
-        sky += sun_color[channel] * sun_intensity * horizon * horizon_tint;
+        sky += sun_color[channel] * sun_intensity * horizon * horizon_tint * atmosphere_density *
+            solar_visibility_smooth;
         if (include_sun_disk) {
             sky += sun_color[channel] * sun_intensity * sun_disk * 7.5F;
         }
         const float ground_radiance = ground[channel] * sun_color[channel] *
-            (0.12F + sun_intensity * 0.07F * sun_height);
+            (0.12F + sun_intensity * 0.07F * sun_height) * solar_visibility_smooth;
         output[channel] = std::max(
             ground_radiance + (sky - ground_radiance) * sky_weight,
             0.0F
@@ -1585,14 +1624,22 @@ math::Vec3 evaluate_runtime_sky_radiance(
     math::Vec3 view_direction,
     const RuntimeAtmosphereFrame& atmosphere
 ) noexcept {
-    return evaluate_runtime_sky_radiance(view_direction, atmosphere, true);
+    return evaluate_runtime_sky_radiance(view_direction, atmosphere, 0.0F, true);
+}
+
+math::Vec3 evaluate_runtime_sky_radiance(
+    math::Vec3 view_direction,
+    const RuntimeAtmosphereFrame& atmosphere,
+    const float camera_altitude_m
+) noexcept {
+    return evaluate_runtime_sky_radiance(view_direction, atmosphere, camera_altitude_m, true);
 }
 
 math::Vec3 evaluate_runtime_sky_lighting_radiance(
     math::Vec3 view_direction,
     const RuntimeAtmosphereFrame& atmosphere
 ) noexcept {
-    return evaluate_runtime_sky_radiance(view_direction, atmosphere, false);
+    return evaluate_runtime_sky_radiance(view_direction, atmosphere, 0.0F, false);
 }
 
 std::vector<RuntimeReflectionProbe> collect_runtime_reflection_probes(const world::World& world) {
@@ -2263,6 +2310,7 @@ std::optional<RuntimeCameraView> primary_camera_view(
 
 struct RuntimeSceneRenderer::State {
     std::filesystem::path builtin_shader_root;
+    RuntimeAstronomySettings astronomy_settings{};
     struct MeshGpu {
         std::unique_ptr<render::Buffer> vertices;
         std::unique_ptr<render::Buffer> indices;
@@ -3321,6 +3369,19 @@ bool RuntimeSceneRenderer::resize(
     return true;
 }
 
+bool RuntimeSceneRenderer::set_astronomy_settings(
+    RuntimeAstronomySettings settings,
+    std::string* const diagnostics
+) {
+    if (state_ == nullptr || !runtime_astronomy_settings_valid(settings)) {
+        set_diagnostics(diagnostics, "Runtime astronomy requires a finite epoch and latitude/longitude within their valid ranges.");
+        return false;
+    }
+    state_->astronomy_settings = settings;
+    if (diagnostics != nullptr) diagnostics->clear();
+    return true;
+}
+
 void RuntimeSceneRenderer::set_background_blur_pixels(float pixels) noexcept {
     if (state_) {
         state_->background_blur_pixels = std::isfinite(pixels) ? std::clamp(pixels, 0.0F, 6.0F) : 0.0F;
@@ -3863,22 +3924,57 @@ bool RuntimeSceneRenderer::render_legacy(
         (shadow_view.has_value() && runtime_directional_shadow_requires_depth_prepass(directional_shadow_path)) ||
         detail::runtime_ray_ambient_occlusion_needs_camera_depth_prepass() ||
         detail::runtime_reflection_surface_guide_needs_camera_depth_prepass(state_->device);
+    const float camera_world_height_m = static_cast<float>(std::max(
+        camera_global_position.y, 0.0
+    ));
+    auto celestial = evaluate_runtime_celestial_frame(
+        world.world_clock().ticks, state_->astronomy_settings, camera_world_height_m
+    );
     auto runtime_lights = authored_lights;
-    // An authored HDR environment can intentionally be the only light source.
-    // Do not inject an unshadowed demo sun into those worlds.
-    if (runtime_lights.empty() && !global_environment.authored) {
+    const bool has_authored_directional = std::ranges::any_of(runtime_lights,
+        [](const RuntimeLight& light) {
+            return light.light.enabled && light.light.type == world::LightType::directional &&
+                   light.light.intensity > 0.0F;
+        });
+    // The simulation clock owns the default solar ephemeris. An authored
+    // directional light remains authoritative, and an authored HDR sky remains
+    // the only sky source.
+    if (!global_environment.authored && !has_authored_directional) {
+        RuntimeAtmosphereSettings planetary_atmosphere_settings;
+        planetary_atmosphere_settings.planetary_radius_m =
+            static_cast<float>(state_->astronomy_settings.planetary_radius_m);
+        planetary_atmosphere_settings.rayleigh_scale_height_m =
+            static_cast<float>(state_->astronomy_settings.atmospheric_scale_height_m);
+        const float solar_horizon = std::sin(runtime_atmosphere_horizon_dip(
+            camera_world_height_m, planetary_atmosphere_settings
+        ));
+        const bool sun_above_planet_horizon = celestial.sun_direction.y + solar_horizon > 0.0F;
         runtime_lights.push_back(RuntimeLight{
             .light = world::Light{
                 .type = world::LightType::directional,
                 .color = {1.0F, 0.952381F, 0.880952F},
                 .intensity = 4.2F,
                 .range = 0.0F,
-                .enabled = true,
+                .enabled = sun_above_planet_horizon,
             },
-            .direction = {-0.431934F, -0.863868F, -0.259161F},
+            .direction = {
+                -celestial.sun_direction.x,
+                -celestial.sun_direction.y,
+                -celestial.sun_direction.z,
+            },
         });
     }
     auto atmosphere = runtime_atmosphere_frame(runtime_lights);
+    atmosphere.settings.planetary_radius_m = static_cast<float>(state_->astronomy_settings.planetary_radius_m);
+    atmosphere.settings.rayleigh_scale_height_m =
+        static_cast<float>(state_->astronomy_settings.atmospheric_scale_height_m);
+    if (!global_environment.authored && !has_authored_directional) {
+        // Preserve the ephemeris for the visible sky even while the direct
+        // world-light component is disabled below the local planetary limb.
+        atmosphere.sun_direction = celestial.sun_direction;
+        atmosphere.sun_color = {1.0F, 0.952381F, 0.880952F};
+        atmosphere.sun_intensity = 4.2F;
+    }
     // The camera's resolved global sky, never a local reflection volume, owns transport.
     if (global_environment.authored && global_environment.aerial_density_per_meter)
         atmosphere.settings.aerial_density = *global_environment.aerial_density_per_meter;
@@ -3891,12 +3987,33 @@ bool RuntimeSceneRenderer::render_legacy(
         // is reserved for worlds without an authored sky.
         atmosphere.sun_intensity = 0.0F;
     }
+    const float camera_altitude_m = static_cast<float>(std::max(
+        camera_global_position.y - static_cast<double>(atmosphere.settings.fog_base_height), 0.0
+    ));
     if (!state_->environment.sync_procedural_sky(atmosphere, diagnostics)) {
         return false;
     }
     if (!global_environment.authored) {
         global_environment = state_->environment.binding();
     }
+    const float sun_altitude_radians = std::asin(std::clamp(
+        atmosphere.sun_direction.y, -1.0F, 1.0F
+    ));
+    const float night_visibility = std::clamp(
+        (-sun_altitude_radians - 0.10471976F) / 0.20943952F, 0.0F, 1.0F
+    );
+    const float night_smooth = night_visibility * night_visibility *
+        (3.0F - 2.0F * night_visibility);
+    const float atmospheric_density = runtime_atmosphere_density_scale(
+        camera_altitude_m, atmosphere.settings
+    );
+    const float space_t = std::clamp((atmospheric_density - 0.001F) / 0.009F, 0.0F, 1.0F);
+    const float space_visibility = 1.0F - space_t * space_t * (3.0F - 2.0F * space_t);
+    celestial.star_visibility = std::max(night_smooth, space_visibility);
+    const float sun_moon_alignment = std::clamp(
+        math::dot(atmosphere.sun_direction, celestial.moon_direction), -1.0F, 1.0F
+    );
+    celestial.moon_illumination = 0.5F * (1.0F - sun_moon_alignment);
     const auto point_receivers = runtime_visibility_frustum(
         runtime_camera.forward, runtime_camera.up, runtime_camera.camera.vertical_fov_radians,
         runtime_camera.aspect_ratio, runtime_camera.camera.near_plane, runtime_camera.camera.far_plane
@@ -5323,6 +5440,24 @@ bool RuntimeSceneRenderer::render_legacy(
     sky_constants.ground_albedo[3] = 1.0F;
     sky_constants.background_parameters[0] = global_environment.rotation_radians;
     sky_constants.background_parameters[1] = global_environment.background_intensity;
+    // Compute these once per frame. The sky shader only receives two scalar
+    // terms, avoiding per-pixel exponentials or any additional GPU passes.
+    sky_constants.background_parameters[2] =
+        runtime_atmosphere_density_scale(camera_altitude_m, atmosphere.settings);
+    sky_constants.background_parameters[3] = std::sin(
+        runtime_atmosphere_horizon_dip(camera_altitude_m, atmosphere.settings)
+    );
+    sky_constants.celestial_moon_direction_illumination[0] = celestial.moon_direction.x;
+    sky_constants.celestial_moon_direction_illumination[1] = celestial.moon_direction.y;
+    sky_constants.celestial_moon_direction_illumination[2] = celestial.moon_direction.z;
+    sky_constants.celestial_moon_direction_illumination[3] =
+        global_environment.authored ? 0.0F : celestial.moon_illumination;
+    sky_constants.celestial_star_transform[0] = celestial.sin_latitude;
+    sky_constants.celestial_star_transform[1] = celestial.cos_latitude;
+    sky_constants.celestial_star_transform[2] = celestial.sin_local_sidereal;
+    sky_constants.celestial_star_transform[3] = celestial.cos_local_sidereal;
+    sky_constants.celestial_parameters[0] = celestial.moon_angular_radius_radians;
+    sky_constants.celestial_parameters[1] = global_environment.authored ? 0.0F : celestial.star_visibility;
     if (!state_->sky_constants->write(0U, std::as_bytes(std::span{&sky_constants, 1}))) {
         set_diagnostics(diagnostics, "VICE Runtime could not update sky/atmosphere constants.");
         return false;
