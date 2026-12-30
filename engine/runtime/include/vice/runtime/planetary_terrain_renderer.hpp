@@ -24,6 +24,7 @@ struct PlanetaryTerrainRenderSettings {
 // separate constant buffer (b1 / Metal buffer 1). Layout matches the PBR
 // scene frame weather block so terrain receives the same cloud shadow.
 struct PlanetaryTerrainWeather {
+    RenderQualityTier atmosphere_tier = RenderQualityTier::medium;
     std::array<float, 4> cloud_shadow_parameters{};
     std::array<float, 4> cloud_shadow_animation{};
     std::array<float, 4> cloud_shadow_camera{};
