@@ -598,7 +598,7 @@ float4 vice_planetary_terrain_fs(PlanetaryTerrainVertexOut input) : SV_Target0 {
 
     float3 transmittance = 1.0;
     float3 in_scattering = 0.0;
-    if (spherical) {
+    if (spherical && sky_irradiance.w < 0.5) {
         const float camera_altitude = max(length(weather_planet_center.xyz) - planet_radius, 0.0);
         const float3 camera_up = normalize(-weather_planet_center.xyz);
         const float3 ray = normalize(world_position);
@@ -616,8 +616,20 @@ float4 vice_planetary_terrain_fs(PlanetaryTerrainVertexOut input) : SV_Target0 {
         in_scattering = multiple * max(sun_color_ambient.rgb, 0.0) *
             (1.0 - transmittance) * max(sun_direction_intensity.w, 0.0);
     } else {
-        transmittance = exp(-length(input.camera_position) *
-            max(weather_environment_parameters.y, 0.1) * 0.000002);
+        const float camera_altitude = spherical
+            ? max(length(weather_planet_center.xyz) - planet_radius, 0.0)
+            : max(terrain_height, 0.0);
+        const float rayleigh_density = exp(-camera_altitude / 8500.0);
+        const float mie_density = exp(-camera_altitude / 1200.0) *
+            clamp(weather_environment_parameters.y / 2.0, 0.25, 8.0);
+        const float ozone_delta = (camera_altitude - 25000.0) / 15000.0;
+        const float ozone_density = exp(-0.5 * ozone_delta * ozone_delta);
+        const float extinction = 5.8e-6 * rayleigh_density +
+            2.1e-5 * mie_density + 6.5e-7 * ozone_density;
+        const float optical_depth = min(length(input.camera_position) * extinction, 80.0);
+        transmittance = exp(-optical_depth);
+        in_scattering = max(sky_irradiance.rgb, 0.0) *
+            (1.0 - transmittance) * 0.35 * max(sun_direction_intensity.w, 0.0);
     }
     const float3 terrain_radiance = max((direct + ambient) * transmittance + in_scattering, 0.0);
     const float4 cloud = terrain_cloud_volume.Load(int3(int2(input.position.xy), 0));
@@ -1060,7 +1072,7 @@ fragment float4 vice_planetary_terrain_fs(
         max(weather.sky_irradiance.rgb, float3(0.0f)) * mix(0.65f, 1.20f, hemisphere);
     float3 transmittance = 1.0f;
     float3 in_scattering = 0.0f;
-    if (spherical) {
+    if (spherical && weather.sky_irradiance.w < 0.5f) {
         const float camera_altitude = max(length(weather.weather_planet_center.xyz) - planet_radius, 0.0f);
         const float3 camera_up = normalize(-weather.weather_planet_center.xyz);
         const float3 ray = normalize(world_position);
@@ -1078,8 +1090,20 @@ fragment float4 vice_planetary_terrain_fs(
         in_scattering = multiple * max(frame.sun_color_ambient.rgb, float3(0.0f)) *
             (1.0f - transmittance) * max(frame.sun_direction_intensity.w, 0.0f);
     } else {
-        transmittance = exp(-length(input.camera_position) *
-            max(weather.weather_environment_parameters.y, 0.1f) * 0.000002f);
+        const float camera_altitude = spherical
+            ? max(length(weather.weather_planet_center.xyz) - planet_radius, 0.0f)
+            : max(terrain_height, 0.0f);
+        const float rayleigh_density = exp(-camera_altitude / 8500.0f);
+        const float mie_density = exp(-camera_altitude / 1200.0f) *
+            clamp(weather.weather_environment_parameters.y / 2.0f, 0.25f, 8.0f);
+        const float ozone_delta = (camera_altitude - 25000.0f) / 15000.0f;
+        const float ozone_density = exp(-0.5f * ozone_delta * ozone_delta);
+        const float extinction = 5.8e-6f * rayleigh_density +
+            2.1e-5f * mie_density + 6.5e-7f * ozone_density;
+        const float optical_depth = min(length(input.camera_position) * extinction, 80.0f);
+        transmittance = exp(-optical_depth);
+        in_scattering = max(weather.sky_irradiance.rgb, float3(0.0f)) *
+            (1.0f - transmittance) * 0.35f * max(frame.sun_direction_intensity.w, 0.0f);
     }
     const float3 terrain_radiance = max((direct + ambient) * transmittance + in_scattering, float3(0.0f));
     const float4 cloud = cloud_volume.read(uint2(input.position.xy));
