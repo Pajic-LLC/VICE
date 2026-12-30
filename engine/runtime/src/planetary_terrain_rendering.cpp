@@ -1,6 +1,7 @@
 #include <vice/runtime/planetary_terrain_rendering.hpp>
 
 #include <algorithm>
+#include <array>
 #include <bit>
 #include <cmath>
 #include <cstddef>
@@ -142,9 +143,6 @@ RuntimePlanetaryTerrainMeshBuildResult build_runtime_planetary_terrain_mesh(
 
     render::MeshAsset asset;
     asset.version = render::mesh_asset_format_version_v7;
-    const world::ResourceId resource{tile_persistent_id(mesh.tile, 0x5649434554455252ULL)};
-    const auto stable = resource.value.bytes();
-    asset.stable_id = stable;
     asset.vertices.reserve(mesh.vertices.size());
     global_positions.reserve(mesh.vertices.size());
 
@@ -210,6 +208,10 @@ RuntimePlanetaryTerrainMeshBuildResult build_runtime_planetary_terrain_mesh(
     hash_asset(fingerprint, asset);
     if (fingerprint == 0U) fingerprint = 1U;
     asset.source_fingerprint = fingerprint;
+    const world::ResourceId resource{
+        tile_persistent_id(mesh.tile, 0x564943455245534fULL ^ fingerprint)
+    };
+    asset.stable_id = resource.value.bytes();
 
     const world::PersistentId entity = tile_persistent_id(mesh.tile, 0x56494345454e5459ULL);
     result.record = CookedMeshRecord{
