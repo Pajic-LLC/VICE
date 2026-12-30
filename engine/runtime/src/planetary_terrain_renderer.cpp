@@ -405,7 +405,7 @@ void set_diagnostics(std::string* const diagnostics, std::string message) {
     if (!world::planetary_body_desc_valid(body) ||
         pose.body_id != body.id || pose.center != body.center ||
         !world::planetary_quaternion_valid(pose.body_to_global) ||
-        !finite(camera.camera_position) || !finite(camera.clip_from_camera) ||
+        !world::finite(camera.camera_position) || !finite(camera.clip_from_camera) ||
         !valid_rotation_matrix(camera.world_to_camera_rotation)) {
         diagnostics = "Invalid body pose or camera frame for planetary terrain transform.";
         return false;
