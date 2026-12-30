@@ -9,7 +9,7 @@
 
 #define CHECK(condition) do { \
     if (!(condition)) { \
-        std::cerr << "Failed line " << __LINE__ << ": " #condition << '\\n'; \
+        std::cerr << "Failed line " << __LINE__ << ": " #condition << '\n'; \
         return __LINE__; \
     } \
 } while (false)
@@ -130,6 +130,6 @@ int main() {
     ));
     CHECK(hazier.transmittance != medium.transmittance);
 
-    std::cout << "planetary atmosphere LUT, aerial distance, cloud depth and tier checks passed\\n";
+    std::cout << "planetary atmosphere LUT, aerial distance, cloud depth and tier checks passed\n";
     return 0;
 }
