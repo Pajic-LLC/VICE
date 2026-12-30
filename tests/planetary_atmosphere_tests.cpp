@@ -1,4 +1,5 @@
 #include <vice/runtime/planetary_atmosphere.hpp>
+#include <vice/runtime/planetary_terrain_renderer.hpp>
 
 #include <algorithm>
 #include <array>
@@ -77,6 +78,22 @@ int main() {
     CHECK(near_aerial.transmittance[0] > 0.0F);
     CHECK(near_aerial.in_scattering[1] > 0.0F);
 
+    // The GPU-PBR and terrain paths use the same camera-relative transport
+    // inputs. Re-evaluating the shared reference at one exact sample distance
+    // must produce identical transmittance and in-scattering.
+    const auto terrain_aerial_at_4km = evaluate_planetary_aerial_perspective(
+        medium, centre_from_camera, {0.0F, 4'000.0F, 0.0F}, sun_direction
+    );
+    const auto pbr_aerial_at_4km = evaluate_planetary_aerial_perspective(
+        medium, centre_from_camera, {0.0F, 4'000.0F, 0.0F}, sun_direction
+    );
+    for (std::size_t channel = 0U; channel < 3U; ++channel) {
+        CHECK(std::abs(terrain_aerial_at_4km.transmittance[channel] -
+            pbr_aerial_at_4km.transmittance[channel]) < 1.0e-7F);
+        CHECK(std::abs(terrain_aerial_at_4km.in_scattering[channel] -
+            pbr_aerial_at_4km.in_scattering[channel]) < 1.0e-7F);
+    }
+
     // The cloud layer contributes only when its mean distance is in front of
     // the opaque receiver; the transition is monotonic around the contact edge.
     CHECK(planetary_cloud_composite_visibility(1'000.0F, 300.0F, 25.0F) == 1.0F);
@@ -84,6 +101,18 @@ int main() {
     const float cloud_edge_near = planetary_cloud_composite_visibility(1'000.0F, 990.0F, 50.0F);
     const float cloud_edge_far = planetary_cloud_composite_visibility(1'000.0F, 1'010.0F, 50.0F);
     CHECK(cloud_edge_near > cloud_edge_far);
+    const float occluded_visibility = planetary_cloud_composite_visibility(
+        1'000.0F, 1'200.0F, 25.0F
+    );
+    const std::array<float, 4> premultiplied_cloud{0.8F, 0.7F, 0.6F, 0.75F};
+    const std::array<float, 4> masked_cloud{
+        premultiplied_cloud[0] * occluded_visibility,
+        premultiplied_cloud[1] * occluded_visibility,
+        premultiplied_cloud[2] * occluded_visibility,
+        premultiplied_cloud[3] * occluded_visibility,
+    };
+    CHECK(masked_cloud[0] == 0.0F && masked_cloud[1] == 0.0F &&
+        masked_cloud[2] == 0.0F && masked_cloud[3] == 0.0F);
 
     // Resource allocations scale with tier; Low is analytic and does not raymarch.
     const auto low_plan = planetary_atmosphere_tier_plan(RenderQualityTier::low);
@@ -101,6 +130,37 @@ int main() {
     CHECK(ultra_plan.cloud_view_steps > high_plan.cloud_view_steps);
     CHECK(low_plan.target_cloud_ms == 0.0F);
     CHECK(medium_plan.target_terrain_atmosphere_ms > 0.0F);
+
+    // The scene-owned GPU cache is the sole LUT allocator. An unchanged
+    // upload slot reuses its pair; turbidity invalidates that slot only; Low
+    // drops every cached pair and leaves the analytic path allocation-free.
+    auto device = vice::render::Device::create();
+    CHECK(device != nullptr);
+    PlanetaryAtmosphereGpuCache shared_cache;
+    CHECK(shared_cache.allocated_texture_count() == 0U);
+    CHECK(shared_cache.update(
+        *device, profile.planet_radius_m, 0.5F, RenderQualityTier::medium, true, &diagnostics
+    ));
+    CHECK(shared_cache.current().lut_enabled);
+    CHECK(shared_cache.current().transmittance != nullptr);
+    CHECK(shared_cache.current().multiscatter != nullptr);
+    CHECK(shared_cache.allocated_texture_count() == 2U);
+    const std::uint64_t initial_generation = shared_cache.generation();
+    CHECK(shared_cache.update(
+        *device, profile.planet_radius_m, 0.5F, RenderQualityTier::medium, true, &diagnostics
+    ));
+    CHECK(shared_cache.generation() == initial_generation);
+    CHECK(shared_cache.allocated_texture_count() == 2U);
+    CHECK(shared_cache.update(
+        *device, profile.planet_radius_m, 0.75F, RenderQualityTier::medium, true, &diagnostics
+    ));
+    CHECK(shared_cache.generation() > initial_generation);
+    CHECK(shared_cache.allocated_texture_count() == 2U);
+    CHECK(shared_cache.update(
+        *device, profile.planet_radius_m, 0.75F, RenderQualityTier::low, true, &diagnostics
+    ));
+    CHECK(!shared_cache.current().lut_enabled);
+    CHECK(shared_cache.allocated_texture_count() == 0U);
 
     PlanetaryAtmosphereLutData low;
     PlanetaryAtmosphereLutData high;

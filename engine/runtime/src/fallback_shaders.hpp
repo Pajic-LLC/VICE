@@ -12,12 +12,15 @@ inline constexpr std::array fallback_fragment_resources{
     render::ShaderResourceBindingDesc{.register_class=render::ShaderRegisterClass::sampler, .binding=1, .space=0, .count=1, .unbounded=false},
 };
 inline constexpr auto fallback_environment_fragment_resources = [] {
-    std::array<render::ShaderResourceBindingDesc, fallback_fragment_resources.size() + 5> bindings{};
+    std::array<render::ShaderResourceBindingDesc, fallback_fragment_resources.size() + 8> bindings{};
     for (std::size_t i = 0; i < fallback_fragment_resources.size(); ++i) bindings[i] = fallback_fragment_resources[i];
     bindings[fallback_fragment_resources.size()] = {.register_class=render::ShaderRegisterClass::shader_resource,.binding=7,.space=0,.count=1,.unbounded=false};
     bindings[fallback_fragment_resources.size() + 1] = {.register_class=render::ShaderRegisterClass::shader_resource,.binding=8,.space=0,.count=1,.unbounded=false};
     bindings[fallback_fragment_resources.size() + 2] = {.register_class=render::ShaderRegisterClass::shader_resource,.binding=9,.space=0,.count=1,.unbounded=false};
     bindings[fallback_fragment_resources.size() + 3] = {.register_class=render::ShaderRegisterClass::shader_resource,.binding=10,.space=0,.count=1,.unbounded=false};
+    bindings[fallback_fragment_resources.size() + 4] = {.register_class=render::ShaderRegisterClass::shader_resource,.binding=11,.space=0,.count=1,.unbounded=false};
+    bindings[fallback_fragment_resources.size() + 5] = {.register_class=render::ShaderRegisterClass::shader_resource,.binding=12,.space=0,.count=1,.unbounded=false};
+    bindings[fallback_fragment_resources.size() + 6] = {.register_class=render::ShaderRegisterClass::shader_resource,.binding=13,.space=0,.count=1,.unbounded=false};
     bindings.back() = {.register_class=render::ShaderRegisterClass::sampler,.binding=2,.space=0,.count=1,.unbounded=false};
     return bindings;
 }();
@@ -60,6 +63,9 @@ Texture2D<float4> fallback_environment_irradiance : register(t7);
 Texture2D<float4> fallback_environment_specular : register(t8);
 Texture2D<float4> fallback_environment_brdf : register(t9);
 Texture2D<float4> screen_space_reflection_radiance : register(t10);
+Texture2D<float4> fallback_atmosphere_transmittance : register(t11);
+Texture2D<float4> fallback_atmosphere_multiscatter : register(t12);
+Texture2D<float4> fallback_cloud_volume : register(t13);
 SamplerState fallback_environment_sampler : register(s2);
 struct VertexIn { float3 position : POSITION0; float3 color : COLOR0; float3 normal : NORMAL0; };
 struct VertexOut { float4 position : SV_Position; float3 color : COLOR0; float3 normal : TEXCOORD0; float3 world : TEXCOORD1; };
@@ -344,6 +350,20 @@ float vice_cloud_shadow_visibility(float3 world_position, float3 sun_direction) 
     return saturate(1.0 - density * saturate(cloud_shadow_parameters.y));
 }
 
+float3 vice_fallback_atmosphere_lut_sample(
+    Texture2D<float4> lut, float altitude_m, float zenith_mu
+) {
+    uint width, height;
+    lut.GetDimensions(width, height);
+    const float2 p = float2(saturate(zenith_mu * 0.5 + 0.5), saturate(altitude_m / 80000.0)) *
+        float2(max(width, 1u) - 1u, max(height, 1u) - 1u);
+    const int2 a = int2(floor(p));
+    const int2 b = min(a + 1, int2(max((int)width - 1, 0), max((int)height - 1, 0)));
+    const float2 f = frac(p);
+    return lerp(lerp(lut.Load(int3(a, 0)).rgb, lut.Load(int3(b.x, a.y, 0)).rgb, f.x),
+        lerp(lut.Load(int3(a.x, b.y, 0)).rgb, lut.Load(int3(b, 0)).rgb, f.x), f.y);
+}
+
 float4 vice_runtime_mesh_fs(VertexOut input) : SV_Target0 {
     float3 n=normalize(input.normal);
     float3 v=normalize(camera_position.xyz-input.world);
@@ -417,7 +437,8 @@ float4 vice_runtime_mesh_fs(VertexOut input) : SV_Target0 {
     const float3 camera_relative = input.world - camera_position.xyz;
     const float distance_to_camera = length(camera_relative);
     const float density = max(light_metadata.y, 0.0);
-    if (density > 0.0 && distance_to_camera > 0.0001) {
+    if (density > 0.0 && distance_to_camera > 0.0001 &&
+        weather_planet_center.w < 0.5) {
         const float falloff = max(light_metadata.z, 0.0);
         float optical = density * distance_to_camera;
         if (falloff > 0.000001) {
@@ -443,6 +464,87 @@ float4 vice_runtime_mesh_fs(VertexOut input) : SV_Target0 {
         const float mie = pow(mu, 8.0);
         const float3 aerial = sun_color * sun_intensity * (0.035 + 0.055 * mie) * float3(0.72, 0.80, 0.95);
         surface = surface * transmittance + aerial * (1.0 - transmittance);
+    }
+    if (weather_planet_center.w > 0.5 && distance_to_camera > 0.0001) {
+        const float radius = max(weather_environment_parameters.w, 100000.0);
+        const float camera_altitude = max(length(weather_planet_center.xyz) - radius, 0.0);
+        const float3 point_from_centre = camera_relative - weather_planet_center.xyz;
+        const float point_altitude = max(length(point_from_centre) - radius, 0.0);
+        const float3 ray = normalize(camera_relative);
+        const float3 camera_up = normalize(-weather_planet_center.xyz);
+        const float3 local_up = normalize(point_from_centre);
+        const float turbidity = clamp((1.0 + 7.0 * saturate(weather_environment_parameters.y)), 0.25, 8.0);
+        float3 sun_direction = float3(0.431934, 0.863868, 0.259161);
+        float3 sun_color = float3(1.0, 0.952381, 0.880952);
+        float sun_intensity = 4.2;
+        for (uint i = 0; i < (uint)light_metadata.x; ++i) {
+            if (lights[i].position_or_direction.w < 0.5) {
+                sun_direction = normalize(-lights[i].position_or_direction.xyz);
+                sun_color = max(lights[i].color_intensity.rgb, 0.0);
+                sun_intensity = max(lights[i].color_intensity.a, 0.0);
+                break;
+            }
+        }
+        if (cloud_shadow_camera.w >= 0.5) {
+            const float3 from_camera = vice_fallback_atmosphere_lut_sample(
+                fallback_atmosphere_transmittance, camera_altitude, dot(ray, camera_up));
+            const float3 to_point = vice_fallback_atmosphere_lut_sample(
+                fallback_atmosphere_transmittance, point_altitude, dot(ray, local_up));
+            const float3 air_transmittance = saturate(from_camera / max(to_point, 0.0001));
+            const float mean_altitude = max(0.5 * (camera_altitude + point_altitude), 0.0);
+            const float rayleigh_density = exp(-mean_altitude / 8500.0);
+            const float mie_density = exp(-mean_altitude / 1200.0) * turbidity;
+            const float ozone_delta = (mean_altitude - 25000.0) / 15000.0;
+            const float ozone_density = exp(-0.5 * ozone_delta * ozone_delta);
+            const float3 beta_rayleigh = float3(5.8e-6, 1.35e-5, 3.31e-5) * rayleigh_density;
+            const float3 beta_mie = float3(2.1e-5, 2.1e-5, 2.1e-5) * mie_density;
+            const float3 beta_ozone = float3(0.72, 1.0, 0.18) * (6.5e-7 * ozone_density);
+            const float3 extinction = beta_rayleigh + beta_mie + beta_ozone;
+            const float mu = clamp(dot(ray, sun_direction), -1.0, 1.0);
+            const float rayleigh_phase = (3.0 / (16.0 * VICE_PI)) * (1.0 + mu * mu);
+            const float mie_g = 0.76;
+            const float mie_denominator = max(1.0 + mie_g * mie_g - 2.0 * mie_g * mu, 0.0001);
+            const float mie_phase = ((1.0 - mie_g * mie_g) / (4.0 * VICE_PI)) /
+                pow(mie_denominator, 1.5);
+            const float3 single_scattering = (beta_rayleigh * rayleigh_phase +
+                beta_mie * mie_phase) / max(extinction, float3(1.0e-8, 1.0e-8, 1.0e-8));
+            const float solar_visibility = smoothstep(-0.06, 0.025, dot(sun_direction, local_up));
+            const float3 multiple = vice_fallback_atmosphere_lut_sample(
+                fallback_atmosphere_multiscatter, camera_altitude, dot(sun_direction, camera_up));
+            const float3 in_scattering =
+                single_scattering * sun_color * sun_intensity *
+                    (1.0 - air_transmittance) * solar_visibility +
+                multiple * sun_color * (1.0 - air_transmittance) * sun_intensity;
+            surface = surface * air_transmittance + in_scattering;
+        } else {
+            // Low tier remains analytic and does not allocate or sample LUTs.
+            const float mean_altitude = max(0.5 * (camera_altitude + point_altitude), 0.0);
+            const float rayleigh_density = exp(-mean_altitude / 8500.0);
+            const float mie_density = exp(-mean_altitude / 1200.0) * turbidity;
+            const float ozone_delta = (mean_altitude - 25000.0) / 15000.0;
+            const float ozone_density = exp(-0.5 * ozone_delta * ozone_delta);
+            const float3 beta_rayleigh = float3(5.8e-6, 1.35e-5, 3.31e-5) * rayleigh_density;
+            const float3 beta_mie = float3(2.1e-5, 2.1e-5, 2.1e-5) * mie_density;
+            const float3 beta_ozone = float3(0.72, 1.0, 0.18) * (6.5e-7 * ozone_density);
+            const float3 extinction = beta_rayleigh + beta_mie + beta_ozone;
+            const float3 air_transmittance = exp(-min(extinction * distance_to_camera, 80.0));
+            const float mu = clamp(dot(ray, sun_direction), -1.0, 1.0);
+            const float rayleigh_phase = (3.0 / (16.0 * VICE_PI)) * (1.0 + mu * mu);
+            const float mie_g = 0.76;
+            const float mie_denominator = max(1.0 + mie_g * mie_g - 2.0 * mie_g * mu, 0.0001);
+            const float mie_phase = ((1.0 - mie_g * mie_g) / (4.0 * VICE_PI)) /
+                pow(mie_denominator, 1.5);
+            const float3 scattering = beta_rayleigh * rayleigh_phase + beta_mie * mie_phase;
+            const float3 source = sun_color * sun_intensity * scattering /
+                max(extinction, float3(1.0e-8, 1.0e-8, 1.0e-8));
+            const float solar_visibility = smoothstep(-0.06, 0.025, dot(sun_direction, local_up));
+            surface = surface * air_transmittance +
+                source * (1.0 - air_transmittance) * solar_visibility;
+        }
+    }
+    if (cloud_shadow_camera.z >= 0.5) {
+        const float4 cloud = fallback_cloud_volume.Load(int3(int2(input.position.xy), 0));
+        surface = max(cloud.rgb, 0.0) + surface * (1.0 - saturate(cloud.a));
     }
     return float4(surface,1);
 }
@@ -756,7 +858,20 @@ float vice_cloud_shadow_visibility(float3 world_position, float3 sun_direction, 
     return clamp(1.0f - density * clamp(f.cloud_shadow_parameters.y, 0.0f, 1.0f), 0.0f, 1.0f);
 }
 
-fragment float4 vice_runtime_mesh_fs(VertexOut input [[stage_in]],constant SceneFrame& f [[buffer(0)]],depth2d<float> s0 [[texture(3)]],depth2d<float> s1 [[texture(4)]],depth2d<float> s2 [[texture(5)]],depth2d<float> s3 [[texture(6)]],sampler samp [[sampler(1)]], texture2d<float> env_irradiance [[texture(7)]], texture2d<float> env_specular [[texture(8)]], texture2d<float> env_brdf [[texture(9)]], texture2d<float> ssr_radiance [[texture(10)]], sampler env_sampler [[sampler(2)]]) {
+float3 vice_fallback_atmosphere_lut_sample(
+    texture2d<float, access::read> lut, float altitude_m, float zenith_mu
+) {
+    const float2 size = float2(lut.get_width(), lut.get_height());
+    const float2 p = float2(clamp(zenith_mu * 0.5f + 0.5f, 0.0f, 1.0f),
+        clamp(altitude_m / 80000.0f, 0.0f, 1.0f)) * (size - 1.0f);
+    const uint2 a = uint2(floor(p));
+    const uint2 b = min(a + 1U, uint2(lut.get_width() - 1U, lut.get_height() - 1U));
+    const float2 f = fract(p);
+    return mix(mix(lut.read(a).rgb, lut.read(uint2(b.x, a.y)).rgb, f.x),
+        mix(lut.read(uint2(a.x, b.y)).rgb, lut.read(b).rgb, f.x), f.y);
+}
+
+fragment float4 vice_runtime_mesh_fs(VertexOut input [[stage_in]],constant SceneFrame& f [[buffer(0)]],depth2d<float> s0 [[texture(3)]],depth2d<float> s1 [[texture(4)]],depth2d<float> s2 [[texture(5)]],depth2d<float> s3 [[texture(6)]],sampler samp [[sampler(1)]], texture2d<float> env_irradiance [[texture(7)]], texture2d<float> env_specular [[texture(8)]], texture2d<float> env_brdf [[texture(9)]], texture2d<float> ssr_radiance [[texture(10)]], texture2d<float, access::read> atmosphere_transmittance [[texture(11)]], texture2d<float, access::read> atmosphere_multiscatter [[texture(12)]], texture2d<float, access::read> cloud_volume [[texture(13)]], sampler env_sampler [[sampler(2)]]) {
     float3 n=normalize(input.normal);
     float3 v=normalize(f.camera_position.xyz-input.world);
     float3 albedo=input.color;
@@ -826,7 +941,8 @@ fragment float4 vice_runtime_mesh_fs(VertexOut input [[stage_in]],constant Scene
     const float3 camera_relative = input.world - f.camera_position.xyz;
     const float distance_to_camera = length(camera_relative);
     const float density = max(f.light_metadata.y, 0.0f);
-    if (density > 0.0f && distance_to_camera > 0.0001f) {
+    if (density > 0.0f && distance_to_camera > 0.0001f &&
+        f.weather_planet_center.w < 0.5f) {
         const float falloff = max(f.light_metadata.z, 0.0f);
         float optical = density * distance_to_camera;
         if (falloff > 0.000001f) {
@@ -852,6 +968,87 @@ fragment float4 vice_runtime_mesh_fs(VertexOut input [[stage_in]],constant Scene
         const float mie = pow(mu, 8.0f);
         const float3 aerial = sun_color * sun_intensity * (0.035f + 0.055f * mie) * float3(0.72f, 0.80f, 0.95f);
         surface = surface * transmittance + aerial * (1.0f - transmittance);
+    }
+    if (f.weather_planet_center.w > 0.5f && distance_to_camera > 0.0001f) {
+        const float radius = max(f.weather_environment_parameters.w, 100000.0f);
+        const float camera_altitude = max(length(f.weather_planet_center.xyz) - radius, 0.0f);
+        const float3 point_from_centre = camera_relative - f.weather_planet_center.xyz;
+        const float point_altitude = max(length(point_from_centre) - radius, 0.0f);
+        const float3 ray = normalize(camera_relative);
+        const float3 camera_up = normalize(-f.weather_planet_center.xyz);
+        const float3 local_up = normalize(point_from_centre);
+        const float turbidity = clamp((1.0f + 7.0f * clamp(f.weather_environment_parameters.y, 0.0f, 1.0f)), 0.25f, 8.0f);
+        float3 sun_direction = float3(0.431934f, 0.863868f, 0.259161f);
+        float3 sun_color = float3(1.0f, 0.952381f, 0.880952f);
+        float sun_intensity = 4.2f;
+        for (uint i = 0; i < uint(f.light_metadata.x); ++i) {
+            if (f.lights[i].position_or_direction.w < 0.5f) {
+                sun_direction = normalize(-f.lights[i].position_or_direction.xyz);
+                sun_color = max(f.lights[i].color_intensity.rgb, float3(0.0f));
+                sun_intensity = max(f.lights[i].color_intensity.a, 0.0f);
+                break;
+            }
+        }
+        if (f.cloud_shadow_camera.w >= 0.5f) {
+            const float3 from_camera = vice_fallback_atmosphere_lut_sample(
+                atmosphere_transmittance, camera_altitude, dot(ray, camera_up));
+            const float3 to_point = vice_fallback_atmosphere_lut_sample(
+                atmosphere_transmittance, point_altitude, dot(ray, local_up));
+            const float3 air_transmittance = clamp(from_camera / max(to_point, 0.0001f), 0.0f, 1.0f);
+            const float mean_altitude = max(0.5f * (camera_altitude + point_altitude), 0.0f);
+            const float rayleigh_density = exp(-mean_altitude / 8500.0f);
+            const float mie_density = exp(-mean_altitude / 1200.0f) * turbidity;
+            const float ozone_delta = (mean_altitude - 25000.0f) / 15000.0f;
+            const float ozone_density = exp(-0.5f * ozone_delta * ozone_delta);
+            const float3 beta_rayleigh = float3(5.8e-6f, 1.35e-5f, 3.31e-5f) * rayleigh_density;
+            const float3 beta_mie = float3(2.1e-5f) * mie_density;
+            const float3 beta_ozone = float3(0.72f, 1.0f, 0.18f) * (6.5e-7f * ozone_density);
+            const float3 extinction = beta_rayleigh + beta_mie + beta_ozone;
+            const float mu = clamp(dot(ray, sun_direction), -1.0f, 1.0f);
+            const float rayleigh_phase = (3.0f / (16.0f * VICE_PI)) * (1.0f + mu * mu);
+            const float mie_g = 0.76f;
+            const float mie_denominator = max(1.0f + mie_g * mie_g - 2.0f * mie_g * mu, 0.0001f);
+            const float mie_phase = ((1.0f - mie_g * mie_g) / (4.0f * VICE_PI)) /
+                pow(mie_denominator, 1.5f);
+            const float3 single_scattering = (beta_rayleigh * rayleigh_phase +
+                beta_mie * mie_phase) / max(extinction, float3(1.0e-8f));
+            const float solar_visibility = smoothstep(-0.06f, 0.025f, dot(sun_direction, local_up));
+            const float3 multiple = vice_fallback_atmosphere_lut_sample(
+                atmosphere_multiscatter, camera_altitude, dot(sun_direction, camera_up));
+            const float3 in_scattering =
+                single_scattering * sun_color * sun_intensity *
+                    (1.0f - air_transmittance) * solar_visibility +
+                multiple * sun_color * (1.0f - air_transmittance) * sun_intensity;
+            surface = surface * air_transmittance + in_scattering;
+        } else {
+            // Low tier remains analytic and does not allocate or sample LUTs.
+            const float mean_altitude = max(0.5f * (camera_altitude + point_altitude), 0.0f);
+            const float rayleigh_density = exp(-mean_altitude / 8500.0f);
+            const float mie_density = exp(-mean_altitude / 1200.0f) * turbidity;
+            const float ozone_delta = (mean_altitude - 25000.0f) / 15000.0f;
+            const float ozone_density = exp(-0.5f * ozone_delta * ozone_delta);
+            const float3 beta_rayleigh = float3(5.8e-6f, 1.35e-5f, 3.31e-5f) * rayleigh_density;
+            const float3 beta_mie = float3(2.1e-5f) * mie_density;
+            const float3 beta_ozone = float3(0.72f, 1.0f, 0.18f) * (6.5e-7f * ozone_density);
+            const float3 extinction = beta_rayleigh + beta_mie + beta_ozone;
+            const float3 air_transmittance = exp(-min(extinction * distance_to_camera, float3(80.0f)));
+            const float mu = clamp(dot(ray, sun_direction), -1.0f, 1.0f);
+            const float rayleigh_phase = (3.0f / (16.0f * VICE_PI)) * (1.0f + mu * mu);
+            const float mie_g = 0.76f;
+            const float mie_denominator = max(1.0f + mie_g * mie_g - 2.0f * mie_g * mu, 0.0001f);
+            const float mie_phase = ((1.0f - mie_g * mie_g) / (4.0f * VICE_PI)) /
+                pow(mie_denominator, 1.5f);
+            const float3 scattering = beta_rayleigh * rayleigh_phase + beta_mie * mie_phase;
+            const float3 source = sun_color * sun_intensity * scattering /
+                max(extinction, float3(1.0e-8f));
+            const float solar_visibility = smoothstep(-0.06f, 0.025f, dot(sun_direction, local_up));
+            surface = surface * air_transmittance +
+                source * (1.0f - air_transmittance) * solar_visibility;
+        }
+    }
+    if (f.cloud_shadow_camera.z >= 0.5f) {
+        const float4 cloud = cloud_volume.read(uint2(input.position.xy));
+        surface = max(cloud.rgb, float3(0.0f)) + surface * (1.0f - clamp(cloud.a, 0.0f, 1.0f));
     }
     return float4(surface,1);
 }

@@ -126,6 +126,9 @@ Texture2D<float4> environment_brdf_2 : register(t24, space2);
 Texture2D<float> ray_ambient_occlusion_visibility_texture : register(t25, space2);
 Texture2D<float4> ray_reflection_radiance_texture : register(t26, space2);
 Texture2D<float4> ray_diffuse_gi_radiance_texture : register(t27, space2);
+Texture2D<float4> atmosphere_transmittance_lut : register(t34, space2);
+Texture2D<float4> atmosphere_multiscatter_lut : register(t35, space2);
+Texture2D<float4> scene_cloud_volume : register(t33, space2);
 SamplerState shadow_sampler : register(s0, space2);
 SamplerState environment_sampler : register(s1, space2);
 
@@ -431,6 +434,23 @@ float vice_height_fog_optical_depth(float camera_height, float surface_height, f
     return density * exp(-falloff * camera_relative_height) * (1.0 - exp(-scaled)) / scaled * distance;
 }
 
+float3 vice_pbr_atmosphere_lut_sample(
+    Texture2D<float4> lut, float altitude_m, float zenith_mu
+) {
+    uint width, height;
+    lut.GetDimensions(width, height);
+    const float2 p = float2(saturate(zenith_mu * 0.5 + 0.5),
+        saturate(altitude_m / 80000.0)) * float2(max(width, 1u) - 1u, max(height, 1u) - 1u);
+    const int2 a = int2(floor(p));
+    const int2 b = min(a + 1, int2(max((int)width - 1, 0), max((int)height - 1, 0)));
+    const float2 f = frac(p);
+    const float3 c00 = lut.Load(int3(a, 0)).rgb;
+    const float3 c10 = lut.Load(int3(b.x, a.y, 0)).rgb;
+    const float3 c01 = lut.Load(int3(a.x, b.y, 0)).rgb;
+    const float3 c11 = lut.Load(int3(b, 0)).rgb;
+    return lerp(lerp(c00, c10, f.x), lerp(c01, c11, f.x), f.y);
+}
+
 // Camera-relative spherical-atmosphere transport for opaque scene surfaces.
 // This analytic per-pixel path shares the terrain LUT's Rayleigh/Mie/ozone
 // coefficients and uses the local radial up vector at both segment endpoints.
@@ -445,32 +465,67 @@ void vice_planetary_opaque_aerial_transport(
     const float camera_altitude = max(camera_radius - radius, 0.0);
     const float3 point_from_centre = camera_relative - weather_planet_center.xyz;
     const float point_altitude = max(length(point_from_centre) - radius, 0.0);
-    const float mean_altitude = max(0.5 * (camera_altitude + point_altitude), 0.0);
-    const float rayleigh_density = exp(-mean_altitude / 8500.0);
-    const float turbidity = clamp((1.0 + 7.0 * saturate(weather_environment_parameters.y)) / 2.0, 0.25, 8.0);
-    const float mie_density = exp(-mean_altitude / 1200.0) * turbidity;
-    const float ozone_delta = (mean_altitude - 25000.0) / 15000.0;
-    const float ozone_density = exp(-0.5 * ozone_delta * ozone_delta);
-    const float3 beta_rayleigh = float3(5.8e-6, 1.35e-5, 3.31e-5) * rayleigh_density;
-    const float3 beta_mie = float3(2.1e-5, 2.1e-5, 2.1e-5) * mie_density;
-    const float3 beta_ozone = float3(0.72, 1.0, 0.18) * (6.5e-7 * ozone_density);
-    const float3 extinction = beta_rayleigh + beta_mie + beta_ozone;
-    transmittance = exp(-min(extinction * distance_to_camera, 80.0));
-    const float3 view_direction = normalize(camera_relative);
-    const float3 sun_direction = normalize(atmosphere_sun_direction_intensity.xyz);
-    const float mu = clamp(dot(view_direction, sun_direction), -1.0, 1.0);
-    const float rayleigh_phase = (3.0 / (16.0 * VICE_PI)) * (1.0 + mu * mu);
-    const float mie_g = 0.76;
-    const float mie_denominator = max(1.0 + mie_g * mie_g - 2.0 * mie_g * mu, 0.0001);
-    const float mie_phase = ((1.0 - mie_g * mie_g) / (4.0 * VICE_PI)) /
-        pow(mie_denominator, 1.5);
-    const float3 scattering = beta_rayleigh * rayleigh_phase + beta_mie * mie_phase;
+    const float3 ray = normalize(camera_relative);
+    const float3 camera_up = normalize(-weather_planet_center.xyz);
     const float3 local_up = normalize(point_from_centre);
-    const float solar_visibility = smoothstep(-0.06, 0.025, dot(sun_direction, local_up));
-    const float3 source = max(atmosphere_sun_color.rgb, 0.0) *
-        max(atmosphere_sun_direction_intensity.w, 0.0) * scattering /
-        max(extinction, float3(1.0e-8, 1.0e-8, 1.0e-8));
-    in_scattering = source * (1.0 - transmittance) * solar_visibility;
+    const float3 sun_direction = normalize(atmosphere_sun_direction_intensity.xyz);
+    const float turbidity = clamp((1.0 + 7.0 * saturate(weather_environment_parameters.y)), 0.25, 8.0);
+    if (cloud_shadow_camera.w >= 0.5) {
+        const float3 from_camera = vice_pbr_atmosphere_lut_sample(
+            atmosphere_transmittance_lut, camera_altitude, dot(ray, camera_up));
+        const float3 to_point = vice_pbr_atmosphere_lut_sample(
+            atmosphere_transmittance_lut, point_altitude, dot(ray, local_up));
+        transmittance = saturate(from_camera / max(to_point, 0.0001));
+        const float mean_altitude = max(0.5 * (camera_altitude + point_altitude), 0.0);
+        const float rayleigh_density = exp(-mean_altitude / 8500.0);
+        const float mie_density = exp(-mean_altitude / 1200.0) * turbidity;
+        const float ozone_delta = (mean_altitude - 25000.0) / 15000.0;
+        const float ozone_density = exp(-0.5 * ozone_delta * ozone_delta);
+        const float3 beta_rayleigh = float3(5.8e-6, 1.35e-5, 3.31e-5) * rayleigh_density;
+        const float3 beta_mie = float3(2.1e-5, 2.1e-5, 2.1e-5) * mie_density;
+        const float3 beta_ozone = float3(0.72, 1.0, 0.18) * (6.5e-7 * ozone_density);
+        const float3 extinction = beta_rayleigh + beta_mie + beta_ozone;
+        const float mu = clamp(dot(ray, sun_direction), -1.0, 1.0);
+        const float rayleigh_phase = (3.0 / (16.0 * VICE_PI)) * (1.0 + mu * mu);
+        const float mie_g = 0.76;
+        const float mie_denominator = max(1.0 + mie_g * mie_g - 2.0 * mie_g * mu, 0.0001);
+        const float mie_phase = ((1.0 - mie_g * mie_g) / (4.0 * VICE_PI)) /
+            pow(mie_denominator, 1.5);
+        const float3 scattering = (beta_rayleigh * rayleigh_phase + beta_mie * mie_phase) /
+            max(extinction, float3(1.0e-8, 1.0e-8, 1.0e-8));
+        const float solar_visibility = smoothstep(-0.06, 0.025, dot(sun_direction, local_up));
+        const float3 multiple = vice_pbr_atmosphere_lut_sample(
+            atmosphere_multiscatter_lut, camera_altitude, dot(sun_direction, camera_up));
+        in_scattering =
+            scattering * max(atmosphere_sun_color.rgb, 0.0) *
+                max(atmosphere_sun_direction_intensity.w, 0.0) *
+                (1.0 - transmittance) * solar_visibility +
+            multiple * max(atmosphere_sun_color.rgb, 0.0) *
+                (1.0 - transmittance) * max(atmosphere_sun_direction_intensity.w, 0.0);
+    } else {
+        const float mean_altitude = max(0.5 * (camera_altitude + point_altitude), 0.0);
+        const float rayleigh_density = exp(-mean_altitude / 8500.0);
+        const float mie_density = exp(-mean_altitude / 1200.0) * turbidity;
+        const float ozone_delta = (mean_altitude - 25000.0) / 15000.0;
+        const float ozone_density = exp(-0.5 * ozone_delta * ozone_delta);
+        const float3 beta_rayleigh = float3(5.8e-6, 1.35e-5, 3.31e-5) * rayleigh_density;
+        const float3 beta_mie = float3(2.1e-5, 2.1e-5, 2.1e-5) * mie_density;
+        const float3 beta_ozone = float3(0.72, 1.0, 0.18) * (6.5e-7 * ozone_density);
+        const float3 extinction = beta_rayleigh + beta_mie + beta_ozone;
+        transmittance = exp(-min(extinction * distance_to_camera, 80.0));
+        const float mu = clamp(dot(ray, sun_direction), -1.0, 1.0);
+        const float rayleigh_phase = (3.0 / (16.0 * VICE_PI)) * (1.0 + mu * mu);
+        const float mie_g = 0.76;
+        const float mie_denominator = max(1.0 + mie_g * mie_g - 2.0 * mie_g * mu, 0.0001);
+        const float mie_phase = ((1.0 - mie_g * mie_g) / (4.0 * VICE_PI)) /
+            pow(mie_denominator, 1.5);
+        const float3 scattering = beta_rayleigh * rayleigh_phase + beta_mie * mie_phase;
+        const float solar_visibility = smoothstep(-0.06, 0.025, dot(sun_direction, local_up));
+        const float3 source = max(atmosphere_sun_color.rgb, 0.0) *
+            max(atmosphere_sun_direction_intensity.w, 0.0) * scattering /
+            max(extinction, float3(1.0e-8, 1.0e-8, 1.0e-8));
+        in_scattering = source * (1.0 - transmittance) * solar_visibility;
+    }
 }
 
 float vice_specular_occlusion(float visibility, float normal_view, float roughness) {
@@ -1472,5 +1527,15 @@ float4 vice_gpu_pbr_fs(VertexOut input, bool front_face : SV_IsFrontFace) : SV_T
         }
     }
 
+    if (cloud_shadow_camera.z >= 0.5) {
+        const uint cloud_width, cloud_height;
+        scene_cloud_volume.GetDimensions(cloud_width, cloud_height);
+        const int2 pixel = clamp(int2(input.position.xy), int2(0, 0),
+            int2(max((int)cloud_width - 1, 0), max((int)cloud_height - 1, 0)));
+        const float4 cloud = scene_cloud_volume.Load(int3(pixel, 0));
+        // Cloud radiance is already premultiplied by depth visibility in the
+        // full-resolution composite. Apply it after PBR/SSR/SSGI lighting.
+        surface = max(cloud.rgb, 0.0) + surface * (1.0 - saturate(cloud.a));
+    }
     return float4(surface, base_sample.a);
 }

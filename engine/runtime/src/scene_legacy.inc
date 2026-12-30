@@ -1,4 +1,5 @@
 #include <vice/runtime/scene.hpp>
+#include <vice/runtime/planetary_terrain_renderer.hpp>
 #include <vice/runtime/sun_shadow.hpp>
 #include "tone_map_frame_constants.hpp"
 #include <vice/render/constant_ring.hpp>
@@ -490,8 +491,22 @@ struct GpuFallbackFrame {
     float weather_camera_global[4]{};
 };
 static_assert(sizeof(GpuFallbackFrame) == 1136U);
+static_assert(offsetof(GpuFallbackFrame, view_projection) == 0U);
+static_assert(offsetof(GpuFallbackFrame, camera_position) == 64U);
+static_assert(offsetof(GpuFallbackFrame, light_metadata) == 80U);
+static_assert(offsetof(GpuFallbackFrame, lights) == 96U);
+static_assert(offsetof(GpuFallbackFrame, shadow_matrices) == 480U);
+static_assert(offsetof(GpuFallbackFrame, shadow_metadata) == 736U);
+static_assert(offsetof(GpuFallbackFrame, shadow_splits) == 752U);
+static_assert(offsetof(GpuFallbackFrame, camera_forward) == 768U);
+static_assert(offsetof(GpuFallbackFrame, environment_metadata) == 784U);
 static_assert(offsetof(GpuFallbackFrame, cloud_shadow_parameters) == 800U);
+static_assert(offsetof(GpuFallbackFrame, cloud_shadow_animation) == 816U);
+static_assert(offsetof(GpuFallbackFrame, cloud_shadow_camera) == 832U);
 static_assert(offsetof(GpuFallbackFrame, weather_layer_parameters) == 848U);
+static_assert(offsetof(GpuFallbackFrame, weather_layer_shape) == 928U);
+static_assert(offsetof(GpuFallbackFrame, weather_layer_origin) == 1008U);
+static_assert(offsetof(GpuFallbackFrame, weather_environment_parameters) == 1088U);
 static_assert(offsetof(GpuFallbackFrame, weather_planet_center) == 1104U);
 static_assert(offsetof(GpuFallbackFrame, weather_camera_global) == 1120U);
 
@@ -582,6 +597,37 @@ static_assert(sizeof(SceneReflectionProjectionConstants) == 96U);
 static_assert(sizeof(ScenePointShadowConstants) == 464U);
 static_assert(sizeof(SceneConstants) == 2272U);
 static_assert(sizeof(GpuPbrSceneConstants) == 2560U);
+static_assert(offsetof(GpuPbrSceneConstants, view_projection) == 0U);
+static_assert(offsetof(GpuPbrSceneConstants, camera_position) == 64U);
+static_assert(offsetof(GpuPbrSceneConstants, light_metadata) == 80U);
+static_assert(offsetof(GpuPbrSceneConstants, lights) == 96U);
+static_assert(offsetof(GpuPbrSceneConstants, shadow_view_projection) == 480U);
+static_assert(offsetof(GpuPbrSceneConstants, shadow_metadata) == 544U);
+static_assert(offsetof(GpuPbrSceneConstants, shadow_cascade_view_projections) == 560U);
+static_assert(offsetof(GpuPbrSceneConstants, shadow_cascade_splits) == 752U);
+static_assert(offsetof(GpuPbrSceneConstants, shadow_camera_forward) == 768U);
+static_assert(offsetof(GpuPbrSceneConstants, environment_metadata) == 784U);
+static_assert(offsetof(GpuPbrSceneConstants, environment_secondary_metadata) == 800U);
+static_assert(offsetof(GpuPbrSceneConstants, environment_tertiary_metadata) == 816U);
+static_assert(offsetof(GpuPbrSceneConstants, environment_projections) == 832U);
+static_assert(offsetof(GpuPbrSceneConstants, atmosphere_camera_from_model) == 1120U);
+static_assert(offsetof(GpuPbrSceneConstants, atmosphere_sun_direction_intensity) == 1184U);
+static_assert(offsetof(GpuPbrSceneConstants, atmosphere_sun_color) == 1200U);
+static_assert(offsetof(GpuPbrSceneConstants, atmosphere_parameters) == 1216U);
+static_assert(offsetof(GpuPbrSceneConstants, atmosphere_secondary) == 1232U);
+static_assert(offsetof(GpuPbrSceneConstants, atmosphere_ground_albedo) == 1248U);
+static_assert(offsetof(GpuPbrSceneConstants, point_shadows) == 1264U);
+static_assert(offsetof(GpuPbrSceneConstants, ambient_occlusion_metadata) == 2192U);
+static_assert(offsetof(GpuPbrSceneConstants, sun_shadow_parameters) == 2208U);
+static_assert(offsetof(GpuPbrSceneConstants, sun_shadow_quality_parameters) == 2224U);
+static_assert(offsetof(GpuPbrSceneConstants, cloud_shadow_parameters) == 2240U);
+static_assert(offsetof(GpuPbrSceneConstants, cloud_shadow_animation) == 2256U);
+static_assert(offsetof(GpuPbrSceneConstants, cloud_shadow_camera) == 2272U);
+static_assert(offsetof(GpuPbrSceneConstants, weather_layer_parameters) == 2288U);
+static_assert(offsetof(GpuPbrSceneConstants, weather_layer_shape) == 2368U);
+static_assert(offsetof(GpuPbrSceneConstants, weather_layer_origin) == 2448U);
+static_assert(offsetof(GpuPbrSceneConstants, weather_environment_parameters) == 2528U);
+static_assert(offsetof(GpuPbrSceneConstants, weather_planet_center) == 2544U);
 static_assert(sizeof(MotionConstants) == 128U);
 static_assert(sizeof(TaaConstants) == 64U);
 
@@ -2354,6 +2400,7 @@ struct RuntimeSceneRenderer::State {
 
     render::Device* device = nullptr;
     std::unique_ptr<PlanetaryTerrainRenderer> planetary_terrain_renderer;
+    PlanetaryAtmosphereGpuCache atmosphere_luts;
     PlanetaryTerrainGpuCache* planetary_terrain_cache = nullptr;
     std::optional<world::PlanetaryBodyDesc> planetary_body;
     std::optional<world::PlanetaryBodyPose> planetary_body_pose;
@@ -4172,6 +4219,7 @@ bool RuntimeSceneRenderer::render_legacy(
         state_->device->capabilities().ray_tracing
     );
     const bool use_camera_depth_prepass =
+        cloud_quality.raymarch ||
         (shadow_view.has_value() && runtime_directional_shadow_requires_depth_prepass(directional_shadow_path)) ||
         detail::runtime_ray_ambient_occlusion_needs_camera_depth_prepass() ||
         detail::runtime_reflection_surface_guide_needs_camera_depth_prepass(state_->device) ||
@@ -4300,6 +4348,17 @@ bool RuntimeSceneRenderer::render_legacy(
         !cloud_quality.raymarch,
         analytic_wind_offset.data()
     );
+    if (!state_->atmosphere_luts.update(
+            *state_->device,
+            state_->weather_planet.radius_m,
+            weather_frame.state.turbidity,
+            state_->visual_quality.tier,
+            state_->weather_planet.spherical,
+            diagnostics
+        )) {
+        return false;
+    }
+    const PlanetaryAtmosphereGpuResources atmosphere_gpu = state_->atmosphere_luts.current();
     const float space_t = std::clamp((atmospheric_density - 0.001F) / 0.009F, 0.0F, 1.0F);
     const float space_visibility = 1.0F - space_t * space_t * (3.0F - 2.0F * space_t);
     celestial.star_visibility = std::max(night_smooth, space_visibility);
@@ -4893,6 +4952,7 @@ bool RuntimeSceneRenderer::render_legacy(
         gpu_pbr_constants.cloud_shadow_camera[1] =
             cloud_shadow_frame.visible ? 1.0F : 0.0F;
         gpu_pbr_constants.cloud_shadow_camera[2] = cloud_quality.raymarch ? 1.0F : 0.0F;
+        gpu_pbr_constants.cloud_shadow_camera[3] = atmosphere_gpu.lut_enabled ? 1.0F : 0.0F;
         for (std::size_t layer_index = 0U; layer_index < runtime_weather_layer_count; ++layer_index) {
             const auto& layer = weather_frame.state.layers[layer_index];
             const auto& animation = weather_frame.layers[layer_index];
@@ -5857,7 +5917,8 @@ bool RuntimeSceneRenderer::render_legacy(
         return false;
     }
     if (!state_->volumetric_clouds.dispatch(
-            *commands, *current_depth, state_->motion_vectors.get(), cloud_view,
+            *commands, *current_depth, state_->motion_vectors.get(),
+            atmosphere_gpu.transmittance, atmosphere_gpu.multiscatter, cloud_view,
             weather_frame, cloud_quality, state_->scene_frame_index,
             temporal_frame.history_valid, diagnostics
         )) {
@@ -5904,6 +5965,7 @@ bool RuntimeSceneRenderer::render_legacy(
     fallback_frame.cloud_shadow_camera[0] = static_cast<float>(camera_global_position.y);
     fallback_frame.cloud_shadow_camera[1] = cloud_shadow_frame.visible ? 1.0F : 0.0F;
     fallback_frame.cloud_shadow_camera[2] = cloud_quality.raymarch ? 1.0F : 0.0F;
+    fallback_frame.cloud_shadow_camera[3] = atmosphere_gpu.lut_enabled ? 1.0F : 0.0F;
     for (std::size_t layer_index = 0U; layer_index < runtime_weather_layer_count; ++layer_index) {
         const auto& layer = weather_frame.state.layers[layer_index];
         const auto& animation = weather_frame.layers[layer_index];
@@ -6028,6 +6090,8 @@ bool RuntimeSceneRenderer::render_legacy(
         static_cast<float>(state_->weather_planet.center_from_camera_z);
     sky_constants.cloud_planet_center[3] = state_->weather_planet.radius_m;
     sky_constants.cloud_planet_parameters[0] = state_->weather_planet.spherical ? 1.0F : 0.0F;
+    sky_constants.cloud_planet_parameters[1] = weather_frame.state.turbidity;
+    sky_constants.cloud_planet_parameters[2] = atmosphere_gpu.lut_enabled ? 1.0F : 0.0F;
     if (!state_->sky_constants->write(0U, std::as_bytes(std::span{&sky_constants, 1}))) {
         set_diagnostics(diagnostics, "VICE Runtime could not update sky/atmosphere constants.");
         return false;
@@ -6064,6 +6128,14 @@ bool RuntimeSceneRenderer::render_legacy(
             state_->volumetric_clouds.output() != nullptr
                 ? *state_->volumetric_clouds.output()
                 : *state_->motion_vectors
+        ) ||
+        !commands->set_graphics_texture(
+            detail::sky_atmosphere_transmittance_binding,
+            atmosphere_gpu.transmittance != nullptr ? *atmosphere_gpu.transmittance : *global_environment.irradiance
+        ) ||
+        !commands->set_graphics_texture(
+            detail::sky_atmosphere_multiscatter_binding,
+            atmosphere_gpu.multiscatter != nullptr ? *atmosphere_gpu.multiscatter : *global_environment.irradiance
         ) ||
         (show_panorama &&
             (global_environment.specular == nullptr || global_environment.sampler == nullptr ||
@@ -6118,6 +6190,8 @@ bool RuntimeSceneRenderer::render_legacy(
             (cloud_quality.raymarch && state_->volumetric_clouds.published())
                 ? state_->volumetric_clouds.output()
                 : nullptr;
+        terrain_weather.atmosphere_transmittance = atmosphere_gpu.transmittance;
+        terrain_weather.atmosphere_multiscatter = atmosphere_gpu.multiscatter;
         terrain_weather.atmosphere_tier = state_->visual_quality.tier;
         const PlanetaryAtmosphereTierPlan atmosphere_tier_plan =
             planetary_atmosphere_tier_plan(terrain_weather.atmosphere_tier);
@@ -6224,6 +6298,9 @@ bool RuntimeSceneRenderer::render_legacy(
         constexpr render::ShaderBindingKey fallback_sky_specular{.register_class=render::ShaderRegisterClass::shader_resource,.binding=8};
         constexpr render::ShaderBindingKey fallback_sky_brdf{.register_class=render::ShaderRegisterClass::shader_resource,.binding=9};
         constexpr render::ShaderBindingKey fallback_ssr{.register_class=render::ShaderRegisterClass::shader_resource,.binding=10};
+        constexpr render::ShaderBindingKey fallback_atmosphere_transmittance{.register_class=render::ShaderRegisterClass::shader_resource,.binding=11};
+        constexpr render::ShaderBindingKey fallback_atmosphere_multiscatter{.register_class=render::ShaderRegisterClass::shader_resource,.binding=12};
+        constexpr render::ShaderBindingKey fallback_cloud_volume{.register_class=render::ShaderRegisterClass::shader_resource,.binding=13};
         constexpr render::ShaderBindingKey fallback_sky_sampler{.register_class=render::ShaderRegisterClass::sampler,.binding=2};
         auto* fallback_ssr_texture = detail::runtime_screen_space_reflection_radiance(this);
         if (fallback_ssr_texture == nullptr) {
@@ -6239,6 +6316,12 @@ bool RuntimeSceneRenderer::render_legacy(
             !commands->set_graphics_texture(fallback_sky_specular, *global_environment.specular) ||
             !commands->set_graphics_texture(fallback_sky_brdf, *global_environment.brdf_lut) ||
             !commands->set_graphics_texture(fallback_ssr, *fallback_ssr_texture) ||
+            !commands->set_graphics_texture(fallback_atmosphere_transmittance,
+                atmosphere_gpu.transmittance != nullptr ? *atmosphere_gpu.transmittance : *global_environment.irradiance) ||
+            !commands->set_graphics_texture(fallback_atmosphere_multiscatter,
+                atmosphere_gpu.multiscatter != nullptr ? *atmosphere_gpu.multiscatter : *global_environment.irradiance) ||
+            !commands->set_graphics_texture(fallback_cloud_volume,
+                state_->volumetric_clouds.output() != nullptr ? *state_->volumetric_clouds.output() : *global_environment.irradiance) ||
             !commands->set_graphics_sampler(fallback_sky_sampler, *global_environment.sampler)) {
             set_diagnostics(diagnostics, "VICE Runtime could not bind fallback environment lighting.");
             return false;
@@ -6315,6 +6398,9 @@ bool RuntimeSceneRenderer::render_legacy(
         constexpr render::ShaderBindingKey fallback_sky_specular{.register_class=render::ShaderRegisterClass::shader_resource,.binding=8};
         constexpr render::ShaderBindingKey fallback_sky_brdf{.register_class=render::ShaderRegisterClass::shader_resource,.binding=9};
         constexpr render::ShaderBindingKey fallback_ssr{.register_class=render::ShaderRegisterClass::shader_resource,.binding=10};
+        constexpr render::ShaderBindingKey fallback_atmosphere_transmittance{.register_class=render::ShaderRegisterClass::shader_resource,.binding=11};
+        constexpr render::ShaderBindingKey fallback_atmosphere_multiscatter{.register_class=render::ShaderRegisterClass::shader_resource,.binding=12};
+        constexpr render::ShaderBindingKey fallback_cloud_volume{.register_class=render::ShaderRegisterClass::shader_resource,.binding=13};
         constexpr render::ShaderBindingKey fallback_sky_sampler{.register_class=render::ShaderRegisterClass::sampler,.binding=2};
         auto* fallback_ssr_texture = detail::runtime_screen_space_reflection_radiance(this);
         if (fallback_ssr_texture == nullptr) {
@@ -6330,6 +6416,12 @@ bool RuntimeSceneRenderer::render_legacy(
             !commands->set_graphics_texture(fallback_sky_specular, *global_environment.specular) ||
             !commands->set_graphics_texture(fallback_sky_brdf, *global_environment.brdf_lut) ||
             !commands->set_graphics_texture(fallback_ssr, *fallback_ssr_texture) ||
+            !commands->set_graphics_texture(fallback_atmosphere_transmittance,
+                atmosphere_gpu.transmittance != nullptr ? *atmosphere_gpu.transmittance : *global_environment.irradiance) ||
+            !commands->set_graphics_texture(fallback_atmosphere_multiscatter,
+                atmosphere_gpu.multiscatter != nullptr ? *atmosphere_gpu.multiscatter : *global_environment.irradiance) ||
+            !commands->set_graphics_texture(fallback_cloud_volume,
+                state_->volumetric_clouds.output() != nullptr ? *state_->volumetric_clouds.output() : *global_environment.irradiance) ||
             !commands->set_graphics_sampler(fallback_sky_sampler, *global_environment.sampler)) {
             set_diagnostics(diagnostics, "VICE Runtime could not bind fallback environment lighting.");
             return false;
@@ -6506,6 +6598,13 @@ bool RuntimeSceneRenderer::render_legacy(
         gpu_pbr_bound = gpu_pbr_bound && commands->set_graphics_sampler(
             gpu_pbr_lighting_sampler_binding(1U), *environment_sampler
         );
+        gpu_pbr_bound = gpu_pbr_bound &&
+            commands->set_graphics_texture(gpu_pbr_lighting_texture_binding(34U),
+                atmosphere_gpu.transmittance != nullptr ? *atmosphere_gpu.transmittance : *environment_irradiance) &&
+            commands->set_graphics_texture(gpu_pbr_lighting_texture_binding(35U),
+                atmosphere_gpu.multiscatter != nullptr ? *atmosphere_gpu.multiscatter : *environment_irradiance) &&
+            commands->set_graphics_texture(gpu_pbr_lighting_texture_binding(33U),
+                state_->volumetric_clouds.output() != nullptr ? *state_->volumetric_clouds.output() : *environment_irradiance);
         if (!gpu_pbr_bound) {
             set_diagnostics(diagnostics, "VICE Runtime could not bind indexed GPU PBR resources.");
             return false;
