@@ -1061,8 +1061,8 @@ float4 vice_gpu_pbr_fs(VertexOut input, bool front_face : SV_IsFrontFace) : SV_T
                 );
             } else {
                 visibility = directional_shadow_visibility(input.world_position, input.world_normal);
-                visibility *= vice_cloud_shadow_visibility(input.world_position);
             }
+            visibility *= vice_cloud_shadow_visibility(input.world_position);
         } else if (lights[index].position_or_direction.w >= 0.5) {
             if (point_shadow_metadata_0.x >= 0.5 && index == (uint)point_shadow_metadata_0.y) {
                 visibility = point_shadow_visibility(0, input.world_position);

@@ -1,6 +1,6 @@
 # ADR 0048: Solar contact hardening and deterministic cloud shadows
 
-Status: Proposed
+Status: Accepted
 
 ## Context
 
