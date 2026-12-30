@@ -18,6 +18,8 @@ add_library(
     src/dependency.cpp
     src/persistent_id.cpp
     src/planetary_body.cpp
+    src/planetary_orbit.cpp
+    src/planetary_system.cpp
     src/planetary_terrain.cpp
     src/planetary_collision.cpp
     src/primitives.cpp
