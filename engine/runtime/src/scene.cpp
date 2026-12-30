@@ -6,6 +6,7 @@
 #include <vice/runtime/gpu_virtual_geometry_feedback.hpp>
 #include <vice/runtime/gpu_virtual_geometry_feedback_ring.hpp>
 #include <vice/runtime/post_process.hpp>
+#include <vice/runtime/planetary_atmosphere.hpp>
 #include <vice/runtime/ray_ambient_occlusion.hpp>
 #include <vice/runtime/ray_ambient_occlusion_denoise.hpp>
 #include <vice/runtime/ray_ambient_occlusion_temporal.hpp>
