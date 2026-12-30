@@ -2,6 +2,7 @@
 #include <vice/runtime/screen_space_diffuse_gi.hpp>
 
 #include <cassert>
+#include <cmath>
 #include <cstdint>
 #include <limits>
 
@@ -50,6 +51,19 @@ int main() {
     );
     assert(reset_constants.has_value());
     assert(reset_constants->history_parameters[0] == 0.0F);
+    // Missed rays use sky irradiance / PI, packed beside the guide flag.
+    const auto sky_constants = make_runtime_screen_space_diffuse_gi_constants(
+        camera, 1920U, 1080U, medium, 17U, true, false, 3.14159265358979323846F, 0.25F
+    );
+    assert(sky_constants.has_value());
+    assert(std::abs(sky_constants->camera_position_near[1] - 1.0F) < 1.0e-5F);
+    assert(sky_constants->camera_position_near[2] == 0.25F);
+    const auto no_sky_constants = make_runtime_screen_space_diffuse_gi_constants(
+        camera, 1920U, 1080U, medium, 17U, true, false, -1.0F, 0.0F
+    );
+    assert(no_sky_constants.has_value());
+    assert(no_sky_constants->camera_position_near[1] == 0.0F);
+    assert(constants->camera_position_near[1] == 0.0F);
     assert(constants->target_size_jitter[0] == 1920.0F);
     assert(constants->target_size_jitter[1] == 1080.0F);
 

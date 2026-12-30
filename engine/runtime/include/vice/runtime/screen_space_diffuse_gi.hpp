@@ -32,7 +32,9 @@ make_runtime_screen_space_diffuse_gi_constants(
     const RuntimeVisualQualitySettings& quality,
     std::uint64_t frame_index,
     bool history_valid,
-    bool guide_available
+    bool guide_available,
+    float environment_intensity = 0.0F,
+    float environment_rotation_radians = 0.0F
 ) noexcept;
 
 [[nodiscard]] bool runtime_screen_space_diffuse_gi_history_is_contiguous(
@@ -74,7 +76,9 @@ public:
         render::Texture* motion_vectors,
         render::Texture* previous_depth,
         const RuntimeScreenSpaceDiffuseGiConstants& constants,
-        std::uint64_t frame_index,
+        std::uint64_t scene_frame_index,
+        render::Texture* environment_irradiance,
+        render::Sampler* environment_sampler,
         std::string* diagnostics = nullptr
     );
     void reset_history() noexcept;

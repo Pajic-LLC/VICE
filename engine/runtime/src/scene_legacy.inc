@@ -3545,6 +3545,7 @@ bool RuntimeSceneRenderer::render_legacy(
     }
     const auto frame_slot = render::frame_upload_slot_for_index(state_->scene_frame_index);
     render::set_frame_upload_slot(frame_slot);
+    detail::runtime_screen_space_diffuse_gi_note_scene_frame(state_->scene_frame_index);
     if (!complete_pending_scene_slot(frame_slot, diagnostics)) {
         return false;
     }
@@ -6847,6 +6848,7 @@ bool RuntimeSceneRenderer::render_legacy(
     } else {
         state_->temporal_history.reset();
     }
+    detail::runtime_screen_space_diffuse_gi_note_lit_history_written(temporal_resolved);
     state_->history_write_index = 1U - state_->history_write_index;
     frame_profile_.conventional_texture_residency_generation = state_->materials.texture_residency_generation();
     frame_profile_.material_cache = state_->gpu_material_scene.cache_telemetry();

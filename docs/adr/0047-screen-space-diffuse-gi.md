@@ -31,7 +31,11 @@ The trace pass emits a half-resolution irradiance history for Medium. It
 uses cosine-weighted hemisphere directions, reuses the SSR-style depth
 march and hit refinement, rejects intersections outside the screen and
 behind excessive depth thickness, and samples the previous lit scene color
-at the hit coordinate reprojected by the current motion vector. Current
+at the hit coordinate reprojected by the current motion vector. A ray
+that misses, leaves the screen, or cannot read previous lit radiance
+contributes the sky irradiance for its direction, divided by PI, so a
+partially hit hemisphere is not brighter than the full average. Every
+traced pixel therefore reports a complete cosine-weighted estimate. Current
 receiver history is also reprojected with motion vectors. Previous depth
 and relative depth tolerances reject disocclusions, while motion magnitude
 reduces history reuse.
@@ -41,9 +45,9 @@ existing GPU PBR GI texture. It uses a 2 by 2 depth-aware bilateral filter.
 When a surface guide is available it also weights by normal agreement. On
 tiers without a guide, it uses depth edges alone and avoids extra normal
 reconstruction work in the upsample. The alpha channel represents confidence
-on the existing 0 to 18 scale expected by GPU PBR. A missed ray, unavailable
-history, or low-confidence sample contributes no screen-space radiance, so
-the existing sky IBL and local-probe contribution remains available.
+on the existing 0 to 18 scale expected by GPU PBR. Unavailable history or a low-confidence sample contributes no
+screen-space radiance, so the existing sky IBL and local-probe
+contribution remains available.
 
 The quality budgets are derived from \`RuntimeVisualQualitySettings\`:
 
@@ -62,8 +66,24 @@ screen cannot contribute a reliable hit.
 Per-frame constants use the existing frame-buffered uniform ring. The pass
 checks that the active slot matches the frame index and writes the active
 slot on every dispatch after the scene renderer has waited for that slot.
-Quality setters only store settings. Resize, camera cuts, invalid temporal
-history, and skipped frames invalidate the GI history.
+Quality setters only store settings. The slot check uses the scene frame
+index that selected and waited for the upload slot, not the temporal
+history frame index, and a mismatch skips the pass for that frame instead
+of failing it. Resize, camera cuts, invalid temporal history, and skipped
+frames invalidate the GI history. When a temporal upscaler replaces the
+TAA resolve, the lit color history is not written, so the pass treats the
+previous lit color as stale and invalidates history until TAA writes it
+again.
+
+If the pass fails to initialize, allocate, or dispatch while opted in, the
+runtime logs one warning, disables screen-space diffuse GI for the rest of
+the session, and falls back to sky and probe lighting. The frame is never
+failed by this pass.
+
+Known limitation: the previous lit color is the TAA-resolved history on
+the unjittered pixel grid, while motion-vector reprojection lands on the
+previous jittered position, so the sampled hit color can be offset by up
+to one jitter step, the same as screen-space reflections.
 
 The implementation uses HLSL for Direct3D 12 and a corresponding Metal
 compute source. No game-specific materials, maps, or content are added to

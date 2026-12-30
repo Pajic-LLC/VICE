@@ -46,6 +46,14 @@ inline constexpr render::ShaderBindingKey screen_space_diffuse_gi_output_binding
     .register_class = render::ShaderRegisterClass::unordered_access,
     .binding = 6U, .space = 0U, .array_element = 0U,
 };
+inline constexpr render::ShaderBindingKey screen_space_diffuse_gi_environment_binding{
+    .register_class = render::ShaderRegisterClass::shader_resource,
+    .binding = 7U, .space = 0U, .array_element = 0U,
+};
+inline constexpr render::ShaderBindingKey screen_space_diffuse_gi_environment_sampler_binding{
+    .register_class = render::ShaderRegisterClass::sampler,
+    .binding = 0U, .space = 0U, .array_element = 0U,
+};
 inline constexpr render::ShaderBindingKey screen_space_diffuse_gi_half_depth_output_binding{
     .register_class = render::ShaderRegisterClass::unordered_access,
     .binding = 8U, .space = 0U, .array_element = 0U,
@@ -92,10 +100,17 @@ inline constexpr std::array screen_space_diffuse_gi_resources{
         .register_class = render::ShaderRegisterClass::unordered_access,
         .binding = 8U, .space = 0U, .count = 1U, .unbounded = false,
     },
+    render::ShaderResourceBindingDesc{
+        .register_class = render::ShaderRegisterClass::shader_resource,
+        .binding = 7U, .space = 0U, .count = 1U, .unbounded = false,
+    },
+    render::ShaderResourceBindingDesc{
+        .register_class = render::ShaderRegisterClass::sampler,
+        .binding = 0U, .space = 0U, .count = 1U, .unbounded = false,
+    },
 };
 
-inline constexpr std::string_view screen_space_diffuse_gi_hlsl_source = R"VICE_SSGI_HLSL(
-// Original VICE screen-space diffuse GI implementation.
+inline constexpr std::string_view screen_space_diffuse_gi_hlsl_source = R"VICE_SSGI_HLSL(// Original VICE screen-space diffuse GI implementation.
 // The trace and resolve kernels share the same source for Metal and D3D12.
 
 cbuffer SsgiFrame : register(b0) {
@@ -116,6 +131,33 @@ Texture2D<float4> radiance_history : register(t5);
 Texture2D<float> half_depth_in : register(t9);
 RWTexture2D<float4> radiance_out : register(u6);
 RWTexture2D<float> half_depth_out : register(u8);
+Texture2D<float4> environment_irradiance : register(t7);
+SamplerState environment_sampler : register(s0);
+
+static const float VICE_SSGI_PI = 3.14159265358979323846;
+
+float3 vice_ssgi_finite(float3 value) {
+    // NaN fails the comparison and infinity exceeds the clamp.
+    return value.x == value.x && value.y == value.y && value.z == value.z
+        ? clamp(value, 0.0, 65504.0)
+        : 0.0;
+}
+
+// Sky irradiance arriving from a missed direction, divided by PI so it is
+// expressed as the same cosine-weighted average radiance the GPU PBR
+// diffuse environment term uses (irradiance * intensity / PI).
+float3 vice_ssgi_environment_radiance(float3 direction) {
+    const float3 d = normalize(direction);
+    const float longitude = atan2(d.z, d.x) + camera_position_near.z;
+    const float latitude = acos(clamp(d.y, -1.0, 1.0));
+    const float2 uv = float2(
+        frac(longitude / (2.0 * VICE_SSGI_PI) + 0.5),
+        latitude / VICE_SSGI_PI
+    );
+    return vice_ssgi_finite(
+        environment_irradiance.SampleLevel(environment_sampler, uv, 0.0).rgb
+    ) * max(camera_position_near.y, 0.0);
+}
 
 float vice_ssgi_linear_depth(float device_depth) {
     const float near_plane = max(camera_position_near.w, 0.0001);
@@ -369,8 +411,6 @@ void vice_screen_space_diffuse_gi_trace_cs(uint3 id : SV_DispatchThreadID) {
     const float max_distance = max(trace_parameters.z, 0.25);
     const uint pixel_seed = pixel.x ^ (pixel.y * 0x9E3779B9u);
     float3 accumulated = 0.0;
-    float accumulated_weight = 0.0;
-    uint hit_count = 0u;
 
     [loop] for (uint ray_index = 0u; ray_index < ray_count; ++ray_index) {
         const uint seed = pixel_seed ^
@@ -393,54 +433,56 @@ void vice_screen_space_diffuse_gi_trace_cs(uint3 id : SV_DispatchThreadID) {
         float2 hit_uv;
         float hit_linear;
         float hit_distance;
-        if (!vice_ssgi_trace_hit(
+        // Every ray contributes one sample. A ray that misses, leaves the
+        // screen, or cannot read previous lit radiance contributes the sky
+        // irradiance for its direction, so partial hits are not brighter
+        // than the hemisphere average.
+        float3 sample_radiance = vice_ssgi_environment_radiance(world_direction);
+        if (vice_ssgi_trace_hit(
                 origin, ray_view, width, height, max_steps, max_distance,
                 hit_uv, hit_linear, hit_distance
             )) {
-            continue;
+            const uint2 hit_pixel = min(
+                uint2(hit_uv * float2(width, height)),
+                uint2(width - 1u, height - 1u)
+            );
+            const float2 hit_motion = motion_vectors.Load(int3(hit_pixel, 0)).xy;
+            const float2 previous_hit_uv = hit_uv - hit_motion;
+            if (all(previous_hit_uv >= 0.0) && all(previous_hit_uv <= 1.0)) {
+                const uint2 previous_hit_pixel = min(
+                    uint2(previous_hit_uv * float2(width, height)),
+                    uint2(width - 1u, height - 1u)
+                );
+                const float previous_hit_device =
+                    previous_depth.Load(int3(previous_hit_pixel, 0));
+                const float previous_hit_linear =
+                    vice_ssgi_linear_depth(previous_hit_device);
+                const float hit_depth_delta = abs(previous_hit_linear - hit_linear) /
+                    max(hit_linear, 0.1);
+                if (previous_hit_device < 0.999999 &&
+                    hit_depth_delta <= max(history_parameters.w * 4.0, 0.12)) {
+                    const float edge = saturate(min(
+                        min(hit_uv.x, hit_uv.y),
+                        min(1.0 - hit_uv.x, 1.0 - hit_uv.y)
+                    ) * 12.0);
+                    const float distance_weight =
+                        saturate(1.0 - hit_distance / max_distance);
+                    const float weight = edge * distance_weight;
+                    const float3 hit_radiance = min(
+                        vice_ssgi_finite(
+                            previous_scene_color.Load(int3(previous_hit_pixel, 0)).rgb
+                        ),
+                        32.0
+                    );
+                    sample_radiance = lerp(sample_radiance, hit_radiance, weight);
+                }
+            }
         }
-
-        const uint2 hit_pixel = min(
-            uint2(hit_uv * float2(width, height)),
-            uint2(width - 1u, height - 1u)
-        );
-        const float2 hit_motion = motion_vectors.Load(int3(hit_pixel, 0)).xy;
-        const float2 previous_hit_uv = hit_uv - hit_motion;
-        if (any(previous_hit_uv < 0.0) || any(previous_hit_uv > 1.0)) continue;
-        const uint2 previous_hit_pixel = min(
-            uint2(previous_hit_uv * float2(width, height)),
-            uint2(width - 1u, height - 1u)
-        );
-        const float previous_hit_device =
-            previous_depth.Load(int3(previous_hit_pixel, 0));
-        if (previous_hit_device >= 0.999999) continue;
-        const float previous_hit_linear =
-            vice_ssgi_linear_depth(previous_hit_device);
-        const float hit_depth_delta = abs(previous_hit_linear - hit_linear) /
-            max(hit_linear, 0.1);
-        if (hit_depth_delta > max(history_parameters.w * 4.0, 0.12)) continue;
-
-        const float edge = saturate(min(
-            min(hit_uv.x, hit_uv.y),
-            min(1.0 - hit_uv.x, 1.0 - hit_uv.y)
-        ) * 12.0);
-        const float distance_weight = saturate(1.0 - hit_distance / max_distance);
-        const float weight = edge * distance_weight;
-        if (weight <= 0.001) continue;
-        const float3 hit_radiance = max(
-            previous_scene_color.Load(int3(previous_hit_pixel, 0)).rgb,
-            0.0
-        );
-        accumulated += min(hit_radiance, 32.0) * weight;
-        accumulated_weight += weight;
-        ++hit_count;
+        accumulated += sample_radiance;
     }
 
-    float3 resolved = hit_count > 0u
-        ? accumulated / max(accumulated_weight, 0.0001)
-        : 0.0;
-    float effective_samples =
-        9.0 * ((float)hit_count / (float)ray_count);
+    float3 resolved = accumulated / (float)ray_count;
+    float effective_samples = 9.0;
 
     if (history_parameters.x >= 0.5) {
         const float2 receiver_motion =
@@ -470,23 +512,18 @@ void vice_screen_space_diffuse_gi_trace_cs(uint3 id : SV_DispatchThreadID) {
                     const float blend = saturate(
                         history_parameters.z * motion_weight
                     );
-                    if (hit_count > 0u) {
-                        resolved = lerp(resolved, history.rgb, blend);
-                        effective_samples = min(
-                            18.0,
-                            effective_samples + history.a * blend
-                        );
-                    } else if (history.a > 0.01) {
-                        resolved = history.rgb;
-                        effective_samples = history.a * blend * 0.94;
-                    }
+                    resolved = lerp(resolved, vice_ssgi_finite(history.rgb), blend);
+                    effective_samples = min(
+                        18.0,
+                        effective_samples + history.a * blend
+                    );
                 }
             }
         }
     }
 
     radiance_out[id.xy] = float4(
-        max(resolved, 0.0),
+        vice_ssgi_finite(resolved),
         saturate(effective_samples / 18.0) * 18.0
     );
     half_depth_out[id.xy] = linear_depth;
@@ -577,8 +614,8 @@ void vice_screen_space_diffuse_gi_upsample_cs(uint3 id : SV_DispatchThreadID) {
         ? radiance_sum / radiance_weight_sum
         : 0.0;
     radiance_out[id.xy] = float4(
-        max(resolved, 0.0),
-        saturate(confidence / 18.0) * 18.0
+        vice_ssgi_finite(resolved),
+        saturate(vice_ssgi_finite(confidence.xxx).x / 18.0) * 18.0
     );
 }
 
@@ -597,6 +634,36 @@ struct SsgiFrame {
     float4 trace_parameters;
     float4 history_parameters;
 };
+
+static constant float VICE_SSGI_PI = 3.14159265358979323846f;
+
+float3 vice_ssgi_finite(float3 value) {
+    // NaN fails the comparison and infinity exceeds the clamp.
+    return value.x == value.x && value.y == value.y && value.z == value.z
+        ? clamp(value, 0.0f, 65504.0f)
+        : 0.0f;
+}
+
+// Sky irradiance arriving from a missed direction, divided by PI so it is
+// expressed as the same cosine-weighted average radiance the GPU PBR
+// diffuse environment term uses (irradiance * intensity / PI).
+float3 vice_ssgi_environment_radiance(
+    float3 direction,
+    constant SsgiFrame& frame,
+    texture2d<float> environment_irradiance,
+    sampler environment_sampler
+) {
+    const float3 d = normalize(direction);
+    const float longitude = atan2(d.z, d.x) + frame.camera_position_near.z;
+    const float latitude = acos(clamp(d.y, -1.0f, 1.0f));
+    const float2 uv = float2(
+        fract(longitude / (2.0f * VICE_SSGI_PI) + 0.5f),
+        latitude / VICE_SSGI_PI
+    );
+    return vice_ssgi_finite(
+        environment_irradiance.sample(environment_sampler, uv, level(0.0f)).rgb
+    ) * max(frame.camera_position_near.y, 0.0f);
+}
 
 float vice_ssgi_linear_depth(float depth, constant SsgiFrame& frame) {
     const float near_plane = max(frame.camera_position_near.w, 0.0001f);
@@ -832,7 +899,9 @@ kernel void vice_screen_space_diffuse_gi_trace_cs(
     depth2d<float> previous_depth [[texture(4)]],
     texture2d<float> radiance_history [[texture(5)]],
     texture2d<float, access::write> radiance_out [[texture(6)]],
+    texture2d<float> environment_irradiance [[texture(7)]],
     texture2d<float, access::write> half_depth_out [[texture(8)]],
+    sampler environment_sampler [[sampler(0)]],
     uint2 id [[thread_position_in_grid]]
 ) {
     const uint width = (uint)frame.target_size_jitter.x;
@@ -867,8 +936,6 @@ kernel void vice_screen_space_diffuse_gi_trace_cs(
     const float max_distance = max(frame.trace_parameters.z, 0.25f);
     const uint pixel_seed = pixel.x ^ (pixel.y * 0x9E3779B9u);
     float3 accumulated = 0.0f;
-    float accumulated_weight = 0.0f;
-    uint hit_count = 0u;
 
     for (uint ray_index = 0u; ray_index < ray_count; ++ray_index) {
         const uint seed = pixel_seed ^
@@ -891,49 +958,56 @@ kernel void vice_screen_space_diffuse_gi_trace_cs(
         float2 hit_uv;
         float hit_linear;
         float hit_distance;
-        if (!vice_ssgi_trace_hit(
+        // Every ray contributes one sample. A ray that misses, leaves the
+        // screen, or cannot read previous lit radiance contributes the sky
+        // irradiance for its direction, so partial hits are not brighter
+        // than the hemisphere average.
+        float3 sample_radiance = vice_ssgi_environment_radiance(
+            world_direction, frame, environment_irradiance, environment_sampler
+        );
+        if (vice_ssgi_trace_hit(
                 origin, ray_view, width, height, max_steps, max_distance,
                 frame, camera_depth, hit_uv, hit_linear, hit_distance
-            )) continue;
-
-        const uint2 hit_pixel = min(
-            uint2(hit_uv * float2(width, height)), uint2(width - 1u, height - 1u)
-        );
-        const float2 hit_motion = motion_vectors.read(hit_pixel).xy;
-        const float2 previous_hit_uv = hit_uv - hit_motion;
-        if (any(previous_hit_uv < 0.0f) || any(previous_hit_uv > 1.0f)) continue;
-        const uint2 previous_hit_pixel = min(
-            uint2(previous_hit_uv * float2(width, height)),
-            uint2(width - 1u, height - 1u)
-        );
-        const float previous_hit_device = previous_depth.read(previous_hit_pixel);
-        if (previous_hit_device >= 0.999999f) continue;
-        const float previous_hit_linear =
-            vice_ssgi_linear_depth(previous_hit_device, frame);
-        const float hit_depth_delta =
-            abs(previous_hit_linear - hit_linear) / max(hit_linear, 0.1f);
-        if (hit_depth_delta > max(frame.history_parameters.w * 4.0f, 0.12f)) continue;
-
-        const float edge = saturate(min(
-            min(hit_uv.x, hit_uv.y),
-            min(1.0f - hit_uv.x, 1.0f - hit_uv.y)
-        ) * 12.0f);
-        const float distance_weight = saturate(1.0f - hit_distance / max_distance);
-        const float weight = edge * distance_weight;
-        if (weight <= 0.001f) continue;
-        const float3 hit_radiance = max(
-            previous_scene_color.read(previous_hit_pixel).rgb,
-            float3(0.0f)
-        );
-        accumulated += min(hit_radiance, float3(32.0f)) * weight;
-        accumulated_weight += weight;
-        ++hit_count;
+            )) {
+            const uint2 hit_pixel = min(
+                uint2(hit_uv * float2(width, height)), uint2(width - 1u, height - 1u)
+            );
+            const float2 hit_motion = motion_vectors.read(hit_pixel).xy;
+            const float2 previous_hit_uv = hit_uv - hit_motion;
+            if (all(previous_hit_uv >= 0.0f) && all(previous_hit_uv <= 1.0f)) {
+                const uint2 previous_hit_pixel = min(
+                    uint2(previous_hit_uv * float2(width, height)),
+                    uint2(width - 1u, height - 1u)
+                );
+                const float previous_hit_device = previous_depth.read(previous_hit_pixel);
+                const float previous_hit_linear =
+                    vice_ssgi_linear_depth(previous_hit_device, frame);
+                const float hit_depth_delta =
+                    abs(previous_hit_linear - hit_linear) / max(hit_linear, 0.1f);
+                if (previous_hit_device < 0.999999f &&
+                    hit_depth_delta <= max(frame.history_parameters.w * 4.0f, 0.12f)) {
+                    const float edge = saturate(min(
+                        min(hit_uv.x, hit_uv.y),
+                        min(1.0f - hit_uv.x, 1.0f - hit_uv.y)
+                    ) * 12.0f);
+                    const float distance_weight =
+                        saturate(1.0f - hit_distance / max_distance);
+                    const float weight = edge * distance_weight;
+                    const float3 hit_radiance = min(
+                        vice_ssgi_finite(
+                            previous_scene_color.read(previous_hit_pixel).rgb
+                        ),
+                        float3(32.0f)
+                    );
+                    sample_radiance = mix(sample_radiance, hit_radiance, weight);
+                }
+            }
+        }
+        accumulated += sample_radiance;
     }
 
-    float3 resolved = hit_count > 0u
-        ? accumulated / max(accumulated_weight, 0.0001f)
-        : float3(0.0f);
-    float effective_samples = 9.0f * (float(hit_count) / float(ray_count);
+    float3 resolved = accumulated / float(ray_count);
+    float effective_samples = 9.0f;
 
     if (frame.history_parameters.x >= 0.5f) {
         const float2 receiver_motion = motion_vectors.read(pixel).xy;
@@ -960,22 +1034,17 @@ kernel void vice_screen_space_diffuse_gi_trace_cs(
                     const float blend = saturate(
                         frame.history_parameters.z * motion_weight
                     );
-                    if (hit_count > 0u) {
-                        resolved = mix(resolved, history.rgb, blend);
-                        effective_samples = min(
-                            18.0f, effective_samples + history.a * blend
-                        );
-                    } else if (history.a > 0.01f) {
-                        resolved = history.rgb;
-                        effective_samples = history.a * blend * 0.94f;
-                    }
+                    resolved = mix(resolved, vice_ssgi_finite(history.rgb), blend);
+                    effective_samples = min(
+                        18.0f, effective_samples + history.a * blend
+                    );
                 }
             }
         }
     }
 
     radiance_out.write(float4(
-        max(resolved, float3(0.0f)),
+        vice_ssgi_finite(resolved),
         saturate(effective_samples / 18.0f) * 18.0f
     ), id);
     half_depth_out.write(float4(linear_depth), id);
@@ -1071,8 +1140,8 @@ kernel void vice_screen_space_diffuse_gi_upsample_cs(
         ? radiance_sum / radiance_weight_sum
         : float3(0.0f);
     radiance_out.write(float4(
-        max(resolved, float3(0.0f)),
-        saturate(confidence / 18.0f) * 18.0f
+        vice_ssgi_finite(resolved),
+        saturate(vice_ssgi_finite(float3(confidence)).x / 18.0f) * 18.0f
     ), id);
 }
 )VICE_SSGI_METAL";

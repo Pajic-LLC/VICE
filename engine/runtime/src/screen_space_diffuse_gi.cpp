@@ -82,7 +82,9 @@ make_runtime_screen_space_diffuse_gi_constants(
     const RuntimeVisualQualitySettings& quality,
     const std::uint64_t frame_index,
     const bool history_valid,
-    const bool guide_available
+    const bool guide_available,
+    const float environment_intensity,
+    const float environment_rotation_radians
 ) noexcept {
     if (width == 0U || height == 0U ||
         !finite_direction(camera.forward) || !finite_direction(camera.up) ||
@@ -140,6 +142,14 @@ make_runtime_screen_space_diffuse_gi_constants(
     constants.trace_parameters[1] =
         static_cast<float>(quality.screen_space_diffuse_gi_steps);
     constants.camera_position_near[0] = guide_available ? 1.0F : 0.0F;
+    // Missed rays fall back to the sky irradiance, packed as irradiance / PI
+    // to match the GPU PBR diffuse environment term.
+    constants.camera_position_near[1] =
+        std::isfinite(environment_intensity) && environment_intensity > 0.0F
+        ? environment_intensity / 3.14159265358979323846F
+        : 0.0F;
+    constants.camera_position_near[2] =
+        std::isfinite(environment_rotation_radians) ? environment_rotation_radians : 0.0F;
     constants.trace_parameters[2] = quality.screen_space_diffuse_gi_max_distance;
     constants.trace_parameters[3] =
         quality.screen_space_diffuse_gi_half_resolution ? 2.0F : 1.0F;
@@ -388,7 +398,9 @@ bool RuntimeScreenSpaceDiffuseGiPass::dispatch(
     render::Texture* const motion_vectors,
     render::Texture* const previous_depth,
     const RuntimeScreenSpaceDiffuseGiConstants& constants,
-    const std::uint64_t frame_index,
+    const std::uint64_t scene_frame_index,
+    render::Texture* const environment_irradiance,
+    render::Sampler* const environment_sampler,
     std::string* const diagnostics
 ) {
     if (state_ == nullptr || !state_->available || !state_->trace_pipeline ||
@@ -412,14 +424,17 @@ bool RuntimeScreenSpaceDiffuseGiPass::dispatch(
         );
         return false;
     }
+    // scene_frame_index is the index the scene renderer used to select and
+    // wait for the active upload slot. Never derive it from temporal history.
     if (!runtime_screen_space_diffuse_gi_ring_slot_matches(
-            frame_index, render::frame_upload_slot()
-        )) {
-        set_diagnostics(
-            diagnostics,
-            "Runtime screen-space diffuse-GI constants do not match the waited frame slot."
-        );
-        return false;
+            scene_frame_index, render::frame_upload_slot()
+        ) || environment_irradiance == nullptr || environment_sampler == nullptr) {
+        // Skip this frame without failing it: publish nothing so the sky and
+        // probe fallback stays in charge.
+        state_->history_valid = false;
+        state_->published = false;
+        if (diagnostics != nullptr) diagnostics->clear();
+        return true;
     }
 
     const std::uint32_t write_index = state_->write_index;
@@ -428,7 +443,8 @@ bool RuntimeScreenSpaceDiffuseGiPass::dispatch(
         constants.history_parameters[0] >= 0.5F;
     RuntimeScreenSpaceDiffuseGiConstants frame_constants = constants;
     frame_constants.history_parameters[0] = history_valid ? 1.0F : 0.0F;
-    frame_constants.history_parameters[1] = static_cast<float>(frame_index);
+    frame_constants.history_parameters[1] =
+        static_cast<float>(scene_frame_index % 65536U);
     render::Texture& guide =
         surface_guide != nullptr ? *surface_guide : *state_->fallback_guide;
     render::Texture& motion =
@@ -475,6 +491,14 @@ bool RuntimeScreenSpaceDiffuseGiPass::dispatch(
         !commands.set_compute_texture(
             detail::screen_space_diffuse_gi_history_binding,
             history
+        ) ||
+        !commands.set_compute_texture(
+            detail::screen_space_diffuse_gi_environment_binding,
+            *environment_irradiance
+        ) ||
+        !commands.set_compute_sampler(
+            detail::screen_space_diffuse_gi_environment_sampler_binding,
+            *environment_sampler
         ) ||
         !commands.set_compute_storage_texture(
             detail::screen_space_diffuse_gi_output_binding,
@@ -530,6 +554,14 @@ bool RuntimeScreenSpaceDiffuseGiPass::dispatch(
         !commands.set_compute_texture(
             detail::screen_space_diffuse_gi_half_depth_binding,
             *state_->half_depth
+        ) ||
+        !commands.set_compute_texture(
+            detail::screen_space_diffuse_gi_environment_binding,
+            *environment_irradiance
+        ) ||
+        !commands.set_compute_sampler(
+            detail::screen_space_diffuse_gi_environment_sampler_binding,
+            *environment_sampler
         ) ||
         !commands.set_compute_storage_texture(
             detail::screen_space_diffuse_gi_output_binding,
