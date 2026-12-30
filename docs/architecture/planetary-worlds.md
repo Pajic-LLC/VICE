@@ -26,7 +26,7 @@ geolocation are never sampled.
 For example, a South Florida project can author:
 
 ```
-astronomy 1735732800 25.86 -80.28 6371000 8500 86164.0905 23.439291 280.46061837 86164.0905 23.439291 280.46061837
+astronomy 1735732800 25.86 -80.28 6371000 8500 86164.0905 23.439291 280.46061837
 ```
 
 This makes the simulation epoch 2025-01-01 12:00:00 UTC at an observer near
