@@ -175,6 +175,9 @@ extern thread_local RuntimeRayAmbientOcclusionRenderContext*
 [[nodiscard]] bool runtime_screen_space_reflections_needed_for(
     const RuntimeSceneRenderer& renderer
 ) noexcept;
+[[nodiscard]] bool runtime_screen_space_diffuse_gi_needed_for(
+    const RuntimeSceneRenderer& renderer
+) noexcept;
 [[nodiscard]] bool runtime_screen_space_reflections_after_motion(
     RuntimeSceneRenderer& renderer,
     render::Device& device,

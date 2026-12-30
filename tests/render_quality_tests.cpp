@@ -61,7 +61,15 @@ int main() {
     assert(!renderer.ray_diffuse_gi_settings().enabled);
     assert(renderer.render_diagnostics().temporal_antialiasing);
     assert(!renderer.render_diagnostics().screen_space_reflections);
+    assert(!renderer.render_diagnostics().screen_space_diffuse_gi);
     assert(!renderer.visual_quality().screen_space_reflections);
+    auto diagnostics_settings = renderer.render_diagnostics();
+    diagnostics_settings.screen_space_diffuse_gi = true;
+    renderer.set_render_diagnostics(diagnostics_settings);
+    assert(renderer.render_diagnostics().screen_space_diffuse_gi);
+    diagnostics_settings.screen_space_diffuse_gi = false;
+    renderer.set_render_diagnostics(diagnostics_settings);
+    assert(!renderer.render_diagnostics().screen_space_diffuse_gi);
     assert(renderer.dynamic_resolution_settings().upscaler == vice::render::UpscalerKind::automatic);
 
     assert(apply_render_quality_tier(renderer, RenderQualityTier::low, &diagnostics));
