@@ -51,7 +51,8 @@ struct PlanetaryTerrainRenderResult {
 // Callers provide a camera-relative projection frame and one body pose. The
 // renderer rebases each tile anchor in double precision, then records float
 // camera-space transforms and indexed draws. It owns its shader/pipeline and
-// a frame-buffered constant ring; the Device must outlive this object.
+// frame-buffered constant rings; the Device must outlive this object.
+// Terrain lighting refinements, shadow receiving and atmospheric coupling are follow-up work.
 class PlanetaryTerrainRenderer final {
 public:
     explicit PlanetaryTerrainRenderer(PlanetaryTerrainRenderSettings settings = {});
@@ -81,6 +82,29 @@ public:
         const world::PlanetaryBodyPose& pose,
         const PlanetaryTerrainCameraFrame& camera,
         const PlanetaryTerrainMaterial& material = {}
+    );
+
+    // Records terrain depth into the scene depth prepass for temporal consumers.
+    [[nodiscard]] PlanetaryTerrainRenderResult draw_depth(
+        render::CommandList& commands,
+        const PlanetaryTerrainGpuCache& cache,
+        std::span<const world::PlanetaryTerrainTileId> draw_tiles,
+        const world::PlanetaryBodyDesc& body,
+        const world::PlanetaryBodyPose& pose,
+        const PlanetaryTerrainCameraFrame& camera
+    );
+
+    // Records terrain reprojection into an already-open motion-vector pass.
+    [[nodiscard]] PlanetaryTerrainRenderResult draw_motion_vectors(
+        render::CommandList& commands,
+        const PlanetaryTerrainGpuCache& cache,
+        std::span<const world::PlanetaryTerrainTileId> draw_tiles,
+        const world::PlanetaryBodyDesc& body,
+        const world::PlanetaryBodyPose& pose,
+        const PlanetaryTerrainCameraFrame& camera,
+        const world::PlanetaryBodyDesc& previous_body,
+        const world::PlanetaryBodyPose& previous_pose,
+        const PlanetaryTerrainCameraFrame& previous_camera
     );
 
     [[nodiscard]] std::uint32_t maximum_draw_tiles() const noexcept;

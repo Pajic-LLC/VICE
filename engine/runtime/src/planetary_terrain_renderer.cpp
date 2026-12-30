@@ -42,9 +42,16 @@ struct PlanetaryTerrainFrameConstants {
     float sun_color_ambient[4]{};
 };
 
+struct PlanetaryTerrainMotionConstants {
+    math::Mat4 current_clip_from_body{};
+    math::Mat4 previous_clip_from_body{};
+};
+
 static_assert(sizeof(math::Mat4) == 64U);
 static_assert(sizeof(PlanetaryTerrainFrameConstants) == 176U);
 static_assert(sizeof(PlanetaryTerrainFrameConstants) <= constant_stride);
+static_assert(sizeof(PlanetaryTerrainMotionConstants) == 128U);
+static_assert(sizeof(PlanetaryTerrainMotionConstants) <= constant_stride);
 
 constexpr std::string_view terrain_hlsl_source = R"(
 static const float VICE_TERRAIN_PI = 3.14159265358979323846;
@@ -201,6 +208,102 @@ fragment float4 vice_planetary_terrain_fs(
 }
 )";
 
+constexpr std::string_view terrain_motion_hlsl_source = R"(
+cbuffer PlanetaryTerrainMotionFrame : register(b0, space0) {
+    float4x4 current_clip_from_body;
+    float4x4 previous_clip_from_body;
+};
+
+struct PlanetaryTerrainMotionVertexIn {
+    float3 position : POSITION0;
+    float3 normal : NORMAL0;
+    float2 uv : TEXCOORD0;
+};
+
+struct PlanetaryTerrainMotionVertexOut {
+    float4 position : SV_Position;
+    float4 current_clip : TEXCOORD0;
+    float4 previous_clip : TEXCOORD1;
+};
+
+PlanetaryTerrainMotionVertexOut vice_planetary_terrain_motion_vs(
+    PlanetaryTerrainMotionVertexIn input
+) {
+    PlanetaryTerrainMotionVertexOut output;
+    const float4 local_position = float4(input.position, 1.0);
+    output.current_clip = mul(current_clip_from_body, local_position);
+    output.previous_clip = mul(previous_clip_from_body, local_position);
+    output.position = output.current_clip;
+    output.position.z -= 1.1920928955e-7 * output.position.w;
+    return output;
+}
+
+float4 vice_planetary_terrain_motion_fs(
+    PlanetaryTerrainMotionVertexOut input
+) : SV_Target0 {
+    const float current_w = abs(input.current_clip.w) > 0.000001
+        ? input.current_clip.w
+        : (input.current_clip.w < 0.0 ? -0.000001 : 0.000001);
+    const float previous_w = abs(input.previous_clip.w) > 0.000001
+        ? input.previous_clip.w
+        : (input.previous_clip.w < 0.0 ? -0.000001 : 0.000001);
+    const float2 current_ndc = input.current_clip.xy / current_w;
+    const float2 previous_ndc = input.previous_clip.xy / previous_w;
+    const float2 velocity = (current_ndc - previous_ndc) * float2(0.5, -0.5);
+    return float4(velocity, input.previous_clip.w, 1.0);
+}
+)";
+
+constexpr std::string_view terrain_motion_metal_source = R"(
+#include <metal_stdlib>
+using namespace metal;
+
+struct PlanetaryTerrainMotionFrame {
+    float4x4 current_clip_from_body;
+    float4x4 previous_clip_from_body;
+};
+
+struct PlanetaryTerrainMotionVertexIn {
+    float3 position [[attribute(0)]];
+    float3 normal [[attribute(1)]];
+    float2 uv [[attribute(2)]];
+};
+
+struct PlanetaryTerrainMotionVertexOut {
+    float4 position [[position]];
+    float4 current_clip;
+    float4 previous_clip;
+};
+
+vertex PlanetaryTerrainMotionVertexOut vice_planetary_terrain_motion_vs(
+    PlanetaryTerrainMotionVertexIn input [[stage_in]],
+    constant PlanetaryTerrainMotionFrame& frame [[buffer(0)]]
+) {
+    PlanetaryTerrainMotionVertexOut output;
+    const float4 local_position = float4(input.position, 1.0f);
+    output.current_clip = frame.current_clip_from_body * local_position;
+    output.previous_clip = frame.previous_clip_from_body * local_position;
+    output.position = output.current_clip;
+    output.position.z -= 1.1920928955e-7f * output.position.w;
+    return output;
+}
+
+fragment float4 vice_planetary_terrain_motion_fs(
+    PlanetaryTerrainMotionVertexOut input [[stage_in]]
+) {
+    const float current_w = abs(input.current_clip.w) > 0.000001f
+        ? input.current_clip.w
+        : (input.current_clip.w < 0.0f ? -0.000001f : 0.000001f);
+    const float previous_w = abs(input.previous_clip.w) > 0.000001f
+        ? input.previous_clip.w
+        : (input.previous_clip.w < 0.0f ? -0.000001f : 0.000001f);
+    const float2 current_ndc = input.current_clip.xy / current_w;
+    const float2 previous_ndc = input.previous_clip.xy / previous_w;
+    const float2 velocity = (current_ndc - previous_ndc) * float2(0.5f, -0.5f);
+    return float4(velocity, input.previous_clip.w, 1.0f);
+}
+)";
+
 void set_diagnostics(std::string* const diagnostics, std::string message) {
     if (diagnostics != nullptr) *diagnostics = std::move(message);
 }
@@ -289,6 +392,83 @@ void set_diagnostics(std::string* const diagnostics, std::string message) {
         std::isfinite(material.ambient_intensity) && material.ambient_intensity >= 0.0F;
 }
 
+[[nodiscard]] bool make_terrain_transforms(
+    const PlanetaryTerrainGpuTile& tile,
+    const world::PlanetaryBodyDesc& body,
+    const world::PlanetaryBodyPose& pose,
+    const PlanetaryTerrainCameraFrame& camera,
+    const double maximum_anchor_distance_m,
+    math::Mat4& camera_from_body,
+    math::Mat4& clip_from_body,
+    std::string& diagnostics
+) {
+    if (!world::planetary_body_desc_valid(body) ||
+        pose.body_id != body.id || pose.center != body.center ||
+        !world::planetary_quaternion_valid(pose.body_to_global) ||
+        !finite(camera.camera_position) || !finite(camera.clip_from_camera) ||
+        !valid_rotation_matrix(camera.world_to_camera_rotation)) {
+        diagnostics = "Invalid body pose or camera frame for planetary terrain transform.";
+        return false;
+    }
+    const auto rotation = to_math_quaternion(pose.body_to_global);
+    if (!rotation) {
+        diagnostics = "Planetary body orientation cannot be represented by the terrain renderer.";
+        return false;
+    }
+    const auto anchor_global = world::body_fixed_to_global(
+        body, pose, tile.body_fixed_anchor()
+    );
+    const auto anchor_relative = anchor_global
+        ? world::to_local_position(*anchor_global, camera.camera_position)
+        : std::nullopt;
+    if (!anchor_global || !anchor_relative) {
+        diagnostics = "Could not rebase the planetary terrain tile anchor to the camera.";
+        return false;
+    }
+    const double distance = std::hypot(
+        std::hypot(static_cast<double>(anchor_relative->x),
+                   static_cast<double>(anchor_relative->y)),
+        static_cast<double>(anchor_relative->z)
+    );
+    if (!std::isfinite(distance) || distance > maximum_anchor_distance_m) {
+        diagnostics = "Planetary terrain tile anchor exceeds the camera-relative precision budget.";
+        return false;
+    }
+    const math::Vec3 anchor_world_relative{
+        anchor_relative->x, anchor_relative->y, anchor_relative->z
+    };
+    camera_from_body = math::multiply(
+        camera.world_to_camera_rotation,
+        math::multiply(
+            math::translation(anchor_world_relative),
+            math::rotation(*rotation)
+        )
+    );
+    clip_from_body = math::multiply(camera.clip_from_camera, camera_from_body);
+    if (!finite(camera_from_body) || !finite(clip_from_body)) {
+        diagnostics = "Planetary terrain camera transform overflowed float precision.";
+        return false;
+    }
+    return true;
+}
+
+[[nodiscard]] std::size_t count_uncovered_tiles(
+    const std::span<const world::PlanetaryTerrainTileId> requested,
+    const std::vector<const PlanetaryTerrainGpuTile*>& resolved
+) noexcept {
+    std::size_t missing = 0U;
+    for (const auto& tile : requested) {
+        const bool covered = std::any_of(
+            resolved.begin(), resolved.end(),
+            [&](const PlanetaryTerrainGpuTile* gpu_tile) {
+                return gpu_tile != nullptr && is_ancestor(gpu_tile->tile(), tile);
+            }
+        );
+        if (!covered) ++missing;
+    }
+    return missing;
+}
+
 } // namespace
 
 class PlanetaryTerrainRenderer::Impl final {
@@ -308,7 +488,12 @@ public:
     std::unique_ptr<render::ShaderModule> vertex_shader;
     std::unique_ptr<render::ShaderModule> fragment_shader;
     std::unique_ptr<render::GraphicsPipeline> pipeline;
+    std::unique_ptr<render::GraphicsPipeline> depth_pipeline;
+    std::unique_ptr<render::ShaderModule> motion_vertex_shader;
+    std::unique_ptr<render::ShaderModule> motion_fragment_shader;
+    std::unique_ptr<render::GraphicsPipeline> motion_pipeline;
     std::unique_ptr<render::Buffer> frame_constants;
+    std::unique_ptr<render::Buffer> motion_constants;
 };
 
 PlanetaryTerrainRenderer::PlanetaryTerrainRenderer(
@@ -382,6 +567,56 @@ bool PlanetaryTerrainRenderer::initialize(
         return false;
     }
 
+    render::GraphicsPipelineDesc depth_pipeline_desc = pipeline_desc;
+    depth_pipeline_desc.fragment_shader = nullptr;
+    depth_pipeline_desc.color_format = render::TextureFormat::undefined;
+    depth_pipeline_desc.depth.test_enabled = true;
+    depth_pipeline_desc.depth.write_enabled = true;
+    depth_pipeline_desc.depth.compare = render::CompareOp::less_equal;
+    depth_pipeline_desc.debug_name = "VICE planetary terrain depth pipeline";
+    auto depth_pipeline = device.create_graphics_pipeline(depth_pipeline_desc);
+    if (depth_pipeline == nullptr) {
+        set_diagnostics(diagnostics, "Could not create the planetary terrain depth pipeline.");
+        return false;
+    }
+
+    render::ShaderModuleDesc motion_vertex_desc;
+    motion_vertex_desc.stage = render::ShaderStage::vertex;
+    motion_vertex_desc.language = language;
+    motion_vertex_desc.source = metal ? terrain_motion_metal_source : terrain_motion_hlsl_source;
+    motion_vertex_desc.resources = terrain_shader_resources;
+    motion_vertex_desc.entry_point = "vice_planetary_terrain_motion_vs";
+    motion_vertex_desc.debug_name = "VICE planetary terrain motion vertex";
+    render::ShaderModuleDesc motion_fragment_desc;
+    motion_fragment_desc.stage = render::ShaderStage::fragment;
+    motion_fragment_desc.language = language;
+    motion_fragment_desc.source = motion_vertex_desc.source;
+    motion_fragment_desc.resources = terrain_shader_resources;
+    motion_fragment_desc.entry_point = "vice_planetary_terrain_motion_fs";
+    motion_fragment_desc.debug_name = "VICE planetary terrain motion fragment";
+    auto motion_vertex_shader = device.create_shader_module(motion_vertex_desc);
+    auto motion_fragment_shader = device.create_shader_module(motion_fragment_desc);
+    if (motion_vertex_shader == nullptr || motion_fragment_shader == nullptr ||
+        motion_vertex_shader->stage() != render::ShaderStage::vertex ||
+        motion_fragment_shader->stage() != render::ShaderStage::fragment) {
+        set_diagnostics(diagnostics, "Could not create the planetary terrain motion shader pair.");
+        return false;
+    }
+
+    render::GraphicsPipelineDesc motion_pipeline_desc = pipeline_desc;
+    motion_pipeline_desc.vertex_shader = motion_vertex_shader.get();
+    motion_pipeline_desc.fragment_shader = motion_fragment_shader.get();
+    motion_pipeline_desc.color_format = render::TextureFormat::rgba16_float;
+    motion_pipeline_desc.depth.test_enabled = true;
+    motion_pipeline_desc.depth.write_enabled = false;
+    motion_pipeline_desc.depth.compare = render::CompareOp::less_equal;
+    motion_pipeline_desc.debug_name = "VICE planetary terrain motion-vector pipeline";
+    auto motion_pipeline = device.create_graphics_pipeline(motion_pipeline_desc);
+    if (motion_pipeline == nullptr) {
+        set_diagnostics(diagnostics, "Could not create the planetary terrain motion-vector pipeline.");
+        return false;
+    }
+
     const std::uint64_t constants_size =
         static_cast<std::uint64_t>(impl_->settings.maximum_draw_tiles) * constant_stride;
     auto constants = render::create_frame_buffered_uniform(
@@ -395,8 +630,23 @@ bool PlanetaryTerrainRenderer::initialize(
     impl_->device = &device;
     impl_->vertex_shader = std::move(vertex_shader);
     impl_->fragment_shader = std::move(fragment_shader);
+    const std::uint64_t motion_constants_size =
+        static_cast<std::uint64_t>(impl_->settings.maximum_draw_tiles) * constant_stride;
+    auto motion_constants = render::create_frame_buffered_uniform(
+        device, motion_constants_size, "VICE planetary terrain motion constants"
+    );
+    if (motion_constants == nullptr) {
+        set_diagnostics(diagnostics, "Could not allocate frame-buffered planetary terrain motion constants.");
+        return false;
+    }
+
     impl_->pipeline = std::move(pipeline);
+    impl_->depth_pipeline = std::move(depth_pipeline);
+    impl_->motion_vertex_shader = std::move(motion_vertex_shader);
+    impl_->motion_fragment_shader = std::move(motion_fragment_shader);
+    impl_->motion_pipeline = std::move(motion_pipeline);
     impl_->frame_constants = std::move(constants);
+    impl_->motion_constants = std::move(motion_constants);
     if (diagnostics != nullptr) diagnostics->clear();
     return true;
 }
@@ -463,7 +713,7 @@ PlanetaryTerrainRenderResult PlanetaryTerrainRenderer::draw(
         return result;
     }
     const auto resolved = cache.resolve(draw_tiles);
-    result.missing_gpu_tiles = draw_tiles.size() - resolved.size();
+    result.missing_gpu_tiles = count_uncovered_tiles(draw_tiles, resolved);
     if (resolved.empty()) return result;
 
     struct PreparedDraw {
@@ -570,6 +820,200 @@ PlanetaryTerrainRenderResult PlanetaryTerrainRenderer::draw(
         result.triangles += draw.tile->index_count() / 3U;
     }
 
+    return result;
+}
+
+PlanetaryTerrainRenderResult PlanetaryTerrainRenderer::draw_depth(
+    render::CommandList& commands,
+    const PlanetaryTerrainGpuCache& cache,
+    const std::span<const world::PlanetaryTerrainTileId> draw_tiles,
+    const world::PlanetaryBodyDesc& body,
+    const world::PlanetaryBodyPose& pose,
+    const PlanetaryTerrainCameraFrame& camera
+) {
+    PlanetaryTerrainRenderResult result;
+    if (!valid() || impl_->device == nullptr || impl_->depth_pipeline == nullptr ||
+        impl_->frame_constants == nullptr) {
+        result.diagnostics = "Planetary terrain depth renderer is not initialized.";
+        return result;
+    }
+    if (draw_tiles.size() > impl_->settings.maximum_draw_tiles) {
+        result.diagnostics = "Planetary terrain depth selection exceeds the per-frame tile budget.";
+        return result;
+    }
+    for (std::size_t index = 0U; index < draw_tiles.size(); ++index) {
+        if (!world::planetary_terrain_tile_id_valid(draw_tiles[index]) ||
+            draw_tiles[index].body != body.id) {
+            result.diagnostics = "Planetary terrain depth selection contains an invalid or foreign tile.";
+            return result;
+        }
+        for (std::size_t previous = 0U; previous < index; ++previous) {
+            if (draw_tiles[index] == draw_tiles[previous]) {
+                result.diagnostics = "Planetary terrain depth selection contains duplicate tiles.";
+                return result;
+            }
+        }
+    }
+    if (draw_tiles.empty()) return result;
+    if (!cache.uses_device(*impl_->device)) {
+        result.diagnostics = "Planetary terrain GPU cache belongs to a different or uninitialized RHI Device.";
+        return result;
+    }
+    const auto resolved = cache.resolve(draw_tiles);
+    result.missing_gpu_tiles = count_uncovered_tiles(draw_tiles, resolved);
+    if (resolved.empty()) return result;
+
+    struct PreparedDepth {
+        const PlanetaryTerrainGpuTile* tile = nullptr;
+        PlanetaryTerrainFrameConstants constants{};
+    };
+    std::vector<PreparedDepth> prepared;
+    prepared.reserve(resolved.size());
+    for (const auto* tile : resolved) {
+        if (tile == nullptr || !tile->valid() || tile->tile().body != body.id) {
+            result.diagnostics = "Planetary terrain depth cache returned an invalid or foreign tile.";
+            return result;
+        }
+        math::Mat4 camera_from_body{};
+        math::Mat4 clip_from_body{};
+        if (!make_terrain_transforms(
+                *tile, body, pose, camera,
+                impl_->settings.maximum_camera_relative_anchor_m,
+                camera_from_body, clip_from_body, result.diagnostics
+            )) {
+            return result;
+        }
+        PlanetaryTerrainFrameConstants constants;
+        constants.camera_from_body = camera_from_body;
+        constants.clip_from_body = clip_from_body;
+        prepared.push_back(PreparedDepth{.tile = tile, .constants = constants});
+    }
+
+    if (!commands.set_graphics_pipeline(*impl_->depth_pipeline)) {
+        result.diagnostics = "Could not bind the planetary terrain depth pipeline.";
+        return result;
+    }
+    for (const auto& draw : prepared) {
+        const std::uint64_t offset =
+            static_cast<std::uint64_t>(result.drawn_tiles) * constant_stride;
+        if (!impl_->frame_constants->write(
+                offset,
+                std::as_bytes(std::span<const PlanetaryTerrainFrameConstants>{
+                    &draw.constants, 1U
+                })
+            ) ||
+            !commands.set_graphics_constant_buffer(
+                terrain_frame_binding, *impl_->frame_constants, offset,
+                sizeof(PlanetaryTerrainFrameConstants)
+            ) ||
+            !draw.tile->draw(commands)) {
+            result.diagnostics = "Could not upload terrain depth constants or encode a depth draw.";
+            return result;
+        }
+        ++result.drawn_tiles;
+        result.triangles += draw.tile->index_count() / 3U;
+    }
+    return result;
+}
+
+PlanetaryTerrainRenderResult PlanetaryTerrainRenderer::draw_motion_vectors(
+    render::CommandList& commands,
+    const PlanetaryTerrainGpuCache& cache,
+    const std::span<const world::PlanetaryTerrainTileId> draw_tiles,
+    const world::PlanetaryBodyDesc& body,
+    const world::PlanetaryBodyPose& pose,
+    const PlanetaryTerrainCameraFrame& camera,
+    const world::PlanetaryBodyDesc& previous_body,
+    const world::PlanetaryBodyPose& previous_pose,
+    const PlanetaryTerrainCameraFrame& previous_camera
+) {
+    PlanetaryTerrainRenderResult result;
+    if (!valid() || impl_->device == nullptr || impl_->motion_pipeline == nullptr ||
+        impl_->motion_constants == nullptr) {
+        result.diagnostics = "Planetary terrain motion renderer is not initialized.";
+        return result;
+    }
+    if (draw_tiles.size() > impl_->settings.maximum_draw_tiles) {
+        result.diagnostics = "Planetary terrain motion selection exceeds the per-frame tile budget.";
+        return result;
+    }
+    for (std::size_t index = 0U; index < draw_tiles.size(); ++index) {
+        if (!world::planetary_terrain_tile_id_valid(draw_tiles[index]) ||
+            draw_tiles[index].body != body.id) {
+            result.diagnostics = "Planetary terrain motion selection contains an invalid or foreign tile.";
+            return result;
+        }
+        for (std::size_t previous = 0U; previous < index; ++previous) {
+            if (draw_tiles[index] == draw_tiles[previous]) {
+                result.diagnostics = "Planetary terrain motion selection contains duplicate tiles.";
+                return result;
+            }
+        }
+    }
+    if (draw_tiles.empty()) return result;
+    if (!cache.uses_device(*impl_->device)) {
+        result.diagnostics = "Planetary terrain GPU cache belongs to a different or uninitialized RHI Device.";
+        return result;
+    }
+    const auto resolved = cache.resolve(draw_tiles);
+    result.missing_gpu_tiles = count_uncovered_tiles(draw_tiles, resolved);
+    if (resolved.empty()) return result;
+
+    std::vector<PlanetaryTerrainMotionConstants> prepared;
+    prepared.reserve(resolved.size());
+    for (const auto* tile : resolved) {
+        if (tile == nullptr || !tile->valid() || tile->tile().body != body.id) {
+            result.diagnostics = "Planetary terrain motion cache returned an invalid or foreign tile.";
+            return result;
+        }
+        math::Mat4 current_camera_from_body{};
+        math::Mat4 current_clip_from_body{};
+        if (!make_terrain_transforms(
+                *tile, body, pose, camera,
+                impl_->settings.maximum_camera_relative_anchor_m,
+                current_camera_from_body, current_clip_from_body, result.diagnostics
+            )) {
+            return result;
+        }
+        math::Mat4 previous_camera_from_body{};
+        math::Mat4 previous_clip_from_body{};
+        if (!make_terrain_transforms(
+                *tile, previous_body, previous_pose, previous_camera,
+                impl_->settings.maximum_camera_relative_anchor_m,
+                previous_camera_from_body, previous_clip_from_body, result.diagnostics
+            )) {
+            return result;
+        }
+        prepared.push_back(PlanetaryTerrainMotionConstants{
+            .current_clip_from_body = current_clip_from_body,
+            .previous_clip_from_body = previous_clip_from_body,
+        });
+    }
+
+    if (!commands.set_graphics_pipeline(*impl_->motion_pipeline)) {
+        result.diagnostics = "Could not bind the planetary terrain motion-vector pipeline.";
+        return result;
+    }
+    for (const auto& constants : prepared) {
+        const std::uint64_t offset =
+            static_cast<std::uint64_t>(result.drawn_tiles) * constant_stride;
+        if (!impl_->motion_constants->write(
+                offset,
+                std::as_bytes(std::span<const PlanetaryTerrainMotionConstants>{
+                    &constants, 1U
+                })
+            ) ||
+            !commands.set_graphics_constant_buffer(
+                terrain_frame_binding, *impl_->motion_constants, offset,
+                sizeof(PlanetaryTerrainMotionConstants)
+            ) ||
+            !resolved[result.drawn_tiles]->draw(commands)) {
+            result.diagnostics = "Could not upload terrain motion constants or encode a motion draw.";
+            return result;
+        }
+        ++result.drawn_tiles;
+        result.triangles += resolved[result.drawn_tiles - 1U]->index_count() / 3U;
+    }
     return result;
 }
 
