@@ -25,6 +25,16 @@ camera and vehicle roles.
 - `Handling` maps owned throttle/brake/steering intent, based on measured
   chassis telemetry. It does not directly set a chassis pose or replace
   VICE's vehicle solver. Reverse requires an actual low-speed transition.
+- `Handling` maps service-brake travel through `brake_pedal_curve`:
+  `x + early_bite * x * (1 - x)`, with default `early_bite = 0.45`.
+  Ten and twenty percent pedal give 0.1405 and 0.272 brake pressure,
+  or about 0.148 g and 0.286 g for a vehicle capable of 1.05 g.
+  `BrakePedalSettings` defaults build full pressure in 40 ms (25/s)
+  and release it in about 111 ms (9/s). Handbrake-only and coasting
+  retain their previous rates and do not use the pedal curve.
+  `Handling::configure_brakes` validates and applies custom settings,
+  which survive `reset`. Games should pass raw pedal travel to this
+  controller rather than applying another brake ramp.
 - Consumers that want an explicit pace button can opt into
   `vice/runtime/explicit_foot_pace.hpp`. With one authoritative 120-Hz
   semantic action stream, held action selects jog, a short tap followed

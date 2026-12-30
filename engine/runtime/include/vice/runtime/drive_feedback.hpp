@@ -27,9 +27,19 @@ struct BrakeResponse {
 };
 
 class ServiceBrake {
+public:
+    static constexpr float ticks_per_second = 120.F;
+private:
     float hydraulic_ = 0;
+    BrakePedalSettings pedal_{};
 
 public:
+    bool configure(const BrakePedalSettings& settings) noexcept {
+        if (!valid(settings)) return false;
+        pedal_ = settings;
+        return true;
+    }
+    const BrakePedalSettings& settings() const noexcept { return pedal_; }
     BrakeResponse step(const VehicleSnapshot& v, float pedal, float force_n,
                        float friction, float front_bias) noexcept {
         if (!std::isfinite(pedal) || !std::isfinite(v.forward_speed) ||
@@ -39,10 +49,11 @@ public:
             return {};
         }
         pedal = std::clamp(pedal, 0.F, 1.F);
-        // Soft first travel with full authority at the end of the stroke.
-        const float target = pedal * (.62F + .38F * pedal);
-        hydraulic_ += (target - hydraulic_) * (target > hydraulic_ ? .205F : .31F);
-        if (hydraulic_ < .0001F && target == 0) hydraulic_ = 0;
+        // Early bite at light travel, with exact zero and full-pedal endpoints.
+        const float target = brake_pedal_curve(pedal, pedal_);
+        const float rate = target > hydraulic_ ? pedal_.attack_rate_per_s : pedal_.release_rate_per_s;
+        const float change = rate / ticks_per_second;
+        hydraulic_ += std::clamp(target - hydraulic_, -change, change);
 
         float normal = 0, front = 0, used = 0, room = 0;
         for (unsigned i = 0; i < 4; ++i) {

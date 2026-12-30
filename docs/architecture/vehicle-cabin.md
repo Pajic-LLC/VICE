@@ -47,8 +47,11 @@ brake force in newtons, estimated tire friction coefficient and front bias.
 Pass the resulting pressure and front share to the tire controls. Keep
 parking, reverse admission and the stationary hold under driver policy.
 
-Pressure builds progressively, responds to load transfer and tapers at
-walking speed. The controller estimates remaining longitudinal grip from
+Pressure uses the same `BrakePedalSettings` and pedal curve as `Handling`,
+configurable with `ServiceBrake::configure`. It builds full pressure in
+40 ms by default and releases at 9/s. Pass raw pedal travel, not the output
+of another brake ramp, so the curve is applied only once. Pressure responds
+to load transfer and tapers at walking speed. The controller estimates remaining longitudinal grip from
 the previous lateral forces. It cannot predict a surface change or detect
 individual wheel lock. The tire solver still enforces the contact limits.
 

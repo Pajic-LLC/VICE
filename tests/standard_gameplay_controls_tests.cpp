@@ -52,6 +52,43 @@ void held_basis_and_car(){
  for(unsigned n=0;n<60;++n)v=handling.update(1.F/120,4,1,0,0,true);
  check(v.throttle==0&&v.brake>.8F,"RB handbrake independent");
 }
+void brake_response(){
+ constexpr float tick=1.F/120;
+ for(unsigned ticks:{6U,12U})for(float pedal:{.1F,.2F,.5F,1.F}){
+  Handling h;auto c=h.update(0,20,0,pedal,0,false);
+  check(c.brake==0,"zero time does not apply brake pressure");
+  for(unsigned i=0;i<ticks;++i)c=h.update(tick,20,0,pedal,0,false);
+  const float target=brake_pedal_curve(pedal);
+  check(c.service_brake&&c.throttle==0&&near(c.brake,target),"50 and 100 ms taps reach requested brake");
+  const auto released=h.update(tick,20,0,0,0,false);
+  check(!released.service_brake&&released.brake<c.brake&&
+        near(released.brake,std::max(c.brake-BrakePedalSettings{}.release_rate_per_s*tick,.042F)),"brake releases gradually");
+  Handling reverse;check(near(reverse.update(ticks*tick,-20,pedal,0,0,false).brake,target),"reverse tap brakes equally");
+ }
+ Handling first;const auto initial=first.update(tick,20,0,1,0,false);
+ check(initial.brake>.15F&&initial.brake<.3F,"keyboard brake bites on first tick");
+ check(brake_pedal_curve(0)==0&&near(brake_pedal_curve(1),1),"pedal curve endpoints");
+ check(brake_pedal_curve(.1F)*1.05F>=.1F&&brake_pedal_curve(.1F)*1.05F<=.3F&&
+       brake_pedal_curve(.2F)*1.05F>=.1F&&brake_pedal_curve(.2F)*1.05F<=.3F,"light pedal gives realistic deceleration");
+ check(brake_pedal_curve(.1F)>.1F&&brake_pedal_curve(.2F)>.2F,"early analog bite");
+ float previous=0;
+ for(int i=1;i<=100;++i){const float value=brake_pedal_curve(i/100.F);check(value>previous&&value<=1,"monotonic bounded pedal curve");previous=value;}
+ check(brake_pedal_curve(std::numeric_limits<float>::quiet_NaN())==0&&
+       brake_pedal_curve(-1)==0&&near(brake_pedal_curve(2),1),"invalid and out of range pedal");
+ Handling linear;BrakePedalSettings settings;settings.early_bite=0;settings.attack_rate_per_s=10;settings.release_rate_per_s=4;
+ check(linear.configure_brakes(settings),"configure brake pedal");
+ auto invalid=settings;invalid.attack_rate_per_s=std::numeric_limits<float>::infinity();
+ check(!linear.configure_brakes(invalid)&&linear.brake_settings().attack_rate_per_s==10,"reject invalid brake settings");
+ check(near(linear.update(.05F,20,0,1,0,false).brake,.5F),"configured attack rate");
+ linear.reset();
+ check(linear.brake_settings().attack_rate_per_s==10&&near(linear.update(.1F,20,0,.2F,0,false).brake,.2F),"reset retains configured linear curve");
+ Handling coast;check(near(coast.update(tick,20,0,0,0,false).brake,.042F),"coast drag is not remapped");
+ Handling hand;check(near(hand.update(.05F,20,0,0,0,true).brake,.5F),"independent handbrake rise");
+ Handling a,b;const auto x=a.update(.05F,20,0,1,0,false);Command y{};
+ for(int i=0;i<6;++i)y=b.update(tick,20,0,1,0,false);
+ Handling again;const auto z=again.update(.05F,20,0,1,0,false);
+ check(near(x.brake,y.brake)&&x.brake==z.brake,"deterministic brake response across frame sizes");
+}
 void camera_parity(){
  Host h;Context c(&h.api);const auto actor=entity(1,0,0,0),view=entity(4,0,1.56,4.12);auto car=entity(2,2,.69,0,pi*.5F);
  CameraController camera;check(camera.restore(c,view.id,view,actor),"restore original authored viewpoint/lens");
@@ -280,4 +317,4 @@ void moving_chassis_orbit(){
 }
 
 }
-int main(){standard_motion();held_basis_and_car();camera_parity();guarded_public_api();chassis_orbit();moving_chassis_orbit();std::cout<<"Original standard controls, grounded velocity, stable camera basis, chase/collision/first person, steering/brake/recenter and ownership and opt-in full-chassis orbit/framing, collision, exact legacy and rejected-state recovery passed\n";return 0;}
+int main(){standard_motion();held_basis_and_car();brake_response();camera_parity();guarded_public_api();chassis_orbit();moving_chassis_orbit();std::cout<<"Original standard controls, grounded velocity, stable camera basis, chase/collision/first person, steering/brake/recenter and ownership and opt-in full-chassis orbit/framing, collision, exact legacy and rejected-state recovery passed\n";return 0;}
