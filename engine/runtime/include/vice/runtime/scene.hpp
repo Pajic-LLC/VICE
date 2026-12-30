@@ -11,6 +11,7 @@
 #include <vice/runtime/color_grade.hpp>
 #include <vice/runtime/directional_shadow.hpp>
 #include <vice/runtime/material_cache_telemetry.hpp>
+#include <vice/runtime/planetary_terrain_renderer.hpp>
 #include <vice/runtime/render_resolution.hpp>
 #include <vice/runtime/ray_diffuse_gi_settings.hpp>
 #include <vice/runtime/ray_tracing_telemetry.hpp>
@@ -494,6 +495,21 @@ public:
         float intensity,
         std::string* diagnostics = nullptr
     );
+
+    // Opt in to drawing one selected planetary body in the forward HDR pass.
+    // Refresh the body pose and selected draw tiles each frame. The GPU cache
+    // must remain alive until clear_planetary_terrain() or renderer teardown.
+    // The caller owns LOD, streaming, collision admission and the camera-space
+    // solar direction supplied in material.
+    [[nodiscard]] bool set_planetary_terrain(
+        PlanetaryTerrainGpuCache& cache,
+        const world::PlanetaryBodyDesc& body,
+        const world::PlanetaryBodyPose& pose,
+        std::span<const world::PlanetaryTerrainTileId> draw_tiles,
+        PlanetaryTerrainMaterial material = {},
+        std::string* diagnostics = nullptr
+    );
+    void clear_planetary_terrain() noexcept;
 
     [[nodiscard]] bool set_resource_budgets(
         RuntimeRenderResourceBudgets budgets,

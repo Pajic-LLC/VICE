@@ -100,6 +100,8 @@ struct PlanetaryTerrainGpuCacheResult {
 // while GPU uploads complete a replacement child set. Draw resolution chooses
 // the nearest resident ancestor for each selected tile. The Device must outlive
 // this cache.
+// Submitted buffers are not retired until their SubmissionId has completed;
+// clear/destruction wait for Device::wait_idle() before releasing resident buffers.
 class PlanetaryTerrainGpuCache final {
 public:
     explicit PlanetaryTerrainGpuCache(PlanetaryTerrainGpuCacheBudgets budgets = {});
@@ -111,6 +113,7 @@ public:
     PlanetaryTerrainGpuCache& operator=(PlanetaryTerrainGpuCache&&) = delete;
 
     [[nodiscard]] bool valid() const noexcept;
+    [[nodiscard]] bool uses_device(const render::Device& device) const noexcept;
 
     [[nodiscard]] PlanetaryTerrainGpuCacheResult sync(
         render::Device& device,
@@ -125,6 +128,13 @@ public:
     [[nodiscard]] std::vector<const PlanetaryTerrainGpuTile*> resolve(
         std::span<const world::PlanetaryTerrainTileId> draw_tiles
     ) const;
+
+    // Call after Device::submit for every frame that encoded these tile buffers.
+    // Replacements and eviction remain blocked until the submission completes.
+    void mark_submitted(
+        std::span<const world::PlanetaryTerrainTileId> draw_tiles,
+        render::SubmissionId submission
+    ) noexcept;
 
     [[nodiscard]] bool erase(const world::PlanetaryTerrainTileId& tile) noexcept;
     void clear() noexcept;
