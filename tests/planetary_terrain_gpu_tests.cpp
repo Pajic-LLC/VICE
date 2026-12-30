@@ -1,0 +1,251 @@
+#include <vice/runtime/planetary_terrain_gpu.hpp>
+
+#include <algorithm>
+#include <cstddef>
+#include <memory>
+#include <span>
+#include <vector>
+
+#include <array>
+#include <cassert>
+#include <cmath>
+#include <cstdint>
+#include <iostream>
+#include <limits>
+
+
+namespace {
+class TestBuffer final : public vice::render::Buffer {
+public:
+    explicit TestBuffer(const vice::render::BufferDesc& d)
+        : bytes(static_cast<std::size_t>(d.size)), u(d.usage), m(d.memory) {}
+    std::uint64_t size() const noexcept override { return bytes.size(); }
+    vice::render::BufferUsage usage() const noexcept override { return u; }
+    vice::render::MemoryLocation memory_location() const noexcept override { return m; }
+    bool write(std::uint64_t o, std::span<const std::byte> d) override {
+        if (o > bytes.size() || d.size() > bytes.size() - o) return false;
+        std::copy(d.begin(), d.end(), bytes.begin() + static_cast<std::ptrdiff_t>(o));
+        return true;
+    }
+    bool read(std::uint64_t o, std::span<std::byte> d) override {
+        if (o > bytes.size() || d.size() > bytes.size() - o) return false;
+        std::copy(bytes.begin() + static_cast<std::ptrdiff_t>(o),
+                  bytes.begin() + static_cast<std::ptrdiff_t>(o + d.size()), d.begin());
+        return true;
+    }
+    std::vector<std::byte> bytes;
+    vice::render::BufferUsage u;
+    vice::render::MemoryLocation m;
+};
+class TestCommands final : public vice::render::CommandList {
+public:
+    bool copy_buffer(vice::render::Buffer&,std::uint64_t,vice::render::Buffer&,std::uint64_t,std::uint64_t) override { return true; }
+    bool begin_render_pass(vice::render::Swapchain&,const vice::render::RenderPassDesc&) override { return true; }
+    bool begin_render_pass(vice::render::Texture&,const vice::render::RenderPassDesc&) override { return true; }
+    bool begin_depth_render_pass(vice::render::Texture&,float,bool) override { return true; }
+    bool set_viewport(const vice::render::Viewport&) override { return true; }
+    bool set_scissor_rect(const vice::render::ScissorRect&) override { return true; }
+    bool set_graphics_pipeline(vice::render::GraphicsPipeline&) override { return true; }
+    bool set_vertex_buffer(std::uint32_t,vice::render::Buffer& b,std::uint64_t) override { vb=&b; return true; }
+    bool set_index_buffer(vice::render::Buffer& b,vice::render::IndexFormat f,std::uint64_t) override { ib=&b; fmt=f; return true; }
+    bool set_graphics_constant_buffer(const vice::render::ShaderBindingKey&,vice::render::Buffer&,std::uint64_t,std::uint64_t) override { return true; }
+    bool set_graphics_buffer(const vice::render::ShaderBindingKey&,vice::render::Buffer&,const vice::render::BufferViewDesc&) override { return true; }
+    bool set_graphics_storage_buffer(const vice::render::ShaderBindingKey&,vice::render::Buffer&,const vice::render::BufferViewDesc&) override { return true; }
+    bool set_graphics_texture(const vice::render::ShaderBindingKey&,vice::render::Texture&) override { return true; }
+    bool set_graphics_storage_texture(const vice::render::ShaderBindingKey&,vice::render::Texture&) override { return true; }
+    bool set_graphics_sampler(const vice::render::ShaderBindingKey&,vice::render::Sampler&) override { return true; }
+    bool draw(std::uint32_t,std::uint32_t,std::uint32_t,std::uint32_t) override { return true; }
+    bool draw_indexed(std::uint32_t n,std::uint32_t,std::uint32_t,std::int32_t,std::uint32_t) override { count=n; return true; }
+    bool end_render_pass() override { return true; }
+    bool present(vice::render::Swapchain&) override { return true; }
+    vice::render::Buffer *vb=nullptr,*ib=nullptr;
+    vice::render::IndexFormat fmt=vice::render::IndexFormat::uint16;
+    std::uint32_t count=0;
+};
+class TestDevice final : public vice::render::Device {
+public:
+    vice::render::Backend backend() const noexcept override { return vice::render::Backend::metal; }
+    vice::render::DeviceCapabilities capabilities() const noexcept override { return {}; }
+    std::unique_ptr<vice::render::Buffer> create_buffer(const vice::render::BufferDesc& d) override {
+        if (fail_next) { fail_next=false; return nullptr; }
+        if (!vice::render::is_valid(d)) return nullptr;
+        ++created;
+        return std::make_unique<TestBuffer>(d);
+    }
+    std::unique_ptr<vice::render::Texture> create_texture(const vice::render::TextureDesc&) override { return nullptr; }
+    std::unique_ptr<vice::render::Sampler> create_sampler(const vice::render::SamplerDesc&) override { return nullptr; }
+    std::unique_ptr<vice::render::ShaderModule> create_shader_module(const vice::render::ShaderModuleDesc&) override { return nullptr; }
+    std::unique_ptr<vice::render::ShaderModule> create_shader_module(const vice::render::ShaderBinaryDesc&) override { return nullptr; }
+    std::unique_ptr<vice::render::GraphicsPipeline> create_graphics_pipeline(const vice::render::GraphicsPipelineDesc&) override { return nullptr; }
+    std::unique_ptr<vice::render::CommandList> create_command_list() override { return std::make_unique<TestCommands>(); }
+    vice::render::SubmissionId submit(std::unique_ptr<vice::render::CommandList>) override { return 1; }
+    vice::render::SubmissionId completed_submission() const noexcept override { return 1; }
+    bool wait_for_submission(vice::render::SubmissionId) override { return true; }
+    bool wait_idle() override { return true; }
+    std::unique_ptr<vice::render::Swapchain> create_swapchain(vice::platform::Window&) override { return nullptr; }
+    bool fail_next=false;
+    std::uint32_t created=0;
+};
+}
+
+int main() {
+    using namespace vice;
+
+    world::PlanetaryBodyDesc body;
+    world::PersistentId::Bytes body_bytes{};
+    body_bytes[15] = 9U;
+    body.id = world::PersistentId{body_bytes};
+    body.equatorial_radius_m = 1'000.0;
+    body.polar_radius_m = 990.0;
+    body.gravitational_parameter_m3_s2 = 1.0e7;
+
+    const world::PlanetaryTerrainTileId tile{
+        .body = body.id,
+        .face = world::PlanetaryCubeFace::positive_x,
+        .level = 0U,
+        .x = 0U,
+        .y = 0U,
+    };
+    world::PlanetaryTerrainBuildSettings settings;
+    settings.resolution = 9U;
+    settings.skirt_depth_m = 3.0;
+    settings.elevation_m = [](double latitude, double longitude) {
+        return 4.0 * std::sin(latitude * 0.017453292519943295) *
+            std::cos(longitude * 0.017453292519943295);
+    };
+    const auto build = world::build_planetary_terrain_tile(body, tile, settings);
+    assert(build);
+    assert(build.mesh.vertices.size() > build.mesh.surface_vertex_count);
+    assert(build.mesh.indices.size() > build.mesh.surface_index_count);
+
+    std::string diagnostics;
+    const auto packed = runtime::pack_planetary_terrain_gpu_mesh(
+        build.mesh, 20'000.0, &diagnostics
+    );
+    assert(packed.has_value());
+    assert(diagnostics.empty());
+    assert(packed->tile == tile);
+    assert(packed->vertices.size() == build.mesh.vertices.size());
+    assert(packed->indices.size() == build.mesh.indices.size());
+    assert(packed->gpu_bytes ==
+        packed->vertices.size() * sizeof(runtime::PlanetaryTerrainGpuVertex) +
+        packed->indices.size() * sizeof(std::uint32_t));
+    assert(packed->fingerprint != 0U);
+
+    for (const auto& vertex : packed->vertices) {
+        assert(std::isfinite(vertex.position[0]));
+        assert(std::isfinite(vertex.position[1]));
+        assert(std::isfinite(vertex.position[2]));
+        assert(std::isfinite(vertex.normal[0]));
+        assert(std::isfinite(vertex.normal[1]));
+        assert(std::isfinite(vertex.normal[2]));
+        assert(std::isfinite(vertex.uv[0]));
+        assert(std::isfinite(vertex.uv[1]));
+    }
+    for (std::uint32_t index = 0U; index < build.mesh.surface_index_count; ++index) {
+        assert(packed->indices[index] < build.mesh.surface_vertex_count);
+    }
+    for (const std::uint32_t index : packed->indices) {
+        assert(index < packed->vertices.size());
+    }
+
+    const auto layout = runtime::planetary_terrain_vertex_layout();
+    assert(layout.stride == sizeof(runtime::PlanetaryTerrainGpuVertex));
+    assert(layout.attributes.size() == 3U);
+    assert(layout.attributes[0].shader_location == 0U);
+    assert(layout.attributes[1].shader_location == 1U);
+    assert(layout.attributes[2].shader_location == 2U);
+    const std::array<render::VertexBufferLayoutDesc, 1U> layouts{layout};
+    assert(render::is_valid(std::span<const render::VertexBufferLayoutDesc>{layouts}));
+
+    auto invalid_index = build.mesh;
+    invalid_index.indices[0] = invalid_index.surface_vertex_count;
+    assert(!runtime::pack_planetary_terrain_gpu_mesh(
+        invalid_index, 20'000.0, &diagnostics
+    ).has_value());
+    assert(!diagnostics.empty());
+
+    assert(!runtime::pack_planetary_terrain_gpu_mesh(
+        build.mesh, 0.01, &diagnostics
+    ).has_value());
+
+    auto non_finite_vertex = build.mesh;
+    non_finite_vertex.vertices[0].normal.x = std::numeric_limits<double>::quiet_NaN();
+    assert(!runtime::pack_planetary_terrain_gpu_mesh(
+        non_finite_vertex, 20'000.0, &diagnostics
+    ).has_value());
+
+    auto invalid_surface_range = build.mesh;
+    invalid_surface_range.surface_index_count = 2U;
+    assert(!runtime::pack_planetary_terrain_gpu_mesh(
+        invalid_surface_range, 20'000.0, &diagnostics
+    ).has_value());
+
+
+    // Exercise the RHI upload/draw path, bounded eviction and replacement rollback.
+    TestDevice device;
+    runtime::PlanetaryTerrainGpuCacheBudgets gpu_budgets;
+    gpu_budgets.maximum_cached_tiles = 1U;
+    gpu_budgets.maximum_uploads_per_sync = 1U;
+    gpu_budgets.maximum_resident_bytes = 1024U * 1024U;
+    gpu_budgets.maximum_single_tile_bytes = gpu_budgets.maximum_resident_bytes;
+    runtime::PlanetaryTerrainGpuCache cache{gpu_budgets};
+    assert(cache.valid());
+
+    auto source = std::make_shared<const world::PlanetaryTerrainMesh>(build.mesh);
+    const std::array<std::shared_ptr<const world::PlanetaryTerrainMesh>,1U> first{source};
+    auto uploaded = cache.sync(device, first, 1U);
+    assert(uploaded.uploaded_tiles == 1U && uploaded.resident_tiles == 1U);
+    assert(device.created == 2U);
+
+    const std::array<world::PlanetaryTerrainTileId,1U> draw_ids{tile};
+    auto draw_tiles = cache.resolve(draw_ids);
+    assert(draw_tiles.size() == 1U);
+    const auto* old_tile = draw_tiles.front();
+    const auto old_tile_address = reinterpret_cast<std::uintptr_t>(old_tile);
+    TestCommands commands;
+    assert(old_tile->draw(commands));
+    assert(commands.vb != nullptr && commands.ib != nullptr);
+    assert(commands.fmt == render::IndexFormat::uint32);
+    assert(commands.count == build.mesh.indices.size());
+
+    const auto reused = cache.sync(device, first, 2U);
+    assert(reused.uploaded_tiles == 0U);
+
+    auto changed = std::make_shared<world::PlanetaryTerrainMesh>(build.mesh);
+    changed->vertices[0].position.x += 0.25;
+    const std::array<std::shared_ptr<const world::PlanetaryTerrainMesh>,1U> changed_set{changed};
+    device.fail_next = true;
+    const auto failed_replace = cache.sync(device, changed_set, 3U);
+    assert(failed_replace.failed_tiles == 1U);
+    draw_tiles = cache.resolve(draw_ids);
+    assert(draw_tiles.size() == 1U && draw_tiles.front() == old_tile);
+
+    const auto replaced = cache.sync(device, changed_set, 4U);
+    assert(replaced.uploaded_tiles == 1U && replaced.evicted_tiles == 1U);
+    draw_tiles = cache.resolve(draw_ids);
+    assert(draw_tiles.size() == 1U);
+    assert(reinterpret_cast<std::uintptr_t>(draw_tiles.front()) != old_tile_address);
+
+    auto second_tile = tile;
+    second_tile.face = world::PlanetaryCubeFace::negative_x;
+    const auto second_build = world::build_planetary_terrain_tile(body, second_tile, settings);
+    assert(second_build);
+    auto second_mesh = std::make_shared<const world::PlanetaryTerrainMesh>(second_build.mesh);
+    const std::array<std::shared_ptr<const world::PlanetaryTerrainMesh>,1U> second_set{second_mesh};
+    const auto evicted = cache.sync(device, second_set, 5U);
+    assert(evicted.uploaded_tiles == 1U && evicted.evicted_tiles == 1U);
+    const std::array<world::PlanetaryTerrainTileId,1U> second_draw_ids{second_tile};
+    assert(cache.resolve(second_draw_ids).size() == 1U);
+    assert(cache.resolve(draw_ids).empty());
+
+    TestDevice second_device;
+    const auto migration = cache.sync(second_device, second_set, 6U);
+    assert(!migration.diagnostics.empty());
+    assert(cache.size() == 1U);
+    cache.clear();
+    assert(cache.size() == 0U && cache.resident_bytes() == 0U);
+
+    std::cout << "planetary terrain GPU packing, local origins, index validation and vertex layout passed\n";
+    return 0;
+}
