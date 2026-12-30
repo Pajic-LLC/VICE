@@ -1415,7 +1415,7 @@ namespace {
     PlanetaryAtmosphereProfile profile;
     profile.planet_radius_m = radius_m;
     profile.turbidity = turbidity;
-    profile.mie_strength = 0.35f * turbidity / 2.0f;
+    profile.mie_strength = 0.35f; // turbidity is applied once by the LUT integrator.
     PlanetaryAtmosphereLutData lut;
     if (!build_planetary_atmosphere_luts(profile, lut, tier, diagnostics)) return false;
     auto trans = create_atmosphere_lut_texture(device,
