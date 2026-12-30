@@ -127,7 +127,7 @@ int main() {
     CHECK(!legacy_source.empty());
     CHECK(legacy_source.find("float ambient_occlusion_metadata[4]{}") != std::string::npos);
     CHECK(legacy_source.find("sizeof(SceneConstants) == 2272U") != std::string::npos);
-    CHECK(legacy_source.find("sizeof(GpuPbrSceneConstants) == 2288U") != std::string::npos);
+    CHECK(legacy_source.find("sizeof(GpuPbrSceneConstants) == 2560U") != std::string::npos);
 #endif
 
     return 0;

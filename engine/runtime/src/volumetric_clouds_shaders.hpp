@@ -183,7 +183,7 @@ float vice_cloud_altitude_at(float3 camera_relative_position) {
 }
 
 float vice_cloud_camera_altitude() {
-    return vice_cloud_altitude_at(float3(0.0));
+    return vice_cloud_altitude_at(float3(0.0, 0.0, 0.0));
 }
 
 // Distances along the view ray (origin at the camera) where the cloud altitude
