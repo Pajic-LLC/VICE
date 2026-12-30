@@ -1357,6 +1357,69 @@ const std::string& CookedMeshCatalog::diagnostics() const noexcept {
     return diagnostics_;
 }
 
+bool CookedMeshCatalog::erase_runtime_record(const world::ResourceId resource) noexcept {
+    const auto found = std::find_if(records_.begin(), records_.end(),
+        [resource](const CookedMeshRecord& record) {
+            return record.resource_id == resource && record.runtime_generated;
+        });
+    if (found == records_.end()) return false;
+    records_.erase(found);
+    return true;
+}
+
+bool CookedMeshCatalog::upsert_runtime_record(
+    CookedMeshRecord record,
+    std::string* const diagnostics
+) {
+    if (diagnostics != nullptr) diagnostics->clear();
+    if (!record.resource_id.valid() || !record.runtime_generated ||
+        !record.path.empty() || record.asset.stable_id != record.resource_id.value.bytes() ||
+        record.asset.vertices.empty() || record.asset.indices.empty() ||
+        record.asset.indices.size() % 3U != 0U ||
+        record.asset.vertices.size() > std::numeric_limits<std::uint32_t>::max() ||
+        record.asset.indices.size() > std::numeric_limits<std::uint32_t>::max() ||
+        record.asset.source_fingerprint == 0U ||
+        record.authored_tangents.has_value() || record.static_backing.has_value()) {
+        set_diagnostics(diagnostics, "Runtime-generated mesh record failed identity or geometry validation.");
+        return false;
+    }
+    for (const std::uint32_t index : record.asset.indices) {
+        if (index >= record.asset.vertices.size()) {
+            set_diagnostics(diagnostics, "Runtime-generated mesh record contains an out-of-range index.");
+            return false;
+        }
+    }
+    for (const auto& vertex : record.asset.vertices) {
+        for (const float value : vertex.position) {
+            if (!std::isfinite(value)) {
+                set_diagnostics(diagnostics, "Runtime-generated mesh record contains a non-finite position.");
+                return false;
+            }
+        }
+        for (const float value : vertex.normal) {
+            if (!std::isfinite(value)) {
+                set_diagnostics(diagnostics, "Runtime-generated mesh record contains a non-finite normal.");
+                return false;
+            }
+        }
+    }
+
+    const auto found = std::find_if(records_.begin(), records_.end(),
+        [&record](const CookedMeshRecord& existing) {
+            return existing.resource_id == record.resource_id;
+        });
+    if (found != records_.end()) {
+        if (!found->runtime_generated) {
+            set_diagnostics(diagnostics, "Runtime-generated mesh resource collides with an authored cooked mesh.");
+            return false;
+        }
+        *found = std::move(record);
+    } else {
+        records_.push_back(std::move(record));
+    }
+    return true;
+}
+
 std::vector<RenderMeshInstance> collect_render_mesh_instances(const world::World& world) {
     std::vector<RenderMeshInstance> instances;
     const auto snapshot = detail::vehicle_lamp_render_snapshot(world);
@@ -2325,6 +2388,8 @@ struct RuntimeSceneRenderer::State {
 
     render::Device* device = nullptr;
     CookedMeshCatalog catalog;
+    std::vector<world::ResourceId> planetary_terrain_resources;
+    std::vector<RenderMeshInstance> planetary_terrain_instances;
     RuntimeSkinningCache skinning;
     detail::RuntimeMaterialLibrary materials;
     detail::RuntimeEnvironment environment;
@@ -3520,6 +3585,76 @@ bool RuntimeSceneRenderer::set_resource_budgets(
         return false;
     }
     state_->resource_budgets = budgets;
+    if (diagnostics != nullptr) diagnostics->clear();
+    return true;
+}
+
+bool RuntimeSceneRenderer::set_planetary_terrain_tiles(
+    const world::PlanetaryBodyDesc& body,
+    const world::PlanetaryBodyPose& pose,
+    const std::span<const std::shared_ptr<const world::PlanetaryTerrainMesh>> tiles,
+    const std::optional<world::ResourceId> material,
+    std::string* const diagnostics
+) {
+    if (state_ == nullptr || !state_->initialized) {
+        set_diagnostics(diagnostics, "Runtime scene renderer is not initialized.");
+        return false;
+    }
+    if (!tiles.empty() && !world::planetary_body_desc_valid(body)) {
+        set_diagnostics(diagnostics, "Planetary terrain submission has an invalid body description.");
+        return false;
+    }
+    if (material.has_value() && state_->materials.catalog().find(*material) == nullptr) {
+        set_diagnostics(diagnostics, "Planetary terrain submission references a missing render material.");
+        return false;
+    }
+
+    std::vector<CookedMeshRecord> records;
+    std::vector<RenderMeshInstance> instances;
+    std::unordered_set<world::ResourceId, world::ResourceIdHash> unique_resources;
+    records.reserve(tiles.size());
+    instances.reserve(tiles.size());
+    for (const auto& tile : tiles) {
+        if (!tile) {
+            set_diagnostics(diagnostics, "Planetary terrain submission contains a null resident tile.");
+            return false;
+        }
+        auto built = build_runtime_planetary_terrain_mesh(body, pose, *tile, material);
+        if (!built) {
+            set_diagnostics(diagnostics, std::move(built.diagnostics));
+            return false;
+        }
+        if (!unique_resources.insert(built.record.resource_id).second) {
+            set_diagnostics(diagnostics, "Planetary terrain submission contains duplicate tile identities.");
+            return false;
+        }
+        const auto* existing = state_->catalog.find(built.record.resource_id);
+        if (existing != nullptr && !existing->runtime_generated) {
+            set_diagnostics(diagnostics, "Planetary terrain resource collides with an authored cooked mesh.");
+            return false;
+        }
+        records.push_back(std::move(built.record));
+        instances.push_back(std::move(built.instance));
+    }
+
+    // Build and validate the complete replacement before mutating the active
+    // set, so a bad tile never leaves a partially updated planet.
+    for (auto& record : records) {
+        if (!state_->catalog.upsert_runtime_record(std::move(record), diagnostics)) {
+            return false;
+        }
+    }
+    for (const auto old_resource : state_->planetary_terrain_resources) {
+        if (!unique_resources.contains(old_resource)) {
+            static_cast<void>(state_->catalog.erase_runtime_record(old_resource));
+        }
+    }
+    state_->planetary_terrain_resources.clear();
+    state_->planetary_terrain_resources.reserve(instances.size());
+    for (const auto& instance : instances) {
+        state_->planetary_terrain_resources.push_back(instance.mesh);
+    }
+    state_->planetary_terrain_instances = std::move(instances);
     if (diagnostics != nullptr) diagnostics->clear();
     return true;
 }
