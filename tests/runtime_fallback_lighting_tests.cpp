@@ -113,6 +113,9 @@ Texture2D<float4> image : register(t0); RWStructuredBuffer<float4> output : regi
     auto irradiance=make_env(0.40F,0.50F,0.70F); CHECK(irradiance);
     auto specular=make_env(0.20F,0.22F,0.28F); CHECK(specular);
     auto brdf=make_env(0.80F,0.10F,0.00F); CHECK(brdf);
+    // The fallback shader now always declares the optional SSR radiance input.
+    // Bind a zero-valued texture so this fixture exercises the no-SSR path.
+    auto no_ssr=make_env(0.0F,0.0F,0.0F); CHECK(no_ssr);
     auto sampler=device->create_sampler({});CHECK(sampler);
     SamplerDesc env_sampler_desc; env_sampler_desc.min_filter=Filter::linear; env_sampler_desc.mag_filter=Filter::linear;
     env_sampler_desc.mip_filter=Filter::linear; env_sampler_desc.address_u=AddressMode::repeat;
@@ -149,6 +152,7 @@ Texture2D<float4> image : register(t0); RWStructuredBuffer<float4> output : regi
            !commands->set_graphics_texture(key(ShaderRegisterClass::shader_resource,7),*irradiance)||
            !commands->set_graphics_texture(key(ShaderRegisterClass::shader_resource,8),*specular)||
            !commands->set_graphics_texture(key(ShaderRegisterClass::shader_resource,9),*brdf)||
+           !commands->set_graphics_texture(key(ShaderRegisterClass::shader_resource,10),*no_ssr)||
            !commands->set_graphics_sampler(key(ShaderRegisterClass::sampler,2),*env_sampler)||
            !commands->draw(3)||!commands->end_render_pass())return false;
         if(!commands->set_compute_pipeline(*read_pipeline)||!commands->set_compute_texture(key(ShaderRegisterClass::shader_resource,0),*color)||!commands->set_compute_storage_buffer(key(ShaderRegisterClass::unordered_access,0),*output,{.size=bytes,.structure_stride=16})||!commands->dispatch({4,4,1})||!commands->copy_buffer(*output,0,*readback,0,bytes))return false;

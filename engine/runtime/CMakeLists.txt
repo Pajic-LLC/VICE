@@ -35,6 +35,7 @@ add_library(
     src/color_grade.cpp
     src/post_process.cpp
     src/screen_space_ambient_occlusion.cpp
+    src/screen_space_reflections.cpp
     src/visual_quality.cpp
     src/ray_diffuse_gi.cpp
     src/ray_diffuse_gi_bridge.cpp

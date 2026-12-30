@@ -169,6 +169,8 @@ struct FragmentResourceContract {
                 // Optional direct-material ambient-occlusion visibility.
             } else if (allow_forward_gi && (resource.binding == 30U || resource.binding == 31U)) {
                 // Paired opt-in V3 forward GI inputs; never inferred for other materials.
+            } else if (resource.binding == 32U) {
+                // Optional screen-space reflection radiance. Missing hits keep probes.
             } else if (resource.binding >= point_shadow_base &&
                        resource.binding - point_shadow_base < point_shadow_textures.size()) {
                 point_shadow_textures[resource.binding - point_shadow_base] = true;
@@ -380,6 +382,7 @@ struct RuntimeMaterialLibrary::State {
         std::uint32_t environment_source_count = 0U;
         std::uint32_t environment_brdf_mask = 0U;
         bool masked_directional_shadows = false;
+        bool screen_space_reflection_binding = false;
         bool authored_tangent_stream = false;
     };
 
@@ -492,6 +495,7 @@ bool RuntimeMaterialLibrary::initialize(
             });
         };
         const bool skin_gi_bindings = forward_receiver_entry && has_receiver_binding(30U) && has_receiver_binding(31U);
+        const bool screen_space_reflection_binding = has_receiver_binding(32U);
         if (fragment.entry_point == "vice_opaque_bounce_fs" && (!skin_gi_bindings ||
             vertex.entry_point != "vice_surface_vs")) {
             set_diagnostics(diagnostics, "Opaque bounce requires the stock V3 forward vertex stream and paired t30/t31 receiver inputs.");
@@ -661,6 +665,7 @@ bool RuntimeMaterialLibrary::initialize(
             .point_shadow_texture_binding_base = point_shadow_texture_binding_base,
             .environment_source_count = environment_source_count,
             .environment_brdf_mask = environment_brdf_mask,
+            .screen_space_reflection_binding = screen_space_reflection_binding,
             .masked_directional_shadows = blended &&
                 (fragment.entry_point == "vice_masked_foliage_fs" ||
                  fragment.entry_point == "vice_masked_hair_card_fs"),
@@ -703,6 +708,7 @@ RuntimeMaterialBinding RuntimeMaterialLibrary::find(
         .point_shadow_texture_binding_base = found->second.point_shadow_texture_binding_base,
         .environment_source_count = found->second.environment_source_count,
         .environment_brdf_mask = found->second.environment_brdf_mask,
+        .screen_space_reflection_binding = found->second.screen_space_reflection_binding,
         .authored_tangent_stream = found->second.authored_tangent_stream,
     };
 }

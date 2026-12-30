@@ -10,6 +10,7 @@
 #include <vice/runtime/ray_tracing_scene_executor.hpp>
 #include <vice/runtime/reflection_surface_guide.hpp>
 #include <vice/runtime/scene.hpp>
+#include <vice/runtime/screen_space_reflections.hpp>
 
 #include "environment_pipeline.hpp"
 
@@ -147,6 +148,10 @@ inline void runtime_ray_diffuse_gi_publish_gpu_pbr(
     const RuntimeSceneRenderer* owner
 ) noexcept;
 
+[[nodiscard]] render::Texture* runtime_screen_space_reflection_radiance(
+    const RuntimeSceneRenderer* owner
+) noexcept;
+
 [[nodiscard]] render::Buffer* runtime_ray_reflection_hits(
     const RuntimeSceneRenderer* owner
 ) noexcept;
@@ -216,7 +221,10 @@ inline void runtime_ray_diffuse_gi_publish_gpu_pbr(
         .space = 2U,
         .array_element = 0U,
     };
-    auto* const radiance = runtime_ray_reflection_radiance(owner);
+    auto* radiance = runtime_ray_reflection_radiance(owner);
+    if (radiance == nullptr) {
+        radiance = runtime_screen_space_reflection_radiance(owner);
+    }
     render::Texture& bound_texture = radiance != nullptr ? *radiance : fallback_texture;
     using SetGraphicsTexture = bool (render::CommandList::*)(
         const render::ShaderBindingKey&,
