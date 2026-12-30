@@ -4,6 +4,7 @@
 #include <vice/platform/types.hpp>
 #include <vice/project/project.hpp>
 #include <vice/render/rhi.hpp>
+#include <vice/runtime/astronomy.hpp>
 #include <vice/runtime/observation.hpp>
 #include <vice/runtime/module_api.hpp>
 #include <vice/runtime/local_first_person.hpp>
@@ -166,6 +167,7 @@ struct ApplicationConfig {
     bool development_debug_hud = false; // Explicit dev player sessions only; retail remains off.
     SessionAuthority session_authority = SessionAuthority::unknown;
     RenderResolution render_resolution = RenderResolution::native;
+    RuntimeAstronomySettings astronomy{};
 };
 
 class RuntimeSceneRenderer;

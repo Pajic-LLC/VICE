@@ -7,6 +7,7 @@
 #include <vice/render/dynamic_resolution.hpp>
 #include <vice/render/rhi.hpp>
 #include <vice/render/upscaler.hpp>
+#include <vice/runtime/astronomy.hpp>
 #include <vice/runtime/color_grade.hpp>
 #include <vice/runtime/directional_shadow.hpp>
 #include <vice/runtime/material_cache_telemetry.hpp>
@@ -151,6 +152,10 @@ struct RuntimeAtmosphereSettings {
     float mie_strength = 0.35F;
     float mie_anisotropy = 0.76F;
     float sun_angular_radius = 0.004675F;
+    // Earth-reference geometry for the default atmospheric horizon. Projects
+    // may replace these values when they use a different planetary body.
+    float planetary_radius_m = 6'371'000.0F;
+    float rayleigh_scale_height_m = 8'500.0F;
     float aerial_density = 0.00045F;
     float horizon_falloff = 0.18F;
     // Exponential height fog. Zero falloff keeps the historical uniform haze.
@@ -165,6 +170,16 @@ struct RuntimeAtmosphereFrame {
     float sun_intensity = 4.2F;
     RuntimeAtmosphereSettings settings{};
 };
+
+[[nodiscard]] float runtime_atmosphere_density_scale(
+    float camera_altitude_m,
+    const RuntimeAtmosphereSettings& settings
+) noexcept;
+
+[[nodiscard]] float runtime_atmosphere_horizon_dip(
+    float camera_altitude_m,
+    const RuntimeAtmosphereSettings& settings
+) noexcept;
 
 struct RuntimeReflectionProbe {
     world::PersistentId entity{};
@@ -228,6 +243,14 @@ struct RuntimePointShadowView {
 [[nodiscard]] math::Vec3 evaluate_runtime_sky_radiance(
     math::Vec3 view_direction,
     const RuntimeAtmosphereFrame& atmosphere
+) noexcept;
+
+// Evaluates the procedural sky from a camera above the reference planet's
+// surface. Altitude is measured in world metres above fog_base_height.
+[[nodiscard]] math::Vec3 evaluate_runtime_sky_radiance(
+    math::Vec3 view_direction,
+    const RuntimeAtmosphereFrame& atmosphere,
+    float camera_altitude_m
 ) noexcept;
 
 // Same atmosphere as the visible sky, without the solar disk. Surface IBL uses
@@ -438,6 +461,10 @@ public:
     // Transient world-image effect in the final tone map, before any game HUD.
     // Non-finite, negative and uncapped caller values cannot escape [0, 6].
     void set_background_blur_pixels(float pixels) noexcept;
+    [[nodiscard]] bool set_astronomy_settings(
+        RuntimeAstronomySettings settings,
+        std::string* diagnostics = nullptr
+    );
     void set_adaptive_exposure(bool enabled) noexcept;
     [[nodiscard]] bool set_exposure(
         float exposure,

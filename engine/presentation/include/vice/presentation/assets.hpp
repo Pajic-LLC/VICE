@@ -69,6 +69,9 @@ struct Sound {
 [[nodiscard]] std::optional<Rig> read_rig(const std::filesystem::path &path,
                                           std::string *diagnostics = nullptr);
 [[nodiscard]] std::string serialize_rig(const Rig &rig);
+// Interpolate in local space and compose the hierarchy, preserving bone attachment.
+[[nodiscard]] bool blend_rig_space_poses(const Rig&,const std::vector<Pose>& from,
+    const std::vector<Pose>& to,float weight,std::vector<Pose>& result);
 [[nodiscard]] bool sample_blended_pose(const Rig &, std::uint32_t, double, std::uint32_t, double, float, std::vector<Pose> &);
 [[nodiscard]] bool sample_pose(const Rig &rig, std::uint32_t clip, double time,
                                std::vector<Pose> &pose);

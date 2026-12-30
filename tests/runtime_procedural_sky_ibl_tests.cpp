@@ -66,6 +66,42 @@ int main() {
     const auto lighting = runtime::evaluate_runtime_sky_lighting_radiance(atmosphere.sun_direction, atmosphere);
     CHECK(toward_sun.x > lighting.x);
     CHECK(lighting.x >= 0.0F && lighting.y >= 0.0F && lighting.z >= 0.0F);
+    auto tiny_solar_change = atmosphere;
+    tiny_solar_change.sun_direction.x += 0.0001F;
+    CHECK(runtime::detail::procedural_sky_ibl_fingerprint(tiny_solar_change) ==
+          runtime::detail::procedural_sky_ibl_fingerprint(atmosphere));
+    auto large_solar_change = atmosphere;
+    large_solar_change.sun_direction = {0.0F, 1.0F, 0.0F};
+    CHECK(runtime::detail::procedural_sky_ibl_fingerprint(large_solar_change) !=
+          runtime::detail::procedural_sky_ibl_fingerprint(atmosphere));
+
+    const auto& atmosphere_settings = atmosphere.settings;
+    CHECK(std::abs(runtime::runtime_atmosphere_density_scale(0.0F, atmosphere_settings) - 1.0F) < 1e-6F);
+    CHECK(std::abs(runtime::runtime_atmosphere_density_scale(
+        atmosphere_settings.rayleigh_scale_height_m, atmosphere_settings
+    ) - std::exp(-1.0F)) < 1e-5F);
+    CHECK(runtime::runtime_atmosphere_density_scale(100'000.0F, atmosphere_settings) < 1e-5F);
+    CHECK(std::abs(runtime::runtime_atmosphere_horizon_dip(0.0F, atmosphere_settings)) < 1e-6F);
+    const float space_horizon_dip = runtime::runtime_atmosphere_horizon_dip(100'000.0F, atmosphere_settings);
+    CHECK(space_horizon_dip > 0.16F && space_horizon_dip < 0.19F);
+    auto smaller_planet = atmosphere_settings;
+    smaller_planet.planetary_radius_m = 3'000'000.0F;
+    CHECK(runtime::runtime_atmosphere_horizon_dip(100'000.0F, smaller_planet) > space_horizon_dip);
+    auto thicker_atmosphere = atmosphere_settings;
+    thicker_atmosphere.rayleigh_scale_height_m = 10'000.0F;
+    CHECK(std::abs(runtime::runtime_atmosphere_density_scale(
+        10'000.0F, thicker_atmosphere
+    ) - std::exp(-1.0F)) < 1e-5F);
+
+    const auto sea_level_sky = runtime::evaluate_runtime_sky_radiance({0.0F, 1.0F, 0.0F}, atmosphere);
+    const auto high_altitude_sky = runtime::evaluate_runtime_sky_radiance(
+        {0.0F, 1.0F, 0.0F}, atmosphere, 100'000.0F
+    );
+    CHECK(high_altitude_sky.x < sea_level_sky.x * 0.001F);
+    const auto high_altitude_sun = runtime::evaluate_runtime_sky_radiance(
+        atmosphere.sun_direction, atmosphere, 100'000.0F
+    );
+    CHECK(high_altitude_sun.x > 0.0F);
 
     auto device = render::Device::create();
     CHECK(device);

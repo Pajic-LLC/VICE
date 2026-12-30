@@ -1,6 +1,7 @@
 #include <vice/project/project.hpp>
 
 #include <algorithm>
+#include <cmath>
 #include <cctype>
 #include <fstream>
 #include <iomanip>
@@ -209,6 +210,27 @@ bool validate(const Manifest& manifest, std::string* const diagnostics) {
     if (manifest.startup_world.extension() != ".vworld") {
         return fail("Project startup World must reference an authored .vworld asset.");
     }
+    if (manifest.astronomy) {
+        const auto& astronomy = *manifest.astronomy;
+        if (!std::isfinite(astronomy.epoch_unix_seconds) || std::abs(astronomy.epoch_unix_seconds) > 1.0e13 ||
+            !std::isfinite(astronomy.observer_latitude_degrees) ||
+            !std::isfinite(astronomy.observer_longitude_degrees) ||
+            astronomy.observer_latitude_degrees < -90.0 ||
+            astronomy.observer_latitude_degrees > 90.0 ||
+            astronomy.observer_longitude_degrees < -180.0 ||
+            astronomy.observer_longitude_degrees > 180.0 ||
+            !std::isfinite(astronomy.planetary_radius_m) ||
+            astronomy.planetary_radius_m < 1'000.0 || astronomy.planetary_radius_m > 1.0e12 ||
+            !std::isfinite(astronomy.atmospheric_scale_height_m) ||
+            astronomy.atmospheric_scale_height_m < 1.0 || astronomy.atmospheric_scale_height_m > 1.0e9 ||
+            !std::isfinite(astronomy.rotation_period_seconds) ||
+            std::abs(astronomy.rotation_period_seconds) < 1.0 || std::abs(astronomy.rotation_period_seconds) > 1.0e9 ||
+            !std::isfinite(astronomy.axial_tilt_degrees) ||
+            astronomy.axial_tilt_degrees < 0.0 || astronomy.axial_tilt_degrees > 180.0 ||
+            !std::isfinite(astronomy.prime_meridian_degrees_at_j2000)) {
+            return fail("Project astronomy requires a finite UTC epoch, latitude in [-90, 90], longitude in [-180, 180], positive planet radius and positive atmosphere scale height.");
+        }
+    }
     if (diagnostics != nullptr) diagnostics->clear();
     return true;
 }
@@ -225,6 +247,7 @@ LoadResult parse_manifest(const std::string_view text) {
     bool game_target_seen = false;
     bool assets_seen = false;
     bool startup_seen = false;
+    bool astronomy_seen = false;
     Manifest manifest;
 
     const auto fail = [&](const std::string& message) {
@@ -296,6 +319,31 @@ LoadResult parse_manifest(const std::string_view text) {
             }
             manifest.startup_world = std::filesystem::path{value};
             startup_seen = true;
+        } else if (key == "astronomy") {
+            if (astronomy_seen) return fail("duplicate `astronomy` field.");
+            AstronomySettings astronomy;
+            if (!(stream >> astronomy.epoch_unix_seconds >>
+                  astronomy.observer_latitude_degrees >>
+                  astronomy.observer_longitude_degrees)) {
+                return fail("astronomy requires UTC epoch seconds, latitude degrees, and longitude degrees.");
+            }
+            stream >> std::ws;
+            if (!stream.eof()) {
+                if (!(stream >> astronomy.planetary_radius_m >> astronomy.atmospheric_scale_height_m)) {
+                    return fail("astronomy planet profile requires both radius metres and atmospheric scale-height metres.");
+                }
+                stream >> std::ws;
+                if (!stream.eof()) {
+                    if (!(stream >> astronomy.rotation_period_seconds >> astronomy.axial_tilt_degrees >>
+                          astronomy.prime_meridian_degrees_at_j2000)) {
+                        return fail("astronomy rotation profile requires period seconds, axial tilt degrees, and prime meridian degrees at J2000.");
+                    }
+                    stream >> std::ws;
+                    if (!stream.eof()) return fail("astronomy contains trailing data.");
+                }
+            }
+            manifest.astronomy = astronomy;
+            astronomy_seen = true;
         } else {
             return fail("unknown field `" + key + "`.");
         }
@@ -347,6 +395,17 @@ std::string serialize_manifest(const Manifest& manifest) {
     output << "game_target " << std::quoted(normalized.game_target) << '\n';
     output << "assets " << std::quoted(portable_path(normalized.asset_root)) << '\n';
     output << "startup_world " << std::quoted(portable_path(normalized.startup_world)) << '\n';
+    if (normalized.astronomy) {
+        output << std::setprecision(17)
+               << "astronomy " << normalized.astronomy->epoch_unix_seconds << ' '
+               << normalized.astronomy->observer_latitude_degrees << ' '
+               << normalized.astronomy->observer_longitude_degrees << ' '
+               << normalized.astronomy->planetary_radius_m << ' '
+               << normalized.astronomy->atmospheric_scale_height_m << ' '
+               << normalized.astronomy->rotation_period_seconds << ' '
+               << normalized.astronomy->axial_tilt_degrees << ' '
+               << normalized.astronomy->prime_meridian_degrees_at_j2000 << '\n';
+    }
     return output.str();
 }
 

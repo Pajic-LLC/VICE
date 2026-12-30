@@ -1,4 +1,6 @@
 #include <vice/runtime/module_api.hpp>
+#include <algorithm>
+#include <iterator>
 namespace {
 using namespace vice::runtime::module;
 EntityId id(unsigned n){EntityId x{};x.bytes[0]=0xaf;x.bytes[15]=static_cast<std::uint8_t>(n);return x;}
@@ -28,6 +30,21 @@ public:
 #else
         good_ &= c.use_clipped_puppet_support(id(1))==Result::unavailable;
 #endif
+#ifdef VICE_CHECK_CLIP_CONTACT
+        ClipContactProfile contact;contact.rig=id(10);contact.from_node=0;contact.to_node=1;
+        std::copy_n("neutral",8,contact.clip_name);contact.duration=1;contact.end_tick=120;
+        contact.fraction=.5F;contact.half_extent=.01F;contact.surface_clearance=.04F;contact.max_step=.2F;
+        auto invalid=contact;invalid.size--;
+        good_ &= c.bind_clip_contact(id(7),0,invalid)==Result::invalid_argument;
+        invalid=contact;std::fill(std::begin(invalid.clip_name),std::end(invalid.clip_name),'x');
+        good_ &= c.bind_clip_contact(id(7),0,invalid)==Result::invalid_argument;
+        invalid=contact;invalid.surface_clearance=.001F;good_ &=c.bind_clip_contact(id(7),0,invalid)==Result::invalid_argument;
+        good_ &= c.bind_clip_contact(id(7),0,contact)==Result::success;
+        good_ &= c.bind_clip_contact(id(7),0,contact)==Result::duplicate_id;
+        good_ &= c.request_clip_contact(id(7),0,id(1))==Result::wrong_phase;
+#else
+        good_ &= c.bind_clip_contact(id(7),0,{})==Result::unavailable;
+#endif
         auto bad=a;bad.clips[1]=bad.clips[0];good_ &= c.bind_puppet_return_catalog(id(1),bad)==Result::duplicate_id;
         bad=a;bad.clips[2]=1;good_ &= c.bind_puppet_return_catalog(id(1),bad)==Result::invalid_argument;
         bad=a;bad.clips[1]=999;good_ &= c.bind_puppet_return_catalog(id(1),bad)==Result::invalid_argument;
@@ -46,6 +63,11 @@ public:
 #endif
         if(!begun_){good_ &= c.begin_puppet(id(1))==Result::success;begun_=true;}
         good_ &= c.observe_puppet(id(1),o)==Result::success&&o.activation;
+#ifdef VICE_CHECK_CLIP_CONTACT
+        good_ &= c.bind_clip_contact(id(7),0,{})==Result::wrong_phase;
+        const auto contact=c.request_clip_contact(id(7),0,id(1));
+        good_ &= contact==Result::success||contact==Result::blocked;
+#endif
         saw_fall_ |= o.phase==PuppetState::fallen;
         PuppetReturn r;r.x=1e12;r.activation=o.activation;PuppetAlignmentObservation seen;
         if(!aligned_&&saw_fall_&&o.phase==PuppetState::return_ready){
@@ -71,6 +93,9 @@ public:
     }
     void on_frame(Context& c,Frame& f)override{
         good_ &= c.align_puppet(id(1),{},0)==Result::wrong_phase;
+#ifdef VICE_CHECK_CLIP_CONTACT
+        good_ &=c.cancel_clip_contact(id(7))==Result::wrong_phase;
+#endif
         f.clear_color={good_?1.F:0.F,done_?1.F:0.F,rejected_?1.F:0.F,stale_?1.F:0.F};
     }
 };
@@ -81,8 +106,14 @@ extern "C" VICE_GAME_MODULE_EXPORT void vice_enable_grounded_articulation_alignm
 #ifdef VICE_CHECK_CLIPPED_SUPPORT
 extern "C" VICE_GAME_MODULE_EXPORT void vice_enable_clipped_puppet_support_v1() noexcept {}
 #endif
+#ifdef VICE_CHECK_CLIP_CONTACT
+extern "C" VICE_GAME_MODULE_EXPORT void vice_enable_module_clip_contact_v1()noexcept{}
+#endif
 extern "C" VICE_GAME_MODULE_EXPORT bool vice_game_module_load(std::uint32_t v,const HostApi* host,ModuleApi* out) noexcept{
-#ifdef VICE_CHECK_CLIPPED_SUPPORT
+#if defined(VICE_CHECK_CLIP_CONTACT)
+    constexpr auto extent=host_api_v1_clip_contact_extent;
+    if(!host||host->size!=extent||!host->clip_contact||!host->use_clipped_puppet_support)return false;
+#elif defined(VICE_CHECK_CLIPPED_SUPPORT)
     constexpr auto extent=host_api_v1_puppet_support_extent;
     if(!host||host->size!=extent||!host->use_clipped_puppet_support)return false;
 #else

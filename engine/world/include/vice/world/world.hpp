@@ -174,6 +174,9 @@ public:
     bool publish_articulated_return_parts(EntityId,std::uint64_t activation,std::span<const ArticulatedReturnPart>);
     bool release_articulated_pose(EntityId,std::uint64_t activation);
     [[nodiscard]] std::optional<ArticulatedPoseView> articulated_pose(EntityId) const noexcept;
+    // Opt in for exactly one live solver lease; never modifies physics or playback.
+    bool arm_articulated_render_return(EntityId,std::uint64_t activation);
+    [[nodiscard]] std::optional<ArticulatedRenderReturn> articulated_render_return(EntityId) const noexcept;
     [[nodiscard]] std::optional<ArticulatedRenderHold> articulated_render_hold(EntityId) const noexcept;
     [[nodiscard]] std::uint64_t articulated_pose_revision(EntityId) const noexcept;
     [[nodiscard]] bool articulated_owned(EntityId)const noexcept;
@@ -385,12 +388,25 @@ private:
         std::uint64_t activation=0,solver_tick=0,revision=0;
         ArticulatedPosePhase phase=ArticulatedPosePhase::reserved;
         bool return_prepared=false,return_presentation_ready=false;
+        bool blend_on_return=false;
         std::optional<AnimationPlayer> published_base;
         SpatialState published_root{};
         std::vector<std::uint32_t> expected_nodes;
         std::vector<ArticulatedNodePose> nodes;
     };
     std::unordered_map<PersistentId,EphemeralArticulatedPose,PersistentIdHash> articulated_poses_;
+    // Capacity is acquired on visual opt-in, never allocated during physics release.
+    struct RenderReturn {
+        EntityId root;
+        AnimationPlayer source, target;
+        SpatialState captured_root, accepted_root;
+        AuthoredTransform transform;
+        std::uint64_t activation, solver_tick;
+        std::vector<ArticulatedNodePose> nodes;
+    };
+    std::vector<RenderReturn> render_returns_;
+    void discard_render_return(EntityId) noexcept;
+    void check_render_return_position(EntityId, SpatialState) noexcept;
     std::uint64_t articulated_serial_=0,last_articulated_activation_=0,articulated_ownership_serial_=0;
     [[nodiscard]] EphemeralArticulatedPose* find_articulated(EntityId) noexcept;
     [[nodiscard]] const EphemeralArticulatedPose* find_articulated(EntityId)const noexcept;

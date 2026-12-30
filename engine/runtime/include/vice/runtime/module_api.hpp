@@ -1,4 +1,5 @@
 #pragma once
+#define VICE_GAME_MODULE_HAS_CLIP_CONTACT_V1 1
 
 #include <cstddef>
 #include <cstdint>
@@ -783,6 +784,20 @@ struct PuppetAlignmentApi {
     Result (*align)(void*,EntityId,const PuppetReturn*,std::uint32_t slot) noexcept=nullptr;
     Result (*observe)(void*,EntityId,std::uint64_t,PuppetAlignmentObservation*) noexcept=nullptr;
 };
+// Trusted authored content declared at module startup. Gameplay selects only
+// a registered slot and an admitted actor, never a solver body/force/pose.
+struct ClipContactProfile {
+    std::uint32_t size=sizeof(ClipContactProfile),clip=0,from_node=0,to_node=0,
+        first_tick=0,end_tick=0;EntityId rig{};
+    char clip_name[128]{};double duration=0;
+    float fraction=0,half_extent=0,surface_clearance=0,max_step=0;
+};
+struct ClipContactApi {
+    std::uint32_t size=sizeof(ClipContactApi);
+    Result (*bind)(void*,EntityId,std::uint32_t,const ClipContactProfile*) noexcept=nullptr;
+    Result (*request)(void*,EntityId,std::uint32_t,EntityId) noexcept=nullptr;
+    Result (*cancel)(void*,EntityId) noexcept=nullptr;
+};
 struct HostApi {
     std::uint32_t abi_version = module::abi_version;
     std::uint32_t size = sizeof(HostApi);
@@ -916,6 +931,7 @@ struct HostApi {
     Result (*bind_physical_puppet)(void*,EntityId,const PuppetProfile*,const PuppetPhysicalSprings*) noexcept=nullptr;
     const PuppetAlignmentApi* puppet_alignment=nullptr;
     Result (*use_clipped_puppet_support)(void*, EntityId) noexcept=nullptr;
+    const ClipContactApi* clip_contact=nullptr;
 };
 
 inline constexpr std::size_t host_api_v1_size = offsetof(HostApi, read_entity);
@@ -967,6 +983,10 @@ inline constexpr const char* puppet_clipped_support_v1_opt_in="vice_enable_clipp
 inline constexpr std::size_t host_api_v1_puppet_support_extent=offsetof(HostApi,use_clipped_puppet_support)+sizeof(decltype(HostApi::use_clipped_puppet_support));
 static_assert(offsetof(HostApi,use_clipped_puppet_support)==host_api_v1_puppet_alignment_extent);
 
+inline constexpr const char* clip_contact_v1_opt_in="vice_enable_module_clip_contact_v1";
+inline constexpr std::size_t host_api_v1_clip_contact_extent=offsetof(HostApi,clip_contact)+sizeof(decltype(HostApi::clip_contact));
+static_assert(offsetof(HostApi,clip_contact)==host_api_v1_puppet_support_extent);
+
 struct ModuleApi {
     std::uint32_t abi_version = module::abi_version;
     std::uint32_t size = sizeof(ModuleApi);
@@ -1004,6 +1024,19 @@ public:
     [[nodiscard]] Result use_clipped_puppet_support(EntityId actor) const noexcept {
         return puppet() && host_->size >= host_api_v1_puppet_support_extent && host_->use_clipped_puppet_support
             ? host_->use_clipped_puppet_support(host_->context,actor) : Result::unavailable;
+    }
+    [[nodiscard]] const ClipContactApi* clip_contact() const noexcept {
+        return puppet()&&host_->size>=host_api_v1_clip_contact_extent&&host_->clip_contact&&
+            host_->clip_contact->size==sizeof(ClipContactApi)?host_->clip_contact:nullptr;
+    }
+    [[nodiscard]] Result bind_clip_contact(EntityId a,std::uint32_t slot,const ClipContactProfile& p)const noexcept{
+        auto* t=clip_contact();return t&&t->bind?t->bind(host_->context,a,slot,&p):Result::unavailable;
+    }
+    [[nodiscard]] Result request_clip_contact(EntityId a,std::uint32_t slot,EntityId target)const noexcept{
+        auto* t=clip_contact();return t&&t->request?t->request(host_->context,a,slot,target):Result::unavailable;
+    }
+    [[nodiscard]] Result cancel_clip_contact(EntityId a)const noexcept{
+        auto* t=clip_contact();return t&&t->cancel?t->cancel(host_->context,a):Result::unavailable;
     }
     [[nodiscard]] const PuppetAlignmentApi* puppet_alignment() const noexcept {
         return puppet()&&host_->size>=host_api_v1_puppet_alignment_extent&&host_->puppet_alignment&&
