@@ -171,6 +171,7 @@ float3 vice_moon_radiance(float3 view_direction) {
 }
 
 float vice_cloud_hash(float2 p) {
+    p = p - floor(p / 32.0) * 32.0;
     return frac(sin(dot(p, float2(127.1, 311.7))) * 43758.5453);
 }
 
@@ -188,8 +189,8 @@ float vice_cloud_value_noise(float2 p) {
 float vice_cloud_density(float2 world_xz) {
     const float2 p = world_xz * max(cloud_layer_parameters.w, 0.000001);
     const float n0 = vice_cloud_value_noise(p);
-    const float n1 = vice_cloud_value_noise(p * 2.03 + float2(19.7, -11.3));
-    const float n2 = vice_cloud_value_noise(p * 4.11 + float2(-7.1, 31.9));
+    const float n1 = vice_cloud_value_noise(p * 2.0 + float2(19.7, -11.3));
+    const float n2 = vice_cloud_value_noise(p * 4.0 + float2(-7.1, 31.9));
     const float density = n0 * 0.58 + n1 * 0.29 + n2 * 0.13;
     const float threshold = lerp(0.78, 0.43, saturate(cloud_layer_parameters.x));
     return smoothstep(threshold - 0.05, threshold + 0.14, density);
@@ -408,6 +409,7 @@ float3 vice_moon_radiance(float3 view_direction, constant SkyFrame& frame) {
 }
 
 float vice_cloud_hash(float2 p) {
+    p = p - floor(p / 32.0f) * 32.0f;
     return fract(sin(dot(p, float2(127.1f, 311.7f))) * 43758.5453f);
 }
 
@@ -425,8 +427,8 @@ float vice_cloud_value_noise(float2 p) {
 float vice_cloud_density(float2 world_xz, constant SkyFrame& frame) {
     const float2 p = world_xz * max(frame.cloud_layer_parameters.w, 0.000001f);
     const float n0 = vice_cloud_value_noise(p);
-    const float n1 = vice_cloud_value_noise(p * 2.03f + float2(19.7f, -11.3f));
-    const float n2 = vice_cloud_value_noise(p * 4.11f + float2(-7.1f, 31.9f));
+    const float n1 = vice_cloud_value_noise(p * 2.0f + float2(19.7f, -11.3f));
+    const float n2 = vice_cloud_value_noise(p * 4.0f + float2(-7.1f, 31.9f));
     const float density = n0 * 0.58f + n1 * 0.29f + n2 * 0.13f;
     const float threshold = mix(0.78f, 0.43f, clamp(frame.cloud_layer_parameters.x, 0.0f, 1.0f));
     return smoothstep(threshold - 0.05f, threshold + 0.14f, density);

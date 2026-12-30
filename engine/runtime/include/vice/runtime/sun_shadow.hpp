@@ -35,7 +35,7 @@ struct RuntimeCloudShadowFrame {
         return {0U, 9U, 1.5F, 0.0F, false};
     case RenderQualityTier::automatic:
     case RenderQualityTier::medium:
-        return {4U, 6U, 2.0F, 8.0F, true};
+        return {4U, 4U, 2.0F, 8.0F, true};
     case RenderQualityTier::high:
         return {8U, 12U, 3.0F, 14.0F, true};
     case RenderQualityTier::ultra:
@@ -81,7 +81,7 @@ struct RuntimeCloudShadowFrame {
     constexpr double wind_speed_metres_per_second = 11.5;
     constexpr double wind_x = 0.8192319205190405;
     constexpr double wind_z = 0.5734623443633283;
-    constexpr double wrap_distance_metres = 65'536.0;
+    constexpr double wrap_distance_metres = 76'800.0;
 
     const double simulation_seconds = static_cast<double>(clock.ticks) / ticks_per_second;
     const double travelled = std::fmod(

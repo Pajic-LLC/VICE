@@ -488,6 +488,7 @@ float directional_shadow_split(uint cascade_index) {
 }
 
 float vice_cloud_hash(float2 p) {
+    p = p - floor(p / 32.0) * 32.0;
     return frac(sin(dot(p, float2(127.1, 311.7))) * 43758.5453);
 }
 
@@ -505,8 +506,8 @@ float vice_cloud_value_noise(float2 p) {
 float vice_cloud_density(float2 world_xz) {
     const float2 p = world_xz * max(cloud_shadow_parameters.w, 0.000001);
     const float n0 = vice_cloud_value_noise(p);
-    const float n1 = vice_cloud_value_noise(p * 2.03 + float2(19.7, -11.3));
-    const float n2 = vice_cloud_value_noise(p * 4.11 + float2(-7.1, 31.9));
+    const float n1 = vice_cloud_value_noise(p * 2.0 + float2(19.7, -11.3));
+    const float n2 = vice_cloud_value_noise(p * 4.0 + float2(-7.1, 31.9));
     const float density = n0 * 0.58 + n1 * 0.29 + n2 * 0.13;
     const float threshold = lerp(0.78, 0.43, saturate(cloud_shadow_parameters.x));
     return smoothstep(threshold - 0.05, threshold + 0.14, density);

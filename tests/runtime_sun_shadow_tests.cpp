@@ -17,7 +17,7 @@ int main() {
     assert(low.filter_samples == 9U);
     assert(medium.cloud_shadows);
     assert(medium.blocker_search_samples == 4U);
-    assert(medium.filter_samples == 6U);
+    assert(medium.filter_samples == 4U);
     assert(high.filter_samples > medium.filter_samples);
     assert(ultra.filter_samples > high.filter_samples);
     assert(ultra.maximum_penumbra_radius_texels > high.maximum_penumbra_radius_texels);
