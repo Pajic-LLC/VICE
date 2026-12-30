@@ -602,8 +602,13 @@ float4 vice_planetary_terrain_fs(PlanetaryTerrainVertexOut input) : SV_Target0 {
         dot(camera_to_world_row2.xyz, light_direction)));
     const float cloud_shadow = vice_cloud_shadow_visibility(world_position, world_light);
     const float sun_shadow = vice_terrain_contact_shadow(world_position, max(-input.camera_position.z, 0.0));
+    const float3 solar_transmittance = spherical
+        ? vice_terrain_lut_sample(atmosphere_transmittance, terrain_height,
+            dot(world_light, local_up))
+        : float3(1.0, 1.0, 1.0);
     const float3 direct = (diffuse + specular) * max(sun_color_ambient.rgb, 0.0) *
-        max(sun_direction_intensity.w, 0.0) * ndl * cloud_shadow * sun_shadow;
+        solar_transmittance * max(sun_direction_intensity.w, 0.0) *
+        ndl * cloud_shadow * sun_shadow;
     const float hemisphere = saturate(dot(local_up, world_light) * 0.5 + 0.5);
     const float3 ambient_irradiance = max(sky_irradiance.rgb, 0.0) *
         lerp(0.65, 1.20, hemisphere);
@@ -1099,8 +1104,13 @@ fragment float4 vice_planetary_terrain_fs(
     const float cloud_shadow = vice_cloud_shadow_visibility(world_position, world_light, weather);
     const float sun_shadow = vice_terrain_contact_shadow(world_position, max(-input.camera_position.z, 0.0f),
         weather, shadow0, shadow1, shadow2, shadow3);
+    const float3 solar_transmittance = spherical
+        ? vice_terrain_lut_sample(atmosphere_transmittance, terrain_height,
+            dot(world_light, local_up))
+        : float3(1.0f);
     const float3 direct = (diffuse + specular) * max(frame.sun_color_ambient.rgb, float3(0.0f)) *
-        max(frame.sun_direction_intensity.w, 0.0f) * ndl * cloud_shadow * sun_shadow;
+        solar_transmittance * max(frame.sun_direction_intensity.w, 0.0f) *
+        ndl * cloud_shadow * sun_shadow;
     const float hemisphere = clamp(dot(local_up, world_light) * 0.5f + 0.5f, 0.0f, 1.0f);
     const float3 ambient = albedo * max(frame.sun_color_ambient.w, 0.0f) *
         max(weather.sky_irradiance.rgb, float3(0.0f)) * mix(0.65f, 1.20f, hemisphere);
