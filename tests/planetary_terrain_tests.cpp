@@ -81,6 +81,8 @@ int main() {
         assert(tile);
         assert(tile.mesh.vertices.size() == 17U * 17U + 4U * 17U);
         assert(!tile.mesh.indices.empty());
+        assert(tile.mesh.surface_vertex_count==17U*17U);
+        assert(tile.mesh.surface_index_count==16U*16U*6U);
         assert(tile.mesh.indices.size() % 3U == 0U);
         assert(tile.mesh.cpu_bytes > 0U);
         assert(std::isfinite(tile.mesh.maximum_source_height_m));

@@ -2,6 +2,7 @@ add_library(
   vice_runtime
   STATIC
     src/astronomy.cpp
+    src/planetary_terrain_streaming.cpp
     src/dade.cpp
     src/directional_ray_shadow.cpp
     src/environment_pipeline.cpp
@@ -87,6 +88,7 @@ target_link_libraries(
     VICE::Project
     VICE::Render
     VICE::World
+    VICE::Jobs
     VICE::Presentation
 )
 

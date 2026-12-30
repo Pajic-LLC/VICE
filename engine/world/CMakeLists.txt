@@ -19,6 +19,7 @@ add_library(
     src/persistent_id.cpp
     src/planetary_body.cpp
     src/planetary_terrain.cpp
+    src/planetary_collision.cpp
     src/primitives.cpp
     src/snapshot_file.cpp
     src/world.cpp
