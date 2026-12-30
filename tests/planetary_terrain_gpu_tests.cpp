@@ -382,6 +382,56 @@ int main() {
         }
     }
 
-    std::cout << "planetary terrain GPU packing, local origins, index validation and vertex layout passed\n";
+    // LOD merge: once the children are published the parent may be evicted.
+    // While the merged parent is still uploading, the resident children must
+    // keep covering the parent instead of leaving a hole.
+    const std::array<world::PlanetaryTerrainTileId, 1U> parent_ids{tile};
+    bool parent_evicted = false;
+    for (std::uint32_t index = 0U; index < pressure_meshes.size() && !parent_evicted; ++index) {
+        std::vector<std::shared_ptr<const world::PlanetaryTerrainMesh>> selection(
+            child_meshes.begin(), child_meshes.end()
+        );
+        selection.push_back(pressure_meshes[index]);
+        for (std::uint32_t attempt = 0U; attempt < 3U; ++attempt) {
+            static_cast<void>(handoff_cache.sync(device, selection, 20U + index * 3U + attempt));
+        }
+        const auto child_cover = handoff_cache.resolve_draw_tiles(child_ids);
+        assert(child_cover.size() == 4U);
+        parent_evicted = handoff_cache.resolve(parent_ids).empty();
+    }
+    assert(parent_evicted);
+
+    // A tile that was never uploaded is listed first and takes the single
+    // upload slot, so the merged parent stays deferred for the first merge sync.
+    auto fresh_tile = tile;
+    fresh_tile.face = world::PlanetaryCubeFace::negative_z;
+    const auto fresh_build = world::build_planetary_terrain_tile(body, fresh_tile, settings);
+    assert(fresh_build);
+    const std::array<std::shared_ptr<const world::PlanetaryTerrainMesh>, 2U> parent_set{
+        std::make_shared<const world::PlanetaryTerrainMesh>(fresh_build.mesh), source
+    };
+    bool parent_restored = false;
+    bool saw_child_fallback = false;
+    for (std::uint32_t attempt = 0U; attempt < 4U && !parent_restored; ++attempt) {
+        const auto merge = handoff_cache.sync(device, parent_set, 40U + attempt);
+        const auto merge_cover = handoff_cache.resolve_draw_tiles(parent_ids);
+        if (handoff_cache.resolve(parent_ids).size() == 1U) {
+            parent_restored = true;
+            assert(merge_cover.size() == 1U);
+            assert(merge_cover.front() == tile);
+        } else {
+            static_cast<void>(merge);
+            saw_child_fallback = true;
+            assert(merge_cover.size() == 4U);
+            for (const auto& child : child_ids) {
+                assert(std::find(merge_cover.begin(), merge_cover.end(), child) !=
+                    merge_cover.end());
+            }
+        }
+    }
+    assert(parent_restored);
+    assert(saw_child_fallback);
+
+    std::cout << "planetary terrain GPU packing, atomic parent-to-child residency and fallback coverage passed\n";
     return 0;
 }

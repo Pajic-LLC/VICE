@@ -112,6 +112,34 @@ void set_diagnostic(std::string* diagnostics, const char* message) {
     return covered_area == target_area;
 }
 
+// A GPU cover shows a selected tile when the cover contains the tile itself or
+// one of its ancestors, or when resident descendants in the cover tile the
+// selected area completely. Used to keep the previously published cover while
+// a coarser replacement (LOD merge) is still uploading.
+[[nodiscard]] bool cover_shows_tile(
+    const world::PlanetaryTerrainTileId& selected,
+    const std::vector<world::PlanetaryTerrainTileId>& cover
+) noexcept {
+    const std::uint64_t target_area = tile_area_at_maximum_level(selected);
+    std::uint64_t covered_area = 0U;
+    for (const auto& tile : cover) {
+        if (is_ancestor(tile, selected)) return true;
+        if (!is_ancestor(selected, tile)) continue;
+        covered_area += tile_area_at_maximum_level(tile);
+    }
+    return covered_area >= target_area;
+}
+
+[[nodiscard]] bool cover_shows_selection(
+    const std::vector<world::PlanetaryTerrainTileId>& selected,
+    const std::vector<world::PlanetaryTerrainTileId>& cover
+) noexcept {
+    if (selected.empty()) return true;
+    return std::all_of(selected.begin(), selected.end(), [&](const auto& tile) {
+        return cover_shows_tile(tile, cover);
+    });
+}
+
 } // namespace
 
 std::optional<PlanetaryTerrainGpuUploadData> pack_planetary_terrain_gpu_mesh(
@@ -398,6 +426,14 @@ public:
         return has_replacement && !replacement_complete(tile, required);
     }
 
+    [[nodiscard]] bool published(
+        const world::PlanetaryTerrainTileId& tile
+    ) const {
+        return std::find(
+            published_draw_tiles.begin(), published_draw_tiles.end(), tile
+        ) != published_draw_tiles.end();
+    }
+
     [[nodiscard]] bool evict_one(
         const std::vector<world::PlanetaryTerrainTileId>& required,
         const render::SubmissionId completed
@@ -406,6 +442,7 @@ public:
         for (auto entry = entries.begin(); entry != entries.end(); ++entry) {
             const auto& tile = entry->tile->tile();
             if (requested(tile, required) || pinned_parent(tile, required) ||
+                published(tile) ||
                 !submission_complete(*entry, completed)) {
                 continue;
             }
@@ -432,6 +469,10 @@ public:
     render::Device* device = nullptr;
     std::vector<Entry> entries;
     std::uint64_t resident_bytes = 0U;
+    // Last cover returned by resolve_draw_tiles(). These tiles stay resident
+    // until a newly resolved cover shows every selected tile, so a merge whose
+    // parent has not uploaded yet keeps drawing the finer resident children.
+    mutable std::vector<world::PlanetaryTerrainTileId> published_draw_tiles;
 };
 
 PlanetaryTerrainGpuCache::PlanetaryTerrainGpuCache(
@@ -615,6 +656,60 @@ std::vector<world::PlanetaryTerrainTileId> PlanetaryTerrainGpuCache::resolve_dra
         );
         if (!covered) result.push_back(candidate);
     }
+
+    std::vector<world::PlanetaryTerrainTileId> valid_selected;
+    valid_selected.reserve(selected_tiles.size());
+    for (const auto& selected : selected_tiles) {
+        if (world::planetary_terrain_tile_id_valid(selected)) {
+            valid_selected.push_back(selected);
+        }
+    }
+    if (cover_shows_selection(valid_selected, result)) {
+        impl_->published_draw_tiles = result;
+        return result;
+    }
+
+    // The ancestor fallback leaves at least one selected tile unshown, for
+    // example a merged parent that is still uploading after its children were
+    // drawn. Keep the previously published cover when it is still resident and
+    // shows the whole selection.
+    const auto& previous = impl_->published_draw_tiles;
+    const bool previous_resident = !previous.empty() && std::all_of(
+        previous.begin(), previous.end(), [&](const auto& tile) {
+            const auto found = impl_->find(tile);
+            return found != impl_->entries.end() && found->tile->valid();
+        }
+    );
+    if (previous_resident) {
+        // Fill only the selected tiles the ancestor fallback cannot show, using
+        // the previously published tiles that cover them. Selected tiles are
+        // disjoint, so the combined cover stays non-overlapping.
+        std::vector<world::PlanetaryTerrainTileId> combined = result;
+        for (const auto& selected : valid_selected) {
+            if (cover_shows_tile(selected, result) ||
+                !cover_shows_tile(selected, previous)) {
+                continue;
+            }
+            for (const auto& tile : previous) {
+                if (is_ancestor(tile, selected) || is_ancestor(selected, tile)) {
+                    combined.push_back(tile);
+                }
+            }
+        }
+        std::sort(combined.begin(), combined.end(), [](const auto& left, const auto& right) {
+            if (left.level != right.level) return left.level < right.level;
+            if (left.face != right.face) return left.face < right.face;
+            if (left.y != right.y) return left.y < right.y;
+            return left.x < right.x;
+        });
+        combined.erase(std::unique(combined.begin(), combined.end()), combined.end());
+        if (cover_shows_selection(valid_selected, combined) ||
+            combined.size() > result.size()) {
+            impl_->published_draw_tiles = combined;
+            return combined;
+        }
+    }
+    impl_->published_draw_tiles = result;
     return result;
 }
 
@@ -672,6 +767,7 @@ void PlanetaryTerrainGpuCache::clear() noexcept {
     }
     impl_->entries.clear();
     impl_->resident_bytes = 0U;
+    impl_->published_draw_tiles.clear();
     impl_->device = nullptr;
 }
 
