@@ -41,6 +41,7 @@ struct PlanetaryTerrainWeather {
     std::array<float, 4> sun_shadow_quality_parameters{};
     std::array<float, 4> sky_irradiance{};
     std::array<render::Texture*, 4> sun_shadow_maps{};
+    render::Texture* cloud_volume = nullptr;
 };
 
 struct PlanetaryTerrainMaterial {
