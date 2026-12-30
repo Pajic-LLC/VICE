@@ -244,6 +244,7 @@ struct RuntimeVolumetricCloudPass::State final {
     std::unique_ptr<render::Buffer> constants;
     std::array<std::unique_ptr<render::Texture>, 2U> history;
     std::array<std::unique_ptr<render::Texture>, 2U> history_depth;
+    std::unique_ptr<render::Texture> trace_mean_distance;
     std::unique_ptr<render::Texture> output;
     std::unique_ptr<render::Texture> fallback_radiance;
     std::unique_ptr<render::Texture> fallback_depth;
@@ -382,6 +383,7 @@ bool RuntimeVolumetricCloudPass::resize(
     if (width == 0U || height == 0U) {
         for (auto& texture : state_->history) texture.reset();
         for (auto& texture : state_->history_depth) texture.reset();
+        state_->trace_mean_distance.reset();
         state_->output.reset();
         state_->width = 0U;
         state_->height = 0U;
@@ -407,6 +409,7 @@ bool RuntimeVolumetricCloudPass::resize(
         state_->published = false;
         for (auto& texture : state_->history) texture.reset();
         for (auto& texture : state_->history_depth) texture.reset();
+        state_->trace_mean_distance.reset();
         state_->output.reset();
         state_->width = width;
         state_->height = height;
@@ -426,7 +429,8 @@ bool RuntimeVolumetricCloudPass::resize(
     const std::uint32_t trace_width = (width + scale - 1U) / scale;
     const std::uint32_t trace_height = (height + scale - 1U) / scale;
     if (state_->history[0] && state_->history[1] &&
-        state_->history_depth[0] && state_->history_depth[1] && state_->output &&
+        state_->history_depth[0] && state_->history_depth[1] &&
+        state_->trace_mean_distance && state_->output &&
         state_->width == width && state_->height == height &&
         state_->trace_width == trace_width && state_->trace_height == trace_height &&
         state_->scale == scale) {
@@ -446,10 +450,13 @@ bool RuntimeVolumetricCloudPass::resize(
     auto second_depth = create_scalar_texture(
         *state_->device, trace_width, trace_height, "VICE Runtime volumetric cloud history depth 1"
     );
+    auto trace_mean_distance = create_scalar_texture(
+        *state_->device, trace_width, trace_height, "VICE Runtime volumetric cloud trace mean distance"
+    );
     auto output = create_rgba_texture(
         *state_->device, width, height, "VICE Runtime volumetric cloud full-resolution output"
     );
-    if (!first || !second || !first_depth || !second_depth || !output) {
+    if (!first || !second || !first_depth || !second_depth || !trace_mean_distance || !output) {
         set_diagnostics(diagnostics, "VICE Runtime could not allocate volumetric cloud history.");
         return false;
     }
@@ -458,6 +465,7 @@ bool RuntimeVolumetricCloudPass::resize(
     state_->history[1] = std::move(second);
     state_->history_depth[0] = std::move(first_depth);
     state_->history_depth[1] = std::move(second_depth);
+    state_->trace_mean_distance = std::move(trace_mean_distance);
     state_->output = std::move(output);
     state_->width = width;
     state_->height = height;
@@ -492,7 +500,8 @@ bool RuntimeVolumetricCloudPass::dispatch(
         return true;
     }
     if (!state_->output || !state_->history[0] || !state_->history[1] ||
-        !state_->history_depth[0] || !state_->history_depth[1]) {
+        !state_->history_depth[0] || !state_->history_depth[1] ||
+        !state_->trace_mean_distance) {
         set_diagnostics(diagnostics, "Volumetric cloud targets are not allocated.");
         return false;
     }
@@ -558,6 +567,9 @@ bool RuntimeVolumetricCloudPass::dispatch(
         !commands.set_compute_storage_texture(
             detail::volumetric_cloud_depth_output_binding, *state_->history_depth[write_index]
         ) ||
+        !commands.set_compute_storage_texture(
+            detail::volumetric_cloud_mean_distance_output_binding, *state_->trace_mean_distance
+        ) ||
         !commands.dispatch(render::ComputeDispatchDesc{
             .group_count_x = dispatch_groups(state_->trace_width),
             .group_count_y = dispatch_groups(state_->trace_height),
@@ -578,6 +590,9 @@ bool RuntimeVolumetricCloudPass::dispatch(
         ) ||
         !commands.set_compute_texture(
             detail::volumetric_cloud_history_depth_binding, *state_->history_depth[write_index]
+        ) ||
+        !commands.set_compute_texture(
+            detail::volumetric_cloud_mean_distance_input_binding, *state_->trace_mean_distance
         ) ||
         !commands.set_compute_storage_texture(
             detail::volumetric_cloud_upsample_output_binding, *state_->output
