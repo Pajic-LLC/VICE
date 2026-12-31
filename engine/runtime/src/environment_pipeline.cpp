@@ -66,6 +66,7 @@ struct RuntimeEnvironment::State {
         float intensity = 0.0F;
         float background_intensity = 0.0F;
         std::optional<float> aerial_density_per_meter{};
+        std::optional<std::uint8_t> weather_preset{};
         float rotation_radians = 0.0F;
         float max_specular_lod = 0.0F;
         bool authored = true;
@@ -90,6 +91,7 @@ struct RuntimeEnvironment::State {
             .intensity = environment.intensity,
             .background_intensity = environment.background_intensity,
             .aerial_density_per_meter = environment.aerial_density_per_meter,
+            .weather_preset = environment.weather_preset,
             .rotation_radians = environment.rotation_radians,
             .max_specular_lod = environment.max_specular_lod,
             .available = true,
@@ -309,6 +311,7 @@ bool RuntimeEnvironment::initialize(
         gpu.intensity = asset.intensity;
         gpu.background_intensity = asset.background_intensity;
         gpu.aerial_density_per_meter = asset.aerial_density_per_meter;
+        gpu.weather_preset = asset.weather_preset;
         gpu.rotation_radians = asset.rotation_radians;
         gpu.max_specular_lod = static_cast<float>(asset.specular_mip_levels - 1U);
         gpu.authored = true;

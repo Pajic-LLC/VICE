@@ -26,6 +26,9 @@ constexpr std::size_t header_size_v1 = environment_asset_magic_size + sizeof(std
 constexpr std::size_t header_size_v2 = header_size_v1 + sizeof(std::uint8_t);
 constexpr std::size_t header_size_v3 = header_size_v2 + sizeof(float);
 constexpr std::size_t header_size_v4 = header_size_v3 + sizeof(float);
+constexpr std::size_t header_size_v5 = header_size_v4 + 2U * sizeof(std::uint8_t);
+constexpr std::uint8_t weather_flag_density = 1U;
+constexpr std::uint8_t weather_flag_preset = 2U;
 constexpr std::uint32_t max_dimension = 16'384U;
 constexpr std::uint32_t max_mip_levels = 16U;
 constexpr std::uint64_t max_payload_bytes = 1024ULL * 1024ULL * 1024ULL;
@@ -155,7 +158,15 @@ EnvironmentAssetEncodeResult encode_environment_asset(const EnvironmentAsset& as
     std::uint64_t specular_bytes = 0U;
     std::uint64_t brdf_bytes = 0U;
     if (asset.version < environment_asset_format_version_v2 || asset.version > environment_asset_format_version ||
-        ((asset.version == environment_asset_format_version_v4) != asset.aerial_density_per_meter.has_value()) ||
+        (asset.version == environment_asset_format_version_v4 && !asset.aerial_density_per_meter) ||
+        (asset.aerial_density_per_meter && asset.version != environment_asset_format_version_v4 &&
+            asset.version != environment_asset_format_version_v5) ||
+        (asset.weather_preset && (asset.version != environment_asset_format_version_v5 ||
+            *asset.weather_preset >= environment_weather_preset_count)) ||
+        (asset.version == environment_asset_format_version_v5 && !asset.weather_preset &&
+            !asset.aerial_density_per_meter) ||
+        ((asset.weather_preset || asset.aerial_density_per_meter) &&
+            asset.scope != EnvironmentScope::global && asset.version == environment_asset_format_version_v5) ||
         (asset.aerial_density_per_meter && (asset.scope != EnvironmentScope::global ||
             !std::isfinite(*asset.aerial_density_per_meter) || *asset.aerial_density_per_meter < 0.0F)) ||
         !valid_environment_id(asset.stable_id) ||
@@ -179,7 +190,8 @@ EnvironmentAssetEncodeResult encode_environment_asset(const EnvironmentAsset& as
     payload.insert(payload.end(), asset.specular_rgba16f.begin(), asset.specular_rgba16f.end());
     payload.insert(payload.end(), asset.brdf_lut_rgba16f.begin(), asset.brdf_lut_rgba16f.end());
 
-    result.bytes.reserve((asset.version == environment_asset_format_version_v4 ? header_size_v4 :
+    result.bytes.reserve((asset.version == environment_asset_format_version_v5 ? header_size_v5 :
+        asset.version == environment_asset_format_version_v4 ? header_size_v4 :
         asset.version == environment_asset_format_version_v3 ? header_size_v3 : header_size_v2) +
         payload.size());
     result.bytes.insert(result.bytes.end(), environment_magic.begin(), environment_magic.end());
@@ -199,7 +211,18 @@ EnvironmentAssetEncodeResult encode_environment_asset(const EnvironmentAsset& as
     if (asset.version >= environment_asset_format_version_v3) {
         append_f32(result.bytes, asset.background_intensity);
     }
-    if (asset.aerial_density_per_meter) append_f32(result.bytes, *asset.aerial_density_per_meter);
+    if (asset.version == environment_asset_format_version_v4 && asset.aerial_density_per_meter) {
+        append_f32(result.bytes, *asset.aerial_density_per_meter);
+    }
+    if (asset.version == environment_asset_format_version_v5) {
+        // v5 extends v3: background intensity, then flags, preset and density.
+        const std::uint8_t flags = static_cast<std::uint8_t>(
+            (asset.aerial_density_per_meter ? weather_flag_density : 0U) |
+            (asset.weather_preset ? weather_flag_preset : 0U));
+        append_u8(result.bytes, flags);
+        append_u8(result.bytes, asset.weather_preset.value_or(0U));
+        append_f32(result.bytes, asset.aerial_density_per_meter.value_or(0.0F));
+    }
     result.bytes.insert(result.bytes.end(), payload.begin(), payload.end());
     return result;
 }
@@ -249,6 +272,35 @@ EnvironmentAssetDecodeResult decode_environment_asset(const std::span<const std:
     if (asset.version >= environment_asset_format_version_v3 && !reader.read_f32(asset.background_intensity)) {
         result.diagnostics = "Environment asset background intensity is incomplete.";
         return result;
+    }
+
+    if (asset.version == environment_asset_format_version_v5) {
+        std::uint8_t flags = 0U;
+        std::uint8_t preset = 0U;
+        float density = 0.0F;
+        if (!reader.read_u8(flags) || !reader.read_u8(preset) || !reader.read_f32(density) ||
+            (flags & ~(weather_flag_density | weather_flag_preset)) != 0U ||
+            asset.scope != EnvironmentScope::global) {
+            result.diagnostics = "Environment asset weather block is invalid or incomplete.";
+            return result;
+        }
+        if ((flags & weather_flag_density) != 0U) {
+            if (!std::isfinite(density) || density < 0.0F) {
+                result.diagnostics = "Environment asset aerial density is invalid.";
+                return result;
+            }
+            asset.aerial_density_per_meter = density;
+        }
+        if ((flags & weather_flag_preset) != 0U) {
+            if (preset >= environment_weather_preset_count) {
+                result.diagnostics = "Environment asset weather preset is invalid.";
+                return result;
+            }
+            asset.weather_preset = preset;
+        } else if (!asset.aerial_density_per_meter) {
+            result.diagnostics = "Environment asset v5 carries neither weather nor aerial density.";
+            return result;
+        }
     }
 
     if (asset.version == environment_asset_format_version_v4) {

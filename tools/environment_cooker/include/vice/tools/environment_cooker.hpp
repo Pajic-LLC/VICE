@@ -30,6 +30,8 @@ struct EnvironmentSource {
     float intensity = 1.0F;
     float background_intensity = 0.0F;
     std::optional<float> aerial_density_per_meter{};
+    // Optional weather preset: clear, partly_cloudy, overcast, storm, doomsday.
+    std::optional<std::uint8_t> weather_preset{};
     float rotation_degrees = 0.0F;
     std::optional<EnvironmentSunDisk> lighting_sun_disk;
     std::uint32_t irradiance_width = 32U;

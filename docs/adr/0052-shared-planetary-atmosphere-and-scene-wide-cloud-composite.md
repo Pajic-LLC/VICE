@@ -78,3 +78,13 @@ The planetary-atmosphere test suite covers deterministic LUT output, identical s
 - Cloud lighting and all opaque material paths now share the same atmosphere LUT resources, but shader parity and rendered image quality still require native backend validation.
 - The atmosphere LUT profile currently tracks planet radius, quality tier, and turbidity. Sun direction is a per-frame lighting input and does not rebuild the LUTs.
 - The common GPU-PBR source is HLSL and is compiled to Metal by the existing shader pipeline; maintaining a separate second PBR source would invite drift.
+
+
+## Amendment: authored environments and weather-driven clouds
+
+Clouds are dictated by the weather, so any real-world scenario can be recreated, from clear skies to doomsday overcast. An authored sky panorama must never silently drop clouds.
+
+- The `vice-environment 1` source accepts an optional `weather <preset>` line on a global sky: `clear`, `partly_cloudy`, `overcast`, `storm`, or `doomsday`. It is cooked into environment asset version 5. Versions 1 through 4 stay readable and carry no weather.
+- Each frame, the active global environment's weather preset feeds the same weather frame as `set_weather_state`, unless something has called `set_cloud_weather`, `set_weather_state`, or `set_weather_transition`. Runtime weather calls win over the environment preset.
+- An authored panorama with no weather line keeps the engine default weather (stratocumulus coverage 0.52), which has clouds. Existing panorama-only environments keep their clouds without any game change.
+- Volumetric clouds are skipped only when the raymarch tier is off or the effective weather has no visible cloud coverage. Whether the sky is an authored panorama is not part of the decision. This replaces the #626 rule that skipped clouds under an authored panorama without explicit weather calls.

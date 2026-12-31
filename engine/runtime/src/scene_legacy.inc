@@ -4318,6 +4318,27 @@ bool RuntimeSceneRenderer::render_legacy(
     RuntimeWeatherFrame weather_frame = make_runtime_weather_frame(
         state_->weather_transition, world.world_clock()
     );
+    // An authored environment may carry a weather preset. It feeds the same
+    // weather frame the runtime setters do, and only while nothing has called
+    // set_cloud_weather, set_weather_state or set_weather_transition. A
+    // panorama with no weather block keeps the engine default weather, which
+    // has clouds. See ADR 0052 amendment.
+    // Precedence: debug weather override, then runtime weather API, then the
+    // environment preset, then the engine default. The debug override below
+    // replaces this frame when it is active.
+    if (!state_->weather_authored && global_environment.weather_preset &&
+        *global_environment.weather_preset < render::environment_weather_preset_count) {
+        const RuntimeWeatherState environment_weather = runtime_weather_preset(
+            static_cast<RuntimeWeatherPreset>(*global_environment.weather_preset)
+        );
+        weather_frame = make_runtime_weather_frame(
+            RuntimeWeatherTransition{
+                .from = environment_weather, .to = environment_weather, .start_ticks = 0U,
+                .duration_ticks = 0U, .enabled = false,
+            },
+            world.world_clock()
+        );
+    }
     bool moon_phase_overridden = false;
     RuntimeCelestialFrame celestial{};
     RuntimeMoonlightFrame moonlight{};
@@ -4360,10 +4381,11 @@ bool RuntimeSceneRenderer::render_legacy(
     }
     state_->last_moonlight = moonlight;
 
+    // Clouds follow the effective weather only. An authored sky panorama never
+    // drops clouds by itself; only weather with no visible cloud coverage does.
     const bool volumetric_clouds_active =
         cloud_quality.raymarch &&
-        runtime_weather_has_visible_clouds(weather_frame.state) &&
-        (!global_environment.authored || state_->weather_authored);
+        runtime_weather_has_visible_clouds(weather_frame.state);
     state_->volumetric_clouds_active_last_frame = volumetric_clouds_active;
     const bool use_camera_depth_prepass =
         volumetric_clouds_active ||
