@@ -451,4 +451,153 @@ float planetary_cloud_composite_visibility(
     return clamp01((edge + half_width) / (2.0F * half_width));
 }
 
+namespace {
+
+[[nodiscard]] int cloud_shell_roots(
+    const PlanetaryCloudRayGeometry& geometry,
+    const float altitude_m,
+    float& first,
+    float& second
+) noexcept {
+    const float radius = std::max(geometry.planet_radius_m, 100'000.0F);
+    first = -1.0F;
+    second = -1.0F;
+    const auto ray = geometry.ray_direction;
+    if (geometry.spherical) {
+        const auto centre = geometry.planet_centre_from_camera;
+        const float shell_radius = radius + altitude_m;
+        const float b = dot3(ray, centre);
+        const float c = dot3(centre, centre) - shell_radius * shell_radius;
+        const float discriminant = b * b - c;
+        if (discriminant < 0.0F) return 0;
+        const float root = std::sqrt(discriminant);
+        first = b - root;
+        second = b + root;
+        return 2;
+    }
+    const float curvature = (1.0F - ray[1] * ray[1]) / (2.0F * radius);
+    const float offset = geometry.camera_altitude_m - altitude_m;
+    if (curvature < 1.0e-9F) {
+        if (std::abs(ray[1]) < 1.0e-6F) return 0;
+        first = -offset / ray[1];
+        return 1;
+    }
+    const float discriminant = ray[1] * ray[1] - 4.0F * curvature * offset;
+    if (discriminant < 0.0F) return 0;
+    const float root = std::sqrt(discriminant);
+    const float r0 = (-ray[1] - root) / (2.0F * curvature);
+    const float r1 = (-ray[1] + root) / (2.0F * curvature);
+    first = std::min(r0, r1);
+    second = std::max(r0, r1);
+    return 2;
+}
+
+[[nodiscard]] float cloud_ground_hit_distance(
+    const PlanetaryCloudRayGeometry& geometry
+) noexcept {
+    const float radius = std::max(geometry.planet_radius_m, 100'000.0F);
+    const auto ray = geometry.ray_direction;
+    if (geometry.spherical) {
+        const auto centre = geometry.planet_centre_from_camera;
+        const float b = dot3(ray, centre);
+        const float c = dot3(centre, centre) - radius * radius;
+        if (b <= 0.0F) return -1.0F;
+        if (c <= 0.0F) return 0.0F;
+        const float discriminant = b * b - c;
+        if (discriminant < 0.0F) return -1.0F;
+        return std::max(b - std::sqrt(discriminant), 0.0F);
+    }
+    if (geometry.camera_altitude_m <= 0.0F) {
+        return ray[1] < 0.0F ? 0.0F : -1.0F;
+    }
+    float g0 = -1.0F;
+    float g1 = -1.0F;
+    const int count = cloud_shell_roots(geometry, 0.0F, g0, g1);
+    if (count > 0 && g0 >= 0.0F) return g0;
+    if (count > 1 && g1 >= 0.0F) return g1;
+    return -1.0F;
+}
+
+} // namespace
+
+PlanetaryCloudInterval planetary_cloud_layer_interval(
+    const PlanetaryCloudRayGeometry& geometry,
+    const float base_altitude_m,
+    const float top_altitude_m
+) noexcept {
+    if (!std::isfinite(base_altitude_m) || !std::isfinite(top_altitude_m) ||
+        top_altitude_m <= base_altitude_m) {
+        return {};
+    }
+    const float radius = std::max(geometry.planet_radius_m, 100'000.0F);
+    const float camera_altitude = geometry.spherical
+        ? std::sqrt(dot3(geometry.planet_centre_from_camera, geometry.planet_centre_from_camera)) - radius
+        : geometry.camera_altitude_m;
+    float b0 = -1.0F, b1 = -1.0F, t0 = -1.0F, t1 = -1.0F;
+    const int base_count = cloud_shell_roots(geometry, base_altitude_m, b0, b1);
+    const int top_count = cloud_shell_roots(geometry, top_altitude_m, t0, t1);
+    float start = 0.0F;
+    if (camera_altitude > top_altitude_m) {
+        float entry = -1.0F;
+        if (top_count > 0 && t0 >= 0.0F) entry = t0;
+        else if (top_count > 1 && t1 >= 0.0F) entry = t1;
+        if (entry < 0.0F) return {};
+        start = entry;
+    } else if (camera_altitude < base_altitude_m) {
+        float entry = -1.0F;
+        if (base_count > 0 && b0 >= 0.0F) entry = b0;
+        else if (base_count > 1 && b1 >= 0.0F) entry = b1;
+        if (entry < 0.0F) return {};
+        start = entry;
+    }
+    float exit_distance = 1.0e30F;
+    if (base_count > 0 && b0 > start + 0.01F) exit_distance = std::min(exit_distance, b0);
+    if (base_count > 1 && b1 > start + 0.01F) exit_distance = std::min(exit_distance, b1);
+    if (top_count > 0 && t0 > start + 0.01F) exit_distance = std::min(exit_distance, t0);
+    if (top_count > 1 && t1 > start + 0.01F) exit_distance = std::min(exit_distance, t1);
+    if (exit_distance > 1.0e29F) {
+        if (!geometry.spherical && std::abs(geometry.ray_direction[1]) > 1.0e-6F) {
+            const float target = geometry.ray_direction[1] > 0.0F ? top_altitude_m : base_altitude_m;
+            exit_distance = (target - camera_altitude) / geometry.ray_direction[1];
+        } else {
+            return {};
+        }
+    }
+    const float ground_hit = cloud_ground_hit_distance(geometry);
+    if (ground_hit >= 0.0F) {
+        if (start >= ground_hit) return {};
+        exit_distance = std::min(exit_distance, ground_hit);
+    }
+    if (!(exit_distance > start) || !std::isfinite(start) || !std::isfinite(exit_distance)) {
+        return {};
+    }
+    return PlanetaryCloudInterval{.valid = true, .start_m = start, .end_m = exit_distance};
+}
+
+PlanetaryCloudInterval planetary_cloud_layers_trace_interval(
+    const PlanetaryCloudRayGeometry& geometry,
+    const std::span<const PlanetaryCloudLayerSpan> layers,
+    const float max_distance_m
+) noexcept {
+    if (!(max_distance_m > 0.0F) || !std::isfinite(max_distance_m)) return {};
+    float ray_start = 1.0e30F;
+    float ray_end = 0.0F;
+    for (const auto& layer : layers) {
+        const auto interval = planetary_cloud_layer_interval(
+            geometry, layer.base_altitude_m, layer.top_altitude_m
+        );
+        if (!interval.valid) continue;
+        const float safe_start = std::max(interval.start_m, 0.0F);
+        const float safe_end = std::min(interval.end_m, max_distance_m);
+        if (safe_end > safe_start && safe_end > 0.0F) {
+            ray_start = std::min(ray_start, safe_start);
+            ray_end = std::max(ray_end, safe_end);
+        }
+    }
+    if (ray_start < 1.0e29F && ray_end > ray_start) {
+        return PlanetaryCloudInterval{.valid = true, .start_m = ray_start, .end_m = ray_end};
+    }
+    return {};
+}
+
 } // namespace vice::runtime

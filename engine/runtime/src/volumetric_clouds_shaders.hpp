@@ -311,6 +311,32 @@ bool vice_cloud_layer_interval(
             return false;
         }
     }
+    float ground_hit = -1.0;
+    const float planet_radius = max(cloud_planet_parameters.x, 100000.0);
+    if (cloud_planet_parameters.y > 0.5) {
+        const float3 centre = planet_center_from_camera.xyz;
+        const float b = dot(ray_direction, centre);
+        const float c = dot(centre, centre) - planet_radius * planet_radius;
+        if (b > 0.0) {
+            if (c <= 0.0) {
+                ground_hit = 0.0;
+            } else {
+                const float discriminant = b * b - c;
+                if (discriminant >= 0.0) ground_hit = max(b - sqrt(discriminant), 0.0);
+            }
+        }
+    } else if (camera_altitude <= 0.0) {
+        if (ray_direction.y < 0.0) ground_hit = 0.0;
+    } else {
+        float g0, g1;
+        const int ground_count = vice_cloud_shell_roots(0.0, ray_direction, g0, g1);
+        if (ground_count > 0 && g0 >= 0.0) ground_hit = g0;
+        else if (ground_count > 1 && g1 >= 0.0) ground_hit = g1;
+    }
+    if (ground_hit >= 0.0) {
+        if (start >= ground_hit) return false;
+        exit_distance = min(exit_distance, ground_hit);
+    }
     end = exit_distance;
     return end > start;
 }
@@ -462,7 +488,7 @@ float3 vice_cloud_scatter(
         const float3 camera_up = normalize(-planet_center_from_camera.xyz);
         const float turbidity = clamp((1.0 + 7.0 * saturate(sun_color_turbidity.w)) / 2.0, 0.25, 8.0);
         if (atmosphere_parameters.x > 0.5) {
-            const float3 ray = normalize(cloud_position);
+            const float3 ray = ray_direction;
             const float3 from_camera = vice_cloud_atmosphere_lut_sample(atmosphere_transmittance,
                 camera_altitude, dot(ray, camera_up));
             const float3 to_point = vice_cloud_atmosphere_lut_sample(atmosphere_transmittance,
@@ -553,12 +579,12 @@ void vice_volumetric_cloud_trace_cs(uint3 id : SV_DispatchThreadID) {
                 parameters.z, parameters.w, camera_altitude, ray_direction, start, end
             )) continue;
             const float safe_start = max(start, 0.0);
-            if (end > safe_start && end > 0.0) {
+            const float safe_end = min(end, 250000.0);
+            if (safe_end > safe_start && safe_end > 0.0) {
                 ray_start = min(ray_start, safe_start);
-                ray_end = max(ray_end, end);
+                ray_end = max(ray_end, safe_end);
             }
         }
-        ray_end = min(ray_end, 250000.0);
         // March the complete atmospheric segment. Opaque depth is applied
         // later in the full-resolution composite so cloud layers behind and
         // between the camera and terrain are not prematurely clipped.
@@ -843,6 +869,32 @@ bool vice_cloud_layer_interval(
             return false;
         }
     }
+    float ground_hit = -1.0f;
+    const float planet_radius = max(frame.cloud_planet_parameters.x, 100000.0f);
+    if (frame.cloud_planet_parameters.y > 0.5f) {
+        const float3 centre = frame.planet_center_from_camera.xyz;
+        const float b = dot(ray_direction, centre);
+        const float c = dot(centre, centre) - planet_radius * planet_radius;
+        if (b > 0.0f) {
+            if (c <= 0.0f) {
+                ground_hit = 0.0f;
+            } else {
+                const float discriminant = b * b - c;
+                if (discriminant >= 0.0f) ground_hit = max(b - sqrt(discriminant), 0.0f);
+            }
+        }
+    } else if (camera_altitude <= 0.0f) {
+        if (ray_direction.y < 0.0f) ground_hit = 0.0f;
+    } else {
+        float g0, g1;
+        const int ground_count = vice_cloud_shell_roots(0.0f, ray_direction, frame, g0, g1);
+        if (ground_count > 0 && g0 >= 0.0f) ground_hit = g0;
+        else if (ground_count > 1 && g1 >= 0.0f) ground_hit = g1;
+    }
+    if (ground_hit >= 0.0f) {
+        if (start >= ground_hit) return false;
+        exit_distance = min(exit_distance, ground_hit);
+    }
     end = exit_distance;
     return end > start;
 }
@@ -997,7 +1049,7 @@ float3 vice_cloud_scatter(
         const float3 camera_up = normalize(-frame.planet_center_from_camera.xyz);
         const float turbidity = clamp((1.0f + 7.0f * clamp(frame.sun_color_turbidity.w, 0.0f, 1.0f)) / 2.0f, 0.25f, 8.0f);
         if (frame.atmosphere_parameters.x > 0.5f) {
-            const float3 ray = normalize(cloud_position);
+            const float3 ray = ray_direction;
             const float3 from_camera = vice_cloud_atmosphere_lut_sample(atmosphere_transmittance,
                 camera_altitude, dot(ray, camera_up));
             const float3 to_point = vice_cloud_atmosphere_lut_sample(atmosphere_transmittance,
@@ -1099,12 +1151,12 @@ kernel void vice_volumetric_cloud_trace_cs(
                 parameters.z, parameters.w, camera_altitude, ray_direction, frame, start, end
             )) continue;
             const float safe_start = max(start, 0.0f);
-            if (end > safe_start && end > 0.0f) {
+            const float safe_end = min(end, 250000.0f);
+            if (safe_end > safe_start && safe_end > 0.0f) {
                 ray_start = min(ray_start, safe_start);
-                ray_end = max(ray_end, end);
+                ray_end = max(ray_end, safe_end);
             }
         }
-        ray_end = min(ray_end, 250000.0f);
         // Keep the whole cloud-shell interval. Full-resolution depth-aware
         // upsampling determines whether the cloud lies in front of the receiver.
     }

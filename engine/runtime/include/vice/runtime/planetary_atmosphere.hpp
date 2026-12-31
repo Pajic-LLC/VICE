@@ -3,6 +3,7 @@
 #include <array>
 #include <vice/runtime/render_quality.hpp>
 #include <cstdint>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -102,6 +103,40 @@ struct PlanetaryAerialPerspective {
     float scene_distance_m,
     float cloud_mean_distance_m,
     float transition_width_m
+) noexcept;
+
+struct PlanetaryCloudLayerSpan {
+    float base_altitude_m = 400.0F;
+    float top_altitude_m = 1'200.0F;
+};
+
+struct PlanetaryCloudRayGeometry {
+    float planet_radius_m = 6'371'000.0F;
+    bool spherical = true;
+    float camera_altitude_m = 0.0F;
+    std::array<float, 3> planet_centre_from_camera{0.0F, -6'371'000.0F, 0.0F};
+    std::array<float, 3> ray_direction{0.0F, 1.0F, 0.0F};
+};
+
+struct PlanetaryCloudInterval {
+    bool valid = false;
+    float start_m = 0.0F;
+    float end_m = 0.0F;
+};
+
+// CPU reference matching vice_cloud_layer_interval in volumetric_clouds_shaders.hpp
+// (both HLSL and Metal), including planet-surface occlusion for downward rays.
+[[nodiscard]] PlanetaryCloudInterval planetary_cloud_layer_interval(
+    const PlanetaryCloudRayGeometry& geometry,
+    float base_altitude_m,
+    float top_altitude_m
+) noexcept;
+
+// CPU reference matching the multi-layer interval union in vice_volumetric_cloud_trace_cs.
+[[nodiscard]] PlanetaryCloudInterval planetary_cloud_layers_trace_interval(
+    const PlanetaryCloudRayGeometry& geometry,
+    std::span<const PlanetaryCloudLayerSpan> layers,
+    float max_distance_m = 250'000.0F
 ) noexcept;
 
 } // namespace vice::runtime

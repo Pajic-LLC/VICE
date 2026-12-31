@@ -190,6 +190,129 @@ int main() {
     ));
     CHECK(hazier.transmittance != medium.transmittance);
 
+    // Issue #610: clouds below, around, and above the camera across spherical
+    // and flat-world geometry, mirroring vice_cloud_layer_interval and the
+    // full-resolution depth-aware composite in volumetric_clouds_shaders.hpp.
+    {
+        constexpr float radius = 6'371'000.0F;
+        constexpr float layer_base = 1'000.0F;
+        constexpr float layer_top = 2'500.0F;
+        const auto spherical_ray = [](const float altitude_m, const std::array<float, 3> dir) {
+            const float len = std::sqrt(dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]);
+            return PlanetaryCloudRayGeometry{
+                .planet_radius_m = radius,
+                .spherical = true,
+                .camera_altitude_m = altitude_m,
+                .planet_centre_from_camera = {0.0F, -(radius + altitude_m), 0.0F},
+                .ray_direction = {dir[0] / len, dir[1] / len, dir[2] / len},
+            };
+        };
+
+        // (a) Camera above the cloud layer looking down: clouds between camera
+        // and terrain are visible, while closer terrain occludes them.
+        const auto above_down = planetary_cloud_layer_interval(
+            spherical_ray(5'000.0F, {0.0F, -1.0F, 0.0F}), layer_base, layer_top
+        );
+        CHECK(above_down.valid);
+        CHECK(std::abs(above_down.start_m - 2'500.0F) < 2.0F);
+        CHECK(std::abs(above_down.end_m - 4'000.0F) < 2.0F);
+        const float mean_below_camera = 0.5F * (above_down.start_m + above_down.end_m);
+        // Ground at 0 m altitude (5000 m away) sits behind the cloud layer.
+        CHECK(planetary_cloud_composite_visibility(5'000.0F, mean_below_camera, 25.0F) == 1.0F);
+        // Closer mountain peak at 3800 m altitude (1200 m away) occludes the clouds.
+        CHECK(planetary_cloud_composite_visibility(1'200.0F, mean_below_camera, 25.0F) == 0.0F);
+
+        const auto above_angled = planetary_cloud_layer_interval(
+            spherical_ray(5'000.0F, {0.5F, -0.8660254F, 0.0F}), layer_base, layer_top
+        );
+        CHECK(above_angled.valid && above_angled.start_m > 2'500.0F && above_angled.end_m < 5'800.0F);
+
+        // Multi-layer regression: high cirrus above the camera must not pollute
+        // downward rays via antipodal planet crossings and stretch ray_end to 250 km.
+        const std::array<PlanetaryCloudLayerSpan, 4> overcast_layers{{
+            {.base_altitude_m = 350.0F, .top_altitude_m = 1'250.0F},
+            {.base_altitude_m = 800.0F, .top_altitude_m = 2'600.0F},
+            {.base_altitude_m = 1'100.0F, .top_altitude_m = 4'800.0F},
+            {.base_altitude_m = 7'000.0F, .top_altitude_m = 13'500.0F},
+        }};
+        const auto multi_above_down = planetary_cloud_layers_trace_interval(
+            spherical_ray(5'000.0F, {0.0F, -1.0F, 0.0F}), overcast_layers
+        );
+        CHECK(multi_above_down.valid);
+        CHECK(std::abs(multi_above_down.start_m - 200.0F) < 2.0F);
+        CHECK(std::abs(multi_above_down.end_m - 4'650.0F) < 2.0F);
+
+        // (b) Camera inside the cloud layer: finite intervals, sensible near-field
+        // handling, and continuous boundary transitions without popping or NaN.
+        const auto inside_up = planetary_cloud_layer_interval(
+            spherical_ray(1'500.0F, {0.0F, 1.0F, 0.0F}), layer_base, layer_top
+        );
+        const auto inside_down = planetary_cloud_layer_interval(
+            spherical_ray(1'500.0F, {0.0F, -1.0F, 0.0F}), layer_base, layer_top
+        );
+        const auto inside_horiz = planetary_cloud_layer_interval(
+            spherical_ray(1'500.0F, {1.0F, 0.0F, 0.0F}), layer_base, layer_top
+        );
+        CHECK(inside_up.valid && inside_up.start_m == 0.0F && std::abs(inside_up.end_m - 1'000.0F) < 2.0F);
+        CHECK(inside_down.valid && inside_down.start_m == 0.0F && std::abs(inside_down.end_m - 500.0F) < 2.0F);
+        CHECK(inside_horiz.valid && inside_horiz.start_m == 0.0F &&
+            std::isfinite(inside_horiz.end_m) && inside_horiz.end_m > 50'000.0F);
+
+        const auto just_inside_top_down = planetary_cloud_layer_interval(
+            spherical_ray(layer_top - 0.5F, {0.0F, -1.0F, 0.0F}), layer_base, layer_top
+        );
+        const auto just_above_top_down = planetary_cloud_layer_interval(
+            spherical_ray(layer_top + 0.5F, {0.0F, -1.0F, 0.0F}), layer_base, layer_top
+        );
+        CHECK(just_inside_top_down.valid && just_above_top_down.valid);
+        CHECK(std::abs(just_above_top_down.start_m - just_inside_top_down.start_m) < 1.0F);
+        CHECK(std::abs(just_above_top_down.end_m - just_inside_top_down.end_m) < 2.0F);
+
+        // Near-field visibility inside a cloud stays finite and monotonic.
+        float prev_vis = 0.0F;
+        for (const float dist : {0.5F, 5.0F, 25.0F, 100.0F, 250.0F, 300.0F}) {
+            const float v0 = planetary_cloud_composite_visibility(dist, 0.0F, 25.0F);
+            const float v250 = planetary_cloud_composite_visibility(dist, 250.0F, 25.0F);
+            CHECK(std::isfinite(v0) && v0 >= 0.0F && v0 <= 1.0F);
+            CHECK(std::isfinite(v250) && v250 >= prev_vis && v250 <= 1.0F);
+            prev_vis = v250;
+        }
+
+        // (c) Camera below the cloud layer looking down at terrain: planet-surface
+        // occlusion rejects far-side cloud shells so zero cloud bleeds onto ground.
+        const auto below_straight_down = planetary_cloud_layer_interval(
+            spherical_ray(100.0F, {0.0F, -1.0F, 0.0F}), layer_base, layer_top
+        );
+        const auto below_45_down = planetary_cloud_layer_interval(
+            spherical_ray(100.0F, {0.70710678F, -0.70710678F, 0.0F}), layer_base, layer_top
+        );
+        // Shallow -0.5 deg ray hits the curved planet horizon at ~13 km before
+        // reaching the 1 km cloud shell on the far side (~176 km).
+        const auto below_shallow_down = planetary_cloud_layer_interval(
+            spherical_ray(100.0F, {0.9999619F, -0.0087265F, 0.0F}), layer_base, layer_top
+        );
+        CHECK(!below_straight_down.valid);
+        CHECK(!below_45_down.valid);
+        CHECK(!below_shallow_down.valid);
+        // Looking up from below still hits the cloud layer cleanly.
+        const auto below_up = planetary_cloud_layer_interval(
+            spherical_ray(100.0F, {0.0F, 1.0F, 0.0F}), layer_base, layer_top
+        );
+        CHECK(below_up.valid && std::abs(below_up.start_m - 900.0F) < 2.0F &&
+            std::abs(below_up.end_m - 2'400.0F) < 2.0F);
+
+        // Flat-world fallback also rejects downward rays below the cloud layer.
+        const PlanetaryCloudRayGeometry flat_below_down{
+            .planet_radius_m = radius,
+            .spherical = false,
+            .camera_altitude_m = 100.0F,
+            .ray_direction = {0.9999619F, -0.0087265F, 0.0F},
+        };
+        CHECK(!planetary_cloud_layer_interval(flat_below_down, layer_base, layer_top).valid);
+        // Depth-aware composite also masks any distant cloud behind closer ground.
+        CHECK(planetary_cloud_composite_visibility(500.0F, 176'000.0F, 25.0F) == 0.0F);
+    }
+
     std::cout << "planetary atmosphere LUT, aerial distance, cloud depth and tier checks passed\n";
     return 0;
 }
