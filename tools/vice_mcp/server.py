@@ -180,6 +180,20 @@ TOOLS: list[dict[str, Any]] = [
         },
     },
     {
+        "name": "vice_env_camera",
+        "description": "Aim the capture camera by yaw and pitch in degrees (yaw = compass azimuth, 0 north, 180 south; pitch = elevation, positive up), or auto=true to release it. Does not change time or weather.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "session": {"type": "string"},
+                "yaw": {"type": "number"},
+                "pitch": {"type": "number"},
+                "auto": {"type": "boolean"},
+            },
+            "required": ["session"],
+        },
+    },
+    {
         "name": "vice_env_reset",
         "description": "Reset all environment debug overrides back to simulation defaults.",
         "inputSchema": {
@@ -290,6 +304,10 @@ def build_cli_args(tool_name: str, args: dict[str, Any]) -> list[str]:
             if key in args:
                 cmd += [flag, str(args[key])]
         return cmd
+    if tool_name == "vice_env_camera":
+        if args.get("auto"):
+            return base + ["camera", "auto"]
+        return base + ["camera", str(args["yaw"]), str(args["pitch"])]
     if tool_name == "vice_env_weather_cycle":
         return base + ["weather-cycle", str(args["period_seconds"])]
     if tool_name == "vice_env_weather_sim":

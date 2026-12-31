@@ -73,6 +73,13 @@ struct RuntimeEnvironmentDebugState {
     float moon_elevation_degrees = 35.0F;
     float moon_azimuth_degrees = 120.0F;
 
+    // Capture camera orientation override. Independent of `active`: it never
+    // switches the debug clock on, so time, sun, moon and weather stay as the
+    // project and the other overrides define them.
+    bool camera_override_enabled = false;
+    float camera_yaw_degrees = 0.0F;
+    float camera_pitch_degrees = 0.0F;
+
     // Weather control
     bool weather_override_enabled = false;
     RuntimeWeatherPreset weather_preset = RuntimeWeatherPreset::partly_cloudy;
@@ -180,6 +187,16 @@ public:
     bool set_moon_direction_override(float elevation_degrees, float azimuth_degrees) noexcept;
     void clear_moon_overrides() noexcept;
     void step_moon_phase_preset() noexcept;
+
+    // Camera orientation override (yaw = compass azimuth, 0 north/-Z, 180 south/+Z;
+    // pitch = elevation, positive up). Does not activate the debug clock.
+    bool set_camera_override(float yaw_degrees, float pitch_degrees) noexcept;
+    void clear_camera_override() noexcept;
+    [[nodiscard]] bool camera_override_enabled() const noexcept {
+        return runtime_environment_debug_compiled && state_.camera_override_enabled;
+    }
+    [[nodiscard]] float camera_yaw_degrees() const noexcept { return state_.camera_yaw_degrees; }
+    [[nodiscard]] float camera_pitch_degrees() const noexcept { return state_.camera_pitch_degrees; }
 
     // Weather controls
     bool set_weather_preset(RuntimeWeatherPreset preset, double blend_seconds = 0.0) noexcept;

@@ -797,6 +797,31 @@ RuntimeEnvironmentDebugEvaluation RuntimeEnvironmentDebugController::evaluate(
     return eval;
 }
 
+bool RuntimeEnvironmentDebugController::set_camera_override(
+    const float yaw_degrees,
+    const float pitch_degrees
+) noexcept {
+    if constexpr (!runtime_environment_debug_compiled) {
+        (void)yaw_degrees;
+        (void)pitch_degrees;
+        return false;
+    }
+    if (!std::isfinite(yaw_degrees) || !std::isfinite(pitch_degrees) ||
+        pitch_degrees < -90.0F || pitch_degrees > 90.0F) {
+        return false;
+    }
+    float yaw = std::fmod(yaw_degrees, 360.0F);
+    if (yaw < 0.0F) yaw += 360.0F;
+    state_.camera_override_enabled = true;
+    state_.camera_yaw_degrees = yaw;
+    state_.camera_pitch_degrees = pitch_degrees;
+    return true;
+}
+
+void RuntimeEnvironmentDebugController::clear_camera_override() noexcept {
+    state_.camera_override_enabled = false;
+}
+
 bool RuntimeEnvironmentDebugController::load_from_environment(
     const RuntimeAstronomySettings& base_astronomy,
     std::string* const diagnostics
@@ -876,6 +901,18 @@ bool RuntimeEnvironmentDebugController::load_from_environment(
             set_diag(diagnostics, "VICE_DEBUG_MOON_ELEV_AZIM requires '<elevation_deg> <azimuth_deg>'.");
             return false;
         }
+        loaded_any = true;
+    }
+    if (const char* v = std::getenv("VICE_DEBUG_CAMERA_YAW_PITCH_DEG"); v != nullptr && *v != '\0') {
+        std::istringstream iss{v};
+        float yaw = 0.0F;
+        float pitch = 0.0F;
+        if (!(iss >> yaw >> pitch) || !set_camera_override(yaw, pitch)) {
+            set_diag(diagnostics, "VICE_DEBUG_CAMERA_YAW_PITCH_DEG requires '<yaw_deg> <pitch_deg>' with pitch in [-90, 90].");
+            return false;
+        }
+        // Deliberately does not call activate_from_base(): the camera override
+        // must not switch the debug clock on.
         loaded_any = true;
     }
     if (const char* v = std::getenv("VICE_DEBUG_WEATHER"); v != nullptr && *v != '\0') {
@@ -1181,6 +1218,22 @@ bool RuntimeEnvironmentDebugController::apply_command_json(
         }
         if (!applied) {
             set_diag(diagnostics, "weather_sim requires seed, coastal, or auto: true.");
+            return false;
+        }
+        set_diag(diagnostics, "");
+        return true;
+    }
+
+    if (*action == "camera") {
+        if (json_bool_field(command_json, "auto").value_or(false)) {
+            clear_camera_override();
+            set_diag(diagnostics, "");
+            return true;
+        }
+        const auto yaw = json_number_field(command_json, "yaw");
+        const auto pitch = json_number_field(command_json, "pitch");
+        if (!yaw || !pitch || !set_camera_override(static_cast<float>(*yaw), static_cast<float>(*pitch))) {
+            set_diag(diagnostics, "camera requires yaw and pitch (pitch in [-90, 90]), or auto.");
             return false;
         }
         set_diag(diagnostics, "");
