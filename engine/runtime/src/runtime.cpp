@@ -579,6 +579,29 @@ int run_native_game(
         log(LogLevel::error,"Authored cosmetic presentation pool unavailable.");return 1;
     }
     const bool hud=developer_hud_enabled(config.development_debug_hud,std::getenv("VICE_RUNTIME_HUD"));
+    const RuntimeAstronomySettings effective_astronomy = runtime_project.manifest.astronomy
+        ? RuntimeAstronomySettings{
+              .epoch_unix_seconds = runtime_project.manifest.astronomy->epoch_unix_seconds,
+              .observer_latitude_degrees = runtime_project.manifest.astronomy->observer_latitude_degrees,
+              .observer_longitude_degrees = runtime_project.manifest.astronomy->observer_longitude_degrees,
+              .planetary_radius_m = runtime_project.manifest.astronomy->planetary_radius_m,
+              .atmospheric_scale_height_m = runtime_project.manifest.astronomy->atmospheric_scale_height_m,
+              .rotation_period_seconds = runtime_project.manifest.astronomy->rotation_period_seconds,
+              .axial_tilt_degrees = runtime_project.manifest.astronomy->axial_tilt_degrees,
+              .prime_meridian_degrees_at_j2000 = runtime_project.manifest.astronomy->prime_meridian_degrees_at_j2000,
+          }
+        : config.astronomy;
+    RuntimeEnvironmentDebugController environment_debug{effective_astronomy};
+    if constexpr (runtime_environment_debug_compiled) {
+        if (hud) {
+            std::string env_debug_diag;
+            if (!environment_debug.load_from_environment(effective_astronomy, &env_debug_diag) &&
+                !env_debug_diag.empty()) {
+                log(LogLevel::warning, "VICE Runtime environment debug env ignored: " + env_debug_diag);
+            }
+            scene_renderer.set_environment_debug(&environment_debug);
+        }
+    }
     std::optional<module::DeveloperVehicleTelemetry> developer_vehicle_packet;
     GameContext context{
         .project = runtime_project.manifest,
@@ -634,6 +657,7 @@ int run_native_game(
             .physics = physics.get(),
 #endif
             .presentation = &presentation_service,
+            .environment_debug = (runtime_environment_debug_compiled && hud) ? &environment_debug : nullptr,
         });
     };
     observe(RuntimeExecutionState::starting, 0.0, 0.0, 0.0);
@@ -668,7 +692,14 @@ int run_native_game(
         hud_snapshot.vehicle=read_developer_vehicle_hud(*runtime_project.world,physics.get(),developer_vehicle_packet,hud&&window->focused()&&ui_focus.available());
         hud_carrier=packet_carrier();
 #endif
-        window->set_debug_overlay(developer_hud_label(hud_snapshot,developer_hud.menu_open()));
+        if constexpr (runtime_environment_debug_compiled) {
+            hud_snapshot.environment = environment_debug.evaluate(
+                effective_astronomy,
+                runtime_project.world->world_clock().ticks,
+                scene_renderer.weather_state()
+            ).snapshot;
+        }
+                window->set_debug_overlay(developer_hud_label(hud_snapshot,developer_hud.menu_open()));
         hud_redraw=false;
     };
     refresh_hud();
@@ -744,6 +775,23 @@ int run_native_game(
                 }
                 hud_redraw = true;
             }
+            if constexpr (runtime_environment_debug_compiled) {
+                if (developer_action.env_hotkey) {
+                    switch (*developer_action.env_hotkey) {
+                    case DeveloperEnvHotkey::toggle_pause: environment_debug.toggle_paused(); break;
+                    case DeveloperEnvHotkey::cycle_time_scale: environment_debug.cycle_time_scale_preset(); break;
+                    case DeveloperEnvHotkey::step_back: (void)environment_debug.step_seconds(-3600.0); break;
+                    case DeveloperEnvHotkey::step_forward: (void)environment_debug.step_seconds(3600.0); break;
+                    case DeveloperEnvHotkey::step_back_fine: (void)environment_debug.step_seconds(-900.0); break;
+                    case DeveloperEnvHotkey::step_forward_fine: (void)environment_debug.step_seconds(900.0); break;
+                    case DeveloperEnvHotkey::cycle_weather: environment_debug.cycle_weather_preset(); break;
+                    case DeveloperEnvHotkey::toggle_weather_cycle: environment_debug.toggle_weather_cycle(); break;
+                    case DeveloperEnvHotkey::step_moon_phase: environment_debug.step_moon_phase_preset(); break;
+                    case DeveloperEnvHotkey::reset_env: environment_debug.reset(effective_astronomy); break;
+                    }
+                    hud_redraw = true;
+                }
+            }
             if(developer_action.consumed)continue;
             const auto decision = classify_event(event, window->id());
             if (const auto* focus = std::get_if<platform::WindowFocusChanged>(&event.payload);
@@ -817,6 +865,11 @@ int run_native_game(
         }
         clock.tick(poll_time);
         const double delta_seconds = std::min(clock.delta_seconds(), 0.25);
+        if constexpr (runtime_environment_debug_compiled) {
+            if (hud && environment_debug.active()) {
+                environment_debug.advance(delta_seconds);
+            }
+        }
         last_frame_seconds = clock.delta_seconds();
 
         const auto update_begin = std::chrono::steady_clock::now();

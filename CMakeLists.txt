@@ -13,6 +13,10 @@ option(VICE_BUILD_EDITOR "Build VICE editor targets" ON)
 option(VICE_BUILD_PLAYER "Build VICE game runtime host" ON)
 option(VICE_BUILD_TOOLS "Build VICE developer tools" ON)
 option(VICE_ENABLE_JOLT_RIGID_BODY "Build the Jolt rigid body backend" ON)
+option(VICE_SHIPPING_BUILD "Disable developer debug features for shipping builds" OFF)
+if(VICE_SHIPPING_BUILD)
+  add_compile_definitions(VICE_SHIPPING_BUILD=1)
+endif()
 
 set(VICE_DXC_EXECUTABLE "" CACHE FILEPATH "Path to the DXC executable used for shader cooking")
 set(

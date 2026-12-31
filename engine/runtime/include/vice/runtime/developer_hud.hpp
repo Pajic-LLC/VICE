@@ -1,6 +1,7 @@
 #pragma once
 
 #include <vice/platform/event.hpp>
+#include <vice/runtime/environment_debug.hpp>
 #include <vice/runtime/render_resolution.hpp>
 #include <vice/runtime/module_api.hpp>
 
@@ -51,6 +52,7 @@ struct DeveloperHudSnapshot {
     std::optional<double> fps, frame_ms, p95_ms, update_ms, render_wall_ms, gpu_completed_ms;
     std::optional<std::uint64_t> device_allocated_bytes, process_resident_bytes;
     std::optional<DeveloperVehicleHudSample> vehicle;
+    std::optional<RuntimeEnvironmentDebugSnapshot> environment;
     std::string_view status;
 };
 
@@ -84,9 +86,25 @@ struct DeveloperHudSnapshot {
         text<<"\nApplied T ";value(v.throttle,-1,1);text<<" B ";value(v.brake,0,1);text<<" S ";value(v.steering,-1,1);
         if(v.requested_force_n||v.realized_force_n){text<<"\nForce requested ";value(v.requested_force_n,-1e9,1e9,"N");text<<"  wheel sum ";value(v.realized_force_n,-1e9,1e9,"N");}
     } else text<<"\nDriving telemetry n/a";
+    if(s.environment) {
+        const auto& e=*s.environment;
+        text<<"\nEnv "<<e.utc_iso8601;
+        if(e.paused) text<<" [PAUSED]";
+        else if(e.cycle_24h_period_seconds>0.0) text<<" [24h/"<<e.cycle_24h_period_seconds<<"s]";
+        else text<<" ["<<e.time_scale<<"x]";
+        text<<"  Sun "<<e.sun_elevation_degrees<<"/"<<e.sun_azimuth_degrees<<(e.sun_override?"*":"");
+        text<<"\nMoon ph "<<std::setprecision(2)<<e.moon_phase<<" il "<<e.moon_illumination
+            <<" el "<<std::setprecision(1)<<e.moon_elevation_degrees
+            <<"  Wx "<<weather_preset_name(e.weather_preset)<<(e.weather_cycle?"(cyc)":"");
+    }
     if(menu_open) {
         text << "\n-- Internal resolution (cap) --";
         text << "\nF7 720p   F8 1080p   F9 Native";
+        if constexpr (runtime_environment_debug_compiled) {
+            text << "\n-- Env scrubber (F10 menu) --";
+            text << "\nF1 Pause  F2 Scale  F3/F4 -/+1h (Shift:15m)";
+            text << "\nF5 Wx preset  F6 Wx cycle  F11 Moon  F12 Reset";
+        }
     }
     if(!s.status.empty()) text<<"\n"<<s.status;
     return text.str();
@@ -99,16 +117,31 @@ struct DeveloperHudSnapshot {
     return development_session||(setting&&std::string_view{setting}=="1");
 }
 
+enum class DeveloperEnvHotkey : std::uint8_t {
+    toggle_pause,
+    cycle_time_scale,
+    step_back,
+    step_forward,
+    step_back_fine,
+    step_forward_fine,
+    cycle_weather,
+    toggle_weather_cycle,
+    step_moon_phase,
+    reset_env,
+};
+
 struct DeveloperHudAction {
     bool consumed=false;
     bool redraw=false;
     std::optional<RenderResolution> resolution=std::nullopt;
+    std::optional<DeveloperEnvHotkey> env_hotkey=std::nullopt;
 };
 
-// Only the four developer function keys are owned here. A keydown passed to
-// gameplay remains gameplay-owned until its keyup, even if the developer menu
-// opens in between. No movement, camera, radio, gameplay keys or pad events
-// are swallowed; repeated function keys never generate repeated requests.
+// Only developer function keys (F1..F12 when menu open, F10 always) are owned
+// here. A keydown passed to gameplay remains gameplay-owned until its keyup,
+// even if the developer menu opens in between. No movement, camera, radio,
+// gameplay keys or pad events are swallowed; repeated function keys never
+// generate repeated requests.
 class DeveloperHudState final {
 public:
     explicit DeveloperHudState(bool enabled) noexcept:enabled_(enabled){}
@@ -124,21 +157,58 @@ public:
         auto& state=keys_[*index];
         if(!key->pressed){const bool own=state.down&&state.developer;state={};return {.consumed=own};}
         if(state.down)return {.consumed=state.developer};
-        constexpr auto shortcut_modifiers=platform::modifier_mask(platform::Modifier::shift)|platform::modifier_mask(platform::Modifier::control)|platform::modifier_mask(platform::Modifier::alt)|platform::modifier_mask(platform::Modifier::super);
+        constexpr auto non_shift_modifiers=platform::modifier_mask(platform::Modifier::control)|platform::modifier_mask(platform::Modifier::alt)|platform::modifier_mask(platform::Modifier::super);
+        constexpr auto shift_mask=platform::modifier_mask(platform::Modifier::shift);
+        const bool shift_only=(key->modifiers&non_shift_modifiers)==0U;
+        const bool no_mods=shift_only&&(key->modifiers&shift_mask)==0U;
+        const bool is_step_key=(*index==2U||*index==3U); // F3 or F4
+        const bool mods_ok=is_step_key?shift_only:no_mods;
+        const bool is_menu_key=(*index==9U); // F10
         state.down=true;
-        state.developer=(key->modifiers&shortcut_modifiers)==0U&&(*index==3U||menu_open_);
+        state.developer=mods_ok&&(is_menu_key||(menu_open_&&(runtime_environment_debug_compiled||(*index>=6U&&*index<=8U))));
         if(!state.developer||key->repeat)return {.consumed=state.developer};
-        if(*index==3U){menu_open_=!menu_open_;return {.consumed=true,.redraw=true};}
-        constexpr std::array choices{RenderResolution::p720,RenderResolution::p1080,RenderResolution::native};
-        return {.consumed=true,.redraw=true,.resolution=choices[*index]};
+        if(is_menu_key){menu_open_=!menu_open_;return {.consumed=true,.redraw=true};}
+        if(*index>=6U&&*index<=8U){
+            constexpr std::array choices{RenderResolution::p720,RenderResolution::p1080,RenderResolution::native};
+            return {.consumed=true,.redraw=true,.resolution=choices[*index-6U]};
+        }
+        if constexpr (runtime_environment_debug_compiled) {
+            const bool shifted=(key->modifiers&shift_mask)!=0U;
+            switch(*index){
+            case 0U: return {.consumed=true,.redraw=true,.env_hotkey=DeveloperEnvHotkey::toggle_pause};
+            case 1U: return {.consumed=true,.redraw=true,.env_hotkey=DeveloperEnvHotkey::cycle_time_scale};
+            case 2U: return {.consumed=true,.redraw=true,.env_hotkey=shifted?DeveloperEnvHotkey::step_back_fine:DeveloperEnvHotkey::step_back};
+            case 3U: return {.consumed=true,.redraw=true,.env_hotkey=shifted?DeveloperEnvHotkey::step_forward_fine:DeveloperEnvHotkey::step_forward};
+            case 4U: return {.consumed=true,.redraw=true,.env_hotkey=DeveloperEnvHotkey::cycle_weather};
+            case 5U: return {.consumed=true,.redraw=true,.env_hotkey=DeveloperEnvHotkey::toggle_weather_cycle};
+            case 10U: return {.consumed=true,.redraw=true,.env_hotkey=DeveloperEnvHotkey::step_moon_phase};
+            case 11U: return {.consumed=true,.redraw=true,.env_hotkey=DeveloperEnvHotkey::reset_env};
+            default: break;
+            }
+        }
+        return {.consumed=true};
     }
 private:
     struct KeyState{bool down=false,developer=false;};
     static constexpr std::optional<std::size_t> key_index(platform::Key key) noexcept {
-        switch(key){case platform::Key::f7:return 0U;case platform::Key::f8:return 1U;case platform::Key::f9:return 2U;case platform::Key::f10:return 3U;default:return std::nullopt;}
+        switch(key){
+        case platform::Key::f1:return 0U;
+        case platform::Key::f2:return 1U;
+        case platform::Key::f3:return 2U;
+        case platform::Key::f4:return 3U;
+        case platform::Key::f5:return 4U;
+        case platform::Key::f6:return 5U;
+        case platform::Key::f7:return 6U;
+        case platform::Key::f8:return 7U;
+        case platform::Key::f9:return 8U;
+        case platform::Key::f10:return 9U;
+        case platform::Key::f11:return 10U;
+        case platform::Key::f12:return 11U;
+        default:return std::nullopt;
+        }
     }
     bool enabled_=false,menu_open_=false;
-    std::array<KeyState,4> keys_{};
+    std::array<KeyState,12> keys_{};
 };
 
 } // namespace vice::runtime

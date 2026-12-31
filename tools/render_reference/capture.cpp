@@ -2,6 +2,7 @@
 
 #include <vice/runtime/gameplay_clock.hpp>
 #include <vice/runtime/runtime.hpp>
+#include <vice/runtime/environment_debug.hpp>
 #if defined(VICE_REFERENCE_GAMEPLAY)
 #include <vice/jobs/jobs.hpp>
 #include <vice/presentation/system.hpp>
@@ -330,6 +331,28 @@ int capture(char** argv, bool timing_only, bool gameplay) {
         !runtime::configure_gameplay_renderer(renderer, presentation, &diagnostics)) {
         throw std::runtime_error(diagnostics);
     }
+    runtime::RuntimeAstronomySettings base_astronomy{};
+    if (loaded.project->manifest.astronomy) {
+        base_astronomy.epoch_unix_seconds = loaded.project->manifest.astronomy->epoch_unix_seconds;
+        base_astronomy.observer_latitude_degrees = loaded.project->manifest.astronomy->observer_latitude_degrees;
+        base_astronomy.observer_longitude_degrees = loaded.project->manifest.astronomy->observer_longitude_degrees;
+        base_astronomy.planetary_radius_m = loaded.project->manifest.astronomy->planetary_radius_m;
+        base_astronomy.atmospheric_scale_height_m = loaded.project->manifest.astronomy->atmospheric_scale_height_m;
+        base_astronomy.rotation_period_seconds = loaded.project->manifest.astronomy->rotation_period_seconds;
+        base_astronomy.axial_tilt_degrees = loaded.project->manifest.astronomy->axial_tilt_degrees;
+        base_astronomy.prime_meridian_degrees_at_j2000 = loaded.project->manifest.astronomy->prime_meridian_degrees_at_j2000;
+        require(renderer.set_astronomy_settings(base_astronomy, &diagnostics), diagnostics);
+    }
+    runtime::RuntimeEnvironmentDebugController env_debug{base_astronomy};
+    bool env_debug_active = false;
+    if constexpr (runtime::runtime_environment_debug_compiled) {
+        std::string env_diag;
+        env_debug_active = env_debug.load_from_environment(base_astronomy, &env_diag);
+        require(env_diag.empty(), env_diag);
+        if (env_debug_active) {
+            renderer.set_environment_debug(&env_debug);
+        }
+    }
     runtime::PlanetaryTerrainBenchmarkScene planetary_benchmark;
     if (runtime::is_planetary_terrain_benchmark_project(loaded.project->manifest) &&
         !planetary_benchmark.initialize(*device, renderer, &diagnostics)) {
@@ -497,6 +520,9 @@ int capture(char** argv, bool timing_only, bool gameplay) {
         const auto final = reference::final_frame_capture(i, count, view == 0U);
         if (final_frame_only && final.select_diagnostic_view)
             renderer.set_lighting_view(lighting_view);
+        if (env_debug_active && i > 0U) {
+            env_debug.advance(1.0 / 60.0);
+        }
         const auto start = std::chrono::steady_clock::now();
         draw();
         const auto elapsed = std::chrono::duration<double, std::milli>(
@@ -587,6 +613,13 @@ int capture(char** argv, bool timing_only, bool gameplay) {
     }
     stats.close();
     require(stats.good(), "Could not write capture telemetry");
+    if (env_debug_active) {
+        std::ofstream env_out{directory / "environment.json"};
+        require(env_out.good(), "Could not open environment.json");
+        env_out << runtime::serialize_environment_debug_snapshot_json(renderer.last_environment_snapshot()) << '\n';
+        env_out.close();
+        require(env_out.good(), "Could not write environment.json");
+    }
     if (seconds) {
         audio.close();
         timing.close();

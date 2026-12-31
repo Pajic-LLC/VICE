@@ -252,6 +252,9 @@ RuntimeCelestialFrame evaluate_runtime_celestial_frame(
         latitude,
         local_sidereal
     );
+    frame.moon_altitude_radians = altitude(frame.moon_direction);
+    const double lunar_elongation = wrap_radians(moon_ecliptic.longitude - sun_ecliptic.longitude);
+    frame.moon_phase = static_cast<float>(lunar_elongation / (2.0 * pi));
 
     const double sun_dot_moon = std::clamp(
         static_cast<double>(frame.sun_direction.x) * frame.moon_direction.x +
@@ -287,6 +290,82 @@ RuntimeCelestialFrame evaluate_runtime_celestial_frame(
     frame.star_visibility = static_cast<float>(std::clamp(
         std::max(twilight_visibility, space_visibility), 0.0, 1.0
     ));
+    return frame;
+}
+
+math::Vec3 runtime_direction_from_elevation_azimuth_degrees(
+    const float elevation_degrees,
+    const float azimuth_degrees
+) noexcept {
+    const double elev = std::isfinite(elevation_degrees)
+        ? std::clamp(static_cast<double>(elevation_degrees), -90.0, 90.0) * degrees_to_radians
+        : 0.0;
+    const double azim = std::isfinite(azimuth_degrees)
+        ? wrap_degrees(static_cast<double>(azimuth_degrees)) * degrees_to_radians
+        : 0.0;
+    const double cos_elev = std::cos(elev);
+    const double east = cos_elev * std::sin(azim);
+    const double north = cos_elev * std::cos(azim);
+    const double up = std::sin(elev);
+    return {
+        static_cast<float>(east),
+        static_cast<float>(up),
+        static_cast<float>(-north),
+    };
+}
+
+float runtime_moon_illumination_from_phase(const float phase) noexcept {
+    if (!std::isfinite(phase)) return 0.0F;
+    double wrapped = std::fmod(static_cast<double>(phase), 1.0);
+    if (wrapped < 0.0) wrapped += 1.0;
+    return static_cast<float>(std::clamp(0.5 * (1.0 - std::cos(2.0 * pi * wrapped)), 0.0, 1.0));
+}
+
+RuntimeMoonlightFrame evaluate_runtime_moonlight(
+    const RuntimeCelestialFrame& celestial,
+    const float horizon_dip_radians,
+    const float direct_transmittance,
+    const float sky_ambient_factor
+) noexcept {
+    RuntimeMoonlightFrame frame;
+    const math::Vec3 dir = math::normalize(celestial.moon_direction);
+    if (math::dot(dir, dir) >= 0.99F) {
+        frame.direction = dir;
+    }
+    const float phase = std::isfinite(celestial.moon_phase)
+        ? static_cast<float>(std::fmod(std::fmod(static_cast<double>(celestial.moon_phase), 1.0) + 1.0, 1.0))
+        : 0.0F;
+    const float illum = std::isfinite(celestial.moon_illumination)
+        ? std::clamp(celestial.moon_illumination, 0.0F, 1.0F)
+        : 0.0F;
+    frame.phase = phase;
+    frame.illumination = illum;
+
+    const float safe_dip = std::isfinite(horizon_dip_radians) ? std::max(horizon_dip_radians, 0.0F) : 0.0F;
+    const float safe_direct_tx = std::isfinite(direct_transmittance) ? std::clamp(direct_transmittance, 0.0F, 1.0F) : 1.0F;
+    const float safe_sky_ambient = std::isfinite(sky_ambient_factor) ? std::clamp(sky_ambient_factor, 0.0F, 1.0F) : 1.0F;
+
+    const float horizon_sin = std::sin(safe_dip);
+    const float moon_above = frame.direction.y + horizon_sin;
+    const float horizon_fade = static_cast<float>(smoothstep(-0.02, 0.08, static_cast<double>(moon_above)));
+
+    // Opposition surge approximation: full moon is noticeably brighter than
+    // linear phase fraction (quarter moon is ~10-12% of full moon illuminance).
+    const float phase_brightness = illum * (0.20F + 0.80F * illum * illum);
+
+    // Physical moonlight relative to VICE's 4.2F sun intensity: full moon at
+    // zenith gives ~0.025F direct intensity (clearly visible night shading
+    // without washing out headlights, street lamps, or looking like daylight).
+    constexpr float full_moon_direct_intensity = 0.025F;
+    const float elevation_attenuation = std::clamp(0.35F + 0.65F * std::max(frame.direction.y, 0.0F), 0.0F, 1.0F);
+    frame.direct_intensity = full_moon_direct_intensity * phase_brightness * horizon_fade * elevation_attenuation * safe_direct_tx;
+
+    // Night ambient sky scatter: subtle starlight floor + lunar sky scatter,
+    // attenuated by heavy cloud cover (sky_ambient_factor).
+    constexpr float starlight_ambient = 0.0012F;
+    constexpr float full_moon_ambient = 0.0085F;
+    frame.ambient_intensity = (starlight_ambient + full_moon_ambient * phase_brightness * horizon_fade) * safe_sky_ambient;
+    frame.active = frame.direct_intensity > 1.0e-5F;
     return frame;
 }
 

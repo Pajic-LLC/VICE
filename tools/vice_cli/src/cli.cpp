@@ -905,6 +905,15 @@ CommandResult execute(
     if (arguments.size() == 4U && arguments[0] == "runtime" && arguments[1] == "debug") {
         return execute_runtime_debug(std::filesystem::path{std::string{arguments[2]}}, arguments[3]);
     }
+    if (arguments.size() >= 4U && arguments[0] == "runtime" && arguments[1] == "env") {
+        return execute_runtime_env(
+            std::filesystem::path{std::string{arguments[2]}},
+            arguments.subspan(3U)
+        );
+    }
+    if (arguments.size() >= 2U && arguments[0] == "runtime" && arguments[1] == "env-eval") {
+        return execute_runtime_env_eval(arguments.subspan(2U));
+    }
     if ((arguments.size() == 5U || arguments.size() == 7U) &&
         arguments[0] == "runtime" && arguments[1] == "simulate") {
         if (arguments.size() == 7U && arguments[5] != "--restore")

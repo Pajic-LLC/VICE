@@ -11,6 +11,7 @@ namespace vice::presentation { class System; }
 namespace vice::runtime {
 
 class RuntimeSceneRenderer;
+class RuntimeEnvironmentDebugController;
 
 enum class RuntimeExecutionState : std::uint8_t {
     starting,
@@ -31,6 +32,7 @@ struct RuntimeFrameObservation {
     const RuntimeSceneRenderer* scene_renderer = nullptr;
     const rigid_body::AuthoredSimulation* physics = nullptr;
     const presentation::System* presentation = nullptr;
+    RuntimeEnvironmentDebugController* environment_debug = nullptr;
 };
 
 class RuntimeObserver {

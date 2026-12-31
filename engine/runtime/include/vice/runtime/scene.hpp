@@ -8,6 +8,7 @@
 #include <vice/render/rhi.hpp>
 #include <vice/render/upscaler.hpp>
 #include <vice/runtime/astronomy.hpp>
+#include <vice/runtime/environment_debug.hpp>
 #include <vice/runtime/color_grade.hpp>
 #include <vice/runtime/directional_shadow.hpp>
 #include <vice/runtime/material_cache_telemetry.hpp>
@@ -171,6 +172,12 @@ struct RuntimeAtmosphereFrame {
     math::Vec3 sun_direction{0.431934F, 0.863868F, 0.259161F};
     math::Vec3 sun_color{1.0F, 0.952381F, 0.880952F};
     float sun_intensity = 4.2F;
+    // Physically plausible moonlight inputs (zero by default so existing
+    // callers and daytime frames remain identical).
+    math::Vec3 moon_direction{0.0F, 1.0F, 0.0F};
+    math::Vec3 moon_color{0.76F, 0.84F, 1.0F};
+    float moon_direct_intensity = 0.0F;
+    float moon_ambient_intensity = 0.0F;
     RuntimeAtmosphereSettings settings{};
 };
 
@@ -469,6 +476,11 @@ public:
         RuntimeAstronomySettings settings,
         std::string* diagnostics = nullptr
     );
+    // Optional debug-only environment scrubber override. Non-owning pointer;
+    // pass nullptr to restore normal simulation-driven astronomy and weather.
+    void set_environment_debug(const RuntimeEnvironmentDebugController* controller) noexcept;
+    [[nodiscard]] RuntimeMoonlightFrame last_moonlight_frame() const noexcept;
+    [[nodiscard]] RuntimeEnvironmentDebugSnapshot last_environment_snapshot() const noexcept;
     void set_adaptive_exposure(bool enabled) noexcept;
     [[nodiscard]] bool set_exposure(
         float exposure,

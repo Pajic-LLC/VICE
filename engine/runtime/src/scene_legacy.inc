@@ -1685,8 +1685,26 @@ math::Vec3 evaluate_runtime_sky_radiance(
         if (include_sun_disk) {
             sky += sun_color[channel] * sun_intensity * sun_disk * 7.5F;
         }
-        const float ground_radiance = ground[channel] * sun_color[channel] *
-            (0.12F + sun_intensity * 0.07F * sun_height) * solar_visibility_smooth;
+        if (atmosphere.moon_ambient_intensity > 0.0F) {
+            const math::Vec3 moon_dir = math::normalize(atmosphere.moon_direction);
+            const float moon_mu = std::clamp(math::dot(view_direction, moon_dir), -1.0F, 1.0F);
+            const float moon_scatter = 0.55F + 0.45F * std::max(moon_mu, 0.0F);
+            const float moon_c[3]{
+                std::max(atmosphere.moon_color.x, 0.0F),
+                std::max(atmosphere.moon_color.y, 0.0F),
+                std::max(atmosphere.moon_color.z, 0.0F),
+            };
+            sky += moon_c[channel] * atmosphere.moon_ambient_intensity * moon_scatter *
+                   (0.65F + 0.35F * horizon) * atmosphere_density;
+        }
+        const float moon_ground_c = std::max(
+            channel == 0U ? atmosphere.moon_color.x : (channel == 1U ? atmosphere.moon_color.y : atmosphere.moon_color.z),
+            0.0F
+        );
+        const float ground_radiance = ground[channel] * (
+            sun_color[channel] * (0.12F + sun_intensity * 0.07F * sun_height) * solar_visibility_smooth +
+            moon_ground_c * atmosphere.moon_ambient_intensity * 0.35F
+        );
         output[channel] = std::max(
             ground_radiance + (sky - ground_radiance) * sky_weight,
             0.0F
@@ -2386,6 +2404,9 @@ std::optional<RuntimeCameraView> primary_camera_view(
 struct RuntimeSceneRenderer::State {
     std::filesystem::path builtin_shader_root;
     RuntimeAstronomySettings astronomy_settings{};
+    const RuntimeEnvironmentDebugController* environment_debug = nullptr;
+    RuntimeMoonlightFrame last_moonlight{};
+    RuntimeEnvironmentDebugSnapshot last_environment_snapshot{};
     struct MeshGpu {
         std::unique_ptr<render::Buffer> vertices;
         std::unique_ptr<render::Buffer> indices;
@@ -3495,6 +3516,22 @@ bool RuntimeSceneRenderer::set_astronomy_settings(
     return true;
 }
 
+void RuntimeSceneRenderer::set_environment_debug(
+    const RuntimeEnvironmentDebugController* const controller
+) noexcept {
+    if (state_ != nullptr) {
+        state_->environment_debug = controller;
+    }
+}
+
+RuntimeMoonlightFrame RuntimeSceneRenderer::last_moonlight_frame() const noexcept {
+    return state_ == nullptr ? RuntimeMoonlightFrame{} : state_->last_moonlight;
+}
+
+RuntimeEnvironmentDebugSnapshot RuntimeSceneRenderer::last_environment_snapshot() const noexcept {
+    return state_ == nullptr ? RuntimeEnvironmentDebugSnapshot{} : state_->last_environment_snapshot;
+}
+
 void RuntimeSceneRenderer::set_background_blur_pixels(float pixels) noexcept {
     if (state_) {
         state_->background_blur_pixels = std::isfinite(pixels) ? std::clamp(pixels, 0.0F, 6.0F) : 0.0F;
@@ -4280,9 +4317,51 @@ bool RuntimeSceneRenderer::render_legacy(
     const float camera_world_height_m = static_cast<float>(std::max(
         camera_global_position.y, 0.0
     ));
-    auto celestial = evaluate_runtime_celestial_frame(
-        world.world_clock().ticks, state_->astronomy_settings, camera_world_height_m
+    RuntimeWeatherFrame weather_frame = make_runtime_weather_frame(
+        state_->weather_transition, world.world_clock()
     );
+    bool moon_phase_overridden = false;
+    RuntimeCelestialFrame celestial{};
+    RuntimeMoonlightFrame moonlight{};
+    if (state_->environment_debug != nullptr && state_->environment_debug->active()) {
+        const auto env_eval = state_->environment_debug->evaluate(
+            state_->astronomy_settings,
+            world.world_clock().ticks,
+            weather_frame.state,
+            camera_world_height_m
+        );
+        celestial = env_eval.celestial;
+        moonlight = env_eval.moonlight;
+        moon_phase_overridden = env_eval.snapshot.moon_phase_override;
+        state_->last_environment_snapshot = env_eval.snapshot;
+        if (env_eval.weather_overridden) {
+            RuntimeWeatherTransition debug_transition{
+                .from = env_eval.weather,
+                .to = env_eval.weather,
+                .start_ticks = 0U,
+                .duration_ticks = 0U,
+                .enabled = false,
+            };
+            weather_frame = make_runtime_weather_frame(debug_transition, world.world_clock());
+        }
+    } else {
+        celestial = evaluate_runtime_celestial_frame(
+            world.world_clock().ticks, state_->astronomy_settings, camera_world_height_m
+        );
+        RuntimeAtmosphereSettings moon_atmo_settings;
+        moon_atmo_settings.planetary_radius_m =
+            static_cast<float>(state_->astronomy_settings.planetary_radius_m);
+        moon_atmo_settings.rayleigh_scale_height_m =
+            static_cast<float>(state_->astronomy_settings.atmospheric_scale_height_m);
+        moonlight = evaluate_runtime_moonlight(
+            celestial,
+            runtime_atmosphere_horizon_dip(camera_world_height_m, moon_atmo_settings),
+            weather_frame.direct_sun_transmittance,
+            weather_frame.sky_ambient_factor
+        );
+    }
+    state_->last_moonlight = moonlight;
+
     auto runtime_lights = authored_lights;
     const bool has_authored_directional = std::ranges::any_of(runtime_lights,
         [](const RuntimeLight& light) {
@@ -4291,7 +4370,8 @@ bool RuntimeSceneRenderer::render_legacy(
         });
     // The simulation clock owns the default solar ephemeris. An authored
     // directional light remains authoritative, and an authored HDR sky remains
-    // the only sky source.
+    // the only sky source. At night, when the sun is below the horizon and
+    // moonlight is active, feed physically plausible moonlight as directional light.
     if (!global_environment.authored && !has_authored_directional) {
         RuntimeAtmosphereSettings planetary_atmosphere_settings;
         planetary_atmosphere_settings.planetary_radius_m =
@@ -4302,25 +4382,54 @@ bool RuntimeSceneRenderer::render_legacy(
             camera_world_height_m, planetary_atmosphere_settings
         ));
         const bool sun_above_planet_horizon = celestial.sun_direction.y + solar_horizon > 0.0F;
-        runtime_lights.push_back(RuntimeLight{
-            .light = world::Light{
-                .type = world::LightType::directional,
-                .color = {1.0F, 0.952381F, 0.880952F},
-                .intensity = 4.2F,
-                .range = 0.0F,
-                .enabled = sun_above_planet_horizon,
-            },
-            .direction = {
-                -celestial.sun_direction.x,
-                -celestial.sun_direction.y,
-                -celestial.sun_direction.z,
-            },
-        });
+        if (sun_above_planet_horizon) {
+            runtime_lights.push_back(RuntimeLight{
+                .light = world::Light{
+                    .type = world::LightType::directional,
+                    .color = {1.0F, 0.952381F, 0.880952F},
+                    .intensity = 4.2F,
+                    .range = 0.0F,
+                    .enabled = true,
+                },
+                .direction = {
+                    -celestial.sun_direction.x,
+                    -celestial.sun_direction.y,
+                    -celestial.sun_direction.z,
+                },
+            });
+        } else if (moonlight.active) {
+            runtime_lights.push_back(RuntimeLight{
+                .light = world::Light{
+                    .type = world::LightType::directional,
+                    .color = {moonlight.color.x, moonlight.color.y, moonlight.color.z},
+                    .intensity = moonlight.direct_intensity,
+                    .range = 0.0F,
+                    .enabled = true,
+                },
+                .direction = {
+                    -moonlight.direction.x,
+                    -moonlight.direction.y,
+                    -moonlight.direction.z,
+                },
+            });
+        } else {
+            runtime_lights.push_back(RuntimeLight{
+                .light = world::Light{
+                    .type = world::LightType::directional,
+                    .color = {1.0F, 0.952381F, 0.880952F},
+                    .intensity = 4.2F,
+                    .range = 0.0F,
+                    .enabled = false,
+                },
+                .direction = {
+                    -celestial.sun_direction.x,
+                    -celestial.sun_direction.y,
+                    -celestial.sun_direction.z,
+                },
+            });
+        }
     }
     auto atmosphere = runtime_atmosphere_frame(runtime_lights);
-    RuntimeWeatherFrame weather_frame = make_runtime_weather_frame(
-        state_->weather_transition, world.world_clock()
-    );
     const RuntimeCloudWeatherSettings weather_cloud_settings =
         runtime_cloud_settings_from_weather_state(weather_frame.state);
     // Integrate wind over WorldClock deltas so wind changes never teleport
@@ -4353,6 +4462,12 @@ bool RuntimeSceneRenderer::render_legacy(
         atmosphere.sun_direction = celestial.sun_direction;
         atmosphere.sun_color = {1.0F, 0.952381F, 0.880952F};
         atmosphere.sun_intensity = 4.2F;
+    }
+    if (!global_environment.authored) {
+        atmosphere.moon_direction = moonlight.direction;
+        atmosphere.moon_color = moonlight.color;
+        atmosphere.moon_direct_intensity = moonlight.direct_intensity;
+        atmosphere.moon_ambient_intensity = moonlight.ambient_intensity;
     }
     // The camera's resolved global sky, never a local reflection volume, owns transport.
     if (global_environment.authored && global_environment.aerial_density_per_meter)
@@ -4414,10 +4529,12 @@ bool RuntimeSceneRenderer::render_legacy(
     const float space_t = std::clamp((atmospheric_density - 0.001F) / 0.009F, 0.0F, 1.0F);
     const float space_visibility = 1.0F - space_t * space_t * (3.0F - 2.0F * space_t);
     celestial.star_visibility = std::max(night_smooth, space_visibility);
-    const float sun_moon_alignment = std::clamp(
-        math::dot(atmosphere.sun_direction, celestial.moon_direction), -1.0F, 1.0F
-    );
-    celestial.moon_illumination = 0.5F * (1.0F - sun_moon_alignment);
+    if (!moon_phase_overridden) {
+        const float sun_moon_alignment = std::clamp(
+            math::dot(atmosphere.sun_direction, celestial.moon_direction), -1.0F, 1.0F
+        );
+        celestial.moon_illumination = 0.5F * (1.0F - sun_moon_alignment);
+    }
     const auto point_receivers = runtime_visibility_frustum(
         runtime_camera.forward, runtime_camera.up, runtime_camera.camera.vertical_fov_radians,
         runtime_camera.aspect_ratio, runtime_camera.camera.near_plane, runtime_camera.camera.far_plane

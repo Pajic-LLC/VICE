@@ -23,13 +23,14 @@ enum class RuntimeDebugRequestState : std::uint8_t {
     invalid,
 };
 
-enum class RuntimeDebugRequestKind : std::uint8_t { entity, world_checkpoint };
+enum class RuntimeDebugRequestKind : std::uint8_t { entity, world_checkpoint, environment_debug };
 
 struct RuntimeDebugRequest {
     RuntimeDebugRequestKind kind = RuntimeDebugRequestKind::entity;
     RuntimeDebugRequestState state = RuntimeDebugRequestState::none;
     std::string request_id;
     world::PersistentId entity_id{};
+    std::string environment_payload;
     std::string diagnostics;
 
     [[nodiscard]] explicit operator bool() const noexcept {
@@ -64,6 +65,13 @@ struct RuntimeDebugResponse {
 
 [[nodiscard]] bool publish_runtime_checkpoint_request(
     const RuntimeDevSession& session, std::string_view request_id,
+    std::string* diagnostics = nullptr
+);
+
+[[nodiscard]] bool publish_runtime_environment_debug_request(
+    const RuntimeDevSession& session,
+    std::string_view request_id,
+    std::string_view payload_json,
     std::string* diagnostics = nullptr
 );
 

@@ -3,6 +3,7 @@
 #include <vice/runtime/debug.hpp>
 #include <vice/runtime/checkpoint.hpp>
 #include <vice/runtime/debug_session.hpp>
+#include <vice/runtime/environment_debug.hpp>
 #include <vice/runtime/dev_session.hpp>
 #include <vice/runtime/module_loader.hpp>
 #include <vice/runtime/package_metadata.hpp>
@@ -53,7 +54,8 @@ private:
 
     void service_debug_request(const vice::rigid_body::AuthoredSimulation *physics,
                                const vice::presentation::System *presentation,
-                               const vice::runtime::RuntimeSceneRenderer *renderer) {
+                               const vice::runtime::RuntimeSceneRenderer *renderer,
+                               vice::runtime::RuntimeEnvironmentDebugController *environment_debug) {
         const auto request = vice::runtime::read_runtime_debug_request(session_);
         if (!request || request.request_id == last_debug_request_id_) return;
 
@@ -63,6 +65,38 @@ private:
             payload = vice::runtime::publish_runtime_world_checkpoint(
                 session_, project_->world->snapshot(), &diagnostics);
             if (!diagnostics.empty()) std::cerr << "VICE checkpoint: " << diagnostics << '\n';
+        } else if (request.kind == vice::runtime::RuntimeDebugRequestKind::environment_debug) {
+            if (environment_debug == nullptr) {
+                payload = "{\"ok\":false,\"error\":\"Environment debug controller is unavailable in this runtime session.\"}";
+            } else {
+                vice::runtime::RuntimeAstronomySettings base_astro{};
+                if (project_->manifest.astronomy) {
+                    base_astro.epoch_unix_seconds = project_->manifest.astronomy->epoch_unix_seconds;
+                    base_astro.observer_latitude_degrees = project_->manifest.astronomy->observer_latitude_degrees;
+                    base_astro.observer_longitude_degrees = project_->manifest.astronomy->observer_longitude_degrees;
+                    base_astro.planetary_radius_m = project_->manifest.astronomy->planetary_radius_m;
+                    base_astro.atmospheric_scale_height_m = project_->manifest.astronomy->atmospheric_scale_height_m;
+                    base_astro.rotation_period_seconds = project_->manifest.astronomy->rotation_period_seconds;
+                    base_astro.axial_tilt_degrees = project_->manifest.astronomy->axial_tilt_degrees;
+                    base_astro.prime_meridian_degrees_at_j2000 = project_->manifest.astronomy->prime_meridian_degrees_at_j2000;
+                }
+                std::string env_diag;
+                const bool applied = environment_debug->apply_command_json(
+                    request.environment_payload, base_astro, &env_diag
+                );
+                const auto eval = environment_debug->evaluate(
+                    base_astro,
+                    project_->world->world_clock().ticks,
+                    renderer != nullptr ? renderer->weather_state()
+                                        : vice::runtime::runtime_weather_preset(vice::runtime::RuntimeWeatherPreset::partly_cloudy)
+                );
+                const auto snap_json = vice::runtime::serialize_environment_debug_snapshot_json(eval.snapshot);
+                if (applied) {
+                    payload = "{\"ok\":true,\"state\":" + snap_json + "}";
+                } else {
+                    payload = "{\"ok\":false,\"error\":\"" + env_diag + "\",\"state\":" + snap_json + "}";
+                }
+            }
         } else {
             const auto snapshot = vice::runtime::sample_runtime_debug_entity(
                 *project_->world, request.entity_id, physics, presentation, renderer);
@@ -133,7 +167,7 @@ private:
             generation_ = next_generation;
             publication_error_reported_ = false;
             service_debug_request(observation.physics, observation.presentation,
-                                  observation.scene_renderer);
+                                  observation.scene_renderer, observation.environment_debug);
             return;
         }
 
