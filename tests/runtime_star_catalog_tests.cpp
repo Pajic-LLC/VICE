@@ -1,6 +1,7 @@
 #include <vice/runtime/star_catalog.hpp>
 #include <vice/world/clock.hpp>
 
+#include <algorithm>
 #include <cmath>
 #include <iostream>
 #include <numbers>
