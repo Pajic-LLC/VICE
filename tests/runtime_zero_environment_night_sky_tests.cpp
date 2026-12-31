@@ -407,6 +407,41 @@ int main() {
     run("full_moon partly_cloudy fixed_exposure", 0.5F, runtime::RuntimeWeatherPreset::partly_cloudy, false);
     const auto day = run("day noon clear adapted", 0.5F, runtime::RuntimeWeatherPreset::clear, true, true);
 
+    std::cerr << "moonlit summary full_cloudy_cloud_hdr=" << full_cloudy.cloud_hdr_mean
+        << " new_cloudy_cloud_hdr=" << new_cloudy.cloud_hdr_mean
+        << " full_cloudy_near=" << full_cloudy.near_moon_hdr
+        << " full_cloudy_away=" << full_cloudy.away_moon_hdr
+        << " full_clear_halo=" << full_clear.halo_ldr
+        << " full_clear_far=" << full_clear.far_ldr
+        << " new_clear_halo=" << new_clear.halo_ldr
+        << " new_clear_far=" << new_clear.far_ldr
+        << " full_cloudy_halo=" << full_cloudy.halo_ldr
+        << " full_cloudy_far=" << full_cloudy.far_ldr
+        << " day_frame_ldr_mean=" << day.frame_ldr_mean
+        << '\n';
+    {
+        const struct { const char* name; const Result* r; } cases[] = {
+            {"full_cloudy", &full_cloudy}, {"new_cloudy", &new_cloudy},
+            {"full_clear", &full_clear}, {"new_clear", &new_clear}, {"day", &day},
+        };
+        for (const auto& c : cases) {
+            const float meter = std::max(c.r->median_hdr, 1.0e-5F);
+            const float key_ratio = 0.19F / meter;
+            float exposure = std::clamp(key_ratio, 0.62F, 1.72F);
+            if (key_ratio > 1.72F) {
+                exposure = std::min(1.72F * std::pow(key_ratio / 1.72F, 0.42F), 128.0F);
+            }
+            std::cerr << "moonlit pre_assert " << c.name
+                << " moon_hdr=" << c.r->moon_hdr << " moon_ldr=" << c.r->moon_ldr
+                << " median_hdr=" << c.r->median_hdr << " median_ldr=" << c.r->median_ldr
+                << " sky_ldr_mean=" << c.r->sky_ldr_mean
+                << " estimated_exposure=" << exposure
+                << " cloud_hdr_mean=" << c.r->cloud_hdr_mean
+                << " near_moon_hdr=" << c.r->near_moon_hdr
+                << " away_moon_hdr=" << c.r->away_moon_hdr
+                << " halo_ldr=" << c.r->halo_ldr << " far_ldr=" << c.r->far_ldr << '\n';
+        }
+    }
     require(full_clear.moon_hdr > 0.01F, "full moon disc is present in HDR");
     require(full_clear.moon_ldr > 0.25F, "full moon disc is visible after tonemapping");
     require(full_clear.moon_ldr > new_clear.moon_ldr + 0.15F, "full moon disc is brighter than the new moon");
@@ -443,18 +478,6 @@ int main() {
     }
     require(full_cloudy.sky_ldr_mean < day.sky_ldr_mean, "moonlit cloudy night stays darker than day");
 
-    std::cerr << "moonlit summary full_cloudy_cloud_hdr=" << full_cloudy.cloud_hdr_mean
-        << " new_cloudy_cloud_hdr=" << new_cloudy.cloud_hdr_mean
-        << " full_cloudy_near=" << full_cloudy.near_moon_hdr
-        << " full_cloudy_away=" << full_cloudy.away_moon_hdr
-        << " full_clear_halo=" << full_clear.halo_ldr
-        << " full_clear_far=" << full_clear.far_ldr
-        << " new_clear_halo=" << new_clear.halo_ldr
-        << " new_clear_far=" << new_clear.far_ldr
-        << " full_cloudy_halo=" << full_cloudy.halo_ldr
-        << " full_cloudy_far=" << full_cloudy.far_ldr
-        << " day_frame_ldr_mean=" << day.frame_ldr_mean
-        << '\n';
     require(full_cloudy.cloud_hdr_mean > new_cloudy.cloud_hdr_mean * 1.5F + 1.0e-6F,
         "moonlit cloud radiance is clearly above the moonless cloud baseline");
     require(full_cloudy.near_moon_hdr > full_cloudy.away_moon_hdr * 1.15F,

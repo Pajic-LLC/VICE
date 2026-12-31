@@ -60,6 +60,13 @@ static constexpr std::array bloom_single_fragment_resources{
         .unbounded = false,
     },
     render::ShaderResourceBindingDesc{
+        .register_class = render::ShaderRegisterClass::shader_resource,
+        .binding = 2,
+        .space = 0,
+        .count = 1,
+        .unbounded = false,
+    },
+    render::ShaderResourceBindingDesc{
         .register_class = render::ShaderRegisterClass::sampler,
         .binding = 0,
         .space = 0,
@@ -122,6 +129,13 @@ static constexpr std::array bloom_composite_fragment_resources{
         .unbounded = false,
     },
     render::ShaderResourceBindingDesc{
+        .register_class = render::ShaderRegisterClass::shader_resource,
+        .binding = 2,
+        .space = 0,
+        .count = 1,
+        .unbounded = false,
+    },
+    render::ShaderResourceBindingDesc{
         .register_class = render::ShaderRegisterClass::sampler,
         .binding = 0,
         .space = 0,
@@ -162,10 +176,15 @@ BloomVertexOut vice_runtime_bloom_vs(uint vertex_id : SV_VertexID) {
     return output;
 }
 
-float3 vice_bloom_extract(float3 color) {
+float3 vice_bloom_extract(float3 color, float glare_exposure) {
     color = max(color, 0.0);
     const float brightness = max(color.r, max(color.g, color.b));
-    const float threshold = max(bloom_data0.z, 0.0);
+    const float configured = max(bloom_data0.z, 0.0);
+    // Dark-adapted eyes see glare around sources well below the daylight
+    // threshold. Scale relative to the configured threshold so authored
+    // settings keep their proportions: default 1.35 falls to 0.8 at night.
+    const float night = saturate((glare_exposure - 1.72) / (8.0 - 1.72));
+    const float threshold = configured * lerp(1.0, 0.8 / 1.35, night);
     const float knee = max(threshold * saturate(bloom_data0.w), 0.00001);
     float soft = brightness - threshold + knee;
     soft = clamp(soft, 0.0, 2.0 * knee);
@@ -189,7 +208,7 @@ float vice_bloom_glare_exposure() {
 float4 vice_runtime_bloom_extract_fs(BloomVertexOut input) : SV_Target0 {
     const float glare_exposure = vice_bloom_glare_exposure();
     const float3 color = source_color.Sample(bloom_sampler, input.uv).rgb * glare_exposure;
-    return float4(vice_bloom_extract(color) / glare_exposure, 1.0);
+    return float4(vice_bloom_extract(color, glare_exposure) / glare_exposure, 1.0);
 }
 
 float4 vice_runtime_bloom_blur_fs(BloomVertexOut input) : SV_Target0 {
@@ -241,10 +260,12 @@ vertex BloomVertexOut vice_runtime_bloom_vs(uint vertex_id [[vertex_id]]) {
     return output;
 }
 
-float3 vice_bloom_extract(float3 color, constant BloomFrame& frame) {
+float3 vice_bloom_extract(float3 color, constant BloomFrame& frame, float glare_exposure) {
     color = max(color, float3(0.0));
     const float brightness = max(color.r, max(color.g, color.b));
-    const float threshold = max(frame.bloom_data0.z, 0.0);
+    const float configured = max(frame.bloom_data0.z, 0.0);
+    const float night = clamp((glare_exposure - 1.72f) / (8.0f - 1.72f), 0.0f, 1.0f);
+    const float threshold = configured * mix(1.0f, 0.8f / 1.35f, night);
     const float knee = max(threshold * clamp(frame.bloom_data0.w, 0.0, 1.0), 0.00001);
     float soft = brightness - threshold + knee;
     soft = clamp(soft, 0.0, 2.0 * knee);
@@ -267,13 +288,14 @@ fragment float4 vice_runtime_bloom_extract_fs(
     sampler bloom_sampler [[sampler(0)]]) {
     const float glare_exposure = vice_bloom_glare_exposure(bloom_exposure);
     const float3 color = source_color.sample(bloom_sampler, input.uv).rgb * glare_exposure;
-    return float4(vice_bloom_extract(color, frame) / glare_exposure, 1.0);
+    return float4(vice_bloom_extract(color, frame, glare_exposure) / glare_exposure, 1.0);
 }
 
 fragment float4 vice_runtime_bloom_blur_fs(
     BloomVertexOut input [[stage_in]],
     constant BloomFrame& frame [[buffer(0)]],
     texture2d<float> source_color [[texture(0)]],
+    texture2d<float> bloom_exposure [[texture(2)]],
     sampler bloom_sampler [[sampler(0)]]) {
     const float2 direction = frame.bloom_data1.yz;
     const float2 texel = frame.bloom_data0.xy * direction;
@@ -290,6 +312,7 @@ fragment float4 vice_runtime_bloom_composite_fs(
     constant BloomFrame& frame [[buffer(0)]],
     texture2d<float> source_color [[texture(0)]],
     texture2d<float> bloom_color [[texture(1)]],
+    texture2d<float> bloom_exposure [[texture(2)]],
     sampler bloom_sampler [[sampler(0)]]) {
     const float3 scene = max(source_color.sample(bloom_sampler, input.uv).rgb, float3(0.0));
     const float3 bloom = max(bloom_color.sample(bloom_sampler, input.uv).rgb, float3(0.0));

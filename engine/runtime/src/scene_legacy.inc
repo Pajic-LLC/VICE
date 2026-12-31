@@ -3136,6 +3136,7 @@ bool RuntimeSceneRenderer::initialize(
     bloom_extract_fragment_desc.debug_name = "VICE Runtime bloom extract fragment";
 
     render::ShaderModuleDesc bloom_blur_fragment_desc = bloom_extract_fragment_desc;
+    bloom_blur_fragment_desc.resources = detail::bloom_single_fragment_resources;
     bloom_blur_fragment_desc.entry_point = "vice_runtime_bloom_blur_fs";
     bloom_blur_fragment_desc.debug_name = "VICE Runtime bloom blur fragment";
 
@@ -7750,6 +7751,10 @@ bool RuntimeSceneRenderer::render_legacy(
                     sizeof(BloomConstants)
                 ) ||
                 !commands->set_graphics_texture(detail::bloom_source_binding, *state_->bloom_extract) ||
+                !commands->set_graphics_texture(
+                    detail::bloom_exposure_binding,
+                    *state_->exposure_history[1U - state_->exposure_write_index]
+                ) ||
                 !commands->set_graphics_sampler(detail::bloom_sampler_binding, *state_->bloom_sampler) ||
                 !commands->draw(3U) || !commands->end_render_pass()) {
                 set_diagnostics(diagnostics, "VICE Runtime could not execute horizontal bloom blur.");
@@ -7767,6 +7772,10 @@ bool RuntimeSceneRenderer::render_legacy(
                     sizeof(BloomConstants)
                 ) ||
                 !commands->set_graphics_texture(detail::bloom_source_binding, *state_->bloom_blur) ||
+                !commands->set_graphics_texture(
+                    detail::bloom_exposure_binding,
+                    *state_->exposure_history[1U - state_->exposure_write_index]
+                ) ||
                 !commands->set_graphics_sampler(detail::bloom_sampler_binding, *state_->bloom_sampler) ||
                 !commands->draw(3U) || !commands->end_render_pass()) {
                 set_diagnostics(diagnostics, "VICE Runtime could not execute vertical bloom blur.");
@@ -7793,6 +7802,10 @@ bool RuntimeSceneRenderer::render_legacy(
                 ) ||
                 !commands->set_graphics_texture(detail::bloom_source_binding, *working_color) ||
                 !commands->set_graphics_texture(detail::bloom_texture_binding, *state_->bloom_extract) ||
+                !commands->set_graphics_texture(
+                    detail::bloom_exposure_binding,
+                    *state_->exposure_history[1U - state_->exposure_write_index]
+                ) ||
                 !commands->set_graphics_sampler(detail::bloom_sampler_binding, *state_->bloom_sampler) ||
                 !commands->draw(3U) || !commands->end_render_pass()) {
                 set_diagnostics(diagnostics, "VICE Runtime could not composite HDR bloom.");
