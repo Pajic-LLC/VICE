@@ -693,10 +693,14 @@ struct PlanetaryTerrainFrame {
     float4 sun_color_ambient;
 };
 
+// The Metal backend binds vertex attributes at the Metal Shader Converter
+// attribute base (11, see metal_shader_converter_vertex_attribute_base in
+// engine/render/src/metal/rhi.mm) plus the layout shader_location, so these
+// must be 11 + planetary_terrain_vertex_layout() shader_location (0, 1, 2).
 struct PlanetaryTerrainVertexIn {
-    float3 position [[attribute(0)]];
-    float3 normal [[attribute(1)]];
-    float2 uv [[attribute(2)]];
+    float3 position [[attribute(11)]];
+    float3 normal [[attribute(12)]];
+    float2 uv [[attribute(13)]];
 };
 
 struct PlanetaryTerrainVertexOut {
@@ -715,7 +719,13 @@ vertex PlanetaryTerrainVertexOut vice_planetary_terrain_vs(
     const float4 camera_position = frame.camera_from_body * local_position;
     output.position = frame.clip_from_body * local_position;
     output.camera_position = camera_position.xyz;
-    output.camera_normal = normalize(float3x3(frame.camera_from_body) * input.normal);
+    // Metal has no float4x4 to float3x3 conversion constructor; build the
+    // upper-left 3x3 from the first three columns explicitly.
+    const float3x3 camera_from_body_rotation = float3x3(
+        frame.camera_from_body[0].xyz,
+        frame.camera_from_body[1].xyz,
+        frame.camera_from_body[2].xyz);
+    output.camera_normal = normalize(camera_from_body_rotation * input.normal);
     output.uv = input.uv;
     return output;
 }
@@ -1234,10 +1244,12 @@ struct PlanetaryTerrainMotionFrame {
     float4x4 previous_clip_from_body;
 };
 
+// Attribute indices follow the Metal Shader Converter attribute base (11)
+// plus the layout shader_location, matching PlanetaryTerrainVertexIn.
 struct PlanetaryTerrainMotionVertexIn {
-    float3 position [[attribute(0)]];
-    float3 normal [[attribute(1)]];
-    float2 uv [[attribute(2)]];
+    float3 position [[attribute(11)]];
+    float3 normal [[attribute(12)]];
+    float2 uv [[attribute(13)]];
 };
 
 struct PlanetaryTerrainMotionVertexOut {

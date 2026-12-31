@@ -82,6 +82,15 @@ jobs:
               "--output", str(output),
           ], check=True)
 
+      # GitHub macOS runners lack DXC and Metal Shader Converter, so the
+      # planetary project cannot be cooked and the headless smoke cannot run
+      # there. This step instead compiles the planetary terrain Metal shaders
+      # and creates its HDR, depth and motion pipelines on the runner's Metal
+      # device, which catches Metal-only shader and vertex-attribute defects.
+      - name: Planetary-terrain Metal pipeline smoke
+        if: runner.os == 'macOS'
+        run: ./build/tests/vice_planetary_terrain_metal_pipeline_tests
+
       - name: Verify Metal reference target was built
         if: runner.os == 'macOS'
         shell: python
