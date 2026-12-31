@@ -83,6 +83,7 @@ bool apply_render_quality_tier(
             std::string_view{requested} == "1" || std::string_view{requested} == "true" ||
             std::string_view{requested} == "on";
     }
+    options.screen_space_diffuse_gi = effective_tier != RenderQualityTier::low;
     if (const char* requested = std::getenv("VICE_SCREEN_SPACE_DIFFUSE_GI")) {
         options.screen_space_diffuse_gi =
             std::string_view{requested} == "1" || std::string_view{requested} == "true" ||

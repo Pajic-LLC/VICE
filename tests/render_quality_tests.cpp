@@ -4,6 +4,7 @@
 #include <vice/runtime/scene.hpp>
 
 #include <cassert>
+#include <cstdlib>
 #include <string>
 
 int main() {
@@ -48,6 +49,22 @@ int main() {
     assert(resolve_render_quality_tier(RenderQualityTier::ultra, hardware_rt) ==
         RenderQualityTier::ultra);
 
+    const auto set_environment = [](const char* value) {
+#if defined(_WIN32)
+        assert(_putenv_s("VICE_SCREEN_SPACE_DIFFUSE_GI", value != nullptr ? value : "") == 0);
+#else
+        if (value != nullptr) {
+            assert(setenv("VICE_SCREEN_SPACE_DIFFUSE_GI", value, 1) == 0);
+        } else {
+            assert(unsetenv("VICE_SCREEN_SPACE_DIFFUSE_GI") == 0);
+        }
+#endif
+    };
+    const char* original_environment = std::getenv("VICE_SCREEN_SPACE_DIFFUSE_GI");
+    const bool had_environment = original_environment != nullptr;
+    const std::string saved_environment = had_environment ? original_environment : "";
+    set_environment(nullptr);
+
     RuntimeSceneRenderer renderer;
     std::string diagnostics;
     assert(apply_render_quality_tier(renderer, RenderQualityTier::medium, &diagnostics));
@@ -61,7 +78,7 @@ int main() {
     assert(!renderer.ray_diffuse_gi_settings().enabled);
     assert(renderer.render_diagnostics().temporal_antialiasing);
     assert(!renderer.render_diagnostics().screen_space_reflections);
-    assert(!renderer.render_diagnostics().screen_space_diffuse_gi);
+    assert(renderer.render_diagnostics().screen_space_diffuse_gi);
     assert(!renderer.visual_quality().screen_space_reflections);
     auto diagnostics_settings = renderer.render_diagnostics();
     diagnostics_settings.screen_space_diffuse_gi = true;
@@ -89,5 +106,25 @@ int main() {
     assert(!renderer.ray_diffuse_gi_settings().enabled);
     assert(!renderer.render_diagnostics().screen_space_reflections);
 
+    for (const auto tier : {RenderQualityTier::low, RenderQualityTier::medium,
+             RenderQualityTier::high, RenderQualityTier::ultra, RenderQualityTier::automatic}) {
+        set_environment(nullptr);
+        assert(apply_render_quality_tier(renderer, tier, &diagnostics));
+        assert(renderer.render_diagnostics().screen_space_diffuse_gi ==
+            (tier != RenderQualityTier::low));
+        assert(!renderer.render_diagnostics().screen_space_reflections);
+
+        for (const char* value : {"0", "false", "off"}) {
+            set_environment(value);
+            assert(apply_render_quality_tier(renderer, tier, &diagnostics));
+            assert(!renderer.render_diagnostics().screen_space_diffuse_gi);
+        }
+        for (const char* value : {"1", "true", "on"}) {
+            set_environment(value);
+            assert(apply_render_quality_tier(renderer, tier, &diagnostics));
+            assert(renderer.render_diagnostics().screen_space_diffuse_gi);
+        }
+    }
+    set_environment(had_environment ? saved_environment.c_str() : nullptr);
     return 0;
 }

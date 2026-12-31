@@ -108,8 +108,9 @@ bool runtime_screen_space_diffuse_gi_needed_for(
     const bool environment_enabled = requested != nullptr &&
         (std::string_view{requested} == "1" || std::string_view{requested} == "true" ||
          std::string_view{requested} == "on");
-    const bool requested_enabled =
-        renderer.render_diagnostics().screen_space_diffuse_gi || environment_enabled;
+    const bool requested_enabled = requested != nullptr
+        ? environment_enabled
+        : renderer.render_diagnostics().screen_space_diffuse_gi;
     const auto& state = runtime_ray_diffuse_gi_scene_state;
     const bool disabled_for_session = state.owner == &renderer &&
         state.screen_space_disabled_for_session;
