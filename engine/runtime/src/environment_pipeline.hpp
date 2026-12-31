@@ -25,6 +25,8 @@ struct RuntimeEnvironmentBinding {
     float intensity = 0.0F;
     float background_intensity = 0.0F;
     std::optional<float> aerial_density_per_meter{};
+    // Authored weather preset from the environment source, if any.
+    std::optional<std::uint8_t> weather_preset{};
     float rotation_radians = 0.0F;
     float max_specular_lod = 0.0F;
     bool available = false;

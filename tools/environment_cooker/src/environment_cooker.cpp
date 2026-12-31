@@ -149,7 +149,9 @@ Vec3& operator+=(Vec3& left, const Vec3 right) noexcept {
         disk->radius_degrees >= 0.1F && disk->radius_degrees <= 15.0F);
     const bool valid_density = !source.aerial_density_per_meter || (source.scope == render::EnvironmentScope::global &&
         std::isfinite(*source.aerial_density_per_meter) && *source.aerial_density_per_meter >= 0.0F);
-    return valid_disk && valid_density && render::valid_environment_id(source.stable_id) && source.manifest_fingerprint != 0U &&
+    const bool valid_weather = !source.weather_preset || (source.scope == render::EnvironmentScope::global &&
+        *source.weather_preset < render::environment_weather_preset_count);
+    return valid_disk && valid_density && valid_weather && render::valid_environment_id(source.stable_id) && source.manifest_fingerprint != 0U &&
         safe_image_path(source.image_source) && render::valid(source.scope) &&
         (!hdr_source || source.color_space == render::TextureColorSpace::linear) &&
         std::isfinite(source.intensity) && source.intensity >= 0.0F &&
@@ -765,6 +767,29 @@ ParseResult parse_source_manifest(const std::string_view source_text) {
                 return result;
             }
             parsed.aerial_density_per_meter = density;
+        } else if (keyword == "weather") {
+            std::string preset;
+            if (parsed.weather_preset || !(values >> preset)) {
+                fail(parsed.weather_preset ? "weather is duplicated." :
+                    "weather expects one preset: clear, partly_cloudy, overcast, storm or doomsday.");
+                return result;
+            }
+            std::optional<std::uint8_t> index;
+            if (preset == "clear") index = 0U;
+            else if (preset == "partly_cloudy") index = 1U;
+            else if (preset == "overcast") index = 2U;
+            else if (preset == "storm") index = 3U;
+            else if (preset == "doomsday") index = 4U;
+            std::string trailing;
+            if (!index || (values >> trailing)) {
+                fail("weather expects one preset: clear, partly_cloudy, overcast, storm or doomsday.");
+                return result;
+            }
+            if (parsed.scope == render::EnvironmentScope::local_probe && scope_seen) {
+                fail("weather is only valid for a global sky environment.");
+                return result;
+            }
+            parsed.weather_preset = index;
         } else if (keyword == "background_intensity") {
             if (background_intensity_seen || !(values >> parsed.background_intensity)) {
                 fail(background_intensity_seen ? "background intensity is duplicated." :
@@ -879,6 +904,8 @@ CookResult cook(
     if (asset.background_intensity > 0.0F) asset.version = render::environment_asset_format_version_v3;
     asset.aerial_density_per_meter = source.aerial_density_per_meter;
     if (asset.aerial_density_per_meter) asset.version = render::environment_asset_format_version_v4;
+    asset.weather_preset = source.weather_preset;
+    if (asset.weather_preset) asset.version = render::environment_asset_format_version_v5;
     asset.rotation_radians = source.rotation_degrees * pi / 180.0F;
     asset.scope = source.scope;
     asset.irradiance_width = source.irradiance_width;
