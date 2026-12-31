@@ -20,6 +20,8 @@ struct RuntimeVolumetricCloudView {
     math::Vec3 sun_direction{0.0F, 1.0F, 0.0F};
     math::Vec3 sun_color{1.0F, 1.0F, 1.0F};
     float sun_intensity = 1.0F;
+    math::Vec3 moon_direction{0.0F, 1.0F, 0.0F};
+    float moon_illumination = 0.0F;
     float tan_half_fov = 0.57735026F;
     float aspect_ratio = 1.0F;
     float near_plane = 0.05F;
@@ -68,6 +70,7 @@ public:
         std::string* diagnostics = nullptr
     );
     void reset_history() noexcept;
+    void unpublish() noexcept;
 
     [[nodiscard]] bool available() const noexcept;
     [[nodiscard]] bool published() const noexcept;

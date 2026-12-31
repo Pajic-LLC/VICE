@@ -151,6 +151,7 @@ void set_diagnostics(std::string* const diagnostics, const char* const message) 
     constants.camera_position_near[3] = view.near_plane;
     constants.cloud_planet_parameters[0] = std::max(view.planet_radius_m, 100'000.0F);
     constants.cloud_planet_parameters[1] = view.planet_spherical ? 1.0F : 0.0F;
+    constants.cloud_planet_parameters[2] = std::clamp(view.moon_illumination, 0.0F, 1.0F);
     constants.planet_center_from_camera[0] = static_cast<float>(view.planet_center_from_camera_x);
     constants.planet_center_from_camera[1] = static_cast<float>(view.planet_center_from_camera_y);
     constants.planet_center_from_camera[2] = static_cast<float>(view.planet_center_from_camera_z);
@@ -232,7 +233,11 @@ void set_diagnostics(std::string* const diagnostics, const char* const message) 
     constants.previous_camera_up_aspect[1] = previous.up.y;
     constants.previous_camera_up_aspect[2] = previous.up.z;
     constants.previous_camera_up_aspect[3] = previous.aspect_ratio;
+    const math::Vec3 moon_direction = math::normalize(view.moon_direction);
     constants.atmosphere_parameters[0] = atmosphere_luts_enabled ? 1.0F : 0.0F;
+    constants.atmosphere_parameters[1] = moon_direction.x;
+    constants.atmosphere_parameters[2] = moon_direction.y;
+    constants.atmosphere_parameters[3] = moon_direction.z;
     return constants;
 }
 
@@ -519,8 +524,9 @@ bool RuntimeVolumetricCloudPass::dispatch(
     }
     // Low tier never creates the raymarch pipelines, constant buffers or
     // fallback textures, so the non-raymarched path must succeed before the
-    // pipeline readiness check below.
-    if (!quality.raymarch) {
+    // pipeline readiness check below. Also skip dispatching when no cloud
+    // layer has visible coverage or density.
+    if (!quality.raymarch || !runtime_weather_has_visible_clouds(weather.state)) {
         state_->published = false;
         state_->history_valid = false;
         if (diagnostics != nullptr) diagnostics->clear();
@@ -657,6 +663,13 @@ void RuntimeVolumetricCloudPass::reset_history() noexcept {
         state_->published = false;
         state_->write_index = 0U;
         state_->signature = {};
+    }
+}
+
+void RuntimeVolumetricCloudPass::unpublish() noexcept {
+    if (state_ != nullptr) {
+        state_->published = false;
+        state_->history_valid = false;
     }
 }
 

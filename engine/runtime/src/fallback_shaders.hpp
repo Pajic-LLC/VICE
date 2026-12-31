@@ -451,7 +451,7 @@ float4 vice_runtime_mesh_fs(VertexOut input) : SV_Target0 {
         const float3 view_direction = normalize(camera_relative);
         float3 sun_direction = float3(0.431934, 0.863868, 0.259161);
         float3 sun_color = float3(1.0, 0.952381, 0.880952);
-        float sun_intensity = 4.2;
+        float sun_intensity = 0.0;
         for (uint i = 0; i < (uint)light_metadata.x; ++i) {
             if (lights[i].position_or_direction.w < 0.5) {
                 sun_direction = normalize(-lights[i].position_or_direction.xyz);
@@ -476,7 +476,7 @@ float4 vice_runtime_mesh_fs(VertexOut input) : SV_Target0 {
         const float turbidity = clamp((1.0 + 7.0 * saturate(weather_environment_parameters.y)) / 2.0, 0.25, 8.0);
         float3 sun_direction = float3(0.431934, 0.863868, 0.259161);
         float3 sun_color = float3(1.0, 0.952381, 0.880952);
-        float sun_intensity = 4.2;
+        float sun_intensity = 0.0;
         for (uint i = 0; i < (uint)light_metadata.x; ++i) {
             if (lights[i].position_or_direction.w < 0.5) {
                 sun_direction = normalize(-lights[i].position_or_direction.xyz);
@@ -514,7 +514,7 @@ float4 vice_runtime_mesh_fs(VertexOut input) : SV_Target0 {
             const float3 in_scattering =
                 single_scattering * sun_color * sun_intensity *
                     (1.0 - air_transmittance) * solar_visibility +
-                multiple * sun_color * (1.0 - air_transmittance) * sun_intensity;
+                multiple * sun_color * (1.0 - air_transmittance) * sun_intensity * solar_visibility;
             surface = surface * air_transmittance + in_scattering;
         } else {
             // Low tier remains analytic and does not allocate or sample LUTs.
@@ -960,7 +960,7 @@ fragment float4 vice_runtime_mesh_fs(VertexOut input [[stage_in]],constant Scene
         const float3 view_direction = normalize(camera_relative);
         float3 sun_direction = float3(0.431934f, 0.863868f, 0.259161f);
         float3 sun_color = float3(1.0f, 0.952381f, 0.880952f);
-        float sun_intensity = 4.2f;
+        float sun_intensity = 0.0f;
         for (uint i = 0; i < uint(f.light_metadata.x); ++i) {
             if (f.lights[i].position_or_direction.w < 0.5f) {
                 sun_direction = normalize(-f.lights[i].position_or_direction.xyz);
@@ -985,7 +985,7 @@ fragment float4 vice_runtime_mesh_fs(VertexOut input [[stage_in]],constant Scene
         const float turbidity = clamp((1.0f + 7.0f * clamp(f.weather_environment_parameters.y, 0.0f, 1.0f)) / 2.0f, 0.25f, 8.0f);
         float3 sun_direction = float3(0.431934f, 0.863868f, 0.259161f);
         float3 sun_color = float3(1.0f, 0.952381f, 0.880952f);
-        float sun_intensity = 4.2f;
+        float sun_intensity = 0.0f;
         for (uint i = 0; i < uint(f.light_metadata.x); ++i) {
             if (f.lights[i].position_or_direction.w < 0.5f) {
                 sun_direction = normalize(-f.lights[i].position_or_direction.xyz);
@@ -1023,7 +1023,7 @@ fragment float4 vice_runtime_mesh_fs(VertexOut input [[stage_in]],constant Scene
             const float3 in_scattering =
                 single_scattering * sun_color * sun_intensity *
                     (1.0f - air_transmittance) * solar_visibility +
-                multiple * sun_color * (1.0f - air_transmittance) * sun_intensity;
+                multiple * sun_color * (1.0f - air_transmittance) * sun_intensity * solar_visibility;
             surface = surface * air_transmittance + in_scattering;
         } else {
             // Low tier remains analytic and does not allocate or sample LUTs.

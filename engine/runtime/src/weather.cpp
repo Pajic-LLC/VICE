@@ -496,6 +496,20 @@ RuntimeWeatherPlanetFrame runtime_weather_planet_frame(
     return result;
 }
 
+bool runtime_weather_has_visible_clouds(
+    const RuntimeWeatherState& state
+) noexcept {
+    for (const auto& layer : state.layers) {
+        if (std::isfinite(layer.coverage) && std::isfinite(layer.density) &&
+            std::isfinite(layer.base_altitude_m) && std::isfinite(layer.top_altitude_m) &&
+            layer.coverage > 0.001F && layer.density > 0.001F &&
+            layer.top_altitude_m > layer.base_altitude_m) {
+            return true;
+        }
+    }
+    return false;
+}
+
 bool runtime_weather_state_jumped(
     const RuntimeWeatherState& previous,
     const RuntimeWeatherState& current

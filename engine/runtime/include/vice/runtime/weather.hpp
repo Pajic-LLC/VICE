@@ -100,6 +100,7 @@ struct RuntimeWeatherHistorySignature {
 
 [[nodiscard]] RuntimeWeatherState runtime_weather_preset(RuntimeWeatherPreset preset) noexcept;
 [[nodiscard]] bool runtime_weather_state_valid(const RuntimeWeatherState& state) noexcept;
+[[nodiscard]] bool runtime_weather_has_visible_clouds(const RuntimeWeatherState& state) noexcept;
 [[nodiscard]] RuntimeWeatherState runtime_weather_interpolate(
     const RuntimeWeatherState& from,
     const RuntimeWeatherState& to,
