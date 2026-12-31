@@ -5,6 +5,7 @@
 #include <vice/render/rhi.hpp>
 #include <vice/runtime/environment_debug.hpp>
 #include <vice/runtime/render_quality.hpp>
+#include <vice/math/math.hpp>
 #include <vice/runtime/scene.hpp>
 #include <vice/runtime/weather.hpp>
 #include <vice/tools/mesh_cooker.hpp>
@@ -252,39 +253,35 @@ std::vector<vice::render::MeshVertex> box_vertices(const float hx, const float y
     return v;
 }
 
-struct Sample { float lit = 0, shadow = 0, ratio = 0, lit_blue = 0, shadow_blue = 0; std::size_t shadow_pixels = 0; };
+struct Frame { std::vector<Rgba> hdr; std::uint32_t w = 0, h = 0; std::size_t cascades = 0; };
 
-Sample measure(const std::vector<Rgba>& hdr, const std::uint32_t w, const std::uint32_t h) {
-    // Ground occupies the lower part of the frame; skip the outer border.
-    std::vector<float> lums;
-    std::vector<const Rgba*> pixels;
-    for (std::uint32_t y = h * 45U / 100U; y < h - 4U; ++y) {
-        for (std::uint32_t x = 4U; x < w - 4U; ++x) {
-            const auto& p = hdr[static_cast<std::size_t>(y) * w + x];
-            lums.push_back(luma(p));
-            pixels.push_back(&p);
+struct Region { double lum = 0, blue = 0; std::size_t n = 0; };
+
+// Mean luminance and blue chromaticity of ground points projected through the camera.
+Region sample_ground(const Frame& f, const vice::math::Mat4& vp,
+                     const float x0, const float x1, const float z0, const float z1) {
+    Region r;
+    for (int i = 0; i <= 12; ++i) {
+        for (int j = 0; j <= 12; ++j) {
+            const float x = x0 + (x1 - x0) * static_cast<float>(i) / 12.0F;
+            const float z = z0 + (z1 - z0) * static_cast<float>(j) / 12.0F;
+            const float cx = vp(0, 0) * x + vp(0, 2) * z + vp(0, 3);
+            const float cy = vp(1, 0) * x + vp(1, 2) * z + vp(1, 3);
+            const float cw = vp(3, 0) * x + vp(3, 2) * z + vp(3, 3);
+            if (cw <= 0.0F) continue;
+            const float u = cx / cw * 0.5F + 0.5F;
+            const float v = 0.5F - cy / cw * 0.5F;
+            const int px = static_cast<int>(u * static_cast<float>(f.w));
+            const int py = static_cast<int>(v * static_cast<float>(f.h));
+            if (px < 0 || py < 0 || px >= static_cast<int>(f.w) || py >= static_cast<int>(f.h)) continue;
+            const auto& p = f.hdr[static_cast<std::size_t>(py) * f.w + static_cast<std::size_t>(px)];
+            r.lum += luma(p);
+            r.blue += p.b / std::max(p.r + p.g + p.b, 1.0e-6F);
+            ++r.n;
         }
     }
-    auto sorted = lums;
-    std::sort(sorted.begin(), sorted.end());
-    const float hi = sorted[sorted.size() * 90U / 100U];
-    const float lo = sorted[sorted.size() * 5U / 100U];
-    Sample s;
-    double lit = 0, shadow = 0, lit_b = 0, shadow_b = 0;
-    std::size_t lit_n = 0, shadow_n = 0;
-    for (std::size_t i = 0; i < lums.size(); ++i) {
-        const auto& p = *pixels[i];
-        const float sum = std::max(p.r + p.g + p.b, 1.0e-6F);
-        if (lums[i] >= hi * 0.85F) { lit += lums[i]; lit_b += p.b / sum; ++lit_n; }
-        else if (lums[i] <= lo + (hi - lo) * 0.35F) { shadow += lums[i]; shadow_b += p.b / sum; ++shadow_n; }
-    }
-    s.lit = lit_n ? static_cast<float>(lit / lit_n) : 0.0F;
-    s.shadow = shadow_n ? static_cast<float>(shadow / shadow_n) : 0.0F;
-    s.lit_blue = lit_n ? static_cast<float>(lit_b / lit_n) : 0.0F;
-    s.shadow_blue = shadow_n ? static_cast<float>(shadow_b / shadow_n) : 0.0F;
-    s.shadow_pixels = shadow_n;
-    s.ratio = s.shadow > 1.0e-6F ? s.lit / s.shadow : 0.0F;
-    return s;
+    if (r.n) { r.lum /= static_cast<double>(r.n); r.blue /= static_cast<double>(r.n); }
+    return r;
 }
 
 int run() {
@@ -307,7 +304,7 @@ int run() {
     constexpr std::uint32_t width = 640U;
     constexpr std::uint32_t height = 360U;
 
-    const auto build_world = [&](const int point_lights) {
+    const auto build_world = [&](const int point_lights, const bool with_box) {
         auto world = std::make_unique<world::World>();
         world::RegionDesc region;
         region.id = world::RegionId{1U};
@@ -336,7 +333,7 @@ int run() {
                 .resource = world::ResourceId{*world::PersistentId::parse(mesh)}}), "mesh reference");
         };
         place("924f9321-3503-4e00-ae6a-0000000000d1", "924f9321-3503-4e00-ae6a-0000000000c1", {0.0, 0.0, 0.0});
-        place("924f9321-3503-4e00-ae6a-0000000000d2", "924f9321-3503-4e00-ae6a-0000000000c2", {0.0, 0.0, 0.0});
+        if (with_box) place("924f9321-3503-4e00-ae6a-0000000000d2", "924f9321-3503-4e00-ae6a-0000000000c2", {0.0, 0.0, 0.0});
         for (int i = 0; i < point_lights; ++i) {
             char id[40];
             std::snprintf(id, sizeof(id), "924f9321-3503-4e00-ae6a-0000000001%02d", i);
@@ -381,29 +378,61 @@ int run() {
                 {0.0F, 0.0F, 0.0F, 1.0F}, &diagnostics), diagnostics);
         }
         require(renderer.raw_scene_color() != nullptr, "raw HDR scene color");
-        const auto hdr = read_texture(*device, *renderer.raw_scene_color());
-        const auto s = measure(hdr, renderer.raw_scene_color()->width(), renderer.raw_scene_color()->height());
+        Frame f;
+        f.hdr = read_texture(*device, *renderer.raw_scene_color());
+        f.w = renderer.raw_scene_color()->width();
+        f.h = renderer.raw_scene_color()->height();
         const auto profile = renderer.frame_profile();
-        std::cerr << label << " hdr=" << renderer.raw_scene_color()->width() << 'x' << renderer.raw_scene_color()->height()
-            << " cascades=" << profile.directional_shadow_cascades_rendered + profile.directional_shadow_cascades_reused
-            << " lit=" << s.lit << " shadow=" << s.shadow << " ratio=" << s.ratio
-            << " shadow_pixels=" << s.shadow_pixels
-            << " lit_blue=" << s.lit_blue << " shadow_blue=" << s.shadow_blue << '\n';
+        f.cascades = profile.directional_shadow_cascades_rendered + profile.directional_shadow_cascades_reused;
+        std::cerr << label << " hdr=" << f.w << 'x' << f.h << " cascades=" << f.cascades << '\n';
         renderer.set_environment_debug(nullptr);
-        return s;
+        return f;
     };
 
-    auto base = build_world(0);
-    const auto noon = render_case("clear_noon", *base);
-    require(noon.shadow_pixels > 50U, "clear noon shows a cast shadow on the ground");
-    require(noon.ratio >= 3.0F, "clear noon lit:shadowed ground is at least 3:1");
+    // Sun at elevation 60, azimuth 180 (toward +Z): the 1.6 m box casts its
+    // shadow toward -Z by 1.6 / tan(60) = 0.92 m. The visible footprint on the
+    // ground is z in [-1.72, -0.8], x in [-0.8, 0.8]; sample its inner part.
+    struct Result { double shadow = 0, lit_same = 0, lit_beside = 0, ratio = 0, shadow_blue = 0, lit_blue = 0; std::size_t cascades = 0; };
+    const auto compare = [&](const char* label, const int point_lights) {
+        auto with_box = build_world(point_lights, true);
+        auto no_box = build_world(point_lights, false);
+        const auto view = runtime::primary_camera_view(*with_box, static_cast<float>(width) / static_cast<float>(height));
+        require(view.has_value(), "camera view resolves");
+        std::cerr << label << " camera forward " << view->forward.x << ' ' << view->forward.y << ' ' << view->forward.z << '\n';
+        require(view->forward.y < -0.2F && view->forward.z < -0.5F, "camera looks down toward the box");
+        const auto shadowed = render_case((std::string(label) + " with_box").c_str(), *with_box);
+        const auto reference = render_case((std::string(label) + " no_box").c_str(), *no_box);
+        const auto& vp = view->view_projection;
+        const auto shadow = sample_ground(shadowed, vp, -0.5F, 0.5F, -1.55F, -1.0F);
+        const auto same = sample_ground(reference, vp, -0.5F, 0.5F, -1.55F, -1.0F);
+        const auto beside = sample_ground(shadowed, vp, 2.5F, 3.5F, -1.55F, -1.0F);
+        Result r;
+        r.shadow = shadow.lum;
+        r.lit_same = same.lum;
+        r.lit_beside = beside.lum;
+        r.ratio = r.shadow > 1.0e-6 ? r.lit_same / r.shadow : 0.0;
+        r.shadow_blue = shadow.blue;
+        r.lit_blue = same.blue;
+        r.cascades = shadowed.cascades;
+        std::cerr << label << " footprint_samples=" << shadow.n
+            << " shadowed=" << r.shadow << " lit_same_pixels_no_box=" << r.lit_same
+            << " lit_beside_shadow=" << r.lit_beside
+            << " ratio=" << r.ratio
+            << " ratio_beside=" << (r.shadow > 1.0e-6 ? r.lit_beside / r.shadow : 0.0)
+            << " shadow_blue=" << r.shadow_blue << " lit_blue=" << r.lit_blue
+            << " cascades=" << r.cascades << '\n';
+        require(shadow.n > 50U, "shadow footprint projects into the frame");
+        return r;
+    };
+
+    const auto noon = compare("clear_noon", 0);
+    require(noon.cascades > 0U, "celestial sun renders shadow cascades");
+    require(noon.ratio >= 3.0, "clear noon lit:shadowed ground is at least 3:1");
     require(noon.shadow_blue > noon.lit_blue, "shadowed ground is bluer than sunlit ground");
 
-    auto crowded = build_world(8);
-    const auto eight = render_case("clear_noon_8_point_lights", *crowded);
-    require(eight.shadow_pixels > 50U, "with 8 point lights the celestial sun still casts a shadow");
-    require(eight.ratio >= 3.0F, "with 8 point lights the celestial sun still lights the scene (lit:shadow >= 3:1)");
-    require(eight.lit > noon.lit * 0.8F && eight.lit < noon.lit * 1.25F, "8 zero-intensity point lights keep the sunlit ground brightness");
+    const auto eight = compare("clear_noon_8_point_lights", 8);
+    require(eight.ratio >= 3.0, "with 8 point lights the celestial sun still lights and shadows the scene (lit:shadow >= 3:1)");
+    require(eight.lit_same > noon.lit_same * 0.8 && eight.lit_same < noon.lit_same * 1.25, "8 zero-intensity point lights keep the sunlit ground brightness");
     std::filesystem::remove_all(root, error);
     return 0;
 }
