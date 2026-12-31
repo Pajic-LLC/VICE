@@ -556,14 +556,8 @@ bool RuntimeScreenSpaceDiffuseGiPass::dispatch(
             detail::screen_space_diffuse_gi_half_depth_binding,
             *state_->half_depth
         ) ||
-        !commands.set_compute_texture(
-            detail::screen_space_diffuse_gi_environment_binding,
-            *environment_irradiance
-        ) ||
-        !commands.set_compute_sampler(
-            detail::screen_space_diffuse_gi_environment_sampler_binding,
-            *environment_sampler
-        ) ||
+        // The upsample kernel does not read the environment irradiance or its
+        // sampler, and Metal rejects bindings outside the pipeline layout.
         !commands.set_compute_storage_texture(
             detail::screen_space_diffuse_gi_output_binding,
             *state_->output
