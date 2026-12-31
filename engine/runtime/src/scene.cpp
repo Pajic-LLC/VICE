@@ -1888,7 +1888,8 @@ bool RuntimeSceneRenderer::effective_screen_space_diffuse_gi_enabled() const noe
 
 bool RuntimeSceneRenderer::effective_volumetric_clouds_enabled() const noexcept {
     if (state_ == nullptr) return false;
-    return state_->volumetric_clouds_active_last_frame;
+    // Report the clouds that were actually composited, not merely requested.
+    return state_->volumetric_clouds_composited_last_frame;
 }
 
 render::DeviceCapabilities RuntimeSceneRenderer::device_capabilities() const noexcept {

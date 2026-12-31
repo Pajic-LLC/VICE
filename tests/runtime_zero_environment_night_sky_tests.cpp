@@ -32,8 +32,8 @@ void require(const bool condition, const std::string_view message) {
 
 struct Rgba { float r, g, b, a; };
 
-constexpr std::uint32_t width = 320U;
-constexpr std::uint32_t height = 180U;
+constexpr std::uint32_t width = 1280U;
+constexpr std::uint32_t height = 720U;
 
 std::vector<Rgba> read_texture(vice::render::Device& device, vice::render::Texture& texture, const char* label) {
     using namespace vice::render;
@@ -207,15 +207,15 @@ int main() {
         const std::uint32_t hh = renderer.raw_scene_color()->height();
         const auto moon = renderer.last_moonlight_frame();
 
-        // Moon disc: brightest HDR pixel within 6 px of the image center, scaled to HDR size.
+        // Moon disc: brightest HDR pixel near the image center, scaled to HDR size.
         const float sx = static_cast<float>(hw) / static_cast<float>(width);
         const float sy = static_cast<float>(hh) / static_cast<float>(height);
         const int cx = static_cast<int>(hw / 2U);
         const int cy = static_cast<int>(hh / 2U);
         float moon_hdr = 0.0F;
         int mx = cx, my = cy;
-        for (int y = cy - static_cast<int>(6 * sy); y <= cy + static_cast<int>(6 * sy); ++y) {
-            for (int x = cx - static_cast<int>(6 * sx); x <= cx + static_cast<int>(6 * sx); ++x) {
+        for (int y = cy - static_cast<int>(24 * sy); y <= cy + static_cast<int>(24 * sy); ++y) {
+            for (int x = cx - static_cast<int>(24 * sx); x <= cx + static_cast<int>(24 * sx); ++x) {
                 if (x < 0 || y < 0 || x >= static_cast<int>(hw) || y >= static_cast<int>(hh)) continue;
                 const float l = luma(hdr[static_cast<std::size_t>(y) * hw + static_cast<std::size_t>(x)]);
                 if (l > moon_hdr) { moon_hdr = l; mx = x; my = y; }
