@@ -152,7 +152,9 @@ Vec3& operator+=(Vec3& left, const Vec3 right) noexcept {
     const bool valid_weather = !source.weather_preset || (source.scope == render::EnvironmentScope::global &&
         *source.weather_preset < render::environment_weather_preset_count);
     return valid_disk && valid_density && valid_weather && render::valid_environment_id(source.stable_id) && source.manifest_fingerprint != 0U &&
-        safe_image_path(source.image_source) && render::valid(source.scope) &&
+        (source.image_source.empty()
+            ? source.scope == render::EnvironmentScope::global
+            : safe_image_path(source.image_source)) && render::valid(source.scope) &&
         (!hdr_source || source.color_space == render::TextureColorSpace::linear) &&
         std::isfinite(source.intensity) && source.intensity >= 0.0F &&
         std::isfinite(source.background_intensity) && source.background_intensity >= 0.0F &&
@@ -852,8 +854,16 @@ ParseResult parse_source_manifest(const std::string_view source_text) {
         }
     }
 
-    if (!header_seen || !id_seen || !image_seen || !color_space_seen) {
+    if (!header_seen || !id_seen || (image_seen && !color_space_seen)) {
         result.diagnostics = "Environment source is missing one or more required fields.";
+        return result;
+    }
+    if (!image_seen && parsed.scope != render::EnvironmentScope::global) {
+        result.diagnostics = "A local environment probe requires an image.";
+        return result;
+    }
+    if (!image_seen && parsed.lighting_sun_disk) {
+        result.diagnostics = "lighting_sun_disk requires an HDR image.";
         return result;
     }
     if (parsed.image_source.extension() == ".hdr" &&
@@ -876,12 +886,19 @@ CookResult cook(
     const std::span<const std::byte> image_bytes
 ) {
     CookResult result;
-    if (!valid_source(source) || image_bytes.empty()) {
+    const bool imageless = source.image_source.empty();
+    if (!valid_source(source) || (!imageless && image_bytes.empty())) {
         result.diagnostics = "Environment source is invalid.";
         return result;
     }
     FloatImage source_image;
-    if (source.image_source.extension() == ".hdr") {
+    if (imageless) {
+        // Neutral placeholder. Global sky radiance and sky IBL come from the
+        // engine simulation, so these texels are never shown.
+        source_image.width = 4U;
+        source_image.height = 2U;
+        source_image.pixels.assign(8U, Vec3{0.18F, 0.18F, 0.18F});
+    } else if (source.image_source.extension() == ".hdr") {
         const auto decoded = detail::decode_radiance_hdr(image_bytes);
         if (!decoded.image.has_value()) {
             result.diagnostics = decoded.diagnostics;
@@ -898,7 +915,9 @@ CookResult cook(
     }
     render::EnvironmentAsset asset;
     asset.stable_id = source.stable_id;
-    asset.source_fingerprint = hash_bytes(source.manifest_fingerprint, image_bytes);
+    asset.source_fingerprint = imageless
+        ? hash_bytes(source.manifest_fingerprint, std::span<const std::byte>{})
+        : hash_bytes(source.manifest_fingerprint, image_bytes);
     asset.intensity = source.intensity;
     asset.background_intensity = source.background_intensity;
     if (asset.background_intensity > 0.0F) asset.version = render::environment_asset_format_version_v3;

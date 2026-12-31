@@ -212,6 +212,37 @@ int main() {
     assert(!std::equal(specular.begin() + background_size, specular.end(),
                        separated_specular.begin() + background_size));
 
+    // A global environment may omit its image and carry only weather.
+    const std::string weather_only =
+        "vice-environment 1\n"
+        "id 72000000-0000-4000-8000-000000000010\n"
+        "scope global\n"
+        "weather overcast\n";
+    const auto weather_only_source = tools::environment_cooker::parse_source_manifest(weather_only);
+    assert(weather_only_source.source.has_value());
+    assert(weather_only_source.source->image_source.empty());
+    assert(weather_only_source.source->weather_preset == std::uint8_t{2U});
+    const auto weather_only_cooked = tools::environment_cooker::cook(*weather_only_source.source, {});
+    assert(weather_only_cooked.success);
+    const auto weather_only_asset = render::decode_environment_asset(weather_only_cooked.bytes);
+    assert(weather_only_asset.asset.has_value());
+    assert(weather_only_asset.asset->scope == render::EnvironmentScope::global);
+    assert(weather_only_asset.asset->weather_preset == std::uint8_t{2U});
+    assert(!weather_only_asset.asset->irradiance_rgba16f.empty());
+    assert(!weather_only_asset.asset->specular_rgba16f.empty());
+    assert(!weather_only_asset.asset->brdf_lut_rgba16f.empty());
+    const auto weather_only_again = tools::environment_cooker::cook(*weather_only_source.source, {});
+    assert(weather_only_again.success && weather_only_again.bytes == weather_only_cooked.bytes);
+
+    const std::string local_without_image =
+        "vice-environment 1\n"
+        "id 72000000-0000-4000-8000-000000000011\n"
+        "scope local\n";
+    assert(!tools::environment_cooker::parse_source_manifest(local_without_image).source.has_value());
+    assert(!tools::environment_cooker::parse_source_manifest(
+        "vice-environment 1\nid 72000000-0000-4000-8000-000000000012\nimage \"sky.ppm\"\nscope global\n"
+    ).source.has_value());
+
     const auto cooked_again = tools::environment_cooker::cook(*parsed.source, image_bytes);
     assert(cooked_again.success);
     assert(cooked_again.bytes == cooked.bytes);

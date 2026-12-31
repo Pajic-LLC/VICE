@@ -96,3 +96,10 @@ The global sky is always owned by the engine's unified physical simulation (sun,
 - Global `.venv` assets remain loadable for backward compatibility, and non-sky fields such as `weather` and `aerial_density_per_meter` (plus local reflection probes and `sky_environment` probe matching) continue to apply.
 - Authored global panorama images are ignored for visible sky radiance and global sky IBL, with a one-time deprecation warning on load.
 - Physical moonlight, starlight, sun, and debug overrides always drive the sky, volumetric clouds, and aerial haze. Surface sun/moon directional lighting is suppressed only when the scene authors its own directional light (logged once, preferring the engine celestial light) to avoid double counting.
+
+## Amendment: weather-only global environments
+
+A global `vice-environment 1` source may omit its `image` line. The cooker then writes a neutral placeholder panorama so the cooked `.venvc` stays a valid environment asset. `color_space` is optional when there is no image. Local reflection probes still require an image, and `lighting_sun_disk` still requires an HDR image. Existing sources that include an image cook exactly as before.
+
+A `weather` line on a global environment is an explicit scenario override, not the source of ordinary weather. The engine weather simulation owns evolving weather from location, season, and time. The `.venv` weather preset, the runtime weather API, and the debug weather controls apply only when a scenario or debug override is requested. Until that simulation lands, an environment preset still feeds the existing weather frame as an override path.
+
