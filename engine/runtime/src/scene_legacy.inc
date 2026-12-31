@@ -37,6 +37,7 @@
 #include "hiz_history.hpp"
 #include <vice/runtime/local_first_person.hpp>
 #include "material_pipeline.hpp"
+#include <vice/runtime/star_catalog.hpp>
 #include "sky_shaders.hpp"
 #include "taa_shaders.hpp"
 
@@ -1293,6 +1294,14 @@ private:
 ) {
     return render::create_frame_buffered_uniform(
         device, sizeof(detail::SkyConstants), "VICE Runtime sky constants"
+    );
+}
+
+[[nodiscard]] std::unique_ptr<render::Buffer> create_star_field_constant_buffer(
+    render::Device& device
+) {
+    return render::create_frame_buffered_uniform(
+        device, sizeof(detail::StarFieldConstants), "VICE Runtime star field constants"
     );
 }
 
@@ -2588,6 +2597,12 @@ struct RuntimeSceneRenderer::State {
     world::ResourceId previous_sky{};
     std::unique_ptr<render::GraphicsPipeline> sky_pipeline;
     std::unique_ptr<render::Buffer> sky_constants;
+    std::unique_ptr<render::ShaderModule> star_vertex_shader;
+    std::unique_ptr<render::ShaderModule> star_fragment_shader;
+    std::unique_ptr<render::GraphicsPipeline> star_pipeline;
+    std::unique_ptr<render::Buffer> star_constants;
+    std::unique_ptr<render::Buffer> star_instance_buffer;
+    std::uint32_t star_catalog_count = 0U;
     std::unique_ptr<render::ShaderModule> motion_vertex_shader;
     std::unique_ptr<render::ShaderModule> motion_fragment_shader;
     std::unique_ptr<render::GraphicsPipeline> motion_pipeline;
@@ -3020,6 +3035,60 @@ bool RuntimeSceneRenderer::initialize(
         !state_->volumetric_clouds.initialize(device, diagnostics)) {
         set_diagnostics(diagnostics, "VICE Runtime could not create sky/atmosphere or volumetric cloud resources.");
         return false;
+    }
+
+    {
+        render::ShaderModuleDesc star_vertex_desc;
+        star_vertex_desc.stage = render::ShaderStage::vertex;
+        star_vertex_desc.language = vertex_desc.language;
+        star_vertex_desc.source = metal ? detail::star_field_metal_source : detail::star_field_hlsl_source;
+        star_vertex_desc.resources = detail::star_field_vertex_resources;
+        star_vertex_desc.entry_point = "vice_runtime_stars_vs";
+        star_vertex_desc.debug_name = "VICE Runtime star field vertex";
+
+        render::ShaderModuleDesc star_fragment_desc;
+        star_fragment_desc.stage = render::ShaderStage::fragment;
+        star_fragment_desc.language = vertex_desc.language;
+        star_fragment_desc.source = star_vertex_desc.source;
+        star_fragment_desc.resources = detail::star_field_fragment_resources;
+        star_fragment_desc.entry_point = "vice_runtime_stars_fs";
+        star_fragment_desc.debug_name = "VICE Runtime star field fragment";
+
+        state_->star_vertex_shader = device.create_shader_module(star_vertex_desc);
+        state_->star_fragment_shader = device.create_shader_module(star_fragment_desc);
+        if (!state_->star_vertex_shader || !state_->star_fragment_shader) {
+            set_diagnostics(diagnostics, "VICE Runtime could not create star field shaders.");
+            return false;
+        }
+
+        render::GraphicsPipelineDesc star_pipeline_desc;
+        star_pipeline_desc.vertex_shader = state_->star_vertex_shader.get();
+        star_pipeline_desc.fragment_shader = state_->star_fragment_shader.get();
+        star_pipeline_desc.color_format = render::TextureFormat::rgba16_float;
+        star_pipeline_desc.blend = render::BlendMode::additive;
+        star_pipeline_desc.write_alpha = false;
+        star_pipeline_desc.cull_mode = render::CullMode::none;
+        star_pipeline_desc.debug_name = "VICE Runtime star field pipeline";
+        state_->star_pipeline = device.create_graphics_pipeline(star_pipeline_desc);
+        state_->star_constants = create_star_field_constant_buffer(device);
+
+        std::vector<GpuStarInstance> star_instances;
+        build_gpu_star_instances(star_instances);
+        state_->star_catalog_count = static_cast<std::uint32_t>(star_instances.size());
+        const std::uint64_t star_bytes =
+            static_cast<std::uint64_t>(star_instances.size()) * sizeof(GpuStarInstance);
+        state_->star_instance_buffer = device.create_buffer(render::BufferDesc{
+            .size = std::max<std::uint64_t>(star_bytes, sizeof(GpuStarInstance)),
+            .usage = render::BufferUsage::storage,
+            .memory = render::MemoryLocation::cpu_to_gpu,
+            .debug_name = "VICE Runtime bright star catalog buffer",
+        });
+        if (!state_->star_pipeline || !state_->star_constants || !state_->star_instance_buffer ||
+            (!star_instances.empty() &&
+             !state_->star_instance_buffer->write(0U, std::as_bytes(std::span{star_instances})))) {
+            set_diagnostics(diagnostics, "VICE Runtime could not create star field GPU resources.");
+            return false;
+        }
     }
 
     render::ShaderModuleDesc motion_vertex_desc;
@@ -6634,9 +6703,109 @@ bool RuntimeSceneRenderer::render_legacy(
             atmosphere_gpu.multiscatter != nullptr ? *atmosphere_gpu.multiscatter : *global_environment.irradiance
         ) ||
 
-        (lighting_view_ == RuntimeLightingView::beauty && !commands->draw(3U)) ||
-        !commands->end_render_pass()) {
+        (lighting_view_ == RuntimeLightingView::beauty && !commands->draw(3U))) {
         set_diagnostics(diagnostics, "VICE Runtime could not execute the HDR sky/atmosphere pass.");
+        return false;
+    }
+
+    if (lighting_view_ == RuntimeLightingView::beauty &&
+        celestial.star_visibility > 0.001F &&
+        state_->star_pipeline && state_->star_constants && state_->star_instance_buffer &&
+        state_->star_catalog_count > 0U) {
+        const bool low_tier = state_->visual_quality.tier == RenderQualityTier::low;
+        const float limiting_mag = star_limiting_magnitude(
+            celestial.star_visibility,
+            moonlight.ambient_intensity,
+            1.0F,
+            low_tier
+        );
+        const std::uint32_t visible_stars = static_cast<std::uint32_t>(
+            std::min<std::size_t>(
+                star_count_for_limiting_magnitude(limiting_mag),
+                state_->star_catalog_count
+            )
+        );
+        if (visible_stars > 0U) {
+            const float sim_seconds = static_cast<float>(
+                std::fmod(
+                    static_cast<double>(world.world_clock().ticks) /
+                        static_cast<double>(world::WorldClock::ticks_per_second),
+                    86'400.0
+                )
+            );
+            const float lunar_dim = 1.0F / (1.0F + std::max(moonlight.ambient_intensity, 0.0F) * 280.0F);
+            detail::StarFieldConstants star_constants{};
+            star_constants.camera_forward_tan_half_fov[0] = runtime_camera.forward.x;
+            star_constants.camera_forward_tan_half_fov[1] = runtime_camera.forward.y;
+            star_constants.camera_forward_tan_half_fov[2] = runtime_camera.forward.z;
+            star_constants.camera_forward_tan_half_fov[3] =
+                std::tan(runtime_camera.camera.vertical_fov_radians * 0.5F);
+            star_constants.camera_right_aspect[0] = camera_right.x;
+            star_constants.camera_right_aspect[1] = camera_right.y;
+            star_constants.camera_right_aspect[2] = camera_right.z;
+            star_constants.camera_right_aspect[3] = runtime_camera.aspect_ratio;
+            star_constants.camera_up_horizon_sin[0] = runtime_camera.up.x;
+            star_constants.camera_up_horizon_sin[1] = runtime_camera.up.y;
+            star_constants.camera_up_horizon_sin[2] = runtime_camera.up.z;
+            star_constants.camera_up_horizon_sin[3] = sky_constants.background_parameters[3];
+            star_constants.celestial_star_transform[0] = celestial.sin_latitude;
+            star_constants.celestial_star_transform[1] = celestial.cos_latitude;
+            star_constants.celestial_star_transform[2] = celestial.sin_local_sidereal;
+            star_constants.celestial_star_transform[3] = celestial.cos_local_sidereal;
+            star_constants.viewport_and_limits[0] = static_cast<float>(metrics.drawable_width);
+            star_constants.viewport_and_limits[1] = static_cast<float>(metrics.drawable_height);
+            star_constants.viewport_and_limits[2] = limiting_mag;
+            star_constants.viewport_and_limits[3] = celestial.star_visibility;
+            star_constants.scintillation_and_scale[0] = sim_seconds;
+            star_constants.scintillation_and_scale[1] = low_tier ? 0.0F : 1.0F;
+            star_constants.scintillation_and_scale[2] = lunar_dim;
+            star_constants.scintillation_and_scale[3] = 0.045F;
+            star_constants.cloud_layer_parameters[0] = sky_constants.cloud_layer_parameters[0];
+            star_constants.cloud_layer_parameters[1] = sky_constants.cloud_layer_parameters[1];
+            star_constants.cloud_layer_parameters[2] = sky_constants.cloud_layer_parameters[2];
+            star_constants.cloud_layer_parameters[3] = sky_constants.cloud_layer_parameters[3];
+            star_constants.cloud_animation[0] = sky_constants.cloud_animation[0];
+            star_constants.cloud_animation[1] = sky_constants.cloud_animation[1];
+            star_constants.cloud_animation[2] = sky_constants.cloud_animation[2];
+            star_constants.cloud_animation[3] = sky_constants.cloud_animation[3];
+            star_constants.cloud_volume_parameters[0] = sky_constants.cloud_volume_parameters[0];
+            star_constants.cloud_volume_parameters[1] = sky_constants.cloud_volume_parameters[1];
+            star_constants.cloud_volume_parameters[2] = sky_constants.cloud_volume_parameters[2];
+            star_constants.cloud_volume_parameters[3] = sky_constants.cloud_camera_height[0];
+
+            const render::BufferViewDesc star_buffer_view{
+                .offset = 0U,
+                .size = static_cast<std::uint64_t>(state_->star_catalog_count) * sizeof(GpuStarInstance),
+                .structure_stride = sizeof(GpuStarInstance),
+            };
+            if (!state_->star_constants->write(0U, std::as_bytes(std::span{&star_constants, 1})) ||
+                !commands->set_graphics_pipeline(*state_->star_pipeline) ||
+                !commands->set_graphics_constant_buffer(
+                    detail::star_field_constants_binding,
+                    *state_->star_constants,
+                    0U,
+                    sizeof(detail::StarFieldConstants)
+                ) ||
+                !commands->set_graphics_buffer(
+                    detail::star_field_instances_binding,
+                    *state_->star_instance_buffer,
+                    star_buffer_view
+                ) ||
+                !commands->set_graphics_texture(
+                    detail::star_field_cloud_volume_binding,
+                    state_->volumetric_clouds.output() != nullptr
+                        ? *state_->volumetric_clouds.output()
+                        : *state_->motion_vectors
+                ) ||
+                !commands->draw(6U, visible_stars)) {
+                set_diagnostics(diagnostics, "VICE Runtime could not execute the HDR star field pass.");
+                return false;
+            }
+        }
+    }
+
+    if (!commands->end_render_pass()) {
+        set_diagnostics(diagnostics, "VICE Runtime could not end the HDR sky/atmosphere pass.");
         return false;
     }
 
