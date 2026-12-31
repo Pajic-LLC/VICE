@@ -2510,6 +2510,9 @@ struct RuntimeSceneRenderer::State {
     std::unique_ptr<render::Sampler> shadow_sampler;
     std::unique_ptr<render::Texture> scene_color;
     std::array<std::unique_ptr<render::Texture>, 2U> temporal_color_history;
+    // Set while a temporal upscaler owns the temporal resolve. The TAA color
+    // history is then released, and recreated before the next frame that needs it.
+    bool temporal_color_history_released = false;
     std::array<std::unique_ptr<render::Texture>, 2U> depth_history;
     std::unique_ptr<render::Texture> motion_vectors;
     std::unique_ptr<render::Texture> bloom_extract;
@@ -3340,6 +3343,7 @@ bool RuntimeSceneRenderer::resize(
     if (metrics.drawable_width == 0U || metrics.drawable_height == 0U) {
         state_->scene_color.reset();
         for (auto& color : state_->temporal_color_history) color.reset();
+        state_->temporal_color_history_released = false;
         for (auto& depth : state_->depth_history) depth.reset();
         state_->motion_vectors.reset();
         state_->bloom_extract.reset();
@@ -3356,8 +3360,9 @@ bool RuntimeSceneRenderer::resize(
         if (diagnostics != nullptr) diagnostics->clear();
         return true;
     }
-    if (state_->scene_color && state_->temporal_color_history[0] &&
-        state_->temporal_color_history[1] && state_->depth_history[0] &&
+    const bool temporal_color_history_ready = state_->temporal_color_history_released ||
+        (state_->temporal_color_history[0] && state_->temporal_color_history[1]);
+    if (state_->scene_color && temporal_color_history_ready && state_->depth_history[0] &&
         state_->depth_history[1] && state_->motion_vectors && state_->bloom_extract &&
         state_->bloom_blur && state_->bloom_composite &&
         state_->depth_width == metrics.drawable_width &&
@@ -3459,6 +3464,7 @@ bool RuntimeSceneRenderer::resize(
 
     state_->scene_color = std::move(scene_color);
     state_->temporal_color_history = std::move(temporal_color_history);
+    state_->temporal_color_history_released = false;
     state_->depth_history = std::move(depth_history);
     state_->motion_vectors = std::move(motion_vectors);
     state_->bloom_extract = std::move(bloom_extract);
@@ -3855,8 +3861,9 @@ bool RuntimeSceneRenderer::render_legacy(
         set_diagnostics(diagnostics, "VICE Runtime could not update frame bloom constants.");
         return false;
     }
-    if (!state_->scene_color || !state_->temporal_color_history[0] ||
-        !state_->temporal_color_history[1] || !state_->depth_history[0] ||
+    const bool temporal_color_history_ready = state_->temporal_color_history_released ||
+        (state_->temporal_color_history[0] && state_->temporal_color_history[1]);
+    if (!state_->scene_color || !temporal_color_history_ready || !state_->depth_history[0] ||
         !state_->depth_history[1] || !state_->motion_vectors || !state_->bloom_extract ||
         !state_->bloom_blur || !state_->bloom_composite) {
         set_diagnostics(diagnostics, "VICE Runtime post-process frame targets are unavailable.");
@@ -4094,6 +4101,46 @@ bool RuntimeSceneRenderer::render_legacy(
     }
     const bool temporal_upscale_this_frame = scene_needs_upscale &&
         state_->upscaler != nullptr && state_->upscaler->temporal();
+    // Issue #619: while a temporal upscaler owns the temporal resolve, the engine
+    // skips TAA and nothing writes the TAA color history. Release both textures
+    // for those frames, and recreate them before any TAA frame or consumer needs
+    // them again. resize() and mode switches wait for the device to go idle, so
+    // released textures are never still referenced by in-flight GPU work.
+    if (temporal_upscale_this_frame) {
+        if (!state_->temporal_color_history_released) {
+            if (!complete_pending_scene_frame(diagnostics) || !state_->device->wait_idle()) {
+                set_diagnostics(diagnostics, "VICE Runtime could not synchronize the device before releasing TAA color history.");
+                return false;
+            }
+            for (auto& color : state_->temporal_color_history) color.reset();
+            state_->temporal_color_history_released = true;
+            state_->temporal_history.reset();
+        }
+    } else if (state_->temporal_color_history_released) {
+        if (!complete_pending_scene_frame(diagnostics) || !state_->device->wait_idle()) {
+            set_diagnostics(diagnostics, "VICE Runtime could not synchronize the device before recreating TAA color history.");
+            return false;
+        }
+        render::TextureDesc history_desc;
+        history_desc.width = metrics.drawable_width;
+        history_desc.height = metrics.drawable_height;
+        history_desc.format = render::TextureFormat::rgba16_float;
+        history_desc.usage = render::TextureUsage::color_attachment | render::TextureUsage::sampled |
+            render::TextureUsage::copy_source;
+        history_desc.debug_name = "VICE Runtime TAA color history";
+        std::array<std::unique_ptr<render::Texture>, 2U> restored_history;
+        for (auto& history_color : restored_history) {
+            history_color = state_->device->create_texture(history_desc);
+            if (!history_color) {
+                set_diagnostics(diagnostics, "VICE Runtime could not recreate TAA color-history targets.");
+                return false;
+            }
+        }
+        state_->temporal_color_history = std::move(restored_history);
+        state_->temporal_color_history_released = false;
+        state_->temporal_history.reset();
+        state_->history_write_index = 0U;
+    }
     const auto jitter = (render_diagnostics_.temporal_antialiasing || temporal_upscale_this_frame)
         ? runtime_taa_jitter(
             state_->temporal_history.completed_frames(),
@@ -4194,8 +4241,13 @@ bool RuntimeSceneRenderer::render_legacy(
         ? state_->previous_camera_relative_view_projection : camera_relative_view_projection;
     auto* const scene_color = state_->scene_color.get();
     auto* const temporal_output = state_->temporal_color_history[state_->history_write_index].get();
-    auto* const previous_scene_color = temporal_frame.history_valid
-        ? state_->temporal_color_history[1U - state_->history_write_index].get()
+    // While the TAA color history is released, fall back to the raw scene color.
+    // Consumers that need previous lit color already treat it as unwritten,
+    // because the TAA resolve that writes it was skipped.
+    auto* const previous_history_color =
+        state_->temporal_color_history[1U - state_->history_write_index].get();
+    auto* const previous_scene_color = temporal_frame.history_valid && previous_history_color != nullptr
+        ? previous_history_color
         : scene_color;
     auto* const current_depth = state_->depth_history[state_->history_write_index].get();
     auto* const hiz_previous_depth =

@@ -91,6 +91,10 @@ jobs:
         if: runner.os == 'macOS'
         run: ./build/tests/vice_planetary_terrain_metal_pipeline_tests
 
+      - name: Runtime post-process Metal smoke
+        if: runner.os == 'macOS'
+        run: ./build/tests/vice_runtime_post_process_tests
+
       - name: Verify Metal reference target was built
         if: runner.os == 'macOS'
         shell: python

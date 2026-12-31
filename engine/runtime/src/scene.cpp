@@ -1964,8 +1964,14 @@ render::Texture* RuntimeSceneRenderer::raw_scene_color() const noexcept {
 }
 
 render::Texture* RuntimeSceneRenderer::resolved_scene_color() const noexcept {
-    return state_ == nullptr ? nullptr :
-        state_->temporal_color_history[1U - state_->history_write_index].get();
+    if (state_ == nullptr) return nullptr;
+    if (state_->temporal_color_history_released) return state_->scene_color.get();
+    return state_->temporal_color_history[1U - state_->history_write_index].get();
+}
+
+bool RuntimeSceneRenderer::taa_color_history_allocated() const noexcept {
+    return state_ != nullptr && state_->temporal_color_history[0] != nullptr &&
+        state_->temporal_color_history[1] != nullptr;
 }
 
 render::Texture* RuntimeSceneRenderer::motion_vector_buffer() const noexcept {
