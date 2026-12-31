@@ -46,6 +46,7 @@ int main() {
             .root = temp_root,
         };
         std::string diag;
+        CHECK(runtime::prepare_runtime_dev_session(session, &diag));
         CHECK(runtime::publish_runtime_dev_snapshot(session, 1U, "{\"ok\":true}\n", &diag));
 
         std::atomic<bool> stop{false};
@@ -71,7 +72,7 @@ int main() {
             }
         });
 
-        const std::string session_path = (temp_root / session.id).generic_string();
+        const std::string session_path = runtime::runtime_dev_session_path(session).generic_string();
         const std::vector<std::string_view> args{
             "runtime", "env", session_path, "weather", "doomsday", "--blend", "4"
         };
