@@ -802,6 +802,21 @@ float vice_linear_to_srgb_channel(float value) {
 // Runs on a single pixel before tone mapping. Center weighting avoids sky
 // and fixture fringes steering the view, while log luminance preserves the
 // influence of dark shopfronts and closes up smoothly on bright streets.
+// Night-only highlight shoulder (ADR 0060). Compresses exposed luminance
+// above the knee with a soft curve that approaches knee + range, and scales
+// RGB by the luminance ratio so hue and saturation survive. The strength
+// follows night, so daylight (night = 0) returns the input unchanged.
+float3 vice_night_highlight_shoulder(float3 hdr, float night) {
+    if (night <= 0.0) return hdr;
+    const float knee = 0.85;
+    const float range = 0.25;
+    const float luma = dot(hdr, float3(0.2126, 0.7152, 0.0722));
+    if (luma <= knee) return hdr;
+    const float over = luma - knee;
+    const float compressed = knee + over / (1.0 + over / range);
+    const float target = lerp(luma, compressed, night);
+    return hdr * (target / max(luma, 1.0e-6));
+}
 float4 vice_runtime_meter_fs(ToneMapVertexOut input) : SV_Target0 {
     if (tone_map_data.z < 0.5) return float4(1.0, 0.18, 0.0, 1.0);
     float sum = 0.0;
@@ -892,12 +907,22 @@ float4 vice_runtime_tonemap_fs(ToneMapVertexOut input) : SV_Target0 {
     // Drive it from the metered scene luminance, not the exposed pixel, so a
     // bright moon in a dark sky does not look photopic by itself.
     const float scene_luma = max(exposure_state.y, 1.0e-6);
-    const float scotopic = saturate((log2(0.03) - log2(scene_luma)) / 5.0);
+    float scotopic = saturate((log2(0.03) - log2(scene_luma)) / 5.0);
     const float hdr_luma = dot(hdr, float3(0.2126, 0.7152, 0.0722));
+    // Night factor from the adapted exposure. Daylight exposure never exceeds
+    // 1.72, so night is exactly 0 and the daylight path is unchanged.
+    const float night = smoothstep(2.0, 8.0, exposure_state.x);
+    if (night > 0.0) {
+        // Cone recovery: bright pixels are seen by cones, so the rod shift
+        // fades out between exposed luminance 0.08 and 0.8.
+        const float cones = smoothstep(0.08, 0.8, hdr_luma);
+        scotopic *= lerp(1.0, 1.0 - cones, night);
+    }
     const float3 rod = hdr_luma * float3(0.55, 0.78, 1.25);
     hdr = lerp(hdr, rod, scotopic * 0.72);
     const float rod_luma = dot(hdr, float3(0.2126, 0.7152, 0.0722));
     hdr = lerp(float3(rod_luma, rod_luma, rod_luma), hdr, 1.0 - 0.55 * scotopic);
+    hdr = vice_night_highlight_shoulder(hdr, night);
     const float3 mapped = vice_filmic_tonemap(vice_apply_color_grade(hdr));
     return float4(
         vice_linear_to_srgb_channel(mapped.r),
@@ -974,6 +999,18 @@ float vice_linear_to_srgb_channel(float value) {
     return value <= 0.0031308
         ? value * 12.92
         : 1.055 * pow(value, 1.0 / 2.4) - 0.055;
+}
+// Night-only highlight shoulder (ADR 0060). See the HLSL version.
+float3 vice_night_highlight_shoulder(float3 hdr, float night) {
+    if (night <= 0.0f) return hdr;
+    constexpr float knee = 0.85f;
+    constexpr float range = 0.25f;
+    const float luma = dot(hdr, float3(0.2126f, 0.7152f, 0.0722f));
+    if (luma <= knee) return hdr;
+    const float over = luma - knee;
+    const float compressed = knee + over / (1.0f + over / range);
+    const float target = mix(luma, compressed, night);
+    return hdr * (target / max(luma, 1.0e-6f));
 }
 fragment float4 vice_runtime_meter_fs(
     ToneMapVertexOut input [[stage_in]],
@@ -1071,12 +1108,22 @@ fragment float4 vice_runtime_tonemap_fs(
     hdr *= vignette;
     // Scotopic vision: rods are blue-sensitive and colour discrimination fades.
     const float scene_luma = max(exposure_state.y, 1.0e-6f);
-    const float scotopic = clamp((log2(0.03f) - log2(scene_luma)) / 5.0f, 0.0f, 1.0f);
+    float scotopic = clamp((log2(0.03f) - log2(scene_luma)) / 5.0f, 0.0f, 1.0f);
     const float hdr_luma = dot(hdr, float3(0.2126f, 0.7152f, 0.0722f));
+    // Night factor from the adapted exposure. Daylight exposure never exceeds
+    // 1.72, so night is exactly 0 and the daylight path is unchanged.
+    const float night = smoothstep(2.0f, 8.0f, exposure_state.x);
+    if (night > 0.0f) {
+        // Cone recovery: bright pixels are seen by cones, so the rod shift
+        // fades out between exposed luminance 0.08 and 0.8.
+        const float cones = smoothstep(0.08f, 0.8f, hdr_luma);
+        scotopic *= mix(1.0f, 1.0f - cones, night);
+    }
     const float3 rod = hdr_luma * float3(0.55f, 0.78f, 1.25f);
     hdr = mix(hdr, rod, scotopic * 0.72f);
     const float rod_luma = dot(hdr, float3(0.2126f, 0.7152f, 0.0722f));
     hdr = mix(float3(rod_luma, rod_luma, rod_luma), hdr, 1.0f - 0.55f * scotopic);
+    hdr = vice_night_highlight_shoulder(hdr, night);
     const float3 mapped = vice_filmic_tonemap(vice_apply_color_grade(hdr, frame));
     return float4(
         vice_linear_to_srgb_channel(mapped.r),
