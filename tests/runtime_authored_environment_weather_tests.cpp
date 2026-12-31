@@ -302,7 +302,44 @@ void verify_engine_owned_sky_and_moonlight(
         .debug_name = "Engine-owned sky and moonlight fixture",
     });
     require(output != nullptr, "moonlight fixture target allocates");
-    world::World empty_world;
+    world::World sky_world;
+    const auto camera_id = world::PersistentId::parse("924f9321-3503-4e00-ae6a-000000000099");
+    require(camera_id.has_value(), "sky camera ID parses");
+    const auto camera_entity = sky_world.create_entity(*camera_id);
+    require(camera_entity.has_value(), "sky camera entity creates");
+    require(
+        sky_world.set_spatial_state(
+            *camera_entity,
+            world::SpatialState{.global_position = {0.0, 2.0, 0.0}}
+        ),
+        "sky camera spatial state"
+    );
+    // Pitch +35 deg around +X so the camera looks upward into the sky and cloud deck.
+    require(
+        sky_world.set_authored_transform(
+            *camera_entity,
+            world::AuthoredTransform{
+                .rotation = {0.3007058F, 0.0F, 0.0F, 0.9537170F},
+                .scale = {1.0F, 1.0F, 1.0F},
+            }
+        ),
+        "sky camera upward pitch"
+    );
+    require(
+        sky_world.set_camera(
+            *camera_entity,
+            world::Camera{
+                .projection = world::CameraProjection::perspective,
+                .vertical_fov_radians = 1.0471975512F,
+                .near_plane = 0.1F,
+                .far_plane = 500.0F,
+                .primary = true,
+            }
+        ),
+        "sky camera primary"
+    );
+    const auto camera_check = runtime::primary_camera_view(sky_world, 320.0F / 180.0F);
+    require(camera_check.has_value() && camera_check->forward.y > 0.4F, "sky camera looks upward");
 
     // 1. An authored panorama does not change visible sky output.
     {
@@ -318,12 +355,12 @@ void verify_engine_owned_sky_and_moonlight(
         empty_renderer.set_environment_debug(&debug);
 
         std::string diagnostics;
-        require(authored_renderer.render_offscreen(empty_world, *output, runtime::RenderResolution::native,
+        require(authored_renderer.render_offscreen(sky_world, *output, runtime::RenderResolution::native,
             {0.0F, 0.0F, 0.0F, 1.0F}, &diagnostics), diagnostics);
         require(authored_renderer.raw_scene_color() != nullptr, "authored raw scene color");
         const auto authored_sky = read_upper_sky_samples(*device, *authored_renderer.raw_scene_color());
 
-        require(empty_renderer.render_offscreen(empty_world, *output, runtime::RenderResolution::native,
+        require(empty_renderer.render_offscreen(sky_world, *output, runtime::RenderResolution::native,
             {0.0F, 0.0F, 0.0F, 1.0F}, &diagnostics), diagnostics);
         require(empty_renderer.raw_scene_color() != nullptr, "empty raw scene color");
         const auto engine_sky = read_upper_sky_samples(*device, *empty_renderer.raw_scene_color());
@@ -352,7 +389,7 @@ void verify_engine_owned_sky_and_moonlight(
             renderer.set_environment_debug(&debug);
             std::string diagnostics;
             for (int frame = 0; frame < 3; ++frame) {
-                require(renderer.render_offscreen(empty_world, *output, runtime::RenderResolution::native,
+                require(renderer.render_offscreen(sky_world, *output, runtime::RenderResolution::native,
                     {0.0F, 0.0F, 0.0F, 1.0F}, &diagnostics), diagnostics);
             }
             require(renderer.effective_volumetric_clouds_enabled(), "overcast clouds active under authored .venv");
