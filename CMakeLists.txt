@@ -418,7 +418,7 @@ if(VICE_BUILD_LAB)
   add_subdirectory(apps/vice_lab)
 endif()
 
-if(APPLE AND VICE_BUILD_TOOLS)
+if((APPLE OR WIN32) AND VICE_BUILD_TOOLS)
   add_subdirectory(tools/render_reference)
 endif()
 

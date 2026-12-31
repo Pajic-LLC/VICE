@@ -14,3 +14,7 @@ if(VICE_BUILD_TESTS)
   vice_enable_warnings(vice_reference_final_frame_tests)
   add_test(NAME vice_reference_final_frame_tests COMMAND vice_reference_final_frame_tests)
 endif()
+
+if(WIN32)
+  target_link_libraries(vice_render_reference PRIVATE Psapi)
+endif()
