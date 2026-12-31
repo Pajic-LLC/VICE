@@ -802,7 +802,7 @@ float vice_linear_to_srgb_channel(float value) {
 // and fixture fringes steering the view, while log luminance preserves the
 // influence of dark shopfronts and closes up smoothly on bright streets.
 float4 vice_runtime_meter_fs(ToneMapVertexOut input) : SV_Target0 {
-    if (tone_map_data.z < 0.5) return 1.0;
+    if (tone_map_data.z < 0.5) return float4(1.0, 0.18, 0.0, 1.0);
     float sum = 0.0;
     float weights = 0.0;
     for (int y = 0; y < 7; ++y) {
@@ -812,16 +812,30 @@ float4 vice_runtime_meter_fs(ToneMapVertexOut input) : SV_Target0 {
             const float weight = exp(-dot(p,p) * 0.8);
             const float3 rgb = scene_color.SampleLevel(scene_sampler, uv, 0.0).rgb;
             const float luma = dot(max(rgb,0.0),float3(0.2126,0.7152,0.0722));
-            sum += log2(clamp(luma,0.025,3.0)) * weight;
+            // Floor near moonless starlight so a black frame cannot demand infinite gain.
+            sum += log2(clamp(luma, 1.0e-5, 8.0)) * weight;
             weights += weight;
         }
     }
-    const float target = clamp(0.19 / exp2(sum / weights), 0.62, 1.72);
-    if (tone_map_data.y < 0.5) return float4(target,0,0,1);
+    const float average = exp2(sum / weights);
+    const float key_ratio = 0.19 / average;
+    // Daylight keeps the previous narrow response. Below middle gray the eye
+    // opens over a wide range (exposure multiplier up to 2^16, scene EV down
+    // to about -2) but only part of the way, so night stays darker than day.
+    float target = clamp(key_ratio, 0.62, 1.72);
+    if (key_ratio > 1.72) {
+        target = min(1.72 * pow(key_ratio / 1.72, 0.82), 65536.0);
+    }
+    if (tone_map_data.y < 0.5) return float4(target, average, 0.0, 1.0);
     const float previous = exposure_history.Load(int3(0,0,0)).x;
-    const float rate = target < previous ? 3.2 : 1.2;
-    const float adapted = lerp(previous,target,1.0-exp(-rate*tone_map_data.x));
-    return float4(adapted,0,0,1);
+    const float speed = max(tone_map_data.w, 0.25);
+    const float rate = (target < previous ? 3.2 : 1.2) * speed;
+    const float adapted = lerp(previous, target, 1.0 - exp(-rate * tone_map_data.x));
+    const float previous_luma = exposure_history.Load(int3(0,0,0)).y;
+    const float adapted_luma = previous_luma > 0.0
+        ? lerp(previous_luma, average, 1.0 - exp(-rate * tone_map_data.x))
+        : average;
+    return float4(adapted, adapted_luma, 0.0, 1.0);
 }
 float4 vice_runtime_tonemap_fs(ToneMapVertexOut input) : SV_Target0 {
     float3 color = scene_color.Sample(scene_sampler, input.uv).rgb;
@@ -835,12 +849,23 @@ float4 vice_runtime_tonemap_fs(ToneMapVertexOut input) : SV_Target0 {
             scene_color.SampleLevel(scene_sampler, input.uv + float2(d.x, -d.y), 0).rgb +
             scene_color.SampleLevel(scene_sampler, input.uv + float2(-d.x, d.y), 0).rgb);
     }
-    float3 hdr = max(color * (tone_map_data.x * exposure_history.Load(int3(0,0,0)).x), 0.0);
+    const float4 exposure_state = exposure_history.Load(int3(0,0,0));
+    float3 hdr = max(color * (tone_map_data.x * exposure_state.x), 0.0);
     const float2 centered = input.uv * 2.0 - 1.0;
     const float radius_squared = dot(centered, centered);
     const float vignette = 1.0 - saturate(tone_map_data.y) *
         smoothstep(tone_map_data.z, tone_map_data.w, radius_squared);
     hdr *= vignette;
+    // Scotopic vision: rods are blue-sensitive and colour discrimination fades.
+    // Drive it from the metered scene luminance, not the exposed pixel, so a
+    // bright moon in a dark sky does not look photopic by itself.
+    const float scene_luma = max(exposure_state.y, 1.0e-6);
+    const float scotopic = saturate((log2(0.03) - log2(scene_luma)) / 5.0);
+    const float hdr_luma = dot(hdr, float3(0.2126, 0.7152, 0.0722));
+    const float3 rod = hdr_luma * float3(0.55, 0.78, 1.25);
+    hdr = lerp(hdr, rod, scotopic * 0.72);
+    const float rod_luma = dot(hdr, float3(0.2126, 0.7152, 0.0722));
+    hdr = lerp(float3(rod_luma, rod_luma, rod_luma), hdr, 1.0 - 0.55 * scotopic);
     const float3 mapped = vice_filmic_tonemap(vice_apply_color_grade(hdr));
     return float4(
         vice_linear_to_srgb_channel(mapped.r),
@@ -924,7 +949,7 @@ fragment float4 vice_runtime_meter_fs(
     texture2d<float> scene_color [[texture(0)]],
     texture2d<float> exposure_history [[texture(1)]],
     sampler scene_sampler [[sampler(0)]]) {
-    if (frame.tone_map_data.z < 0.5f) return 1.0f;
+    if (frame.tone_map_data.z < 0.5f) return float4(1.0f, 0.18f, 0.0f, 1.0f);
     float sum = 0.0f;
     float weights = 0.0f;
     for (int y = 0; y < 7; ++y) {
@@ -934,16 +959,30 @@ fragment float4 vice_runtime_meter_fs(
             const float weight = exp(-dot(p,p) * 0.8f);
             const float3 rgb = scene_color.sample(scene_sampler,uv,level(0.0f)).rgb;
             const float luma = dot(max(rgb,0.0f),float3(0.2126f,0.7152f,0.0722f));
-            sum += log2(clamp(luma,0.025f,3.0f)) * weight;
+            // Floor near moonless starlight so a black frame cannot demand infinite gain.
+            sum += log2(clamp(luma, 1.0e-5f, 8.0f)) * weight;
             weights += weight;
         }
     }
-    const float target = clamp(0.19f / exp2(sum / weights),0.62f,1.72f);
-    if (frame.tone_map_data.y < 0.5f) return float4(target,0,0,1);
+    const float average = exp2(sum / weights);
+    const float key_ratio = 0.19f / average;
+    // Daylight keeps the previous narrow response. Below middle gray the eye
+    // opens over a wide range (exposure multiplier up to 2^16, scene EV down
+    // to about -2) but only part of the way, so night stays darker than day.
+    float target = clamp(key_ratio, 0.62f, 1.72f);
+    if (key_ratio > 1.72f) {
+        target = min(1.72f * pow(key_ratio / 1.72f, 0.82f), 65536.0f);
+    }
+    if (frame.tone_map_data.y < 0.5f) return float4(target, average, 0.0f, 1.0f);
     const float previous = exposure_history.read(uint2(0)).x;
-    const float rate = target < previous ? 3.2f : 1.2f;
-    const float adapted = mix(previous,target,1.0f-exp(-rate*frame.tone_map_data.x));
-    return float4(adapted,0,0,1);
+    const float speed = max(frame.tone_map_data.w, 0.25f);
+    const float rate = (target < previous ? 3.2f : 1.2f) * speed;
+    const float adapted = mix(previous, target, 1.0f - exp(-rate * frame.tone_map_data.x));
+    const float previous_luma = exposure_history.read(uint2(0)).y;
+    const float adapted_luma = previous_luma > 0.0f
+        ? mix(previous_luma, average, 1.0f - exp(-rate * frame.tone_map_data.x))
+        : average;
+    return float4(adapted, adapted_luma, 0.0f, 1.0f);
 }
 fragment float4 vice_runtime_tonemap_fs(
     ToneMapVertexOut input [[stage_in]],
@@ -960,12 +999,21 @@ fragment float4 vice_runtime_tonemap_fs(
             scene_color.sample(scene_sampler, input.uv + float2(d.x, -d.y), level(0.0f)).rgb +
             scene_color.sample(scene_sampler, input.uv + float2(-d.x, d.y), level(0.0f)).rgb);
     }
-    float3 hdr = max(color * (frame.tone_map_data.x * exposure_history.read(uint2(0)).x), 0.0);
+    const float4 exposure_state = exposure_history.read(uint2(0));
+    float3 hdr = max(color * (frame.tone_map_data.x * exposure_state.x), 0.0);
     const float2 centered = input.uv * 2.0 - 1.0;
     const float radius_squared = dot(centered, centered);
     const float vignette = 1.0 - clamp(frame.tone_map_data.y, 0.0, 1.0) *
         smoothstep(frame.tone_map_data.z, frame.tone_map_data.w, radius_squared);
     hdr *= vignette;
+    // Scotopic vision: rods are blue-sensitive and colour discrimination fades.
+    const float scene_luma = max(exposure_state.y, 1.0e-6f);
+    const float scotopic = clamp((log2(0.03f) - log2(scene_luma)) / 5.0f, 0.0f, 1.0f);
+    const float hdr_luma = dot(hdr, float3(0.2126f, 0.7152f, 0.0722f));
+    const float3 rod = hdr_luma * float3(0.55f, 0.78f, 1.25f);
+    hdr = mix(hdr, rod, scotopic * 0.72f);
+    const float rod_luma = dot(hdr, float3(0.2126f, 0.7152f, 0.0722f));
+    hdr = mix(float3(rod_luma, rod_luma, rod_luma), hdr, 1.0f - 0.55f * scotopic);
     const float3 mapped = vice_filmic_tonemap(vice_apply_color_grade(hdr, frame));
     return float4(
         vice_linear_to_srgb_channel(mapped.r),
@@ -2580,6 +2628,7 @@ struct RuntimeSceneRenderer::State {
     bool previous_weather_state_valid = false;
     bool weather_authored = false;
     bool volumetric_clouds_active_last_frame = false;
+    bool volumetric_clouds_composited_last_frame = false;
     RuntimeWeatherPlanetFrame weather_planet{};
     float background_blur_pixels = 0.0F;
     float uploaded_blur_pixels = 0.0F;
@@ -6146,6 +6195,7 @@ bool RuntimeSceneRenderer::render_legacy(
         volumetric_clouds_active &&
         state_->volumetric_clouds.published() &&
         state_->volumetric_clouds.output() != nullptr;
+    state_->volumetric_clouds_composited_last_frame = scene_cloud_composite_active;
     if (state_->gpu_pbr_frame != nullptr) {
         const float cloud_composite_flag = scene_cloud_composite_active ? 1.0F : 0.0F;
         if (!state_->gpu_pbr_frame->write(
@@ -6300,6 +6350,7 @@ bool RuntimeSceneRenderer::render_legacy(
     sky_constants.celestial_star_transform[3] = celestial.cos_local_sidereal;
     sky_constants.celestial_parameters[0] = celestial.moon_angular_radius_radians;
     sky_constants.celestial_parameters[1] = celestial.star_visibility;
+    sky_constants.celestial_parameters[2] = std::max(moonlight.ambient_intensity, 0.0F);
     sky_constants.cloud_layer_parameters[0] = cloud_shadow_frame.coverage;
     sky_constants.cloud_layer_parameters[1] = cloud_shadow_frame.fade;
     sky_constants.cloud_layer_parameters[2] = cloud_shadow_frame.cloud_height_m;
@@ -7543,8 +7594,18 @@ bool RuntimeSceneRenderer::render_legacy(
             const float elapsed = continuous ? std::min(0.25F,static_cast<float>(
                 static_cast<double>(tick - *state_->exposure_tick) /
                 static_cast<double>(world::world_ticks_per_second))) : 0.0F;
+            const float adaptation_speed = [&]() {
+                switch (state_->visual_quality.tier) {
+                    case RenderQualityTier::low: return 0.75F;
+                    case RenderQualityTier::high: return 1.35F;
+                    case RenderQualityTier::ultra: return 1.7F;
+                    case RenderQualityTier::medium:
+                    case RenderQualityTier::automatic:
+                    default: return 1.0F;
+                }
+            }();
             const std::array meter_parameters{elapsed,continuous ? 1.0F : 0.0F,
-                                               state_->adapt_exposure ? 1.0F : 0.0F,0.0F};
+                                               state_->adapt_exposure ? 1.0F : 0.0F, adaptation_speed};
             render::RenderPassDesc meter_pass;
             meter_pass.clear_color = render::Color{1,0,0,1};
             if (!state_->exposure_meter_constants->write(0U,std::as_bytes(std::span{meter_parameters})) ||

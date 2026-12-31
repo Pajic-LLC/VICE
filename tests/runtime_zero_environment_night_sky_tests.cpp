@@ -1,0 +1,379 @@
+// Zero-environment night sky witness.
+// A project with no .venvc and no authored directional light, midnight,
+// moon at 45 degrees elevation and azimuth 180, looking straight at the moon.
+// Logs HDR (pre-tonemap) and LDR (post-tonemap) radiance for the moon disc,
+// the star field, clouds and the sky background.
+#include <vice/render/rhi.hpp>
+#include <vice/runtime/environment_debug.hpp>
+#include <vice/runtime/render_quality.hpp>
+#include <vice/runtime/scene.hpp>
+#include <vice/runtime/weather.hpp>
+#include <vice/world/world.hpp>
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstdint>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <span>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace {
+
+void require(const bool condition, const std::string_view message) {
+    if (condition) return;
+    std::cerr << "zero environment night sky test failed: " << message << '\n';
+    std::exit(1);
+}
+
+struct Rgba { float r, g, b, a; };
+
+constexpr std::uint32_t width = 1280U;
+constexpr std::uint32_t height = 720U;
+
+std::vector<Rgba> read_texture(vice::render::Device& device, vice::render::Texture& texture, const char* label) {
+    using namespace vice::render;
+    const bool metal = device.backend() == Backend::metal;
+    constexpr std::array resources{
+        ShaderResourceBindingDesc{.register_class = ShaderRegisterClass::shader_resource, .binding = 0U},
+        ShaderResourceBindingDesc{.register_class = ShaderRegisterClass::unordered_access, .binding = 0U},
+    };
+    constexpr std::string_view hlsl = R"(
+Texture2D<float4> image : register(t0);
+RWStructuredBuffer<float4> result : register(u0);
+[numthreads(8,8,1)] void read_image(uint3 id : SV_DispatchThreadID) {
+    uint w, h;
+    image.GetDimensions(w, h);
+    if (id.x >= w || id.y >= h) return;
+    result[id.y * w + id.x] = image.Load(int3(id.xy, 0));
+}
+)";
+    constexpr std::string_view msl = R"(
+#include <metal_stdlib>
+using namespace metal;
+kernel void read_image(
+    texture2d<float, access::read> image [[texture(0)]],
+    device float4* result [[buffer(0)]],
+    uint2 id [[thread_position_in_grid]]
+) {
+    if (id.x >= image.get_width() || id.y >= image.get_height()) return;
+    result[id.y * image.get_width() + id.x] = image.read(id);
+}
+)";
+    auto shader = device.create_shader_module(ShaderModuleDesc{
+        .stage = ShaderStage::compute,
+        .language = metal ? ShaderSourceLanguage::metal : ShaderSourceLanguage::hlsl,
+        .source = metal ? msl : hlsl,
+        .resources = resources,
+        .entry_point = "read_image",
+        .debug_name = "Night sky readback shader",
+    });
+    require(shader != nullptr, std::string(label) + " readback shader compiles");
+    auto pipeline = device.create_compute_pipeline(ComputePipelineDesc{
+        .compute_shader = shader.get(),
+        .thread_group_size = {8U, 8U, 1U},
+        .debug_name = "Night sky readback pipeline",
+    });
+    const std::size_t count = static_cast<std::size_t>(texture.width()) * texture.height();
+    const std::size_t bytes = count * sizeof(Rgba);
+    auto storage = device.create_buffer({
+        .size = bytes,
+        .usage = BufferUsage::storage | BufferUsage::copy_source,
+        .memory = MemoryLocation::gpu_only,
+        .debug_name = "Night sky readback storage",
+    });
+    auto readback = device.create_buffer({
+        .size = bytes,
+        .usage = BufferUsage::copy_destination,
+        .memory = MemoryLocation::gpu_to_cpu,
+        .debug_name = "Night sky readback buffer",
+    });
+    require(pipeline && storage && readback, std::string(label) + " readback resources allocate");
+    auto commands = device.create_command_list();
+    require(commands != nullptr && commands->set_compute_pipeline(*pipeline), "readback command list");
+    require(commands->set_compute_texture({.register_class = ShaderRegisterClass::shader_resource, .binding = 0U}, texture),
+        "readback texture bind");
+    require(commands->set_compute_storage_buffer(
+        {.register_class = ShaderRegisterClass::unordered_access, .binding = 0U}, *storage,
+        {.offset = 0U, .size = bytes, .structure_stride = sizeof(Rgba)}), "readback buffer bind");
+    require(commands->dispatch({
+        .group_count_x = (texture.width() + 7U) / 8U,
+        .group_count_y = (texture.height() + 7U) / 8U,
+        .group_count_z = 1U}), "readback dispatch");
+    require(commands->copy_buffer(*storage, 0U, *readback, 0U, bytes), "readback copy");
+    const auto submission = device.submit(std::move(commands));
+    require(submission != invalid_submission && device.wait_for_submission(submission), "readback completion");
+    std::vector<Rgba> out(count);
+    require(readback->read(0U, std::as_writable_bytes(std::span{out})), "readback CPU read");
+    return out;
+}
+
+float luma(const Rgba& p) { return 0.2126F * p.r + 0.7152F * p.g + 0.0722F * p.b; }
+
+} // namespace
+
+int main() {
+    using namespace vice;
+    if (!runtime::runtime_environment_debug_compiled) {
+        std::cout << "environment debug not compiled; night sky witness skipped\n";
+        return 0;
+    }
+    std::error_code error;
+    const auto root = std::filesystem::temp_directory_path(error) / "vice_zero_environment_night_sky";
+    std::filesystem::remove_all(root, error);
+    std::filesystem::create_directories(root, error);
+    require(!error, "empty content root creates");
+
+    auto device = render::Device::create();
+    require(device != nullptr, "native render device creates");
+
+    world::World sky_world;
+    world::RegionDesc region;
+    region.id = world::RegionId{1U};
+    region.simulation_island = world::SimulationIslandId{1U};
+    region.fidelity = world::RegionFidelity::full;
+    region.bounds = world::RegionBounds{.min = {-100.0F, -100.0F, -100.0F}, .max = {100.0F, 100.0F, 100.0F}};
+    require(sky_world.register_region(region), "region registers");
+    const auto camera_id = world::PersistentId::parse("924f9321-3503-4e00-ae6a-0000000000a1");
+    require(camera_id.has_value(), "camera ID parses");
+    const auto camera_entity = sky_world.create_entity(*camera_id);
+    require(camera_entity.has_value(), "camera entity creates");
+    require(sky_world.set_spatial_state(*camera_entity,
+        world::SpatialState{.global_position = {0.0, 2.0, 0.0}, .region = region.id}), "camera spatial state");
+    // Yaw 180 then pitch +45: forward (0, 0.707, 0.707), toward azimuth 180 at 45 degrees elevation.
+    require(sky_world.set_authored_transform(*camera_entity, world::AuthoredTransform{
+        .rotation = {0.0F, 0.9238795F, -0.3826834F, 0.0F},
+        .scale = {1.0F, 1.0F, 1.0F},
+    }), "camera faces the moon");
+    require(sky_world.set_camera(*camera_entity, world::Camera{
+        .projection = world::CameraProjection::perspective,
+        .vertical_fov_radians = 1.0471975512F,
+        .near_plane = 0.1F,
+        .far_plane = 500.0F,
+        .primary = true,
+    }), "camera primary");
+    const auto view = runtime::primary_camera_view(sky_world, static_cast<float>(width) / static_cast<float>(height));
+    require(view.has_value(), "camera view resolves");
+    std::cerr << "camera forward " << view->forward.x << ' ' << view->forward.y << ' ' << view->forward.z << '\n';
+    require(view->forward.y > 0.6F && view->forward.z > 0.6F, "camera looks south and up at the moon");
+
+    auto output = device->create_texture(render::TextureDesc{
+        .width = width,
+        .height = height,
+        .format = render::TextureFormat::bgra8_unorm,
+        .usage = render::TextureUsage::color_attachment | render::TextureUsage::sampled | render::TextureUsage::copy_source,
+        .debug_name = "Night sky LDR target",
+    });
+    require(output != nullptr, "LDR target allocates");
+
+    struct Result { float moon_ldr = 0; float moon_hdr = 0; float sky_ldr_mean = 0; float median_ldr = 0; float star_ldr = 0; bool clouds = false; };
+    const auto run = [&](const char* label, const float phase, const runtime::RuntimeWeatherPreset weather, const bool adapt, const bool daytime = false) -> Result {
+        runtime::RuntimeSceneRenderer renderer;
+        std::string diagnostics;
+        require(renderer.initialize(*device, render::TextureFormat::bgra8_unorm, root, &diagnostics), diagnostics);
+        require(renderer.resize(platform::WindowMetrics{
+            .width = width, .height = height, .drawable_width = width, .drawable_height = height, .scale_factor = 1.0F,
+        }, &diagnostics), diagnostics);
+        require(runtime::apply_render_quality_tier(renderer, runtime::RenderQualityTier::medium, &diagnostics), diagnostics);
+        renderer.set_adaptive_exposure(adapt);
+        auto opts = renderer.render_diagnostics();
+        opts.temporal_antialiasing = false;
+        renderer.set_render_diagnostics(opts);
+
+        runtime::RuntimeEnvironmentDebugController debug;
+        if (daytime) {
+            require(debug.set_utc_datetime(runtime::UtcDateTime{.year = 2027, .month = 1, .day = 1, .hour = 17, .minute = 0, .second = 0.0}),
+                "noon EST");
+            require(debug.set_sun_override(55.0F, 180.0F), "day sun high in the south");
+        } else {
+            require(debug.set_utc_datetime(runtime::UtcDateTime{.year = 2027, .month = 1, .day = 1, .hour = 5, .minute = 0, .second = 0.0}),
+                "midnight EST");
+        }
+        require(debug.set_moon_direction_override(45.0F, 180.0F), "moon at 45 elevation azimuth 180");
+        require(debug.set_moon_phase_override(phase), "moon phase override");
+        require(debug.set_weather_preset(weather), "weather override");
+        renderer.set_environment_debug(&debug);
+        for (int frame = 0; frame < 4; ++frame) {
+            require(renderer.render_offscreen(sky_world, *output, runtime::RenderResolution::native,
+                {0.0F, 0.0F, 0.0F, 1.0F}, &diagnostics), diagnostics);
+        }
+        require(renderer.raw_scene_color() != nullptr, "raw HDR scene color");
+        const auto hdr = read_texture(*device, *renderer.raw_scene_color(), "HDR");
+        const auto ldr = read_texture(*device, *output, "LDR");
+        const std::uint32_t hw = renderer.raw_scene_color()->width();
+        const std::uint32_t hh = renderer.raw_scene_color()->height();
+        const auto moon = renderer.last_moonlight_frame();
+
+        // Moon disc: brightest HDR pixel near the image center, scaled to HDR size.
+        const float sx = static_cast<float>(hw) / static_cast<float>(width);
+        const float sy = static_cast<float>(hh) / static_cast<float>(height);
+        const int cx = static_cast<int>(hw / 2U);
+        const int cy = static_cast<int>(hh / 2U);
+        float moon_hdr = 0.0F;
+        int mx = cx, my = cy;
+        for (int y = cy - static_cast<int>(24 * sy); y <= cy + static_cast<int>(24 * sy); ++y) {
+            for (int x = cx - static_cast<int>(24 * sx); x <= cx + static_cast<int>(24 * sx); ++x) {
+                if (x < 0 || y < 0 || x >= static_cast<int>(hw) || y >= static_cast<int>(hh)) continue;
+                const float l = luma(hdr[static_cast<std::size_t>(y) * hw + static_cast<std::size_t>(x)]);
+                if (l > moon_hdr) { moon_hdr = l; mx = x; my = y; }
+            }
+        }
+        const int lx = std::min(static_cast<int>(width) - 1, static_cast<int>(mx / sx));
+        const int ly = std::min(static_cast<int>(height) - 1, static_cast<int>(my / sy));
+        const float moon_ldr = luma(ldr[static_cast<std::size_t>(ly) * width + static_cast<std::size_t>(lx)]) ;
+
+        double hdr_sum = 0.0, ldr_sum = 0.0;
+        std::vector<float> hdr_luma;
+        hdr_luma.reserve(hdr.size());
+        float star_hdr = 0.0F;
+        for (std::uint32_t y = 0; y < hh; ++y) {
+            for (std::uint32_t x = 0; x < hw; ++x) {
+                const float l = luma(hdr[static_cast<std::size_t>(y) * hw + x]);
+                hdr_sum += l;
+                hdr_luma.push_back(l);
+                const bool near_moon = std::abs(static_cast<int>(x) - cx) < static_cast<int>(14 * sx) &&
+                    std::abs(static_cast<int>(y) - cy) < static_cast<int>(14 * sy);
+                if (!near_moon) star_hdr = std::max(star_hdr, l);
+            }
+        }
+        float star_ldr = 0.0F;
+        std::uint32_t star_pixels = 0U;
+        float ldr_max = 0.0F;
+        for (std::uint32_t y = 0; y < height; ++y) {
+            for (std::uint32_t x = 0; x < width; ++x) {
+                const float l = luma(ldr[static_cast<std::size_t>(y) * width + x]);
+                ldr_sum += l;
+                ldr_max = std::max(ldr_max, l);
+                const bool near_moon = std::abs(static_cast<int>(x) - static_cast<int>(width / 2U)) < 14 &&
+                    std::abs(static_cast<int>(y) - static_cast<int>(height / 2U)) < 14;
+                if (!near_moon) {
+                    star_ldr = std::max(star_ldr, l);
+                    if (l > 0.08F) ++star_pixels;
+                }
+            }
+        }
+        std::sort(hdr_luma.begin(), hdr_luma.end());
+        const float p99 = hdr_luma[hdr_luma.size() * 99U / 100U];
+        const auto corner = hdr.front();
+        std::size_t bright = 0;
+        float bright_l = -1.0F;
+        for (std::size_t i = 0; i < hdr.size(); ++i) {
+            const float l = luma(hdr[i]);
+            if (l > bright_l) { bright_l = l; bright = i; }
+        }
+        const std::uint32_t bx = static_cast<std::uint32_t>(bright % hw);
+        const std::uint32_t by = static_cast<std::uint32_t>(bright / hw);
+        std::uint32_t lit = 0;
+        for (const auto& px : hdr) {
+            if (luma(px) > 0.002F) ++lit;
+        }
+        {
+            std::cerr << label << " lit_pixels";
+            std::uint32_t shown = 0;
+            for (std::uint32_t y = 0; y < hh; ++y) {
+                for (std::uint32_t x = 0; x < hw; ++x) {
+                    const auto& px = hdr[static_cast<std::size_t>(y) * hw + x];
+                    const float l = luma(px);
+                    if (l > 0.0004F && shown < 80U) {
+                        std::cerr << " (" << x << ',' << y << ':' << l << ')';
+                        ++shown;
+                    }
+                }
+            }
+            std::cerr << '\n';
+            std::string safe = label;
+            for (char& c : safe) if (c == ' ') c = '_';
+            const auto ppm = std::filesystem::path("/tmp") / ("night_" + safe + ".ppm");
+            std::ofstream out(ppm, std::ios::binary);
+            out << "P6\n" << hw << ' ' << hh << "\n255\n";
+            for (std::uint32_t y = 0; y < hh; ++y) {
+                for (std::uint32_t x = 0; x < hw; ++x) {
+                    const auto& px = hdr[static_cast<std::size_t>(y) * hw + x];
+                    const auto enc = [](float v) {
+                        v = std::max(v, 0.0F);
+                        const float boosted = std::pow(std::min(v * 40.0F, 1.0F), 1.0F / 2.2F);
+                        return static_cast<char>(std::clamp(boosted * 255.0F, 0.0F, 255.0F));
+                    };
+                    const char rgb[3]{enc(px.r), enc(px.g), enc(px.b)};
+                    out.write(rgb, 3);
+                }
+            }
+            std::cerr << label << " ppm=" << ppm.string() << '\n';
+        }
+        std::cerr << label << " center5x5_hdr";
+        for (int y = cy - 2; y <= cy + 2; ++y) {
+            for (int x = cx - 2; x <= cx + 2; ++x) {
+                const auto& px = hdr[static_cast<std::size_t>(y) * hw + static_cast<std::size_t>(x)];
+                std::cerr << ' ' << px.r << '/' << px.g << '/' << px.b;
+            }
+        }
+        std::uint32_t nans = 0;
+        for (const auto& px : hdr) {
+            if (!std::isfinite(px.r) || !std::isfinite(px.g) || !std::isfinite(px.b)) ++nans;
+        }
+        std::cerr << " nans=" << nans << '\n';
+        std::cerr << label
+            << " hdr=" << hw << 'x' << hh
+            << " clouds_reported=" << renderer.effective_volumetric_clouds_enabled()
+            << " moon_direct=" << moon.direct_intensity
+            << " moon_ambient=" << moon.ambient_intensity
+            << " moon_active=" << moon.active
+            << " | moon_disc_hdr=" << moon_hdr << " moon_disc_ldr=" << moon_ldr
+            << " | sky_hdr_mean=" << hdr_sum / static_cast<double>(hdr.size())
+            << " sky_ldr_mean=" << ldr_sum / static_cast<double>(ldr.size())
+            << " hdr_p99=" << p99
+            << " | offmoon_hdr_max=" << star_hdr
+            << " offmoon_ldr_max=" << star_ldr
+            << " offmoon_ldr_pixels_gt_0.08=" << star_pixels
+            << " ldr_max=" << ldr_max
+            << " | hdr_corner=" << corner.r << ',' << corner.g << ',' << corner.b
+            
+            << " | brightest_hdr=" << bright_l << " at " << bx << ',' << by
+            << " hdr_pixels_gt_0.002=" << lit
+            << " moon_dir=" << moon.direction.x << ',' << moon.direction.y << ',' << moon.direction.z
+            << " moon_illum=" << moon.illumination
+           << '\n';
+        std::vector<float> ldr_luma;
+        ldr_luma.reserve(ldr.size());
+        for (const auto& px : ldr) ldr_luma.push_back(luma(px));
+        std::sort(ldr_luma.begin(), ldr_luma.end());
+        Result result;
+        result.moon_ldr = moon_ldr;
+        result.moon_hdr = moon_hdr;
+        result.sky_ldr_mean = static_cast<float>(ldr_sum / static_cast<double>(ldr.size()));
+        result.median_ldr = ldr_luma[ldr_luma.size() / 2U];
+        result.star_ldr = star_ldr;
+        result.clouds = renderer.effective_volumetric_clouds_enabled();
+        std::cerr << label << " median_ldr=" << result.median_ldr << '\n';
+        renderer.set_environment_debug(nullptr);
+        return result;
+    };
+
+    const auto full_cloudy = run("full_moon partly_cloudy adapted", 0.5F, runtime::RuntimeWeatherPreset::partly_cloudy, true);
+    const auto new_cloudy = run("new_moon partly_cloudy adapted", 0.0F, runtime::RuntimeWeatherPreset::partly_cloudy, true);
+    const auto full_clear = run("full_moon clear adapted", 0.5F, runtime::RuntimeWeatherPreset::clear, true);
+    const auto new_clear = run("new_moon clear adapted", 0.0F, runtime::RuntimeWeatherPreset::clear, true);
+    run("full_moon clear fixed_exposure", 0.5F, runtime::RuntimeWeatherPreset::clear, false);
+    run("full_moon partly_cloudy fixed_exposure", 0.5F, runtime::RuntimeWeatherPreset::partly_cloudy, false);
+    const auto day = run("day noon clear adapted", 0.5F, runtime::RuntimeWeatherPreset::clear, true, true);
+
+    require(full_clear.moon_hdr > 0.01F, "full moon disc is present in HDR");
+    require(full_clear.moon_ldr > 0.25F, "full moon disc is visible after tonemapping");
+    require(full_clear.moon_ldr > new_clear.moon_ldr + 0.15F, "full moon disc is brighter than the new moon");
+    require(full_clear.star_ldr > 0.20F, "stars are visible after tonemapping");
+    require(new_clear.star_ldr > 0.20F, "stars remain visible on a new moon");
+    require(full_clear.median_ldr > 0.015F, "clear night sky background is above black after tonemapping");
+    require(full_cloudy.clouds, "partly cloudy night composites volumetric clouds");
+    require(full_cloudy.sky_ldr_mean > new_cloudy.sky_ldr_mean, "moonlit clouds are brighter than new-moon clouds");
+    require(full_cloudy.median_ldr > 0.01F, "moonlit clouds are visible after tonemapping");
+    require(full_clear.median_ldr < day.median_ldr, "night stays darker than day");
+    require(full_cloudy.sky_ldr_mean < day.sky_ldr_mean, "moonlit cloudy night stays darker than day");
+
+    std::filesystem::remove_all(root, error);
+    std::cerr << "Zero-environment night sky witness finished\n";
+    return 0;
+}
