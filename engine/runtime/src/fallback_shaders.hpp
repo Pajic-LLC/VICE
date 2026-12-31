@@ -101,7 +101,12 @@ float visibility(float3 world, float ndotl) {
     float3 p = clip.xyz / clip.w;
     float2 uv = float2(p.x*.5+.5,.5-p.y*.5);
     if(any(uv<0)||any(uv>1)||p.z<0||p.z>1) return 1;
-    float bias = shadow_metadata.w * (1.0 + 2.0*(1.0-ndotl));
+    // World-space receiver bias: a fixed normalized bias spans 0.55-3.8 m
+    // across the cascade depth ranges and erases shadows of 1-2 m objects.
+    const float3 depth_axis = shadow_matrices[cascade][2].xyz;
+    const float depth_per_metre = max(length(depth_axis), 0.000001);
+    const float texel_metres = 2.0 * shadow_metadata.z / max(length(shadow_matrices[cascade][0].xyz), 0.000001);
+    float bias = depth_per_metre * max(0.015, 0.75 * texel_metres);
     float result=0;
     for(int y=-1;y<=1;++y) for(int x=-1;x<=1;++x)
         result += p.z-bias <= shadow_depth(cascade,uv+float2(x,y)*shadow_metadata.z) ? 1.0 : 0.0;
@@ -614,7 +619,14 @@ float visibility(float3 world,float ndotl,constant SceneFrame& f,depth2d<float> 
     float3 p=clip.xyz/clip.w;
     float2 uv=float2(p.x*.5+.5,.5-p.y*.5);
     if(any(uv<0)||any(uv>1)||p.z<0||p.z>1) return 1;
-    float bias=f.shadow_metadata.w*(1+2*(1-ndotl));
+    // World-space receiver bias (see the HLSL path). Metal matrices index
+    // columns, so rows are gathered component-wise.
+    float4x4 sm=f.shadow_matrices[cascade];
+    const float3 depth_axis=float3(sm[0].z,sm[1].z,sm[2].z);
+    const float depth_per_metre=max(length(depth_axis),0.000001f);
+    const float3 x_axis=float3(sm[0].x,sm[1].x,sm[2].x);
+    const float texel_metres=2.0f*f.shadow_metadata.z/max(length(x_axis),0.000001f);
+    float bias=depth_per_metre*max(0.015f,0.75f*texel_metres);
     float result=0;
     for(int y=-1;y<=1;++y) for(int x=-1;x<=1;++x)
         result += p.z-bias<=shadow_depth(cascade,uv+float2(x,y)*f.shadow_metadata.z,s0,s1,s2,s3,samp) ? 1.0 : 0.0;

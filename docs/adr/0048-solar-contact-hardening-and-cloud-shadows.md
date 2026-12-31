@@ -44,3 +44,14 @@ Medium is budgeted for roughly 0.5 to 1.0 ms extra at the dynamically scaled sce
 ## Validation
 
 Unit tests cover tier budgets, the blocker search covering the maximum penumbra, cascade-independent penumbra size, solar penumbra scaling, deterministic WorldClock advection and wrap, weather validation, clear and overcast coverage endpoints, near-total occlusion at coverage 1 and density 1, low tier cloud disabling, and sky and ground cloud alignment away from the origin. Shader validation and CI must pass for both backend source variants. A native M2 Pro 16 GB capture must confirm the medium GPU-time budget before promotion.
+
+## Amendment: celestial noon shadow visibility
+
+After the engine celestial sun and moon became the directional shadow casters for scenes without an authored directional light, cast shadows at clear Miami noon were still nearly invisible. Three engine causes are fixed together:
+
+- The ray-traced directional shadow hook after the camera depth prepass looked up the shadow light in the authored light list. A zero-environment scene has no authored directional light there, so on ray-tracing-capable devices the hook found nothing. It now uses the runtime light list that includes the celestial sun or moon.
+- The celestial directional light was appended after the authored lights, which are already capped at max_runtime_lights (8). With eight local lights the packed array overflowed and the shaders, which clamp the light count to 8, dropped the sun. The celestial light now takes slot 0, the authored list is trimmed to leave room for it, and both light packing loops clamp to max_runtime_lights. The shadow view is rebuilt from the same list, so the shadowed-light index stays correct (0 for the celestial light).
+- The fallback surface shaders (HLSL and Metal) and the planetary terrain contact shadow used a fixed normalized depth bias of 0.0015, which is about 0.55 to 3.8 m of world depth across the cascade ranges and removed shadows of 1 to 2 m objects. They now use a world-space bias, depth_per_metre * max(0.015, 0.75 * texel_metres), derived from the cascade matrix, in the same form as the GPU PBR receiver-plane bias.
+- The celestial surface sun intensity rises from 4.2 to 5.4 while atmosphere.sun_intensity stays 4.2, so clear noon moves toward a 5-6:1 lit:shadow ratio with bluish sky-lit shadows and the sky brightness does not change.
+
+tests/runtime_celestial_shadow_tests.cpp renders a ground plane and a 1.6 m box at clear noon and checks that lit ground is at least 3:1 brighter than shadowed ground, that the shadow is bluer than the lit ground, and that the sun still lights and shadows the scene when eight point lights are present.
