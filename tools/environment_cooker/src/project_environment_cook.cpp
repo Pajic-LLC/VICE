@@ -102,17 +102,20 @@ ProjectEnvironmentCookResult cook_project_environments(const project::Workspace&
             return result;
         }
 
-        const auto image_path = (asset_root / parsed.source->image_source).lexically_normal();
-        if (!inside_root(image_path, asset_root) || !std::filesystem::is_regular_file(image_path, error) || error) {
-            result.diagnostics = error
-                ? "Could not inspect environment image `" + path_text(image_path) + "`: " + error.message()
-                : "Environment image is outside the project asset root or missing: " + path_text(image_path);
-            return result;
-        }
-        const auto image_bytes = read_bytes(image_path);
-        if (image_bytes.empty()) {
-            result.diagnostics = "Could not read environment image `" + path_text(image_path) + "`.";
-            return result;
+        std::vector<std::byte> image_bytes;
+        if (!parsed.source->image_source.empty()) {
+            const auto image_path = (asset_root / parsed.source->image_source).lexically_normal();
+            if (!inside_root(image_path, asset_root) || !std::filesystem::is_regular_file(image_path, error) || error) {
+                result.diagnostics = error
+                    ? "Could not inspect environment image `" + path_text(image_path) + "`: " + error.message()
+                    : "Environment image is outside the project asset root or missing: " + path_text(image_path);
+                return result;
+            }
+            image_bytes = read_bytes(image_path);
+            if (image_bytes.empty()) {
+                result.diagnostics = "Could not read environment image `" + path_text(image_path) + "`.";
+                return result;
+            }
         }
 
         const auto cooked = environment_cooker::cook(*parsed.source, image_bytes);

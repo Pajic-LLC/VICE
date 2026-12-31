@@ -24,6 +24,9 @@ struct EnvironmentSunDisk {
 
 struct EnvironmentSource {
     render::EnvironmentStableId stable_id{};
+    // Optional for a global environment. An empty path means the file carries
+    // only non-sky fields such as weather; the cooker synthesizes a neutral
+    // panorama so the cooked asset stays valid. Local probes still require one.
     std::filesystem::path image_source;
     render::TextureColorSpace color_space = render::TextureColorSpace::srgb;
     render::EnvironmentScope scope = render::EnvironmentScope::global;
