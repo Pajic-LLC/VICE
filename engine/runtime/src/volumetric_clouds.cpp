@@ -513,16 +513,22 @@ bool RuntimeVolumetricCloudPass::dispatch(
     const bool renderer_history_valid,
     std::string* const diagnostics
 ) {
-    if (state_ == nullptr || !state_->available || !state_->trace_pipeline ||
-        !state_->upsample_pipeline || !state_->constants) {
+    if (state_ == nullptr || !state_->available) {
         set_diagnostics(diagnostics, "Volumetric cloud pass is not ready.");
         return false;
     }
+    // Low tier never creates the raymarch pipelines, constant buffers or
+    // fallback textures, so the non-raymarched path must succeed before the
+    // pipeline readiness check below.
     if (!quality.raymarch) {
         state_->published = false;
         state_->history_valid = false;
         if (diagnostics != nullptr) diagnostics->clear();
         return true;
+    }
+    if (!state_->trace_pipeline || !state_->upsample_pipeline || !state_->constants) {
+        set_diagnostics(diagnostics, "Volumetric cloud pass is not ready.");
+        return false;
     }
     if (!state_->output || !state_->history[0] || !state_->history[1] ||
         !state_->history_depth[0] || !state_->history_depth[1] ||
