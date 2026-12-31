@@ -175,7 +175,7 @@ int main() {
         CHECK(json.find("\"phase_override\":true") != std::string::npos);
     }
 
-    // 6. Developer HUD hotkeys (F10 menu gate + F1..F6/F11/F12 env hotkeys, no gameplay key theft)
+    // 6. Developer HUD hotkeys (F10 menu gate + F1..F6/Shift+M/Shift+R env hotkeys, no gameplay key theft)
     {
         DeveloperHudState hud{true};
         const platform::WindowId win = 1U;
@@ -200,6 +200,22 @@ int main() {
             make_key(platform::Key::f4, true, platform::modifier_mask(platform::Modifier::shift)), win
         );
         CHECK(sf4.consumed && sf4.env_hotkey == DeveloperEnvHotkey::step_forward_fine);
+        const auto shift = platform::modifier_mask(platform::Modifier::shift);
+        const auto moon_key = hud.handle(make_key(platform::Key::m, true, shift), win);
+        CHECK(moon_key.consumed && moon_key.env_hotkey == DeveloperEnvHotkey::step_moon_phase);
+        CHECK(hud.handle(make_key(platform::Key::m, false), win).consumed);
+        const auto reset_key = hud.handle(make_key(platform::Key::r, true, shift), win);
+        CHECK(reset_key.consumed && reset_key.env_hotkey == DeveloperEnvHotkey::reset_env);
+        CHECK(hud.handle(make_key(platform::Key::r, false), win).consumed);
+        for (const auto k : {platform::Key::m, platform::Key::r, platform::Key::f11, platform::Key::f12}) {
+            CHECK(!hud.handle(make_key(k, true), win).consumed);
+            CHECK(!hud.handle(make_key(k, false), win).consumed);
+        }
+        DeveloperHudState closed_hud{true};
+        for (const auto k : {platform::Key::m, platform::Key::r}) {
+            CHECK(!closed_hud.handle(make_key(k, true, shift), win).consumed);
+            CHECK(!closed_hud.handle(make_key(k, false), win).consumed);
+        }
         // Gameplay key 'W' is never consumed even when menu is open
         CHECK(!hud.handle(make_key(platform::Key::w, true), win).consumed);
     }

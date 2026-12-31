@@ -9,6 +9,7 @@
 #include <vice/runtime/package_metadata.hpp>
 #include <vice/runtime/profile.hpp>
 #include <vice/runtime/runtime.hpp>
+#include <vice/runtime/scene.hpp>
 #include <vice/runtime/status.hpp>
 
 #include <cstdint>

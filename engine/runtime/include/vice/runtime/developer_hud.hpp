@@ -103,7 +103,7 @@ struct DeveloperHudSnapshot {
         if constexpr (runtime_environment_debug_compiled) {
             text << "\n-- Env scrubber (F10 menu) --";
             text << "\nF1 Pause  F2 Scale  F3/F4 -/+1h (Shift:15m)";
-            text << "\nF5 Wx preset  F6 Wx cycle  F11 Moon  F12 Reset";
+            text << "\nF5 Wx preset  F6 Wx cycle  Shift+M Moon  Shift+R Reset";
         }
     }
     if(!s.status.empty()) text<<"\n"<<s.status;
@@ -137,7 +137,7 @@ struct DeveloperHudAction {
     std::optional<DeveloperEnvHotkey> env_hotkey=std::nullopt;
 };
 
-// Only developer function keys (F1..F12 when menu open, F10 always) are owned
+// Only developer function keys (F1..F9 plus Shift+M/Shift+R when menu open, F10 always) are owned
 // here. A keydown passed to gameplay remains gameplay-owned until its keyup,
 // even if the developer menu opens in between. No movement, camera, radio,
 // gameplay keys or pad events are swallowed; repeated function keys never
@@ -162,7 +162,8 @@ public:
         const bool shift_only=(key->modifiers&non_shift_modifiers)==0U;
         const bool no_mods=shift_only&&(key->modifiers&shift_mask)==0U;
         const bool is_step_key=(*index==2U||*index==3U); // F3 or F4
-        const bool mods_ok=is_step_key?shift_only:no_mods;
+        const bool is_letter_key=(*index==10U||*index==11U); // Shift+M / Shift+R; avoids macOS F11/F12.
+        const bool mods_ok=is_letter_key?(shift_only&&(key->modifiers&shift_mask)!=0U):(is_step_key?shift_only:no_mods);
         const bool is_menu_key=(*index==9U); // F10
         state.down=true;
         state.developer=mods_ok&&(is_menu_key||(menu_open_&&(runtime_environment_debug_compiled||(*index>=6U&&*index<=8U))));
@@ -202,8 +203,8 @@ private:
         case platform::Key::f8:return 7U;
         case platform::Key::f9:return 8U;
         case platform::Key::f10:return 9U;
-        case platform::Key::f11:return 10U;
-        case platform::Key::f12:return 11U;
+        case platform::Key::m:return 10U;
+        case platform::Key::r:return 11U;
         default:return std::nullopt;
         }
     }
