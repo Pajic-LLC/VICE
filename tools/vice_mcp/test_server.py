@@ -60,5 +60,20 @@ class ViceMcpServerTests(unittest.TestCase):
         self.assertEqual(captured, [["runtime", "env", "/tmp/s", "scale", "600"]])
 
 
+    def test_weather_sim_and_eval_knobs(self) -> None:
+        self.assertEqual(
+            server.build_cli_args("vice_env_weather_sim", {"session": "/tmp/s", "seed": 42, "coastal": 0.85}),
+            ["runtime", "env", "/tmp/s", "weather-sim", "--seed", "42", "--coastal", "0.85"],
+        )
+        self.assertEqual(
+            server.build_cli_args("vice_env_weather_sim", {"session": "/tmp/s", "auto": True}),
+            ["runtime", "env", "/tmp/s", "weather-sim", "auto"],
+        )
+        self.assertEqual(
+            server.build_cli_args("vice_env_eval", {"lat": 25.77, "lon": -80.19, "seed": 42, "coastal": 0.85}),
+            ["runtime", "env-eval", "--lat", "25.77", "--lon", "-80.19", "--seed", "42", "--coastal", "0.85"],
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

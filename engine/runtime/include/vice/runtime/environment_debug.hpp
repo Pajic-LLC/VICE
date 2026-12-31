@@ -2,6 +2,7 @@
 
 #include <vice/runtime/astronomy.hpp>
 #include <vice/runtime/weather.hpp>
+#include <vice/runtime/weather_sim.hpp>
 
 #include <array>
 #include <cstdint>
@@ -84,6 +85,10 @@ struct RuntimeEnvironmentDebugState {
     bool weather_cycle_enabled = false;
     double weather_cycle_period_seconds = 120.0;
     double weather_cycle_elapsed_seconds = 0.0;
+
+    // Weather simulation knobs (optional debug overrides on top of base sim settings)
+    std::optional<std::uint64_t> weather_sim_seed_override;
+    std::optional<float> weather_sim_coastal_override;
 };
 
 // Compact, token-efficient telemetry snapshot for HUD, CLI, MCP, and captures.
@@ -118,12 +123,26 @@ struct RuntimeEnvironmentDebugSnapshot {
     float cloud_coverage = 0.0F;
     float precipitation_mm_h = 0.0F;
     float turbidity = 0.0F;
+
+    RuntimeWeatherSource weather_source = RuntimeWeatherSource::simulation;
+    std::uint64_t weather_sim_seed = default_runtime_weather_sim_seed;
+    float weather_sim_coastal_factor = 0.55F;
+    RuntimeWeatherRegime weather_regime = RuntimeWeatherRegime::fair;
+    float temperature_c = 20.0F;
+    float relative_humidity = 0.5F;
+    float pressure_hpa = 1013.25F;
+    float wind_speed_m_s = 5.0F;
+    float wind_direction_deg = 90.0F;
+    float visibility_m = 20'000.0F;
+    float fog_density = 0.0F;
+    float surface_wetness = 0.0F;
 };
 
 struct RuntimeEnvironmentDebugEvaluation {
     RuntimeCelestialFrame celestial{};
     RuntimeMoonlightFrame moonlight{};
     RuntimeWeatherState weather{};
+    RuntimeWeatherSimState weather_sim{};
     RuntimeEnvironmentDebugSnapshot snapshot{};
     bool weather_overridden = false;
 };
@@ -169,13 +188,19 @@ public:
     bool set_weather_cycle(bool enabled, double period_seconds = 120.0) noexcept;
     void toggle_weather_cycle() noexcept;
     void clear_weather_override() noexcept;
+    bool set_weather_sim_seed(std::uint64_t seed) noexcept;
+    bool set_weather_sim_coastal_factor(float coastal_factor) noexcept;
+    void clear_weather_sim_overrides() noexcept;
 
     // Evaluate effective celestial, moonlight, weather, and compact snapshot.
     [[nodiscard]] RuntimeEnvironmentDebugEvaluation evaluate(
         const RuntimeAstronomySettings& base_astronomy,
         std::uint64_t world_ticks,
         const RuntimeWeatherState& fallback_weather,
-        float camera_altitude_m = 0.0F
+        float camera_altitude_m = 0.0F,
+        const RuntimeWeatherSimSettings& base_weather_sim = {},
+        RuntimeWeatherSource fallback_source = RuntimeWeatherSource::runtime_api,
+        bool simulate_when_no_override = false
     ) const noexcept;
 
     // Load initial debug state from VICE_DEBUG_* environment variables.

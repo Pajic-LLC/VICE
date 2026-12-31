@@ -294,6 +294,12 @@ target_compile_features(vice_runtime_weather_tests PRIVATE cxx_std_23)
 vice_enable_warnings(vice_runtime_weather_tests)
 add_test(NAME vice_runtime_weather_tests COMMAND vice_runtime_weather_tests)
 
+add_executable(vice_runtime_weather_sim_tests runtime_weather_sim_tests.cpp)
+target_link_libraries(vice_runtime_weather_sim_tests PRIVATE VICE::Runtime VICE::World)
+target_compile_features(vice_runtime_weather_sim_tests PRIVATE cxx_std_23)
+vice_enable_warnings(vice_runtime_weather_sim_tests)
+add_test(NAME vice_runtime_weather_sim_tests COMMAND vice_runtime_weather_sim_tests)
+
 add_executable(vice_runtime_atmosphere_tests runtime_atmosphere_tests.cpp)
 target_link_libraries(vice_runtime_atmosphere_tests PRIVATE VICE::Runtime VICE::World)
 target_compile_features(vice_runtime_atmosphere_tests PRIVATE cxx_std_23)

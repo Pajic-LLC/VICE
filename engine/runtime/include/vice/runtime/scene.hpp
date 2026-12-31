@@ -20,6 +20,7 @@
 #include <vice/runtime/visibility.hpp>
 #include <vice/runtime/visual_quality.hpp>
 #include <vice/runtime/weather.hpp>
+#include <vice/runtime/weather_sim.hpp>
 #include <vice/world/world.hpp>
 
 #include <array>
@@ -522,6 +523,14 @@ public:
         std::string* diagnostics = nullptr
     );
     [[nodiscard]] RuntimeWeatherState weather_state() const noexcept;
+    void clear_authored_weather() noexcept;
+    [[nodiscard]] bool set_weather_sim_settings(
+        RuntimeWeatherSimSettings settings,
+        std::string* diagnostics = nullptr
+    );
+    [[nodiscard]] RuntimeWeatherSimSettings weather_sim_settings() const noexcept;
+    [[nodiscard]] RuntimeWeatherSimState last_weather_sim_state() const noexcept;
+    [[nodiscard]] RuntimeWeatherSource last_weather_source() const noexcept;
 
     [[nodiscard]] bool set_vignette(
         float intensity,

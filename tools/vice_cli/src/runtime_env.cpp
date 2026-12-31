@@ -4,6 +4,7 @@
 #include <vice/runtime/environment_debug.hpp>
 #include <vice/world/persistent_id.hpp>
 
+#include <charconv>
 #include <chrono>
 #include <cstdlib>
 #include <filesystem>
@@ -63,6 +64,14 @@ void append_json_string(std::string& output, const std::string_view value) {
     out += data_json;
     out += "}\n";
     return out;
+}
+
+[[nodiscard]] std::optional<std::uint64_t> parse_u64(const std::string_view sv) noexcept {
+    if (sv.empty()) return std::nullopt;
+    std::uint64_t val = 0U;
+    const auto [ptr, ec] = std::from_chars(sv.data(), sv.data() + sv.size(), val);
+    if (ec != std::errc{} || ptr != sv.data() + sv.size()) return std::nullopt;
+    return val;
 }
 
 [[nodiscard]] std::optional<double> parse_number(const std::string_view s) noexcept {
@@ -200,6 +209,43 @@ void append_json_string(std::string& output, const std::string_view value) {
         }
         return "{\"action\":\"weather_cycle\",\"period\":" + std::string{args[1]} + "}";
     }
+    if (sub == "weather-sim") {
+        if (args.size() == 2U && args[1] == "auto") {
+            return "{\"action\":\"weather_sim\",\"auto\":true}";
+        }
+        if (args.size() < 3U || (args.size() % 2U) == 0U) {
+            error = "Usage: weather-sim [--seed <u64>] [--coastal <0..1|auto>] | weather-sim auto";
+            return std::nullopt;
+        }
+        std::string json = "{\"action\":\"weather_sim\"";
+        for (std::size_t i = 1U; i + 1U < args.size(); i += 2U) {
+            const std::string_view flag = args[i];
+            const std::string_view val = args[i + 1U];
+            if (flag == "--seed") {
+                if (!parse_u64(val)) {
+                    error = "Expected unsigned integer for --seed";
+                    return std::nullopt;
+                }
+                json += ",\"seed\":\"" + std::string{val} + "\"";
+            } else if (flag == "--coastal") {
+                if (val == "auto") {
+                    json += ",\"coastal\":-1";
+                } else {
+                    const auto n = parse_number(val);
+                    if (!n || *n < 0.0 || *n > 1.0) {
+                        error = "Expected 0..1 or auto for --coastal";
+                        return std::nullopt;
+                    }
+                    json += ",\"coastal\":" + std::string{val};
+                }
+            } else {
+                error = "Unknown weather-sim flag: " + std::string{flag};
+                return std::nullopt;
+            }
+        }
+        json += "}";
+        return json;
+    }
     error = "Unknown environment subcommand: " + std::string{sub};
     return std::nullopt;
 }
@@ -328,6 +374,23 @@ CommandResult execute_runtime_env_eval(
             if (!n) return {.exit_code = exit_validation, .json = make_envelope("runtime.env.eval", false, {"Invalid --turbidity"}, "null")};
             weather_patch.turbidity = static_cast<float>(*n);
             has_weather_patch = true;
+        } else if (flag == "--seed") {
+            const auto v = require_val(flag);
+            const auto n = v ? parse_u64(*v) : std::nullopt;
+            if (!n || !controller.set_weather_sim_seed(*n)) {
+                return {.exit_code = exit_validation, .json = make_envelope("runtime.env.eval", false, {"Invalid --seed"}, "null")};
+            }
+        } else if (flag == "--coastal") {
+            const auto v = require_val(flag);
+            if (!v) return {.exit_code = exit_usage, .json = make_envelope("runtime.env.eval", false, {"Missing --coastal"}, "null")};
+            if (*v == "auto") {
+                (void)controller.set_weather_sim_coastal_factor(-1.0F);
+            } else {
+                const auto n = parse_number(*v);
+                if (!n || !controller.set_weather_sim_coastal_factor(static_cast<float>(*n))) {
+                    return {.exit_code = exit_validation, .json = make_envelope("runtime.env.eval", false, {"Invalid --coastal"}, "null")};
+                }
+            }
         } else {
             return {.exit_code = exit_usage, .json = make_envelope("runtime.env.eval", false, {"Unknown flag: " + std::string{flag}}, "null")};
         }
@@ -341,7 +404,13 @@ CommandResult execute_runtime_env_eval(
     }
 
     const auto eval = controller.evaluate(
-        astro, 0U, runtime::runtime_weather_preset(runtime::RuntimeWeatherPreset::partly_cloudy)
+        astro,
+        0U,
+        runtime::runtime_weather_preset(runtime::RuntimeWeatherPreset::partly_cloudy),
+        0.0F,
+        runtime::RuntimeWeatherSimSettings{},
+        runtime::RuntimeWeatherSource::simulation,
+        true
     );
     return CommandResult{
         .exit_code = exit_success,

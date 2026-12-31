@@ -95,7 +95,11 @@ struct DeveloperHudSnapshot {
         text<<"  Sun "<<e.sun_elevation_degrees<<"/"<<e.sun_azimuth_degrees<<(e.sun_override?"*":"");
         text<<"\nMoon ph "<<std::setprecision(2)<<e.moon_phase<<" il "<<e.moon_illumination
             <<" el "<<std::setprecision(1)<<e.moon_elevation_degrees
-            <<"  Wx "<<weather_preset_name(e.weather_preset)<<(e.weather_cycle?"(cyc)":"");
+            <<"  Wx ";
+        if(e.weather_override) text<<weather_preset_name(e.weather_preset)<<(e.weather_cycle?"(cyc)":"*");
+        else if(e.weather_source==RuntimeWeatherSource::simulation)
+            text<<"sim("<<weather_regime_name(e.weather_regime)<<") "<<std::setprecision(1)<<e.temperature_c<<"C RH"<<static_cast<int>(e.relative_humidity*100.0F+0.5F)<<"% "<<std::setprecision(0)<<e.pressure_hpa<<"hPa";
+        else text<<weather_source_name(e.weather_source)<<"("<<weather_preset_name(e.weather_preset)<<")";
     }
     if(menu_open) {
         text << "\n-- Internal resolution (cap) --";
