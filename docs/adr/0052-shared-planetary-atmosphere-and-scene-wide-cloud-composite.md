@@ -88,3 +88,11 @@ Clouds are dictated by the weather, so any real-world scenario can be recreated,
 - Each frame, the active global environment's weather preset feeds the same weather frame as `set_weather_state`, unless something has called `set_cloud_weather`, `set_weather_state`, or `set_weather_transition`. Runtime weather calls win over the environment preset.
 - An authored panorama with no weather line keeps the engine default weather (stratocumulus coverage 0.52), which has clouds. Existing panorama-only environments keep their clouds without any game change.
 - Volumetric clouds are skipped only when the raymarch tier is off or the effective weather has no visible cloud coverage. Whether the sky is an authored panorama is not part of the decision. This replaces the #626 rule that skipped clouds under an authored panorama without explicit weather calls.
+
+## Amendment: engine-owned sky, single simulation
+
+The global sky is always owned by the engine's unified physical simulation (sun, moon, atmosphere, stars, volumetric clouds, aerial haze, and procedural sky IBL). Games do not supply their own global sky panorama.
+
+- Global `.venv` assets remain loadable for backward compatibility, and non-sky fields such as `weather` and `aerial_density_per_meter` (plus local reflection probes and `sky_environment` probe matching) continue to apply.
+- Authored global panorama images are ignored for visible sky radiance and global sky IBL, with a one-time deprecation warning on load.
+- Physical moonlight, starlight, sun, and debug overrides always drive the sky, volumetric clouds, and aerial haze. Surface sun/moon directional lighting is suppressed only when the scene authors its own directional light (logged once, preferring the engine celestial light) to avoid double counting.

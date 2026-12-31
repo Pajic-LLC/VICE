@@ -28,3 +28,7 @@ Reviewing lighting across every real-world condition (deep night, dawn, noon, go
 - Engineers and AI agents can inspect any time-of-day, sun, moon, or weather combination in seconds with identical deterministic behavior across interactive play and automated reference captures.
 - Night scenes without authored directional lights receive physically plausible moonlight directional + sky-ambient lighting out of the box.
 - Shipping builds (`-DVICE_SHIPPING_BUILD=ON`) incur zero debug overhead and cannot be mutated by debug environment variables or hotkeys.
+
+## Amendment: engine-owned sky, single simulation
+
+Authored global `.venv` panoramas no longer override visible sky radiance, global sky IBL, or moonlight. The astronomy simulation and debug overrides always drive sun, moon, stars, sky IBL, volumetric clouds, and aerial haze as a single coherent simulation. Global `.venv` panoramas log a one-time deprecation warning while preserving non-sky fields (`weather`, `aerial_density_per_meter`). Surface directional moonlight/sunlight is suppressed only when a scene authors its own directional light (with a one-time warning advising use of the engine celestial light) so directional lighting is never double-counted.
