@@ -238,13 +238,14 @@ bool RuntimeScreenSpaceDiffuseGiPass::initialize(
     trace_desc.source = metal
         ? detail::screen_space_diffuse_gi_metal_source
         : detail::screen_space_diffuse_gi_hlsl_source;
-    trace_desc.resources = detail::screen_space_diffuse_gi_resources;
+    trace_desc.resources = detail::screen_space_diffuse_gi_trace_resources;
     trace_desc.entry_point = "vice_screen_space_diffuse_gi_trace_cs";
     trace_desc.debug_name = "VICE Runtime screen-space diffuse GI trace";
     auto trace_shader = device.create_shader_module(trace_desc);
 
     render::ShaderModuleDesc upsample_desc = trace_desc;
     upsample_desc.entry_point = "vice_screen_space_diffuse_gi_upsample_cs";
+    upsample_desc.resources = detail::screen_space_diffuse_gi_upsample_resources;
     upsample_desc.debug_name = "VICE Runtime screen-space diffuse GI upsample";
     auto upsample_shader = device.create_shader_module(upsample_desc);
 

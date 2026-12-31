@@ -59,7 +59,59 @@ inline constexpr render::ShaderBindingKey screen_space_diffuse_gi_half_depth_out
     .binding = 8U, .space = 0U, .array_element = 0U,
 };
 
-inline constexpr std::array screen_space_diffuse_gi_resources{
+// Each kernel declares only the resources it uses. Metal requires every
+// resource in a pipeline layout to be bound before dispatch, so the trace and
+// upsample pipelines must not share the union of both kernels.
+// Trace: b0, t0-t5, t7, s0, u6, u8.
+inline constexpr std::array screen_space_diffuse_gi_trace_resources{
+    render::ShaderResourceBindingDesc{
+        .register_class = render::ShaderRegisterClass::constant_buffer,
+        .binding = 0U, .space = 0U, .count = 1U, .unbounded = false,
+    },
+    render::ShaderResourceBindingDesc{
+        .register_class = render::ShaderRegisterClass::shader_resource,
+        .binding = 0U, .space = 0U, .count = 1U, .unbounded = false,
+    },
+    render::ShaderResourceBindingDesc{
+        .register_class = render::ShaderRegisterClass::shader_resource,
+        .binding = 1U, .space = 0U, .count = 1U, .unbounded = false,
+    },
+    render::ShaderResourceBindingDesc{
+        .register_class = render::ShaderRegisterClass::shader_resource,
+        .binding = 2U, .space = 0U, .count = 1U, .unbounded = false,
+    },
+    render::ShaderResourceBindingDesc{
+        .register_class = render::ShaderRegisterClass::shader_resource,
+        .binding = 3U, .space = 0U, .count = 1U, .unbounded = false,
+    },
+    render::ShaderResourceBindingDesc{
+        .register_class = render::ShaderRegisterClass::shader_resource,
+        .binding = 4U, .space = 0U, .count = 1U, .unbounded = false,
+    },
+    render::ShaderResourceBindingDesc{
+        .register_class = render::ShaderRegisterClass::shader_resource,
+        .binding = 5U, .space = 0U, .count = 1U, .unbounded = false,
+    },
+    render::ShaderResourceBindingDesc{
+        .register_class = render::ShaderRegisterClass::unordered_access,
+        .binding = 6U, .space = 0U, .count = 1U, .unbounded = false,
+    },
+    render::ShaderResourceBindingDesc{
+        .register_class = render::ShaderRegisterClass::unordered_access,
+        .binding = 8U, .space = 0U, .count = 1U, .unbounded = false,
+    },
+    render::ShaderResourceBindingDesc{
+        .register_class = render::ShaderRegisterClass::shader_resource,
+        .binding = 7U, .space = 0U, .count = 1U, .unbounded = false,
+    },
+    render::ShaderResourceBindingDesc{
+        .register_class = render::ShaderRegisterClass::sampler,
+        .binding = 0U, .space = 0U, .count = 1U, .unbounded = false,
+    },
+};
+
+// Upsample: b0, t0-t5, t9, u6.
+inline constexpr std::array screen_space_diffuse_gi_upsample_resources{
     render::ShaderResourceBindingDesc{
         .register_class = render::ShaderRegisterClass::constant_buffer,
         .binding = 0U, .space = 0U, .count = 1U, .unbounded = false,
@@ -96,19 +148,8 @@ inline constexpr std::array screen_space_diffuse_gi_resources{
         .register_class = render::ShaderRegisterClass::unordered_access,
         .binding = 6U, .space = 0U, .count = 1U, .unbounded = false,
     },
-    render::ShaderResourceBindingDesc{
-        .register_class = render::ShaderRegisterClass::unordered_access,
-        .binding = 8U, .space = 0U, .count = 1U, .unbounded = false,
-    },
-    render::ShaderResourceBindingDesc{
-        .register_class = render::ShaderRegisterClass::shader_resource,
-        .binding = 7U, .space = 0U, .count = 1U, .unbounded = false,
-    },
-    render::ShaderResourceBindingDesc{
-        .register_class = render::ShaderRegisterClass::sampler,
-        .binding = 0U, .space = 0U, .count = 1U, .unbounded = false,
-    },
 };
+
 
 inline constexpr std::string_view screen_space_diffuse_gi_hlsl_source = R"VICE_SSGI_HLSL(// Original VICE screen-space diffuse GI implementation.
 // The trace and resolve kernels share the same source for Metal and D3D12.
