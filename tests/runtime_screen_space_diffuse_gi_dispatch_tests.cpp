@@ -81,6 +81,9 @@ int main() {
                 camera, width, height, quality, frame, frame > 0U, false, 1.0F, 0.0F
             );
             require(constants.has_value(), "SSGI frame constants build");
+            // The scene renderer selects the upload slot for the frame before
+            // encoding it; SSGI skips the frame when the two disagree.
+            render::set_frame_upload_slot(render::frame_upload_slot_for_index(frame));
             require(
                 runtime::runtime_screen_space_diffuse_gi_ring_slot_matches(
                     frame, render::frame_upload_slot()
