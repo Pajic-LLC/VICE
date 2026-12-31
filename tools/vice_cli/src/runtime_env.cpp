@@ -88,7 +88,7 @@ void append_json_string(std::string& output, const std::string_view value) {
     std::string& error
 ) {
     if (args.empty()) {
-        error = "Missing environment subcommand (status|pause|resume|reset|scale|cycle-24h|set-time|step|sun|moon|weather|weather-params|weather-cycle).";
+        error = "Missing environment subcommand (status|pause|resume|reset|scale|cycle-24h|set-time|step|sun|moon|weather|weather-params|weather-cycle|camera).";
         return std::nullopt;
     }
     const std::string_view sub = args[0];
@@ -154,6 +154,17 @@ void append_json_string(std::string& output, const std::string_view value) {
                    ",\"azimuth\":" + std::string{args[3]} + "}";
         }
         error = "Usage: moon <phase_0_to_1> [<elev_deg> <azim_deg>] | moon auto";
+        return std::nullopt;
+    }
+    if (sub == "camera") {
+        if (args.size() == 2U && args[1] == "auto") {
+            return "{\"action\":\"camera\",\"auto\":true}";
+        }
+        if (args.size() == 3U && parse_number(args[1]) && parse_number(args[2])) {
+            return "{\"action\":\"camera\",\"yaw\":" + std::string{args[1]} +
+                   ",\"pitch\":" + std::string{args[2]} + "}";
+        }
+        error = "Usage: camera <yaw_deg> <pitch_deg> | camera auto";
         return std::nullopt;
     }
     if (sub == "weather") {

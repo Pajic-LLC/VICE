@@ -36,3 +36,13 @@ Authored global `.venv` panoramas no longer override visible sky radiance, globa
 ## Amendment: Engine weather simulation controls and telemetry (ADR 0058)
 
 `RuntimeEnvironmentDebugSnapshot` now carries the active weather source (`sim`, `env`, `runtime`, `debug`), simulation seed, effective coastal factor, weather regime, temperature, relative humidity, sea-level pressure, wind speed/direction, visibility, fog density, and surface wetness. `RuntimeEnvironmentDebugController`, `vice runtime env`, `vice runtime env-eval`, and the MCP server expose `weather-sim` / `--seed` / `--coastal` knobs (and `VICE_DEBUG_WEATHER_SEED`, `VICE_DEBUG_WEATHER_COASTAL`) while time scrubbing continuously drives the weather simulation whenever no weather override is active.
+
+## Amendment: debug capture camera orientation
+
+Replay captures could not aim the camera at a chosen sky direction, for example the moon at elevation 45 and azimuth 180. A debug camera orientation override turns the render camera without moving it or changing its lens:
+
+- Environment variable: `VICE_DEBUG_CAMERA_YAW_PITCH_DEG="<yaw_deg> <pitch_deg>"`. Yaw is the compass azimuth used by the sun and moon overrides: 0 = north (-Z), 90 = east (+X), 180 = south (+Z), 270 = west (-X). Pitch is elevation, positive up, clamped to [-90, 90]. Example, looking south and 45 degrees up at the moon: `VICE_DEBUG_CAMERA_YAW_PITCH_DEG="180 45"`.
+- Live dev session: `vice runtime env <session> camera <yaw_deg> <pitch_deg>` aims the camera, and `vice runtime env <session> camera auto` releases it back to the game camera.
+- MCP: `vice_env_camera` with `session`, `yaw`, `pitch`, or `auto: true`.
+
+The override does not activate the environment debug clock, so setting only the camera leaves time, sun, moon and weather exactly as the project defines them. It is read by the player in a development session and by `vice_render_reference`, and it applies on top of `VICE_REFERENCE_FIXED_CAMERA` orientation while keeping that camera's position. Unlike `VICE_REFERENCE_FIXED_CAMERA`, it does not disable exposure adaptation. It compiles out in shipping builds.

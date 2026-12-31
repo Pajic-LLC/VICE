@@ -4264,9 +4264,33 @@ bool RuntimeSceneRenderer::render_legacy(
     }
 
     const auto authored_camera = primary_camera_view(world, aspect);
-    const RuntimeCameraView runtime_camera = authored_camera.has_value()
+    RuntimeCameraView runtime_camera = authored_camera.has_value()
         ? *authored_camera
         : fallback_camera(instances, state_->catalog, aspect);
+    // Debug capture camera orientation. Keeps the camera position and lens and
+    // only turns the view. Yaw is the compass azimuth (0 = north/-Z,
+    // 90 = east/+X, 180 = south/+Z); pitch is elevation, positive up.
+    if (state_->environment_debug != nullptr && state_->environment_debug->camera_override_enabled()) {
+        constexpr float deg_to_rad = 0.017453292519943295F;
+        const float yaw = state_->environment_debug->camera_yaw_degrees() * deg_to_rad;
+        const float pitch = state_->environment_debug->camera_pitch_degrees() * deg_to_rad;
+        const float cos_pitch = std::cos(pitch);
+        const math::Vec3 forward{std::sin(yaw) * cos_pitch, std::sin(pitch), -std::cos(yaw) * cos_pitch};
+        const math::Vec3 up = std::abs(forward.y) > 0.9999F
+            ? math::Vec3{0.0F, 0.0F, forward.y > 0.0F ? 1.0F : -1.0F}
+            : math::Vec3{0.0F, 1.0F, 0.0F};
+        runtime_camera.forward = math::normalize(forward);
+        runtime_camera.up = up;
+        runtime_camera.view_projection = math::multiply(
+            math::perspective_rh_zo(
+                runtime_camera.camera.vertical_fov_radians,
+                runtime_camera.aspect_ratio,
+                runtime_camera.camera.near_plane,
+                runtime_camera.camera.far_plane
+            ),
+            math::look_at_rh(runtime_camera.position, add(runtime_camera.position, runtime_camera.forward), up)
+        );
+    }
     const math::Mat4 unjittered_view_projection = runtime_camera.view_projection;
     const bool scene_needs_upscale =
         metrics.drawable_width != output_metrics.drawable_width ||
