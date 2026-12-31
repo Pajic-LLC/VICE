@@ -54,6 +54,43 @@ jobs:
       - name: Test
         run: ctest --test-dir build -C Release --output-on-failure
 
+      - name: Planetary-terrain headless reference smoke
+        if: runner.os == 'Windows'
+        shell: python
+        run: |
+          import os
+          import subprocess
+          import sys
+          from pathlib import Path
+
+          windows = os.name == "nt"
+          cli = Path("build/tools/vice_cli") / ("Release/vice.exe" if windows else "vice")
+          capture = Path("build/tools/render_reference") / (
+              "Release/vice_render_reference.exe" if windows else "vice_render_reference"
+          )
+          output = Path(os.environ["RUNNER_TEMP"]) / "planetary-terrain-reference-smoke"
+          subprocess.run([
+              sys.executable,
+              "scripts/run_planetary_terrain_benchmark.py",
+              "--vice", str(cli),
+              "--capture", str(capture),
+              "--smoke",
+              "--frames", "4",
+              "--warmup", "0",
+              "--width", "320",
+              "--height", "180",
+              "--output", str(output),
+          ], check=True)
+
+      - name: Verify Metal reference target was built
+        if: runner.os == 'macOS'
+        shell: python
+        run: |
+          from pathlib import Path
+          capture = Path("build/tools/render_reference/vice_render_reference")
+          if not capture.is_file():
+              raise SystemExit(f"Metal reference executable was not built: {capture}")
+
       - name: Verify agent World edit and build workflow
         shell: python
         run: |

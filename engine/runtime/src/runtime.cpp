@@ -2,6 +2,7 @@
 #include <vice/runtime/gameplay_input.hpp>
 #include <vice/runtime/gamepad_input.hpp>
 #include <vice/runtime/runtime.hpp>
+#include <vice/runtime/planetary_terrain_benchmark.hpp>
 #include <vice/presentation/system.hpp>
 #if defined(VICE_RUNTIME_AUTHORED_PHYSICS)
 #include <vice/jobs/jobs.hpp>
@@ -497,6 +498,7 @@ int run_native_game(
     report_sdr_tag();
 
     RuntimeSceneRenderer scene_renderer;
+    PlanetaryTerrainBenchmarkScene planetary_terrain_benchmark;
     std::string scene_diagnostics;
     if (!scene_renderer.initialize(
             *render_device,
@@ -522,6 +524,11 @@ int run_native_game(
     }
     if (!configure_gameplay_renderer(scene_renderer, renderer_config, &scene_diagnostics)) {
         log(LogLevel::error, "VICE Runtime could not configure gameplay rendering: " + scene_diagnostics);
+        return 1;
+    }
+    if (is_planetary_terrain_benchmark_project(runtime_project.manifest) &&
+        !planetary_terrain_benchmark.initialize(*render_device, scene_renderer, &scene_diagnostics)) {
+        log(LogLevel::error, "VICE Runtime could not initialize the planetary terrain benchmark: " + scene_diagnostics);
         return 1;
     }
     log(LogLevel::info, "Presentation profile: " + std::string{review_profile_name(config.review_profile)});
@@ -892,6 +899,10 @@ int run_native_game(
         const bool instrument = hud || trace.is_open();
         const double gpu_start = instrument ? render_device->submitted_gpu_seconds() : 0;
         const auto render_frame=[&] {
+            if (planetary_terrain_benchmark.active() &&
+                !planetary_terrain_benchmark.update(*runtime_project.world, metrics.drawable_height, &scene_diagnostics)) {
+                return false;
+            }
             const auto view=lifecycle.resolve_local_view();
             const ScopedLocalFirstPerson presented(*runtime_project.world,view);
             const ScopedPresentationProxySession cosmetics(*runtime_project.world,context.presentation_proxy_session);
@@ -975,6 +986,7 @@ int run_native_game(
         last_render_seconds
     );
     (void)render_device->wait_idle();
+    planetary_terrain_benchmark.shutdown();
     lifecycle.stop();
     return exit_code;
 }

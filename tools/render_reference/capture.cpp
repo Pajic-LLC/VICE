@@ -9,6 +9,7 @@
 #include <vice/runtime/module_loader.hpp>
 #endif
 #include <vice/runtime/scene.hpp>
+#include <vice/runtime/planetary_terrain_benchmark.hpp>
 #include <vice/world/snapshot_file.hpp>
 
 #include <algorithm>
@@ -27,7 +28,15 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <psapi.h>
+#elif defined(__APPLE__)
 #include <sys/resource.h>
+#endif
 #include <vector>
 
 namespace {
@@ -54,6 +63,25 @@ float decimal(std::string_view text) {
     require((stream >> std::noskipws >> value) && stream.peek() == std::char_traits<char>::eof() &&
         std::isfinite(value), "Invalid decimal argument");
     return value;
+}
+
+std::uint64_t process_peak_rss_bytes() {
+#if defined(_WIN32)
+    PROCESS_MEMORY_COUNTERS_EX counters{};
+    counters.cb = sizeof(counters);
+    require(GetProcessMemoryInfo(
+        GetCurrentProcess(),
+        reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&counters),
+        sizeof(counters)
+    ) != 0, "Could not measure process peak working set");
+    return static_cast<std::uint64_t>(counters.PeakWorkingSetSize);
+#elif defined(__APPLE__)
+    rusage usage{};
+    require(getrusage(RUSAGE_SELF, &usage) == 0, "Could not measure process memory");
+    return static_cast<std::uint64_t>(usage.ru_maxrss);
+#else
+    return 0U;
+#endif
 }
 
 struct FixedCamera {
@@ -213,8 +241,8 @@ int capture(char** argv, bool timing_only, bool gameplay) {
     if (const auto* value = std::getenv("VICE_REFERENCE_FIXED_CAMERA"))
         fixed_camera = parse_camera(value);
     if (const auto* file = std::getenv("VICE_REFERENCE_CAMERA_LIST")) {
-        require(!fixed_camera && count > 0 && !timing_only,
-                "A camera list requires readback frames and no fixed camera override");
+        require(!fixed_camera && count > 0,
+                "A camera list requires frames and no fixed camera override");
         std::ifstream input{file};
         require(input.good(), "Cannot open reference camera list");
         for (std::string line; std::getline(input, line);) {
@@ -256,8 +284,16 @@ int capture(char** argv, bool timing_only, bool gameplay) {
     const auto object_pose = object ? world.spatial_state(*object) : std::optional<world::SpatialState>{};
     require(!probe_object || object_pose.has_value(), "Invalid probe object");
     auto device = render::Device::create();
-    require(device != nullptr && device->backend() == render::Backend::metal,
-        "Native capture requires Metal");
+    require(device != nullptr, "Could not create a native render device");
+#if defined(_WIN32)
+    require(device->backend() == render::Backend::direct3d12,
+        "Windows reference capture requires the Direct3D 12 backend");
+#elif defined(__APPLE__)
+    require(device->backend() == render::Backend::metal,
+        "macOS reference capture requires the Metal backend");
+#else
+    throw std::runtime_error("Reference capture is supported only on macOS Metal and Windows Direct3D 12");
+#endif
     auto target = device->create_texture({
         .width = width,
         .height = height,
@@ -293,6 +329,11 @@ int capture(char** argv, bool timing_only, bool gameplay) {
     if (!renderer.initialize(*device, target->format(), loaded.project->cooked_content_root, &diagnostics) ||
         !runtime::configure_gameplay_renderer(renderer, presentation, &diagnostics)) {
         throw std::runtime_error(diagnostics);
+    }
+    runtime::PlanetaryTerrainBenchmarkScene planetary_benchmark;
+    if (runtime::is_planetary_terrain_benchmark_project(loaded.project->manifest) &&
+        !planetary_benchmark.initialize(*device, renderer, &diagnostics)) {
+        throw std::runtime_error("Could not initialize planetary terrain benchmark: " + diagnostics);
     }
     // Static radiometric fixtures calibrate against a display transform with no
     // post effects. Gameplay evidence retains the native player's defaults.
@@ -352,8 +393,15 @@ int capture(char** argv, bool timing_only, bool gameplay) {
     require(!gameplay, "This VICE build has no authored gameplay physics");
 #endif
     const auto draw = [&] {
-        if (!fixed_camera) {
+        const auto render_scene = [&] {
+            if (planetary_benchmark.active() &&
+                !planetary_benchmark.update(world, height, &diagnostics)) {
+                throw std::runtime_error(diagnostics);
+            }
             require(renderer.render_offscreen(world, *target, clear_color, &diagnostics), diagnostics);
+        };
+        if (!fixed_camera) {
+            render_scene();
             return;
         }
         const auto previous_pose = world.spatial_state(*camera);
@@ -370,7 +418,16 @@ int capture(char** argv, bool timing_only, bool gameplay) {
         require(world.set_spatial_state(*camera, pose) &&
                 world.set_authored_transform(*camera, transform) &&
                 world.set_camera(*camera, lens), "Could not set fixed capture camera");
-        const bool rendered = renderer.render_offscreen(world, *target, clear_color, &diagnostics);
+        bool rendered = false;
+        try {
+            render_scene();
+            rendered = true;
+        } catch (...) {
+            (void)world.set_spatial_state(*camera, *previous_pose);
+            (void)world.set_authored_transform(*camera, *previous_transform);
+            (void)world.set_camera(*camera, *previous_lens);
+            throw;
+        }
         require(world.set_spatial_state(*camera, *previous_pose) &&
                 world.set_authored_transform(*camera, *previous_transform) &&
                 world.set_camera(*camera, *previous_lens), "Could not restore gameplay camera");
@@ -391,13 +448,14 @@ int capture(char** argv, bool timing_only, bool gameplay) {
         require(legacy_stats.good(), "Could not open the legacy forward profile");
         legacy_stats << "frame,mesh,material,material_version,index_count,masked,starts_masked_run\n";
     }
-    stats << "frame,render_ms,metal_allocated_bytes,process_peak_rss_bytes,shadow_ray,gi_active,gi_fallback,"
+    stats << "frame,render_ms,metal_allocated_bytes,device_allocated_bytes,process_peak_rss_bytes,shadow_ray,gi_active,gi_fallback,"
         "residency_ms,prepare_ms,encode_ms,submit_ms,gpu_ms,"
         "geometry_bytes,texture_bytes,geometry_resources,texture_resources,ray_scene_bytes,ray_instances,game_update_ms,camera_x,camera_y,camera_z,world_ticks,"
         "resident_instances,virtual_instances,cluster_candidates,legacy_color_draws,hiz_used,frustum_survivors,hiz_survivors,"
         "blas_builds,blas_refits,tlas_builds,tlas_refits,tlas_reuses,"
         "resident_objects,frustum_objects,hiz_objects,shadow_cascades_rendered,shadow_cascades_reused,point_faces_rendered,point_faces_reused,"
-        "camera_qx,camera_qy,camera_qz,camera_qw,camera_sky,presentation_profile\n";
+        "camera_qx,camera_qy,camera_qz,camera_qw,camera_sky,presentation_profile,"
+        "effective_quality_tier,ssr_enabled,ssgi_enabled,volumetric_clouds\n";
     const char* realtime_setting = std::getenv("VICE_REFERENCE_REALTIME_SECONDS");
     const unsigned seconds = realtime_setting ? number<unsigned>(realtime_setting) : 0U;
     require(!realtime_setting || (gameplay && !timing_only && seconds>=1U && seconds<=120U),
@@ -443,14 +501,14 @@ int capture(char** argv, bool timing_only, bool gameplay) {
         draw();
         const auto elapsed = std::chrono::duration<double, std::milli>(
             std::chrono::steady_clock::now() - start).count();
-        rusage usage{};
-        require(getrusage(RUSAGE_SELF, &usage) == 0, "Could not measure process memory");
+        const auto peak_rss_bytes = process_peak_rss_bytes();
+        const auto device_allocated_bytes = device->allocated_memory_bytes();
         const auto shadow = renderer.directional_shadow_telemetry();
         const auto gi = runtime::runtime_ray_diffuse_gi_telemetry(renderer);
         const auto profile = renderer.frame_profile();
         const auto ray_scene = renderer.ray_tracing_telemetry();
-        stats << i << ',' << elapsed << ',' << device->allocated_memory_bytes() << ',' <<
-            usage.ru_maxrss << ',' << (shadow.active_path == runtime::RuntimeDirectionalShadowPath::ray_traced)
+        stats << i << ',' << elapsed << ',' << device_allocated_bytes << ',' << device_allocated_bytes << ',' <<
+            peak_rss_bytes << ',' << (shadow.active_path == runtime::RuntimeDirectionalShadowPath::ray_traced)
             << ',' << gi.active << ',' << static_cast<unsigned>(gi.fallback_reason)
             << ',' << profile.residency_seconds * 1000 << ',' << profile.prepare_seconds * 1000
             << ',' << profile.encode_seconds * 1000 << ',' << profile.submit_seconds * 1000
@@ -482,7 +540,11 @@ int capture(char** argv, bool timing_only, bool gameplay) {
             << ',' << profile.point_shadow_faces_rendered << ',' << profile.point_shadow_faces_reused
             << ',' << rotation.x << ',' << rotation.y << ',' << rotation.z << ',' << rotation.w
             << ',' << (sky ? sky->value.to_string() : std::string{})
-            << ',' << runtime::review_profile_name(presentation.review_profile) << '\n';
+            << ',' << runtime::review_profile_name(presentation.review_profile)
+            << ',' << runtime::render_quality_tier_name(renderer.visual_quality().tier)
+            << ',' << renderer.render_diagnostics().screen_space_reflections
+            << ',' << renderer.render_diagnostics().screen_space_diffuse_gi
+            << ',' << renderer.visual_quality().volumetric_clouds << '\n';
         if (profile_legacy_forward) {
             for (const auto& submission : renderer.legacy_forward_profile()) {
                 legacy_stats << i << ',' << submission.mesh.value.to_string()
@@ -532,6 +594,7 @@ int capture(char** argv, bool timing_only, bool gameplay) {
         require(world::save_world_snapshot(directory/"final.vworldc", world.snapshot(),
                                            &diagnostics), diagnostics);
     }
+    planetary_benchmark.shutdown();
     return 0;
 }
 

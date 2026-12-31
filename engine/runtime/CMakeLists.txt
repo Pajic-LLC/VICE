@@ -7,6 +7,7 @@ add_library(
     src/planetary_terrain_gpu.cpp
     src/planetary_terrain_renderer.cpp
     src/planetary_terrain_world.cpp
+    src/planetary_terrain_benchmark.cpp
     src/dade.cpp
     src/directional_ray_shadow.cpp
     src/environment_pipeline.cpp
