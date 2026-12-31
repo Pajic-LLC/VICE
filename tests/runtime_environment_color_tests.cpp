@@ -232,12 +232,16 @@ kernel void witness(texture2d<float> irr [[texture(0)]],texture2d<float> spec [[
     }
 }
 
-float expected_display(float linear) {
+std::array<float, 3> expected_display_rgb(const RGBA& linear) {
     const auto graded = vice::runtime::apply_runtime_color_grade(
-        {linear, linear, linear}, vice::runtime::default_runtime_color_grade()
+        {linear[0], linear[1], linear[2]}, vice::runtime::default_runtime_color_grade()
     );
     const auto mapped = vice::runtime::apply_runtime_filmic_tonemap(graded);
-    return vice::runtime::runtime_linear_to_srgb_channel(mapped.x);
+    return {
+        vice::runtime::runtime_linear_to_srgb_channel(mapped.x),
+        vice::runtime::runtime_linear_to_srgb_channel(mapped.y),
+        vice::runtime::runtime_linear_to_srgb_channel(mapped.z),
+    };
 }
 
 void native_tone_map(Device& device,const std::filesystem::path& root) {
@@ -281,13 +285,18 @@ kernel void witness(texture2d<float,access::read> hdr [[texture(0)]],
 )";
     const std::array textures{raw,output.get()};
     const auto observed=native_probe<2>(device,msl,hlsl,resources,textures,nullptr);
+    // Global sky is owned by the engine's physical sky simulation; an authored
+    // panorama does not override the HDR sky output.
+    const auto expected_sdr = expected_display_rgb(observed[0]);
     for(std::size_t i=0;i<3U;++i) {
-        require(std::abs(observed[0][i]-gray)<.006F,"real authored neutral sky preserves gray HDR radiance");
-        require(std::abs(observed[1][i]-expected_display(observed[0][i]))<1.6F/255.F,
+        require(std::isfinite(observed[0][i]) && observed[0][i]>=0.F,
+            "engine-owned physical sky produces finite non-negative HDR radiance");
+        require(std::abs(observed[1][i]-expected_sdr[i])<1.6F/255.F,
             "actual terminal ACES-fit plus exactly one sRGB OETF into UNORM");
     }
     require(std::abs(observed[1][3]-1.F)<.001F,"opaque SDR target");
-    std::cout << "Native actual gray HDR " << observed[0][0] << " -> SDR code " << observed[1][0] << '\n';
+    std::cout << "Native engine sky HDR (" << observed[0][0] << "," << observed[0][1] << "," << observed[0][2]
+              << ") -> SDR (" << observed[1][0] << "," << observed[1][1] << "," << observed[1][2] << ")\n";
 }
 #endif
 } // namespace

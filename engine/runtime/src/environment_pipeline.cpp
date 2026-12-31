@@ -1,10 +1,12 @@
 #include "environment_pipeline.hpp"
 #include "procedural_sky_ibl.hpp"
 
+#include <vice/core/log.hpp>
 #include <vice/render/environment_asset.hpp>
 #include <vice/world/persistent_id.hpp>
 
 #include <algorithm>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
@@ -75,8 +77,8 @@ struct RuntimeEnvironment::State {
     std::vector<EnvironmentGpu> environments;
     std::unique_ptr<render::Sampler> sampler;
     std::optional<std::size_t> global_index;
+    std::optional<std::size_t> procedural_index;
     render::Device* device = nullptr;
-    bool procedural_global = false;
     std::uint64_t procedural_fingerprint = 0U;
     ProceduralSkyIblDesc procedural_desc{};
 
@@ -133,8 +135,8 @@ bool RuntimeEnvironment::upload_procedural_maps(
     const ProceduralSkyIblMaps& maps,
     const bool create_textures
 ) {
-    if (state_ == nullptr || state_->device == nullptr || !state_->global_index.has_value()) return false;
-    auto& gpu = state_->environments[*state_->global_index];
+    if (state_ == nullptr || state_->device == nullptr || !state_->procedural_index.has_value()) return false;
+    auto& gpu = state_->environments[*state_->procedural_index];
     if (create_textures) {
         gpu.irradiance = create_rgba16f_texture(
             *state_->device, maps.desc.irradiance_width, maps.desc.irradiance_height, 1U,
@@ -193,8 +195,10 @@ bool RuntimeEnvironment::install_procedural_sky(
     gpu.max_specular_lod = static_cast<float>(maps.desc.specular_mip_levels - 1U);
     gpu.authored = false;
     state_->environments.push_back(std::move(gpu));
-    state_->global_index = state_->environments.size() - 1U;
-    state_->procedural_global = true;
+    state_->procedural_index = state_->environments.size() - 1U;
+    if (!state_->global_index.has_value()) {
+        state_->global_index = state_->procedural_index;
+    }
     if (!upload_procedural_maps(maps, true)) {
         return fail("Could not upload Runtime procedural sky IBL.");
     }
@@ -315,13 +319,26 @@ bool RuntimeEnvironment::initialize(
         gpu.rotation_radians = asset.rotation_radians;
         gpu.max_specular_lod = static_cast<float>(asset.specular_mip_levels - 1U);
         gpu.authored = true;
-        if (gpu.scope == render::EnvironmentScope::global && !state_->global_index)
-            state_->global_index = state_->environments.size();
+        if (gpu.scope == render::EnvironmentScope::global) {
+            static std::atomic<bool> panorama_deprecation_logged{false};
+            if (!panorama_deprecation_logged.exchange(true, std::memory_order_relaxed)) {
+                core::log(
+                    core::LogLevel::warning,
+                    "VICE Runtime: authored global .venv panorama image in '" +
+                        path.generic_string() +
+                        "' is deprecated and ignored for sky radiance and sky IBL; "
+                        "the engine's physical sky simulation owns the sky. "
+                        "Non-sky fields (such as weather and aerial density) still apply."
+                );
+            }
+            if (!state_->global_index) {
+                state_->global_index = state_->environments.size();
+            }
+        }
         state_->environments.push_back(std::move(gpu));
     }
 
-    if (!state_->global_index.has_value() &&
-        !install_procedural_sky(RuntimeAtmosphereFrame{}, diagnostics)) {
+    if (!install_procedural_sky(RuntimeAtmosphereFrame{}, diagnostics)) {
         return false;
     }
 
@@ -341,6 +358,11 @@ RuntimeEnvironmentBinding RuntimeEnvironment::binding(const world::ResourceId re
     return found == state_->environments.end() ? RuntimeEnvironmentBinding{} : state_->make_binding(*found);
 }
 
+RuntimeEnvironmentBinding RuntimeEnvironment::procedural_sky_binding() const noexcept {
+    if (state_ == nullptr || !state_->procedural_index.has_value()) return {};
+    return state_->make_binding(state_->environments[*state_->procedural_index]);
+}
+
 bool RuntimeEnvironment::sync_procedural_sky(
     const RuntimeAtmosphereFrame& atmosphere,
     std::string* const diagnostics
@@ -350,7 +372,7 @@ bool RuntimeEnvironment::sync_procedural_sky(
         return false;
     };
     if (state_ == nullptr) return fail("Runtime environment state is unavailable.");
-    if (!state_->procedural_global) {
+    if (!state_->procedural_index.has_value()) {
         if (diagnostics != nullptr) diagnostics->clear();
         return true;
     }

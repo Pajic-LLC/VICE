@@ -4237,19 +4237,23 @@ bool RuntimeSceneRenderer::render_legacy(
         }
     }
     state_->previous_camera_lens = runtime_camera.camera;
-    auto global_environment = state_->environment.binding();
+    // Global .venv assets remain loadable for non-sky metadata (weather preset,
+    // aerial density, and reflection-probe sky_environment matching). Visible sky
+    // radiance and sky IBL always come from the engine's physical sky simulation.
+    auto environment_profile = state_->environment.binding();
     if (camera_entity) {
         if (const auto sky = world.resource_reference(*camera_entity, world::ResourceRole::sky_environment)) {
-            global_environment = state_->environment.binding(*sky);
-            if (!global_environment.available || global_environment.scope != render::EnvironmentScope::global) {
+            environment_profile = state_->environment.binding(*sky);
+            if (!environment_profile.available || environment_profile.scope != render::EnvironmentScope::global) {
                 set_diagnostics(diagnostics, "Runtime camera references a missing or non-global sky environment.");
                 return false;
             }
         }
     }
-    if (global_environment.resource_id != state_->previous_sky) {
+    const world::ResourceId sky_profile_id = environment_profile.resource_id;
+    if (sky_profile_id != state_->previous_sky) {
         state_->temporal_history.reset();
-        state_->previous_sky = global_environment.resource_id;
+        state_->previous_sky = sky_profile_id;
     }
     const auto* local_view=ScopedLocalFirstPerson::current(world,runtime_camera.entity);
     const auto local_viewer=local_view ? std::optional<world::PersistentId>{local_view->viewer} : std::nullopt;
@@ -4326,10 +4330,10 @@ bool RuntimeSceneRenderer::render_legacy(
     // Precedence: debug weather override, then runtime weather API, then the
     // environment preset, then the engine default. The debug override below
     // replaces this frame when it is active.
-    if (!state_->weather_authored && global_environment.weather_preset &&
-        *global_environment.weather_preset < render::environment_weather_preset_count) {
+    if (!state_->weather_authored && environment_profile.weather_preset &&
+        *environment_profile.weather_preset < render::environment_weather_preset_count) {
         const RuntimeWeatherState environment_weather = runtime_weather_preset(
-            static_cast<RuntimeWeatherPreset>(*global_environment.weather_preset)
+            static_cast<RuntimeWeatherPreset>(*environment_profile.weather_preset)
         );
         weather_frame = make_runtime_weather_frame(
             RuntimeWeatherTransition{
@@ -4401,11 +4405,20 @@ bool RuntimeSceneRenderer::render_legacy(
             return light.light.enabled && light.light.type == world::LightType::directional &&
                    light.light.intensity > 0.0F;
         });
-    // The simulation clock owns the default solar ephemeris. An authored
-    // directional light remains authoritative, and an authored HDR sky remains
-    // the only sky source. At night, when the sun is below the horizon and
-    // moonlight is active, feed physically plausible moonlight as directional light.
-    if (!global_environment.authored && !has_authored_directional) {
+    // The engine's astronomy simulation owns the sky, sun, and moon. Surface
+    // sun/moon directional lighting is suppressed only when the scene authors
+    // its own directional light, to avoid double counting.
+    if (has_authored_directional) {
+        static std::atomic<bool> authored_directional_logged{false};
+        if (!authored_directional_logged.exchange(true, std::memory_order_relaxed)) {
+            core::log(
+                core::LogLevel::warning,
+                "VICE Runtime: scene authored a directional light; suppressing engine "
+                "celestial sun/moon directional light on surfaces to avoid double counting. "
+                "Prefer the engine's celestial simulation light."
+            );
+        }
+    } else {
         RuntimeAtmosphereSettings planetary_atmosphere_settings;
         planetary_atmosphere_settings.planetary_radius_m =
             static_cast<float>(state_->astronomy_settings.planetary_radius_m);
@@ -4462,7 +4475,7 @@ bool RuntimeSceneRenderer::render_legacy(
             });
         }
     }
-    auto atmosphere = runtime_atmosphere_frame(runtime_lights);
+    auto atmosphere = runtime_atmosphere_frame(authored_lights);
     const RuntimeCloudWeatherSettings weather_cloud_settings =
         runtime_cloud_settings_from_weather_state(weather_frame.state);
     // Integrate wind over WorldClock deltas so wind changes never teleport
@@ -4489,42 +4502,30 @@ bool RuntimeSceneRenderer::render_legacy(
     atmosphere.settings.planetary_radius_m = static_cast<float>(state_->astronomy_settings.planetary_radius_m);
     atmosphere.settings.rayleigh_scale_height_m =
         static_cast<float>(state_->astronomy_settings.atmospheric_scale_height_m);
-    if (!global_environment.authored && !has_authored_directional) {
+    if (!has_authored_directional) {
         // Preserve the ephemeris for the visible sky even while the direct
         // world-light component is disabled below the local planetary limb.
         atmosphere.sun_direction = celestial.sun_direction;
         atmosphere.sun_color = {1.0F, 0.952381F, 0.880952F};
         atmosphere.sun_intensity = 4.2F;
     }
-    if (!global_environment.authored) {
-        atmosphere.moon_direction = moonlight.direction;
-        atmosphere.moon_color = moonlight.color;
-        atmosphere.moon_direct_intensity = moonlight.direct_intensity;
-        atmosphere.moon_ambient_intensity = moonlight.ambient_intensity;
-    }
-    // The camera's resolved global sky, never a local reflection volume, owns transport.
-    if (global_environment.authored && global_environment.aerial_density_per_meter)
-        atmosphere.settings.aerial_density = *global_environment.aerial_density_per_meter;
+    // Physical moonlight always feeds the sky, volumetric clouds, and aerial haze.
+    atmosphere.moon_direction = moonlight.direction;
+    atmosphere.moon_color = moonlight.color;
+    atmosphere.moon_direct_intensity = moonlight.direct_intensity;
+    atmosphere.moon_ambient_intensity = moonlight.ambient_intensity;
+    // The camera's resolved global environment profile may still specify aerial density.
+    if (environment_profile.aerial_density_per_meter)
+        atmosphere.settings.aerial_density = *environment_profile.aerial_density_per_meter;
     atmosphere.settings.mie_strength *= 1.0F + weather_frame.haze * 0.85F;
     atmosphere.settings.aerial_density *= 1.0F + weather_frame.haze * 2.5F;
-    if (global_environment.authored && std::none_of(runtime_lights.begin(), runtime_lights.end(),
-            [](const RuntimeLight& light) {
-                return light.light.enabled && light.light.type == world::LightType::directional &&
-                       light.light.intensity > 0.0F;
-            })) {
-        // A panorama is authoritative at night. The procedural fallback sun
-        // is reserved for worlds without an authored sky.
-        atmosphere.sun_intensity = 0.0F;
-    }
     const float camera_altitude_m = static_cast<float>(std::max(
         camera_global_position.y - static_cast<double>(atmosphere.settings.fog_base_height), 0.0
     ));
     if (!state_->environment.sync_procedural_sky(atmosphere, diagnostics)) {
         return false;
     }
-    if (!global_environment.authored) {
-        global_environment = state_->environment.binding();
-    }
+    const auto global_environment = state_->environment.procedural_sky_binding();
     const float sun_altitude_radians = std::asin(std::clamp(
         atmosphere.sun_direction.y, -1.0F, 1.0F
     ));
@@ -4578,7 +4579,7 @@ bool RuntimeSceneRenderer::render_legacy(
     auto& reflection_probes = resident_scene.reflection_probes;
     std::erase_if(reflection_probes, [&](const RuntimeReflectionProbe& probe) {
         return !render_diagnostics_.local_reflection_probes ||
-            (probe.sky_environment && *probe.sky_environment != global_environment.resource_id);
+            (probe.sky_environment && *probe.sky_environment != sky_profile_id);
     });
     for (const auto& probe : reflection_probes) {
         const auto binding = state_->environment.binding(probe.environment);
@@ -6101,8 +6102,8 @@ bool RuntimeSceneRenderer::render_legacy(
         .sun_intensity = atmosphere.sun_intensity,
         .moon_direction = atmosphere.moon_direction,
         .moon_color = atmosphere.moon_color,
-        .moon_direct_intensity = global_environment.authored ? 0.0F : atmosphere.moon_direct_intensity,
-        .moon_ambient_intensity = global_environment.authored ? 0.0F : atmosphere.moon_ambient_intensity,
+        .moon_direct_intensity = atmosphere.moon_direct_intensity,
+        .moon_ambient_intensity = atmosphere.moon_ambient_intensity,
         .tan_half_fov = std::tan(runtime_camera.camera.vertical_fov_radians * 0.5F),
         .aspect_ratio = runtime_camera.aspect_ratio,
         .near_plane = runtime_camera.camera.near_plane,
@@ -6280,8 +6281,8 @@ bool RuntimeSceneRenderer::render_legacy(
     sky_constants.ground_albedo[1] = atmosphere.settings.ground_albedo.y;
     sky_constants.ground_albedo[2] = atmosphere.settings.ground_albedo.z;
     sky_constants.ground_albedo[3] = 1.0F;
-    sky_constants.background_parameters[0] = global_environment.rotation_radians;
-    sky_constants.background_parameters[1] = global_environment.background_intensity;
+    sky_constants.background_parameters[0] = 0.0F;
+    sky_constants.background_parameters[1] = 0.0F;
     // Compute these once per frame. The sky shader only receives two scalar
     // terms, avoiding per-pixel exponentials or any additional GPU passes.
     sky_constants.background_parameters[2] =
@@ -6292,14 +6293,13 @@ bool RuntimeSceneRenderer::render_legacy(
     sky_constants.celestial_moon_direction_illumination[0] = celestial.moon_direction.x;
     sky_constants.celestial_moon_direction_illumination[1] = celestial.moon_direction.y;
     sky_constants.celestial_moon_direction_illumination[2] = celestial.moon_direction.z;
-    sky_constants.celestial_moon_direction_illumination[3] =
-        global_environment.authored ? 0.0F : celestial.moon_illumination;
+    sky_constants.celestial_moon_direction_illumination[3] = celestial.moon_illumination;
     sky_constants.celestial_star_transform[0] = celestial.sin_latitude;
     sky_constants.celestial_star_transform[1] = celestial.cos_latitude;
     sky_constants.celestial_star_transform[2] = celestial.sin_local_sidereal;
     sky_constants.celestial_star_transform[3] = celestial.cos_local_sidereal;
     sky_constants.celestial_parameters[0] = celestial.moon_angular_radius_radians;
-    sky_constants.celestial_parameters[1] = global_environment.authored ? 0.0F : celestial.star_visibility;
+    sky_constants.celestial_parameters[1] = celestial.star_visibility;
     sky_constants.cloud_layer_parameters[0] = cloud_shadow_frame.coverage;
     sky_constants.cloud_layer_parameters[1] = cloud_shadow_frame.fade;
     sky_constants.cloud_layer_parameters[2] = cloud_shadow_frame.cloud_height_m;
@@ -6328,8 +6328,8 @@ bool RuntimeSceneRenderer::render_legacy(
         return false;
     }
 
-    const bool show_panorama = global_environment.background_intensity > 0.0F;
-    const auto& sky_pipeline = show_panorama ? state_->panorama_pipeline : state_->sky_pipeline;
+    // The engine's physical sky simulation always owns the visible sky.
+    const auto& sky_pipeline = state_->sky_pipeline;
     render::RenderPassDesc sky_pass;
     // Alpha starts at zero and accumulates only blended scene coverage.
     sky_pass.clear_color = render::Color{clear_color.red, clear_color.green, clear_color.blue, 0.0F};
@@ -6368,10 +6368,7 @@ bool RuntimeSceneRenderer::render_legacy(
             detail::sky_atmosphere_multiscatter_binding,
             atmosphere_gpu.multiscatter != nullptr ? *atmosphere_gpu.multiscatter : *global_environment.irradiance
         ) ||
-        (show_panorama &&
-            (global_environment.specular == nullptr || global_environment.sampler == nullptr ||
-             !commands->set_graphics_texture(detail::sky_background_texture_binding, *global_environment.specular) ||
-             !commands->set_graphics_sampler(detail::sky_background_sampler_binding, *global_environment.sampler))) ||
+
         (lighting_view_ == RuntimeLightingView::beauty && !commands->draw(3U)) ||
         !commands->end_render_pass()) {
         set_diagnostics(diagnostics, "VICE Runtime could not execute the HDR sky/atmosphere pass.");

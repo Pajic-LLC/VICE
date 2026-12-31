@@ -30,8 +30,9 @@ struct RuntimeEnvironmentBinding {
     float rotation_radians = 0.0F;
     float max_specular_lod = 0.0F;
     bool available = false;
-    // Cooked `.venvc` skies own night lighting, aerial density, and panorama
-    // backgrounds. The runtime procedural fallback supplies IBL only.
+    // True when loaded from a cooked `.venvc` asset. Global sky radiance and
+    // sky IBL are always owned by the engine's procedural sky simulation; global
+    // authored assets supply metadata (such as weather and aerial density) only.
     bool authored = false;
 };
 
@@ -53,9 +54,10 @@ public:
 
     [[nodiscard]] RuntimeEnvironmentBinding binding() const noexcept;
     [[nodiscard]] RuntimeEnvironmentBinding binding(world::ResourceId resource_id) const noexcept;
+    [[nodiscard]] RuntimeEnvironmentBinding procedural_sky_binding() const noexcept;
 
-    // Rebuilds the procedural sky IBL when no cooked global environment exists
-    // and the atmosphere lighting state has changed.
+    // Rebuilds the engine-owned procedural sky IBL whenever the atmosphere
+    // lighting state has changed.
     [[nodiscard]] bool sync_procedural_sky(
         const RuntimeAtmosphereFrame& atmosphere,
         std::string* diagnostics = nullptr

@@ -540,7 +540,9 @@ float3 vice_cloud_scatter(
                 single_scattering * sun_color * sun_intensity *
                     (1.0 - air_transmittance) * solar_visibility +
                 multiple * sun_color * (1.0 - air_transmittance) * sun_intensity * solar_visibility;
-            accumulated = accumulated * air_transmittance + in_scattering * opacity;
+            const float3 lunar_in_scattering =
+                moon_color * moon_ambient_intensity * (1.0 - air_transmittance) * (1.0 - daylight_factor);
+            accumulated = accumulated * air_transmittance + (in_scattering + lunar_in_scattering) * opacity;
         } else {
             const float mean_altitude = 0.5 * (camera_altitude + point_altitude);
             const float rayleigh_density = exp(-mean_altitude / 8500.0);
@@ -564,7 +566,10 @@ float3 vice_cloud_scatter(
                 max(extinction, float3(1.0e-8, 1.0e-8, 1.0e-8));
             const float3 air_in_scattering = air_source * (1.0 - air_transmittance) *
                 solar_visibility * opacity;
-            accumulated = accumulated * air_transmittance + air_in_scattering;
+            const float3 lunar_in_scattering =
+                moon_color * moon_ambient_intensity * (1.0 - air_transmittance) *
+                (1.0 - daylight_factor) * opacity;
+            accumulated = accumulated * air_transmittance + air_in_scattering + lunar_in_scattering;
         }
     } else {
         const float aerial = exp(-haze * max(ray_end, 0.0) * 0.0000012);
@@ -1124,7 +1129,9 @@ float3 vice_cloud_scatter(
                 single_scattering * sun_color * sun_intensity *
                     (1.0f - air_transmittance) * solar_visibility +
                 multiple * sun_color * (1.0f - air_transmittance) * sun_intensity * solar_visibility;
-            accumulated = accumulated * air_transmittance + in_scattering * opacity;
+            const float3 lunar_in_scattering =
+                moon_color * moon_ambient_intensity * (1.0f - air_transmittance) * (1.0f - daylight_factor);
+            accumulated = accumulated * air_transmittance + (in_scattering + lunar_in_scattering) * opacity;
         } else {
             const float mean_altitude = 0.5f * (camera_altitude + point_altitude);
             const float rayleigh_density = exp(-mean_altitude / 8500.0f);
@@ -1148,7 +1155,10 @@ float3 vice_cloud_scatter(
                 max(extinction, float3(1.0e-8f));
             const float3 air_in_scattering = air_source * (1.0f - air_transmittance) *
                 solar_visibility * opacity;
-            accumulated = accumulated * air_transmittance + air_in_scattering;
+            const float3 lunar_in_scattering =
+                moon_color * moon_ambient_intensity * (1.0f - air_transmittance) *
+                (1.0f - daylight_factor) * opacity;
+            accumulated = accumulated * air_transmittance + air_in_scattering + lunar_in_scattering;
         }
     } else {
         const float aerial = exp(-haze * max(ray_end, 0.0f) * 0.0000012f);

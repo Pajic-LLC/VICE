@@ -30,8 +30,11 @@
 #include <vice/runtime/virtual_geometry_submission.hpp>
 #include <vice/runtime/visibility.hpp>
 
+#include <vice/core/log.hpp>
+
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <chrono>
 #include <cstddef>
