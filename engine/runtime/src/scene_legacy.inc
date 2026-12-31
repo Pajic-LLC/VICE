@@ -6350,6 +6350,7 @@ bool RuntimeSceneRenderer::render_legacy(
     sky_constants.celestial_star_transform[3] = celestial.cos_local_sidereal;
     sky_constants.celestial_parameters[0] = celestial.moon_angular_radius_radians;
     sky_constants.celestial_parameters[1] = celestial.star_visibility;
+    sky_constants.celestial_parameters[2] = std::max(moonlight.ambient_intensity, 0.0F);
     sky_constants.cloud_layer_parameters[0] = cloud_shadow_frame.coverage;
     sky_constants.cloud_layer_parameters[1] = cloud_shadow_frame.fade;
     sky_constants.cloud_layer_parameters[2] = cloud_shadow_frame.cloud_height_m;

@@ -17,7 +17,7 @@ macOS witness on a zero-environment scene, camera forward `(0, 0.707, 0.707)` ma
 
 The old meter clamped sampled luminance to at least `0.025` and clamped exposure to `[0.62, 1.72]`. A night sky whose HDR luminance is around `1e-5` cannot be lifted, so the background and moonlit clouds quantize to black. Stars are bright enough in HDR to survive that clamp.
 
-The missing moon disc in the 320x180 witness is a sampling problem, not a zero radiance scale. The moon angular radius is about `0.0045` radians. At 180 lines and a 60 degree vertical field of view, one pixel is about `0.0058` radians, and the nearest pixel centers to the screen center are about `0.00454` radians away, just outside the disc. The disc falls between pixels. At 720 lines the nearest pixel center is about `0.0011` radians from the center, and the disc spans about 6 pixels. The shader writes the moon when a view ray hits it: illumination was 1, the disc is not gated by star visibility, and a radiance near `0.075` does not underflow fp16.
+At 1280x720 the full-moon disc is present: HDR about 0.047, and after the wider adaptation LDR 1.0. The missing moon disc in the 320x180 witness is a sampling problem, not a zero radiance scale. The moon angular radius is about `0.0045` radians. At 180 lines and a 60 degree vertical field of view, one pixel is about `0.0058` radians, and the nearest pixel centers to the screen center are about `0.00454` radians away, just outside the disc. The disc falls between pixels. At 720 lines the nearest pixel center is about `0.0011` radians from the center, and the disc spans about 6 pixels. The shader writes the moon when a view ray hits it: illumination was 1, the disc is not gated by star visibility, and a radiance near `0.075` does not underflow fp16.
 
 ## Decision
 
@@ -29,6 +29,7 @@ The missing moon disc in the 320x180 witness is a sampling problem, not a zero r
 - With adaptive exposure disabled, keep exposure 1 and treat stored luminance as photopic.
 - Report composited clouds from `effective_volumetric_clouds_enabled()`, which `frames.csv` writes as `volumetric_clouds`.
 - The night-sky witness renders at 1280x720 and searches the frame, so a one-pixel moon disc is not missed.
+- The sky shader adds a dim blue night background from starlight and lunar skylight, scaled by star visibility, so a clear night sky is not exactly zero.
 
 ## Consequences
 

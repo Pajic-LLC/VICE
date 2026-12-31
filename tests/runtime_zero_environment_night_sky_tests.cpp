@@ -170,7 +170,8 @@ int main() {
     });
     require(output != nullptr, "LDR target allocates");
 
-    const auto run = [&](const char* label, const float phase, const runtime::RuntimeWeatherPreset weather, const bool adapt, const bool daytime = false) {
+    struct Result { float moon_ldr = 0; float moon_hdr = 0; float sky_ldr_mean = 0; float median_ldr = 0; float star_ldr = 0; bool clouds = false; };
+    const auto run = [&](const char* label, const float phase, const runtime::RuntimeWeatherPreset weather, const bool adapt, const bool daytime = false) -> Result {
         runtime::RuntimeSceneRenderer renderer;
         std::string diagnostics;
         require(renderer.initialize(*device, render::TextureFormat::bgra8_unorm, root, &diagnostics), diagnostics);
@@ -336,20 +337,43 @@ int main() {
             << " moon_dir=" << moon.direction.x << ',' << moon.direction.y << ',' << moon.direction.z
             << " moon_illum=" << moon.illumination
            << '\n';
+        std::vector<float> ldr_luma;
+        ldr_luma.reserve(ldr.size());
+        for (const auto& px : ldr) ldr_luma.push_back(luma(px));
+        std::sort(ldr_luma.begin(), ldr_luma.end());
+        Result result;
+        result.moon_ldr = moon_ldr;
+        result.moon_hdr = moon_hdr;
+        result.sky_ldr_mean = static_cast<float>(ldr_sum / static_cast<double>(ldr.size()));
+        result.median_ldr = ldr_luma[ldr_luma.size() / 2U];
+        result.star_ldr = star_ldr;
+        result.clouds = renderer.effective_volumetric_clouds_enabled();
+        std::cerr << label << " median_ldr=" << result.median_ldr << '\n';
         renderer.set_environment_debug(nullptr);
+        return result;
     };
 
-    run("full_moon partly_cloudy adapted", 0.5F, runtime::RuntimeWeatherPreset::partly_cloudy, true);
-    run("new_moon partly_cloudy adapted", 0.0F, runtime::RuntimeWeatherPreset::partly_cloudy, true);
-    run("full_moon clear adapted", 0.5F, runtime::RuntimeWeatherPreset::clear, true);
-    run("new_moon clear adapted", 0.0F, runtime::RuntimeWeatherPreset::clear, true);
+    const auto full_cloudy = run("full_moon partly_cloudy adapted", 0.5F, runtime::RuntimeWeatherPreset::partly_cloudy, true);
+    const auto new_cloudy = run("new_moon partly_cloudy adapted", 0.0F, runtime::RuntimeWeatherPreset::partly_cloudy, true);
+    const auto full_clear = run("full_moon clear adapted", 0.5F, runtime::RuntimeWeatherPreset::clear, true);
+    const auto new_clear = run("new_moon clear adapted", 0.0F, runtime::RuntimeWeatherPreset::clear, true);
     run("full_moon clear fixed_exposure", 0.5F, runtime::RuntimeWeatherPreset::clear, false);
     run("full_moon partly_cloudy fixed_exposure", 0.5F, runtime::RuntimeWeatherPreset::partly_cloudy, false);
-    run("day noon clear adapted", 0.5F, runtime::RuntimeWeatherPreset::clear, true, true);
+    const auto day = run("day noon clear adapted", 0.5F, runtime::RuntimeWeatherPreset::clear, true, true);
+
+    require(full_clear.moon_hdr > 0.01F, "full moon disc is present in HDR");
+    require(full_clear.moon_ldr > 0.25F, "full moon disc is visible after tonemapping");
+    require(full_clear.moon_ldr > new_clear.moon_ldr + 0.15F, "full moon disc is brighter than the new moon");
+    require(full_clear.star_ldr > 0.20F, "stars are visible after tonemapping");
+    require(new_clear.star_ldr > 0.20F, "stars remain visible on a new moon");
+    require(full_clear.median_ldr > 0.015F, "clear night sky background is above black after tonemapping");
+    require(full_cloudy.clouds, "partly cloudy night composites volumetric clouds");
+    require(full_cloudy.sky_ldr_mean > new_cloudy.sky_ldr_mean, "moonlit clouds are brighter than new-moon clouds");
+    require(full_cloudy.median_ldr > 0.01F, "moonlit clouds are visible after tonemapping");
+    require(full_clear.median_ldr < day.median_ldr, "night stays darker than day");
+    require(full_cloudy.sky_ldr_mean < day.sky_ldr_mean, "moonlit cloudy night stays darker than day");
 
     std::filesystem::remove_all(root, error);
     std::cerr << "Zero-environment night sky witness finished\n";
-    // CTest hides output of passing tests. Fail on purpose until visibility
-    // assertions land, so the measured values appear in CI logs.
-    return 2;
+    return 0;
 }

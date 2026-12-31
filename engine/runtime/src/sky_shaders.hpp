@@ -424,6 +424,15 @@ float3 vice_sky_radiance(float3 view_direction) {
     );
     float3 radiance = lerp(ground, sky, sky_weight);
     radiance += vice_moon_radiance(view_direction) * sky_weight;
+    // Night sky background: starlight and lunar skylight. Solar scattering is
+    // gone after sunset, so without this the clear sky is exactly zero and
+    // eye adaptation has nothing to lift.
+    {
+        const float night = saturate(celestial_parameters.y);
+        const float lunar = max(celestial_parameters.z, 0.0);
+        const float3 night_sky = float3(0.18, 0.28, 0.55) * (0.0012 + lunar) * night;
+        radiance += night_sky * sky_weight;
+    }
     if (celestial_parameters.y > 0.001) {
         radiance += vice_procedural_stars(view_direction) *
             saturate(celestial_parameters.y) * sky_weight;
@@ -775,6 +784,13 @@ float3 vice_sky_radiance(float3 view_direction, constant SkyFrame& frame,
     );
     float3 radiance = mix(ground, sky, sky_weight);
     radiance += vice_moon_radiance(view_direction, frame) * sky_weight;
+    // Night sky background: starlight and lunar skylight.
+    {
+        const float night = clamp(frame.celestial_parameters.y, 0.0f, 1.0f);
+        const float lunar = max(frame.celestial_parameters.z, 0.0f);
+        const float3 night_sky = float3(0.18f, 0.28f, 0.55f) * (0.0012f + lunar) * night;
+        radiance += night_sky * sky_weight;
+    }
     if (frame.celestial_parameters.y > 0.001f) {
         radiance += vice_procedural_stars(view_direction, frame) *
             clamp(frame.celestial_parameters.y, 0.0f, 1.0f) * sky_weight;
