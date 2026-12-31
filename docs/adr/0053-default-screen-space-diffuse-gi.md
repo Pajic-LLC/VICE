@@ -1,6 +1,7 @@
 # ADR 0053: Default screen-space diffuse GI after M2 Pro qualification
 
-Status: Accepted. Updates the default recorded in ADR 0047.
+Status: Accepted. Updates the default recorded in ADR 0047. The screen-space
+reflection default is updated by ADR 0055.
 
 ## Context
 
@@ -39,7 +40,9 @@ receivers, and devices with hardware ray tracing continue to use ray-traced
 GI instead of this screen-space path. On the M2 Pro, where High and Ultra
 fall back to Medium, those selections run screen-space diffuse GI.
 
-Screen-space reflections and MetalFX temporal upscaling remain opt-in.
+At the time of this decision, screen-space reflections and MetalFX temporal
+upscaling remained opt-in. ADR 0055 later enabled screen-space reflections by
+default on Medium and above; MetalFX temporal upscaling remains opt-in.
 
 ## Presentation playground matrix
 
@@ -93,7 +96,7 @@ clean logs. Metal memory rose from 432 to 480 MB at native resolution and
 from 347 to 369 MB at 0.67 scale. The small differences between tiers at 0.67
 are within the variation expected between runs.
 
-## Why SSR and MetalFX temporal remain opt-in
+## Why SSR and MetalFX temporal remained opt-in at the time
 
 SSR added about 2.84 ms to Medium GPU p95 at full resolution in the
 presentation playground (5.08 to 7.92 ms), and 1.74 ms in the light PBR

@@ -6,9 +6,9 @@ The runtime owns a vendor-neutral graphics quality tier. The tier changes expens
 
 | Tier | Default use | Lighting |
 | --- | --- | --- |
-| Low | Explicit override | Cascaded shadows, screen-space occlusion, no ray lighting, no temporal antialiasing, no local reflection probes, no screen-space reflections. |
-| Medium | Default without hardware ray tracing | Cascaded shadows, screen-space occlusion, temporal antialiasing, local probes, no ray scene builds. Screen-space reflections stay off until they are opted in. |
-| High | Default with hardware ray tracing | Automatic ray or cascade shadows, ray AO, ray diffuse GI, ray reflections. Screen-space occlusion remains the fallback when ray AO cannot run. Screen-space reflections stay off until they are opted in, and only when traced reflections are inactive. |
+| Low | Explicit override | Cascaded shadows, screen-space occlusion, no ray lighting, no temporal antialiasing, no local reflection probes, screen-space reflections off by default. |
+| Medium | Default without hardware ray tracing | Cascaded shadows, screen-space occlusion, temporal antialiasing, local probes, no ray scene builds. Screen-space reflections are on by default. |
+| High | Default with hardware ray tracing | Automatic ray or cascade shadows, ray AO, ray diffuse GI, ray reflections. Screen-space occlusion remains the fallback when ray AO cannot run. Screen-space reflections are on by default and run when traced reflections are inactive. |
 | Ultra | Explicit override | Same lighting features as high. Reserved for later fidelity work such as denser sampling. |
 
 `automatic` resolves from `DeviceCapabilities::hardware_ray_tracing`.
@@ -24,6 +24,8 @@ On gameplay launches, explicit `high` and `ultra` quality requests are also reso
 The software-RT override is experimental and is not recommended for ordinary gameplay. It can materially reduce performance on devices without hardware acceleration.
 
 Lighting reference captures that are not gameplay keep the historical full-fidelity defaults unless a quality tier is set.
+
+`VICE_SCREEN_SPACE_REFLECTIONS` overrides the tier default (ADR 0055). The values `1`, `true` and `on` force screen-space reflections on, including on Low. Any other value, such as `0`, `false` or `off`, forces them off. Active ray-traced reflections still take precedence over the screen-space pass.
 
 ## Render scale and upscaling
 

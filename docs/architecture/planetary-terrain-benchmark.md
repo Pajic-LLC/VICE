@@ -125,9 +125,11 @@ A requested High or Ultra tier may resolve to Medium on devices without
 hardware ray tracing, following VICE's existing gameplay quality policy. The
 per-frame `frames.csv` records `effective_quality_tier` alongside the
 requested tier in the directory name; do not treat requested High/Ultra as
-distinct hardware tiers on such devices. SSR and SSGI remain explicit
-overrides, and their GPU work still depends on actual GPU-PBR receiver
-coverage and pass eligibility.
+distinct hardware tiers on such devices. SSR and SSGI are on by default on
+Medium, High and Ultra and off on Low (ADR 0053 and ADR 0055). Every benchmark
+variant sets both variables explicitly, so the baseline disables them and each
+feature column isolates one effect. Their GPU work still depends on actual
+GPU-PBR receiver coverage and pass eligibility.
 
 ## Telemetry interpretation
 

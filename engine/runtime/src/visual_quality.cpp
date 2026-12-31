@@ -43,7 +43,7 @@ RuntimeVisualQualitySettings runtime_visual_quality_settings(
         settings.ssao_step_count = 4U;
         settings.ssao_radius_meters = 0.85F;
         settings.ssao_intensity = 1.15F;
-        settings.screen_space_reflections = false;
+        settings.screen_space_reflections = true;
         settings.ssr_half_resolution = true;
         settings.ssr_step_count = 128U;
         settings.ssr_max_roughness = 0.42F;
@@ -67,7 +67,7 @@ RuntimeVisualQualitySettings runtime_visual_quality_settings(
         settings.ssao_step_count = 6U;
         settings.ssao_radius_meters = 0.95F;
         settings.ssao_intensity = 1.10F;
-        settings.screen_space_reflections = false;
+        settings.screen_space_reflections = true;
         settings.ssr_half_resolution = false;
         settings.ssr_step_count = 160U;
         settings.ssr_max_roughness = 0.38F;
@@ -91,7 +91,7 @@ RuntimeVisualQualitySettings runtime_visual_quality_settings(
         settings.ssao_step_count = 8U;
         settings.ssao_radius_meters = 1.05F;
         settings.ssao_intensity = 1.10F;
-        settings.screen_space_reflections = false;
+        settings.screen_space_reflections = true;
         settings.ssr_half_resolution = false;
         settings.ssr_step_count = 192U;
         settings.ssr_max_roughness = 0.36F;

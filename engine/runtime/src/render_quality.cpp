@@ -77,7 +77,7 @@ bool apply_render_quality_tier(
     options.ray_reflections = full_ray_tracing;
     options.ray_ambient_occlusion = full_ray_tracing;
     options.screen_space_ambient_occlusion = true;
-    options.screen_space_reflections = false;
+    options.screen_space_reflections = effective_tier != RenderQualityTier::low; // ADR 0055
     if (const char* requested = std::getenv("VICE_SCREEN_SPACE_REFLECTIONS")) {
         options.screen_space_reflections =
             std::string_view{requested} == "1" || std::string_view{requested} == "true" ||

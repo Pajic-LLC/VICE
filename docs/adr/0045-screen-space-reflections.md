@@ -1,6 +1,7 @@
 # ADR 0045: Screen-space reflections for non-ray-traced quality tiers
 
-Status: Accepted
+Status: Accepted. The default and override behavior are updated by
+ADR 0055.
 
 ## Context
 
@@ -28,9 +29,11 @@ roughness, Fresnel, and BRDF to the stored incoming radiance.
 A miss, a first frame without lit history, or a ray that leaves the screen
 keeps the existing probe and environment reflection.
 
-Screen-space reflections are opt-in. The default is off on every tier.
-`VICE_SCREEN_SPACE_REFLECTIONS=1` or the `screen_space_reflections`
-diagnostics flag enables the pass when traced reflections are inactive.
+Screen-space reflections were originally opt-in. Since ADR 0055 they are
+enabled by default on Medium, High and Ultra and disabled on Low.
+`VICE_SCREEN_SPACE_REFLECTIONS` overrides the tier default, and the
+`screen_space_reflections` diagnostics flag controls the pass when that
+variable is unset. The pass runs only when traced reflections are inactive.
 
 Screen-space reflections currently start from opaque camera depth only.
 Glass, water, and foliage keep the existing probe and environment

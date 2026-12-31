@@ -19,11 +19,13 @@ int main() {
     const auto low = runtime_visual_quality_settings(RenderQualityTier::low);
     const auto medium = runtime_visual_quality_settings(RenderQualityTier::medium);
     const auto high = runtime_visual_quality_settings(RenderQualityTier::high);
+    const auto ultra = runtime_visual_quality_settings(RenderQualityTier::ultra);
     assert(!low.screen_space_reflections);
-    assert(!medium.screen_space_reflections);
+    assert(medium.screen_space_reflections);
     assert(medium.ssr_step_count >= 64U);
     assert(medium.ssr_half_resolution);
-    assert(!high.screen_space_reflections);
+    assert(high.screen_space_reflections);
+    assert(ultra.screen_space_reflections);
     assert(high.ssr_step_count >= medium.ssr_step_count);
 
     RuntimeRayReflectionsCamera camera{};
