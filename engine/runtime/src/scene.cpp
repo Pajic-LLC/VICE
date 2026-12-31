@@ -1043,7 +1043,9 @@ thread_local RuntimeScreenSpaceReflectionsSceneState screen_space_reflections_sc
          std::string_view{requested} == "on");
     return runtime_screen_space_reflections_needed(
         ray_reflections_active,
-        renderer.render_diagnostics().screen_space_reflections || env_enabled
+        requested != nullptr
+            ? env_enabled
+            : renderer.render_diagnostics().screen_space_reflections
     );
 }
 
