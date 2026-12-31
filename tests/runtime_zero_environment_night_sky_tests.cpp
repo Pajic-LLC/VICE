@@ -15,6 +15,7 @@
 #include <cmath>
 #include <cstdint>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <span>
 #include <string>
@@ -268,6 +269,39 @@ int main() {
         std::uint32_t lit = 0;
         for (const auto& px : hdr) {
             if (luma(px) > 0.002F) ++lit;
+        }
+        {
+            std::cerr << label << " lit_pixels";
+            std::uint32_t shown = 0;
+            for (std::uint32_t y = 0; y < hh; ++y) {
+                for (std::uint32_t x = 0; x < hw; ++x) {
+                    const auto& px = hdr[static_cast<std::size_t>(y) * hw + x];
+                    const float l = luma(px);
+                    if (l > 0.0004F && shown < 80U) {
+                        std::cerr << " (" << x << ',' << y << ':' << l << ')';
+                        ++shown;
+                    }
+                }
+            }
+            std::cerr << '\n';
+            std::string safe = label;
+            for (char& c : safe) if (c == ' ') c = '_';
+            const auto ppm = std::filesystem::path("/tmp") / ("night_" + safe + ".ppm");
+            std::ofstream out(ppm, std::ios::binary);
+            out << "P6\n" << hw << ' ' << hh << "\n255\n";
+            for (std::uint32_t y = 0; y < hh; ++y) {
+                for (std::uint32_t x = 0; x < hw; ++x) {
+                    const auto& px = hdr[static_cast<std::size_t>(y) * hw + x];
+                    const auto enc = [](float v) {
+                        v = std::max(v, 0.0F);
+                        const float boosted = std::pow(std::min(v * 40.0F, 1.0F), 1.0F / 2.2F);
+                        return static_cast<char>(std::clamp(boosted * 255.0F, 0.0F, 255.0F));
+                    };
+                    const char rgb[3]{enc(px.r), enc(px.g), enc(px.b)};
+                    out.write(rgb, 3);
+                }
+            }
+            std::cerr << label << " ppm=" << ppm.string() << '\n';
         }
         std::cerr << label << " center5x5_hdr";
         for (int y = cy - 2; y <= cy + 2; ++y) {

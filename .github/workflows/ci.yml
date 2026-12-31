@@ -54,6 +54,14 @@ jobs:
       - name: Test
         run: ctest --test-dir build -C Release --output-on-failure
 
+      - name: Upload night sky witness frames
+        if: always() && runner.os == 'macOS'
+        uses: actions/upload-artifact@v4
+        with:
+          name: night-sky-witness-frames
+          path: /tmp/night_*.ppm
+          if-no-files-found: warn
+
       - name: Planetary-terrain headless reference smoke
         if: runner.os == 'Windows'
         shell: python
