@@ -118,7 +118,7 @@ def world_source(mesh_id: str, material_ids: list[str]) -> str:
         # The camera looks down the local north-pole tangent plane (-Z).
         (
             f"entity {stable_id(0x61620000, 1)} spatial 0 {POLAR_RADIUS + 2500:.6f} 5200 1 "
-            "transform 0.10452846 0 0 0.99452190 1 1 1 "
+            "transform -0.10452846 0 0 0.99452190 1 1 1 "
             "camera perspective 64 0.1 50000 primary"
         ),
         (

@@ -1,6 +1,7 @@
 #include <vice/runtime/planetary_terrain_benchmark.hpp>
 
 #include <vice/jobs/jobs.hpp>
+#include <vice/math/math.hpp>
 #include <vice/runtime/planetary_terrain_world.hpp>
 #include <vice/runtime/weather.hpp>
 
@@ -173,10 +174,27 @@ bool PlanetaryTerrainBenchmarkScene::update(
         return false;
     }
 
+    const math::Vec3 sun_world = math::normalize(math::Vec3{0.32F, 0.88F, 0.34F});
+    math::Vec3 sun_camera = sun_world;
+    if (const auto transform = world.authored_transform(*camera); transform.has_value()) {
+        const math::Mat4 camera_to_world = math::rotation(math::Quat{
+            transform->rotation.x,
+            transform->rotation.y,
+            transform->rotation.z,
+            transform->rotation.w,
+        });
+        // Transform world sun vector by transpose(camera_to_world) into camera space.
+        sun_camera = math::normalize(math::Vec3{
+            camera_to_world(0, 0) * sun_world.x + camera_to_world(1, 0) * sun_world.y + camera_to_world(2, 0) * sun_world.z,
+            camera_to_world(0, 1) * sun_world.x + camera_to_world(1, 1) * sun_world.y + camera_to_world(2, 1) * sun_world.z,
+            camera_to_world(0, 2) * sun_world.x + camera_to_world(1, 2) * sun_world.y + camera_to_world(2, 2) * sun_world.z,
+        });
+    }
+
     PlanetaryTerrainMaterial material;
     material.base_color = {0.31F, 0.34F, 0.29F};
     material.roughness = 0.88F;
-    material.sun_direction_camera = {0.32F, 0.88F, 0.34F};
+    material.sun_direction_camera = sun_camera;
     material.sun_intensity = 3.5F;
     material.sun_color = {1.0F, 0.96F, 0.88F};
     material.ambient_intensity = 0.14F;

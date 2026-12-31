@@ -77,7 +77,8 @@ private:
         pose.position[2] = z;
         // A small downward pitch keeps the fly-over horizon and the lower
         // near-ground receiver field in the same deterministic camera path.
-        pose.rotation[0] = 0.10452846F;
+        // Negative X rotation pitches -Z forward downward toward -Y (terrain/props).
+        pose.rotation[0] = -0.10452846F;
         pose.rotation[1] = 0.0F;
         pose.rotation[2] = 0.0F;
         pose.rotation[3] = 0.99452190F;

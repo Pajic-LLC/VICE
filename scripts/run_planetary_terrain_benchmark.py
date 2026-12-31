@@ -26,7 +26,7 @@ SCENARIOS = (
     ("all_on", "1", "1", "temporal"),
 )
 SUMMARY_FIELDS = (
-    "tier", "effective_tier", "variant", "weather", "ssr_enabled", "ssgi_enabled", "volumetric_clouds", "upscaler", "frames",
+    "tier", "effective_tier", "variant", "weather", "ssr_enabled", "ssgi_enabled", "volumetric_clouds", "upscaler", "render_scale", "frames",
     "avg_gpu_ms", "p95_gpu_ms", "p99_gpu_ms", "avg_render_ms",
     "avg_device_memory_bytes", "peak_device_memory_bytes",
     "avg_process_peak_rss_bytes", "peak_process_peak_rss_bytes",
@@ -227,6 +227,7 @@ def main() -> int:
                 "ssr_enabled": ssr,
                 "ssgi_enabled": ssgi,
                 "upscaler": upscaler,
+                "render_scale": args.render_scale,
                 **metrics,
             })
 
