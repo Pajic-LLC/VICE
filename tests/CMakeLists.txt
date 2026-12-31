@@ -202,6 +202,17 @@ if(APPLE)
   add_test(NAME vice_metal_compute_pipeline_tests COMMAND vice_metal_compute_pipeline_tests)
 endif()
 
+if(APPLE)
+  add_executable(vice_planetary_terrain_metal_pipeline_tests planetary_terrain_metal_pipeline_tests.cpp)
+  target_link_libraries(vice_planetary_terrain_metal_pipeline_tests PRIVATE VICE::Runtime)
+  target_compile_features(vice_planetary_terrain_metal_pipeline_tests PRIVATE cxx_std_23)
+  vice_enable_warnings(vice_planetary_terrain_metal_pipeline_tests)
+  add_test(
+    NAME vice_planetary_terrain_metal_pipeline_tests
+    COMMAND vice_planetary_terrain_metal_pipeline_tests
+  )
+endif()
+
 add_executable(vice_world_tests world_tests.cpp)
 target_link_libraries(vice_world_tests PRIVATE VICE::World)
 target_compile_features(vice_world_tests PRIVATE cxx_std_23)
