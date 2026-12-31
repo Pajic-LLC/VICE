@@ -303,6 +303,15 @@ void verify_engine_owned_sky_and_moonlight(
     });
     require(output != nullptr, "moonlight fixture target allocates");
     world::World sky_world;
+    world::RegionDesc region;
+    region.id = world::RegionId{1U};
+    region.simulation_island = world::SimulationIslandId{1U};
+    region.fidelity = world::RegionFidelity::full;
+    region.bounds = world::RegionBounds{
+        .min = {-100.0F, -100.0F, -100.0F},
+        .max = {100.0F, 100.0F, 100.0F},
+    };
+    require(sky_world.register_region(region), "sky test region registers");
     const auto camera_id = world::PersistentId::parse("924f9321-3503-4e00-ae6a-000000000099");
     require(camera_id.has_value(), "sky camera ID parses");
     const auto camera_entity = sky_world.create_entity(*camera_id);
@@ -310,7 +319,7 @@ void verify_engine_owned_sky_and_moonlight(
     require(
         sky_world.set_spatial_state(
             *camera_entity,
-            world::SpatialState{.global_position = {0.0, 2.0, 0.0}}
+            world::SpatialState{.global_position = {0.0, 2.0, 0.0}, .region = region.id}
         ),
         "sky camera spatial state"
     );
