@@ -157,7 +157,7 @@ int main() {
     }), "camera primary");
     const auto view = runtime::primary_camera_view(sky_world, static_cast<float>(width) / static_cast<float>(height));
     require(view.has_value(), "camera view resolves");
-    std::cout << "camera forward " << view->forward.x << ' ' << view->forward.y << ' ' << view->forward.z << '\n';
+    std::cerr << "camera forward " << view->forward.x << ' ' << view->forward.y << ' ' << view->forward.z << '\n';
     require(view->forward.y > 0.6F && view->forward.z > 0.6F, "camera looks south and up at the moon");
 
     auto output = device->create_texture(render::TextureDesc{
@@ -169,7 +169,7 @@ int main() {
     });
     require(output != nullptr, "LDR target allocates");
 
-    const auto run = [&](const char* label, const float phase, const runtime::RuntimeWeatherPreset weather, const bool adapt) {
+    const auto run = [&](const char* label, const float phase, const runtime::RuntimeWeatherPreset weather, const bool adapt, const bool daytime = false) {
         runtime::RuntimeSceneRenderer renderer;
         std::string diagnostics;
         require(renderer.initialize(*device, render::TextureFormat::bgra8_unorm, root, &diagnostics), diagnostics);
@@ -183,8 +183,14 @@ int main() {
         renderer.set_render_diagnostics(opts);
 
         runtime::RuntimeEnvironmentDebugController debug;
-        require(debug.set_utc_datetime(runtime::UtcDateTime{.year = 2027, .month = 1, .day = 1, .hour = 5, .minute = 0, .second = 0.0}),
-            "midnight EST");
+        if (daytime) {
+            require(debug.set_utc_datetime(runtime::UtcDateTime{.year = 2027, .month = 1, .day = 1, .hour = 17, .minute = 0, .second = 0.0}),
+                "noon EST");
+            require(debug.set_sun_override(55.0F, 180.0F), "day sun high in the south");
+        } else {
+            require(debug.set_utc_datetime(runtime::UtcDateTime{.year = 2027, .month = 1, .day = 1, .hour = 5, .minute = 0, .second = 0.0}),
+                "midnight EST");
+        }
         require(debug.set_moon_direction_override(45.0F, 180.0F), "moon at 45 elevation azimuth 180");
         require(debug.set_moon_phase_override(phase), "moon phase override");
         require(debug.set_weather_preset(weather), "weather override");
@@ -251,7 +257,7 @@ int main() {
         std::sort(hdr_luma.begin(), hdr_luma.end());
         const float p99 = hdr_luma[hdr_luma.size() * 99U / 100U];
         const auto corner = hdr.front();
-        std::cout << label
+        std::cerr << label
             << " hdr=" << hw << 'x' << hh
             << " clouds_reported=" << renderer.effective_volumetric_clouds_enabled()
             << " moon_direct=" << moon.direct_intensity
@@ -276,6 +282,7 @@ int main() {
     run("new_moon clear adapted", 0.0F, runtime::RuntimeWeatherPreset::clear, true);
     run("full_moon clear fixed_exposure", 0.5F, runtime::RuntimeWeatherPreset::clear, false);
     run("full_moon partly_cloudy fixed_exposure", 0.5F, runtime::RuntimeWeatherPreset::partly_cloudy, false);
+    run("day noon clear adapted", 0.5F, runtime::RuntimeWeatherPreset::clear, true, true);
 
     std::filesystem::remove_all(root, error);
     std::cout << "Zero-environment night sky witness finished\n";
