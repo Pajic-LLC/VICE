@@ -4352,15 +4352,17 @@ bool RuntimeSceneRenderer::render_legacy(
         : current_depth;
 
     const auto& authored_lights = resident_scene.lights;
-    const auto shadow_view = directional_shadow_view(runtime_camera, authored_lights);
-    const bool has_masked_shadow_casters = shadow_view.has_value() && std::ranges::any_of(
+    // Rebuilt below from the full light list once the engine celestial
+    // sun/moon directional light has been added. See the shadow rebuild.
+    auto shadow_view = directional_shadow_view(runtime_camera, authored_lights);
+    bool has_masked_shadow_casters = shadow_view.has_value() && std::ranges::any_of(
         instances, [&](const RenderMeshInstance& instance) {
             return instance.material && state_->materials.casts_masked_directional_shadows(*instance.material);
         }
     );
     // The ray scene currently stores opaque BLAS geometry. Raster cascades
     // can represent the authored cutout without turning the cards into solid occluders.
-    const auto directional_shadow_path = has_masked_shadow_casters ? RuntimeDirectionalShadowPath::cascaded
+    auto directional_shadow_path = has_masked_shadow_casters ? RuntimeDirectionalShadowPath::cascaded
         : resolve_runtime_directional_shadow_path(
         RuntimeDirectionalShadowMode::automatic,
         state_->device->capabilities().ray_tracing
@@ -4440,14 +4442,6 @@ bool RuntimeSceneRenderer::render_legacy(
         cloud_quality.raymarch &&
         runtime_weather_has_visible_clouds(weather_frame.state);
     state_->volumetric_clouds_active_last_frame = volumetric_clouds_active;
-    const bool use_camera_depth_prepass =
-        volumetric_clouds_active ||
-        (shadow_view.has_value() && runtime_directional_shadow_requires_depth_prepass(directional_shadow_path)) ||
-        detail::runtime_ray_ambient_occlusion_needs_camera_depth_prepass() ||
-        detail::runtime_reflection_surface_guide_needs_camera_depth_prepass(state_->device) ||
-        detail::runtime_screen_space_reflections_needed_for(*this) ||
-        detail::runtime_screen_space_diffuse_gi_needed_for(*this);
-
     auto runtime_lights = authored_lights;
     const bool has_authored_directional = std::ranges::any_of(runtime_lights,
         [](const RuntimeLight& light) {
@@ -4524,6 +4518,30 @@ bool RuntimeSceneRenderer::render_legacy(
             });
         }
     }
+    // Shadow rebuild: the shadow setup above only saw authored lights. When the
+    // scene authors no directional light, the engine celestial sun (or the moon
+    // at night) is the surface directional light, so it must also drive the
+    // shadow cascades. The shadow view records the light index inside
+    // runtime_lights, which the shaders compare against to shadow only that light.
+    shadow_view = directional_shadow_view(runtime_camera, runtime_lights);
+    has_masked_shadow_casters = shadow_view.has_value() && std::ranges::any_of(
+        instances, [&](const RenderMeshInstance& instance) {
+            return instance.material && state_->materials.casts_masked_directional_shadows(*instance.material);
+        }
+    );
+    directional_shadow_path = has_masked_shadow_casters ? RuntimeDirectionalShadowPath::cascaded
+        : resolve_runtime_directional_shadow_path(
+        RuntimeDirectionalShadowMode::automatic,
+        state_->device->capabilities().ray_tracing
+    );
+    const bool use_camera_depth_prepass =
+        volumetric_clouds_active ||
+        (shadow_view.has_value() && runtime_directional_shadow_requires_depth_prepass(directional_shadow_path)) ||
+        detail::runtime_ray_ambient_occlusion_needs_camera_depth_prepass() ||
+        detail::runtime_reflection_surface_guide_needs_camera_depth_prepass(state_->device) ||
+        detail::runtime_screen_space_reflections_needed_for(*this) ||
+        detail::runtime_screen_space_diffuse_gi_needed_for(*this);
+
     auto atmosphere = runtime_atmosphere_frame(authored_lights);
     const RuntimeCloudWeatherSettings weather_cloud_settings =
         runtime_cloud_settings_from_weather_state(weather_frame.state);
