@@ -611,6 +611,9 @@ public:
     );
     [[nodiscard]] render::Texture* raw_scene_color() const noexcept;
     [[nodiscard]] render::Texture* resolved_scene_color() const noexcept;
+    // False while a temporal upscaler owns the temporal resolve and the two TAA
+    // color history textures have been released (issue #619).
+    [[nodiscard]] bool taa_color_history_allocated() const noexcept;
 
 private:
     [[nodiscard]] bool render_frame(

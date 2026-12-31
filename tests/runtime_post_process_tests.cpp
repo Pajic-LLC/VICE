@@ -1,5 +1,6 @@
 #include <vice/runtime/post_process.hpp>
 #include <vice/runtime/scene.hpp>
+#include <vice/render/upscaler.hpp>
 
 #include <array>
 #include <cmath>
@@ -461,6 +462,78 @@ int main() {
         "opt-in temporal or spatial fallback still advances history");
     require(renderer.temporal_history_frames() >= 2U,
         "opt-in scaled frames keep the jitter index moving");
+
+    // Issue #619: TAA color history is released while a temporal upscaler owns
+    // the temporal resolve, and comes back cleanly on spatial or native frames.
+    const auto render_frames = [&](const render::DynamicResolutionSettings& settings, const unsigned frames) {
+        renderer.set_dynamic_resolution_settings(settings);
+        for (unsigned frame = 0; frame < frames; ++frame) {
+            require(
+                renderer.render_offscreen(empty_world, *output, runtime::RenderResolution::native,
+                    {0.12F, 0.16F, 0.2F, 1.0F}, &diagnostics),
+                diagnostics
+            );
+            require(diagnostics.empty(), "mode transition render diagnostics");
+            require(renderer.raw_scene_color() != nullptr, "raw scene color survives mode transitions");
+            require(renderer.resolved_scene_color() != nullptr,
+                "resolved scene color stays available across mode transitions");
+        }
+    };
+    render::DynamicResolutionSettings spatial_scaled = temporal_opt_in;
+    spatial_scaled.upscaler = render::UpscalerKind::spatial;
+    render::DynamicResolutionSettings native_temporal = temporal_opt_in;
+    native_temporal.fixed_scale = 1.0F;
+
+    render_frames(spatial_scaled, 2U);
+    require(renderer.taa_color_history_allocated(), "spatial upscaling keeps the TAA color history");
+
+    // A temporal request creates a native temporal scaler only where the device
+    // supports one (MetalFX on Apple GPUs). Where it does, the release path must
+    // actually run; elsewhere the request falls back to a spatial scaler.
+    const auto temporal_probe = render::create_upscaler(*device, render::UpscalerKind::temporal);
+    std::string probe_diagnostics;
+    const bool temporal_supported = temporal_probe != nullptr && temporal_probe->temporal() &&
+        temporal_probe->configure(render::UpscalerDesc{
+            .kind = render::UpscalerKind::temporal,
+            .color_format = render::TextureFormat::rgba16_float,
+            .input_width = renderer.raw_scene_color()->width(),
+            .input_height = renderer.raw_scene_color()->height(),
+            .output_width = output->width(),
+            .output_height = output->height(),
+        }, &probe_diagnostics);
+    render_frames(temporal_opt_in, 3U);
+    const bool temporal_owned_resolve = !renderer.taa_color_history_allocated();
+    require(!temporal_supported || temporal_owned_resolve,
+        "temporal upscaling is supported, so it must release the TAA color history");
+    if (temporal_owned_resolve) {
+        require(renderer.resolved_scene_color() == renderer.raw_scene_color(),
+            "released TAA history falls back to the raw scene color");
+        render_frames(temporal_opt_in, 2U);
+        require(!renderer.taa_color_history_allocated(),
+            "continued temporal upscaling keeps the TAA color history released");
+    } else {
+        std::cout << "TAA_HISTORY_RELEASE_NOT_EXERCISED temporal upscaling unavailable on this device\n";
+    }
+
+    render_frames(spatial_scaled, 2U);
+    require(renderer.taa_color_history_allocated(),
+        "switching from temporal to spatial upscaling recreates the TAA color history");
+    require(renderer.temporal_history_valid(),
+        "TAA history becomes valid again after switching back to spatial upscaling");
+
+    render_frames(temporal_opt_in, 2U);
+    if (temporal_owned_resolve) {
+        require(!renderer.taa_color_history_allocated(),
+            "switching back to temporal upscaling releases the TAA color history again");
+    }
+    render_frames(native_temporal, 2U);
+    require(renderer.taa_color_history_allocated(),
+        "returning to native resolution recreates the TAA color history");
+    require(renderer.resolved_scene_color() != renderer.raw_scene_color(),
+        "native TAA frames resolve into the TAA color history");
+    if (temporal_owned_resolve) {
+        std::cout << "TAA_HISTORY_RELEASE_EXERCISED temporal release and recreation verified\n";
+    }
 
     std::filesystem::remove_all(root, error);
     require(!error, "temporary cleanup");
