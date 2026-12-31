@@ -3077,17 +3077,39 @@ bool RuntimeSceneRenderer::initialize(
         state_->star_catalog_count = static_cast<std::uint32_t>(star_instances.size());
         const std::uint64_t star_bytes =
             static_cast<std::uint64_t>(star_instances.size()) * sizeof(GpuStarInstance);
+        const std::uint64_t alloc_bytes =
+            std::max<std::uint64_t>(star_bytes, sizeof(GpuStarInstance));
         state_->star_instance_buffer = device.create_buffer(render::BufferDesc{
-            .size = std::max<std::uint64_t>(star_bytes, sizeof(GpuStarInstance)),
-            .usage = render::BufferUsage::storage,
-            .memory = render::MemoryLocation::cpu_to_gpu,
+            .size = alloc_bytes,
+            .usage = render::BufferUsage::storage | render::BufferUsage::copy_destination,
+            .memory = render::MemoryLocation::gpu_only,
             .debug_name = "VICE Runtime bright star catalog buffer",
         });
-        if (!state_->star_pipeline || !state_->star_constants || !state_->star_instance_buffer ||
+        auto star_staging = device.create_buffer(render::BufferDesc{
+            .size = alloc_bytes,
+            .usage = render::BufferUsage::copy_source,
+            .memory = render::MemoryLocation::cpu_to_gpu,
+            .debug_name = "VICE Runtime bright star catalog staging",
+        });
+        if (!state_->star_pipeline || !state_->star_constants ||
+            !state_->star_instance_buffer || !star_staging ||
             (!star_instances.empty() &&
-             !state_->star_instance_buffer->write(0U, std::as_bytes(std::span{star_instances})))) {
+             !star_staging->write(0U, std::as_bytes(std::span{star_instances})))) {
             set_diagnostics(diagnostics, "VICE Runtime could not create star field GPU resources.");
             return false;
+        }
+        if (!star_instances.empty()) {
+            auto upload_cmds = device.create_command_list();
+            if (!upload_cmds ||
+                !upload_cmds->copy_buffer(*star_staging, 0U, *state_->star_instance_buffer, 0U, star_bytes)) {
+                set_diagnostics(diagnostics, "VICE Runtime could not upload star field catalog buffer.");
+                return false;
+            }
+            const render::SubmissionId upload_sub = device.submit(std::move(upload_cmds));
+            if (upload_sub == render::invalid_submission || !device.wait_for_submission(upload_sub)) {
+                set_diagnostics(diagnostics, "VICE Runtime could not complete star field catalog upload.");
+                return false;
+            }
         }
     }
 
