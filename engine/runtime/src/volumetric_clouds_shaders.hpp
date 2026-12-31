@@ -156,6 +156,7 @@ cbuffer CloudFrame : register(b0, space0) {
     float4 cloud_planet_parameters;
     float4 planet_center_from_camera;
     float4 atmosphere_parameters;
+    float4 moon_color_ambient;
 };
 
 Texture2D<float> camera_depth : register(t0, space0);
@@ -454,15 +455,18 @@ float3 vice_cloud_scatter(
     const float daylight_factor = solar_horizon_visibility * sun_scale;
     const float direct_sun_intensity = sun_intensity * solar_horizon_visibility;
     const float3 moon_direction = normalize(atmosphere_parameters.yzw);
-    const float moon_illumination = saturate(cloud_planet_parameters.z);
+    const float3 moon_color = max(moon_color_ambient.rgb, 0.0);
+    const float moon_ambient_intensity = max(moon_color_ambient.w, 0.0);
+    const float moon_direct_intensity = max(cloud_planet_parameters.z, 0.0);
     const float moon_horizon_visibility = smoothstep(-0.04, 0.12, dot(moon_direction, cloud_up));
-    const float3 moon_ambient = float3(0.62, 0.72, 0.88) *
-        (0.006 * moon_illumination * moon_horizon_visibility);
-    const float3 night_sky_ambient = float3(0.0008, 0.0012, 0.0022) *
-        weather_environment_parameters.z * (1.0 - daylight_factor);
+    const float moon_phase_cosine = saturate(dot(-ray_direction, moon_direction));
+    const float3 night_cloud_ambient = moon_color * (
+        moon_ambient_intensity +
+        moon_direct_intensity * moon_horizon_visibility * (0.16 + 0.24 * pow(moon_phase_cosine, 4.0))
+    ) * (1.0 - daylight_factor);
     const float3 ambient_sky = lerp(
         float3(0.31, 0.39, 0.51), float3(0.43, 0.47, 0.51), haze
-    ) * weather_environment_parameters.z * daylight_factor + night_sky_ambient + moon_ambient;
+    ) * weather_environment_parameters.z * daylight_factor + night_cloud_ambient;
     float3 accumulated = 0.0;
     float transmittance = 1.0;
     float distance_weight = 0.0;
@@ -565,7 +569,7 @@ float3 vice_cloud_scatter(
     } else {
         const float aerial = exp(-haze * max(ray_end, 0.0) * 0.0000012);
         accumulated *= aerial;
-        const float3 aerial_tint_night = lerp(float3(0.0008, 0.0012, 0.0022), float3(0.30, 0.37, 0.45), daylight_factor);
+        const float3 aerial_tint_night = lerp(moon_color * moon_ambient_intensity, float3(0.30, 0.37, 0.45), daylight_factor);
         accumulated += aerial_tint_night * haze * (1.0 - aerial) * opacity;
     }
     return max(accumulated, 0.0);
@@ -745,6 +749,7 @@ struct CloudFrame {
     float4 cloud_planet_parameters;
     float4 planet_center_from_camera;
     float4 atmosphere_parameters;
+    float4 moon_color_ambient;
 };
 
 float vice_cloud_hash3(float3 p) {
@@ -1034,15 +1039,18 @@ float3 vice_cloud_scatter(
     const float daylight_factor = solar_horizon_visibility * sun_scale;
     const float direct_sun_intensity = sun_intensity * solar_horizon_visibility;
     const float3 moon_direction = normalize(frame.atmosphere_parameters.yzw);
-    const float moon_illumination = clamp(frame.cloud_planet_parameters.z, 0.0f, 1.0f);
+    const float3 moon_color = max(frame.moon_color_ambient.rgb, float3(0.0f));
+    const float moon_ambient_intensity = max(frame.moon_color_ambient.w, 0.0f);
+    const float moon_direct_intensity = max(frame.cloud_planet_parameters.z, 0.0f);
     const float moon_horizon_visibility = smoothstep(-0.04f, 0.12f, dot(moon_direction, cloud_up));
-    const float3 moon_ambient = float3(0.62f, 0.72f, 0.88f) *
-        (0.006f * moon_illumination * moon_horizon_visibility);
-    const float3 night_sky_ambient = float3(0.0008f, 0.0012f, 0.0022f) *
-        frame.weather_environment_parameters.z * (1.0f - daylight_factor);
+    const float moon_phase_cosine = clamp(dot(-ray_direction, moon_direction), 0.0f, 1.0f);
+    const float3 night_cloud_ambient = moon_color * (
+        moon_ambient_intensity +
+        moon_direct_intensity * moon_horizon_visibility * (0.16f + 0.24f * pow(moon_phase_cosine, 4.0f))
+    ) * (1.0f - daylight_factor);
     const float3 ambient_sky = mix(
         float3(0.31f, 0.39f, 0.51f), float3(0.43f, 0.47f, 0.51f), haze
-    ) * frame.weather_environment_parameters.z * daylight_factor + night_sky_ambient + moon_ambient;
+    ) * frame.weather_environment_parameters.z * daylight_factor + night_cloud_ambient;
     float3 accumulated = float3(0.0f);
     float transmittance = 1.0f;
     float distance_weight = 0.0f;
@@ -1145,7 +1153,7 @@ float3 vice_cloud_scatter(
     } else {
         const float aerial = exp(-haze * max(ray_end, 0.0f) * 0.0000012f);
         accumulated *= aerial;
-        const float3 aerial_tint_night = mix(float3(0.0008f, 0.0012f, 0.0022f), float3(0.30f, 0.37f, 0.45f), daylight_factor);
+        const float3 aerial_tint_night = mix(moon_color * moon_ambient_intensity, float3(0.30f, 0.37f, 0.45f), daylight_factor);
         accumulated += aerial_tint_night * haze * (1.0f - aerial) * opacity;
     }
     return max(accumulated, float3(0.0f));

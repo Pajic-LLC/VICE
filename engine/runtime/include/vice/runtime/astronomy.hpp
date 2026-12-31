@@ -27,6 +27,9 @@ struct RuntimeCelestialFrame {
     math::Vec3 sun_direction{0.0F, 1.0F, 0.0F};
     math::Vec3 moon_direction{0.0F, 1.0F, 0.0F};
     float sun_altitude_radians = 0.0F;
+    float moon_altitude_radians = 0.0F;
+    // Synodic phase in [0, 1): 0 = new moon, 0.25 = first quarter, 0.5 = full moon, 0.75 = last quarter.
+    float moon_phase = 0.0F;
     float moon_illumination = 0.5F;
     float moon_angular_radius_radians = 0.0045F;
     float star_visibility = 0.0F;
@@ -40,14 +43,46 @@ struct RuntimeCelestialFrame {
     double julian_day = 2'460'000.0;
 };
 
+// Physically plausible moonlight lighting inputs derived from celestial state
+// and weather attenuation. Exposed as plain data so both the main scene pass
+// and downstream atmospheric/cloud/particle shading can consume consistent inputs.
+struct RuntimeMoonlightFrame {
+    math::Vec3 direction{0.0F, 1.0F, 0.0F};
+    math::Vec3 color{0.76F, 0.84F, 1.0F};
+    float phase = 0.0F;
+    float illumination = 0.0F;
+    float direct_intensity = 0.0F;
+    float ambient_intensity = 0.0F;
+    bool active = false;
+};
+
 [[nodiscard]] bool runtime_astronomy_settings_valid(
     const RuntimeAstronomySettings& settings
+) noexcept;
+
+// Maps elevation [-90, +90] and azimuth [0, 360) degrees into VICE's local
+// tangent frame (+X east, +Y up, +Z south), where azimuth 0 = north (-Z),
+// 90 = east (+X), 180 = south (+Z), 270 = west (-X).
+[[nodiscard]] math::Vec3 runtime_direction_from_elevation_azimuth_degrees(
+    float elevation_degrees,
+    float azimuth_degrees
+) noexcept;
+
+[[nodiscard]] float runtime_moon_illumination_from_phase(
+    float phase
 ) noexcept;
 
 [[nodiscard]] RuntimeCelestialFrame evaluate_runtime_celestial_frame(
     std::uint64_t world_ticks,
     const RuntimeAstronomySettings& settings = {},
     float camera_altitude_m = 0.0F
+) noexcept;
+
+[[nodiscard]] RuntimeMoonlightFrame evaluate_runtime_moonlight(
+    const RuntimeCelestialFrame& celestial,
+    float horizon_dip_radians = 0.0F,
+    float direct_transmittance = 1.0F,
+    float sky_ambient_factor = 1.0F
 ) noexcept;
 
 } // namespace vice::runtime

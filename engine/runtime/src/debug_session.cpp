@@ -139,8 +139,34 @@ constexpr std::string_view response_filename = "debug-response.json";
     const std::string prefix = "{\"schema\":\"" + std::string{runtime_debug_request_schema} +
         "\",\"request_id\":\"";
     constexpr std::string_view entity_marker = "\",\"entity_id\":\"";
+    constexpr std::string_view env_marker = "\",\"kind\":\"environment_debug\",\"payload\":";
     constexpr std::string_view suffix = "\"}\n";
-    if (!contents.starts_with(prefix) || !contents.ends_with(suffix)) {
+    constexpr std::string_view obj_suffix = "}\n";
+    if (!contents.starts_with(prefix) || !contents.ends_with(obj_suffix)) {
+        result.state = RuntimeDebugRequestState::invalid;
+        result.diagnostics = "Runtime debug request schema is invalid.";
+        return result;
+    }
+    if (const auto env_pos = contents.find(env_marker, prefix.size()); env_pos != std::string_view::npos) {
+        result.request_id = std::string{contents.substr(prefix.size(), env_pos - prefix.size())};
+        if (!valid_request_id(result.request_id)) {
+            result.state = RuntimeDebugRequestState::invalid;
+            result.diagnostics = "Runtime environment debug request ID is invalid.";
+            return result;
+        }
+        const auto payload_begin = env_pos + env_marker.size();
+        const auto payload_len = contents.size() - obj_suffix.size() - payload_begin;
+        if (payload_len == 0U) {
+            result.state = RuntimeDebugRequestState::invalid;
+            result.diagnostics = "Runtime environment debug payload is empty.";
+            return result;
+        }
+        result.kind = RuntimeDebugRequestKind::environment_debug;
+        result.environment_payload = std::string{contents.substr(payload_begin, payload_len)};
+        result.state = RuntimeDebugRequestState::available;
+        return result;
+    }
+    if (!contents.ends_with(suffix)) {
         result.state = RuntimeDebugRequestState::invalid;
         result.diagnostics = "Runtime debug request schema is invalid.";
         return result;
@@ -241,6 +267,25 @@ constexpr std::string_view response_filename = "debug-response.json";
 }
 
 } // namespace
+
+bool publish_runtime_environment_debug_request(
+    const RuntimeDevSession& session,
+    const std::string_view request_id,
+    const std::string_view payload_json,
+    std::string* const diagnostics
+) {
+    std::string message;
+    if (!valid_request_id(request_id) || payload_json.empty() || !session_available(session, message)) {
+        if (diagnostics) *diagnostics = message.empty() ? "Invalid environment debug request." : message;
+        return false;
+    }
+    const auto contents = "{\"schema\":\"" + std::string{runtime_debug_request_schema} +
+        "\",\"request_id\":\"" + std::string{request_id} +
+        "\",\"kind\":\"environment_debug\",\"payload\":" + std::string{payload_json} + "}\n";
+    const bool ok = write_atomic(request_path(session), contents, message);
+    if (diagnostics) *diagnostics = std::move(message);
+    return ok;
+}
 
 bool publish_runtime_checkpoint_request(
     const RuntimeDevSession& session, const std::string_view request_id,

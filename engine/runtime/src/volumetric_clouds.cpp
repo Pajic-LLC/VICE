@@ -33,8 +33,9 @@ struct CloudFrameConstants {
     float cloud_planet_parameters[4]{};
     float planet_center_from_camera[4]{};
     float atmosphere_parameters[4]{};
+    float moon_color_ambient[4]{};
 };
-static_assert(sizeof(CloudFrameConstants) == 512U);
+static_assert(sizeof(CloudFrameConstants) == 528U);
 static_assert(offsetof(CloudFrameConstants, camera_position_near) == 0U);
 static_assert(offsetof(CloudFrameConstants, camera_forward_far) == 16U);
 static_assert(offsetof(CloudFrameConstants, camera_right_tan_half_fov) == 32U);
@@ -55,6 +56,7 @@ static_assert(offsetof(CloudFrameConstants, previous_camera_up_aspect) == 448U);
 static_assert(offsetof(CloudFrameConstants, cloud_planet_parameters) == 464U);
 static_assert(offsetof(CloudFrameConstants, planet_center_from_camera) == 480U);
 static_assert(offsetof(CloudFrameConstants, atmosphere_parameters) == 496U);
+static_assert(offsetof(CloudFrameConstants, moon_color_ambient) == 512U);
 
 [[nodiscard]] std::uint32_t dispatch_groups(const std::uint32_t extent) noexcept {
     return std::max(1U, (extent + detail::volumetric_cloud_group_size - 1U) /
@@ -151,7 +153,7 @@ void set_diagnostics(std::string* const diagnostics, const char* const message) 
     constants.camera_position_near[3] = view.near_plane;
     constants.cloud_planet_parameters[0] = std::max(view.planet_radius_m, 100'000.0F);
     constants.cloud_planet_parameters[1] = view.planet_spherical ? 1.0F : 0.0F;
-    constants.cloud_planet_parameters[2] = std::clamp(view.moon_illumination, 0.0F, 1.0F);
+    constants.cloud_planet_parameters[2] = std::max(view.moon_direct_intensity, 0.0F);
     constants.planet_center_from_camera[0] = static_cast<float>(view.planet_center_from_camera_x);
     constants.planet_center_from_camera[1] = static_cast<float>(view.planet_center_from_camera_y);
     constants.planet_center_from_camera[2] = static_cast<float>(view.planet_center_from_camera_z);
@@ -233,11 +235,18 @@ void set_diagnostics(std::string* const diagnostics, const char* const message) 
     constants.previous_camera_up_aspect[1] = previous.up.y;
     constants.previous_camera_up_aspect[2] = previous.up.z;
     constants.previous_camera_up_aspect[3] = previous.aspect_ratio;
-    const math::Vec3 moon_direction = math::normalize(view.moon_direction);
+    math::Vec3 moon_direction = math::normalize(view.moon_direction);
+    if (math::dot(moon_direction, moon_direction) < 0.99F) {
+        moon_direction = {0.0F, 1.0F, 0.0F};
+    }
     constants.atmosphere_parameters[0] = atmosphere_luts_enabled ? 1.0F : 0.0F;
     constants.atmosphere_parameters[1] = moon_direction.x;
     constants.atmosphere_parameters[2] = moon_direction.y;
     constants.atmosphere_parameters[3] = moon_direction.z;
+    constants.moon_color_ambient[0] = std::max(view.moon_color.x, 0.0F);
+    constants.moon_color_ambient[1] = std::max(view.moon_color.y, 0.0F);
+    constants.moon_color_ambient[2] = std::max(view.moon_color.z, 0.0F);
+    constants.moon_color_ambient[3] = std::max(view.moon_ambient_intensity, 0.0F);
     return constants;
 }
 

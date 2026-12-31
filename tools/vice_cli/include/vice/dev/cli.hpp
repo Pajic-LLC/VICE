@@ -51,6 +51,15 @@ struct CommandEnvironment {
     std::string_view entity_id
 );
 
+[[nodiscard]] CommandResult execute_runtime_env(
+    const std::filesystem::path& runtime_session_path,
+    std::span<const std::string_view> subargs
+);
+
+[[nodiscard]] CommandResult execute_runtime_env_eval(
+    std::span<const std::string_view> flags
+);
+
 [[nodiscard]] CommandResult execute_world_edit(
     const std::filesystem::path& world_path,
     const std::filesystem::path& request_path,
