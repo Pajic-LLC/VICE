@@ -33,7 +33,9 @@ struct EnvironmentSource {
     float intensity = 1.0F;
     float background_intensity = 0.0F;
     std::optional<float> aerial_density_per_meter{};
-    // Optional weather preset: clear, partly_cloudy, overcast, storm, doomsday.
+    // Optional scenario override: clear, partly_cloudy, overcast, storm, doomsday.
+    // Ordinary weather is owned by the engine simulation; this preset applies only
+    // when an explicit override is requested.
     std::optional<std::uint8_t> weather_preset{};
     float rotation_degrees = 0.0F;
     std::optional<EnvironmentSunDisk> lighting_sun_disk;

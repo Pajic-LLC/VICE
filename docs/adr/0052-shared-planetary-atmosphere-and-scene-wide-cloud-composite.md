@@ -99,5 +99,7 @@ The global sky is always owned by the engine's unified physical simulation (sun,
 
 ## Amendment: weather-only global environments
 
-A global `vice-environment 1` source may omit its `image` line. The cooker then writes a neutral placeholder panorama so the cooked `.venvc` stays a valid environment asset, and the file's weather preset and other non-sky fields still apply. `color_space` is optional when there is no image. Local reflection probes still require an image, and `lighting_sun_disk` still requires an HDR image. Existing sources that include an image cook exactly as before.
+A global `vice-environment 1` source may omit its `image` line. The cooker then writes a neutral placeholder panorama so the cooked `.venvc` stays a valid environment asset. `color_space` is optional when there is no image. Local reflection probes still require an image, and `lighting_sun_disk` still requires an HDR image. Existing sources that include an image cook exactly as before.
+
+A `weather` line on a global environment is an explicit scenario override, not the source of ordinary weather. The engine weather simulation owns evolving weather from location, season, and time. The `.venv` weather preset, the runtime weather API, and the debug weather controls apply only when a scenario or debug override is requested. Until that simulation lands, an environment preset still feeds the existing weather frame as an override path.
 
