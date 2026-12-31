@@ -54,8 +54,11 @@ jobs:
       - name: Test
         run: ctest --test-dir build -C Release --output-on-failure
 
+      # Runs on Windows (D3D12) and macOS ARM64 (Metal). The macOS run is the
+      # regression guard for Metal-only planetary terrain shader/pipeline
+      # failures that the Windows smoke cannot see.
       - name: Planetary-terrain headless reference smoke
-        if: runner.os == 'Windows'
+        if: runner.os == 'Windows' || runner.os == 'macOS'
         shell: python
         run: |
           import os
