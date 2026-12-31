@@ -417,9 +417,12 @@ float3 vice_aerial_radiance(float3 view_direction) {
     sky += sun_color * sun_intensity * horizon * float3(0.018, 0.011, 0.006);
     const float sun_glow = pow(saturate(mu), 8.0) * mie_strength;
     sky += sun_color * sun_intensity * sun_glow * float3(0.045, 0.028, 0.012);
+    const float solar_horizon_visibility = smoothstep(-0.12, 0.04, sun_direction.y);
+    sky *= solar_horizon_visibility;
     const float sun_height = saturate(sun_direction.y * 0.5 + 0.5);
+    const float sun_scale = saturate(sun_intensity / 4.2);
     const float3 ground = max(atmosphere_ground_albedo.rgb, 0.0) *
-        sun_color * (0.12 + sun_intensity * 0.07 * sun_height);
+        sun_color * (0.12 * sun_scale + sun_intensity * 0.07 * sun_height) * solar_horizon_visibility;
     return max(lerp(ground, sky, smoothstep(-0.08, 0.025, view_direction.y)), 0.0);
 }
 
@@ -501,7 +504,7 @@ void vice_planetary_opaque_aerial_transport(
                 max(atmosphere_sun_direction_intensity.w, 0.0) *
                 (1.0 - transmittance) * solar_visibility +
             multiple * max(atmosphere_sun_color.rgb, 0.0) *
-                (1.0 - transmittance) * max(atmosphere_sun_direction_intensity.w, 0.0);
+                (1.0 - transmittance) * max(atmosphere_sun_direction_intensity.w, 0.0) * solar_visibility;
     } else {
         const float mean_altitude = max(0.5 * (camera_altitude + point_altitude), 0.0);
         const float rayleigh_density = exp(-mean_altitude / 8500.0);

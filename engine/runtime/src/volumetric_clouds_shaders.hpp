@@ -156,6 +156,7 @@ cbuffer CloudFrame : register(b0, space0) {
     float4 cloud_planet_parameters;
     float4 planet_center_from_camera;
     float4 atmosphere_parameters;
+    float4 moon_color_ambient;
 };
 
 Texture2D<float> camera_depth : register(t0, space0);
@@ -445,9 +446,27 @@ float3 vice_cloud_scatter(
     const float silver_lining = pow(saturate(cosine_angle), 24.0) * 0.16;
     const float haze = saturate(weather_environment_parameters.y +
         weather_environment_parameters.x / 160.0);
+    const float3 mid_position = ray_direction * ((ray_start + ray_end) * 0.5);
+    const float3 cloud_up = cloud_planet_parameters.y > 0.5
+        ? normalize(mid_position - planet_center_from_camera.xyz)
+        : float3(0.0, 1.0, 0.0);
+    const float solar_horizon_visibility = smoothstep(-0.10, 0.06, dot(sun_direction, cloud_up));
+    const float sun_scale = saturate(sun_intensity / 4.2);
+    const float daylight_factor = solar_horizon_visibility * sun_scale;
+    const float direct_sun_intensity = sun_intensity * solar_horizon_visibility;
+    const float3 moon_direction = normalize(atmosphere_parameters.yzw);
+    const float3 moon_color = max(moon_color_ambient.rgb, 0.0);
+    const float moon_ambient_intensity = max(moon_color_ambient.w, 0.0);
+    const float moon_direct_intensity = max(cloud_planet_parameters.z, 0.0);
+    const float moon_horizon_visibility = smoothstep(-0.04, 0.12, dot(moon_direction, cloud_up));
+    const float moon_phase_cosine = saturate(dot(-ray_direction, moon_direction));
+    const float3 night_cloud_ambient = moon_color * (
+        moon_ambient_intensity +
+        moon_direct_intensity * moon_horizon_visibility * (0.16 + 0.24 * pow(moon_phase_cosine, 4.0))
+    ) * (1.0 - daylight_factor);
     const float3 ambient_sky = lerp(
         float3(0.31, 0.39, 0.51), float3(0.43, 0.47, 0.51), haze
-    ) * weather_environment_parameters.z;
+    ) * weather_environment_parameters.z * daylight_factor + night_cloud_ambient;
     float3 accumulated = 0.0;
     float transmittance = 1.0;
     float distance_weight = 0.0;
@@ -459,14 +478,17 @@ float3 vice_cloud_scatter(
         const float3 sample_position = ray_direction * distance;
         const float density = vice_cloud_density_at(sample_position);
         if (density <= 0.001) continue;
-        const float light_transmittance = vice_cloud_light_transmittance(
-            sample_position, sun_direction, light_steps
-        );
         const float beer = exp(-density * step_length * 0.00058);
-        const float powder = 1.0 - exp(-density * step_length * 0.00115);
-        const float3 direct = sun_color * sun_intensity * light_transmittance *
-            (dual_phase * 3.0 + silver_lining * 4.0);
-        const float3 source = ambient_sky * 0.68 + direct * (0.16 + powder * 2.2);
+        float3 direct = 0.0;
+        if (direct_sun_intensity > 0.001) {
+            const float light_transmittance = vice_cloud_light_transmittance(
+                sample_position, sun_direction, light_steps
+            );
+            const float powder = 1.0 - exp(-density * step_length * 0.00115);
+            direct = sun_color * direct_sun_intensity * light_transmittance *
+                (dual_phase * 3.0 + silver_lining * 4.0) * (0.16 + powder * 2.2);
+        }
+        const float3 source = ambient_sky * 0.68 + direct;
         const float sample_opacity = 1.0 - beer;
         const float3 aerial_tint = lerp(
             float3(0.91, 0.94, 0.98), float3(0.56, 0.62, 0.69), haze
@@ -517,7 +539,7 @@ float3 vice_cloud_scatter(
             const float3 in_scattering =
                 single_scattering * sun_color * sun_intensity *
                     (1.0 - air_transmittance) * solar_visibility +
-                multiple * sun_color * (1.0 - air_transmittance) * sun_intensity;
+                multiple * sun_color * (1.0 - air_transmittance) * sun_intensity * solar_visibility;
             accumulated = accumulated * air_transmittance + in_scattering * opacity;
         } else {
             const float mean_altitude = 0.5 * (camera_altitude + point_altitude);
@@ -547,7 +569,8 @@ float3 vice_cloud_scatter(
     } else {
         const float aerial = exp(-haze * max(ray_end, 0.0) * 0.0000012);
         accumulated *= aerial;
-        accumulated += float3(0.30, 0.37, 0.45) * haze * (1.0 - aerial) * opacity;
+        const float3 aerial_tint_night = lerp(moon_color * moon_ambient_intensity, float3(0.30, 0.37, 0.45), daylight_factor);
+        accumulated += aerial_tint_night * haze * (1.0 - aerial) * opacity;
     }
     return max(accumulated, 0.0);
 }
@@ -726,6 +749,7 @@ struct CloudFrame {
     float4 cloud_planet_parameters;
     float4 planet_center_from_camera;
     float4 atmosphere_parameters;
+    float4 moon_color_ambient;
 };
 
 float vice_cloud_hash3(float3 p) {
@@ -1006,9 +1030,27 @@ float3 vice_cloud_scatter(
     const float silver_lining = pow(clamp(cosine_angle, 0.0f, 1.0f), 24.0f) * 0.16f;
     const float haze = clamp(frame.weather_environment_parameters.y +
         frame.weather_environment_parameters.x / 160.0f, 0.0f, 1.0f);
+    const float3 mid_position = ray_direction * ((ray_start + ray_end) * 0.5f);
+    const float3 cloud_up = frame.cloud_planet_parameters.y > 0.5f
+        ? normalize(mid_position - frame.planet_center_from_camera.xyz)
+        : float3(0.0f, 1.0f, 0.0f);
+    const float solar_horizon_visibility = smoothstep(-0.10f, 0.06f, dot(sun_direction, cloud_up));
+    const float sun_scale = clamp(sun_intensity / 4.2f, 0.0f, 1.0f);
+    const float daylight_factor = solar_horizon_visibility * sun_scale;
+    const float direct_sun_intensity = sun_intensity * solar_horizon_visibility;
+    const float3 moon_direction = normalize(frame.atmosphere_parameters.yzw);
+    const float3 moon_color = max(frame.moon_color_ambient.rgb, float3(0.0f));
+    const float moon_ambient_intensity = max(frame.moon_color_ambient.w, 0.0f);
+    const float moon_direct_intensity = max(frame.cloud_planet_parameters.z, 0.0f);
+    const float moon_horizon_visibility = smoothstep(-0.04f, 0.12f, dot(moon_direction, cloud_up));
+    const float moon_phase_cosine = clamp(dot(-ray_direction, moon_direction), 0.0f, 1.0f);
+    const float3 night_cloud_ambient = moon_color * (
+        moon_ambient_intensity +
+        moon_direct_intensity * moon_horizon_visibility * (0.16f + 0.24f * pow(moon_phase_cosine, 4.0f))
+    ) * (1.0f - daylight_factor);
     const float3 ambient_sky = mix(
         float3(0.31f, 0.39f, 0.51f), float3(0.43f, 0.47f, 0.51f), haze
-    ) * frame.weather_environment_parameters.z;
+    ) * frame.weather_environment_parameters.z * daylight_factor + night_cloud_ambient;
     float3 accumulated = float3(0.0f);
     float transmittance = 1.0f;
     float distance_weight = 0.0f;
@@ -1020,14 +1062,17 @@ float3 vice_cloud_scatter(
         const float3 sample_position = ray_direction * distance;
         const float density = vice_cloud_density_at(sample_position, frame);
         if (density <= 0.001f) continue;
-        const float light_transmittance = vice_cloud_light_transmittance(
-            sample_position, sun_direction, light_steps, frame
-        );
         const float beer = exp(-density * step_length * 0.00058f);
-        const float powder = 1.0f - exp(-density * step_length * 0.00115f);
-        const float3 direct = sun_color * sun_intensity * light_transmittance *
-            (dual_phase * 3.0f + silver_lining * 4.0f);
-        const float3 source = ambient_sky * 0.68f + direct * (0.16f + powder * 2.2f);
+        float3 direct = float3(0.0f);
+        if (direct_sun_intensity > 0.001f) {
+            const float light_transmittance = vice_cloud_light_transmittance(
+                sample_position, sun_direction, light_steps, frame
+            );
+            const float powder = 1.0f - exp(-density * step_length * 0.00115f);
+            direct = sun_color * direct_sun_intensity * light_transmittance *
+                (dual_phase * 3.0f + silver_lining * 4.0f) * (0.16f + powder * 2.2f);
+        }
+        const float3 source = ambient_sky * 0.68f + direct;
         const float sample_opacity = 1.0f - beer;
         const float3 aerial_tint = mix(
             float3(0.91f, 0.94f, 0.98f), float3(0.56f, 0.62f, 0.69f), haze
@@ -1078,7 +1123,7 @@ float3 vice_cloud_scatter(
             const float3 in_scattering =
                 single_scattering * sun_color * sun_intensity *
                     (1.0f - air_transmittance) * solar_visibility +
-                multiple * sun_color * (1.0f - air_transmittance) * sun_intensity;
+                multiple * sun_color * (1.0f - air_transmittance) * sun_intensity * solar_visibility;
             accumulated = accumulated * air_transmittance + in_scattering * opacity;
         } else {
             const float mean_altitude = 0.5f * (camera_altitude + point_altitude);
@@ -1108,7 +1153,8 @@ float3 vice_cloud_scatter(
     } else {
         const float aerial = exp(-haze * max(ray_end, 0.0f) * 0.0000012f);
         accumulated *= aerial;
-        accumulated += float3(0.30f, 0.37f, 0.45f) * haze * (1.0f - aerial) * opacity;
+        const float3 aerial_tint_night = mix(moon_color * moon_ambient_intensity, float3(0.30f, 0.37f, 0.45f), daylight_factor);
+        accumulated += aerial_tint_night * haze * (1.0f - aerial) * opacity;
     }
     return max(accumulated, float3(0.0f));
 }

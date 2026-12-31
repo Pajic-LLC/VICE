@@ -559,6 +559,9 @@ public:
     void set_lighting_view(const RuntimeLightingView view) noexcept;
     void set_render_diagnostics(RuntimeRenderDiagnostics settings) noexcept;
     [[nodiscard]] RuntimeRenderDiagnostics render_diagnostics() const noexcept { return render_diagnostics_; }
+    [[nodiscard]] bool effective_screen_space_reflections_enabled() const noexcept;
+    [[nodiscard]] bool effective_screen_space_diffuse_gi_enabled() const noexcept;
+    [[nodiscard]] bool effective_volumetric_clouds_enabled() const noexcept;
     [[nodiscard]] render::DeviceCapabilities device_capabilities() const noexcept;
     void set_dynamic_resolution_settings(render::DynamicResolutionSettings settings) noexcept;
     [[nodiscard]] render::DynamicResolutionSettings dynamic_resolution_settings() const noexcept;
