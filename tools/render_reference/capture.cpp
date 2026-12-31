@@ -478,7 +478,9 @@ int capture(char** argv, bool timing_only, bool gameplay) {
         "blas_builds,blas_refits,tlas_builds,tlas_refits,tlas_reuses,"
         "resident_objects,frustum_objects,hiz_objects,shadow_cascades_rendered,shadow_cascades_reused,point_faces_rendered,point_faces_reused,"
         "camera_qx,camera_qy,camera_qz,camera_qw,camera_sky,presentation_profile,"
-        "effective_quality_tier,ssr_enabled,ssgi_enabled,volumetric_clouds\n";
+        "effective_quality_tier,ssr_enabled,ssgi_enabled,volumetric_clouds,"
+        "weather_source,weather_regime,weather_cloud_coverage,weather_precip_mm_h,weather_turbidity,"
+        "weather_temp_c,weather_humidity,weather_pressure_hpa,weather_wind_m_s,weather_visibility_m,weather_wetness\n";
     const char* realtime_setting = std::getenv("VICE_REFERENCE_REALTIME_SECONDS");
     const unsigned seconds = realtime_setting ? number<unsigned>(realtime_setting) : 0U;
     require(!realtime_setting || (gameplay && !timing_only && seconds>=1U && seconds<=120U),
@@ -570,7 +572,19 @@ int capture(char** argv, bool timing_only, bool gameplay) {
             << ',' << runtime::render_quality_tier_name(renderer.visual_quality().tier)
             << ',' << renderer.effective_screen_space_reflections_enabled()
             << ',' << renderer.effective_screen_space_diffuse_gi_enabled()
-            << ',' << renderer.effective_volumetric_clouds_enabled() << '\n';
+            << ',' << renderer.effective_volumetric_clouds_enabled();
+        const auto env_snap = renderer.last_environment_snapshot();
+        stats << ',' << runtime::weather_source_name(env_snap.weather_source)
+            << ',' << runtime::weather_regime_name(env_snap.weather_regime)
+            << ',' << env_snap.cloud_coverage
+            << ',' << env_snap.precipitation_mm_h
+            << ',' << env_snap.turbidity
+            << ',' << env_snap.temperature_c
+            << ',' << env_snap.relative_humidity
+            << ',' << env_snap.pressure_hpa
+            << ',' << env_snap.wind_speed_m_s
+            << ',' << env_snap.visibility_m
+            << ',' << env_snap.surface_wetness << '\n';
         if (profile_legacy_forward) {
             for (const auto& submission : renderer.legacy_forward_profile()) {
                 legacy_stats << i << ',' << submission.mesh.value.to_string()

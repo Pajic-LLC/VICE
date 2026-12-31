@@ -87,6 +87,21 @@ int main() {
         std::filesystem::remove_all(temp_root, ec);
     }
 
+    // 3. Offline env-eval weather simulation knobs (--seed, --coastal)
+    {
+        const std::vector<std::string_view> args{
+            "runtime", "env-eval",
+            "--lat", "25.77", "--lon", "-80.19",
+            "--utc", "2025-07-15T20:30:00Z",
+            "--seed", "42", "--coastal", "0.85",
+        };
+        const auto res = dev::execute(args);
+        CHECK(res.exit_code == dev::exit_success);
+        CHECK(res.json.find("\"source\":\"sim\"") != std::string::npos);
+        CHECK(res.json.find("\"seed\":\"42\"") != std::string::npos);
+        CHECK(res.json.find("\"pressure_hpa\":") != std::string::npos);
+    }
+
     std::cout << "runtime_env_cli_tests passed\n";
     return 0;
 }

@@ -64,6 +64,14 @@ void civil_from_days(std::int64_t z, std::int32_t& y, std::uint32_t& m, std::uin
     return days[m - 1U];
 }
 
+[[nodiscard]] std::optional<std::uint64_t> parse_u64_sv(const std::string_view sv) noexcept {
+    if (sv.empty()) return std::nullopt;
+    std::uint64_t val = 0U;
+    const auto [ptr, ec] = std::from_chars(sv.data(), sv.data() + sv.size(), val);
+    if (ec != std::errc{} || ptr != sv.data() + sv.size()) return std::nullopt;
+    return val;
+}
+
 [[nodiscard]] std::optional<double> parse_double_sv(const std::string_view text) noexcept {
     if (text.empty()) return std::nullopt;
     std::string copy{text};
@@ -611,6 +619,28 @@ void RuntimeEnvironmentDebugController::clear_weather_override() noexcept {
     state_.weather_cycle_enabled = false;
 }
 
+bool RuntimeEnvironmentDebugController::set_weather_sim_seed(const std::uint64_t seed) noexcept {
+    if constexpr (!runtime_environment_debug_compiled) { (void)seed; return false; }
+    activate_from_base();
+    state_.weather_sim_seed_override = seed;
+    return true;
+}
+
+bool RuntimeEnvironmentDebugController::set_weather_sim_coastal_factor(const float coastal_factor) noexcept {
+    if constexpr (!runtime_environment_debug_compiled) { (void)coastal_factor; return false; }
+    if (!std::isfinite(coastal_factor) || (coastal_factor >= 0.0F && coastal_factor > 1.0F)) {
+        return false;
+    }
+    activate_from_base();
+    state_.weather_sim_coastal_override = coastal_factor;
+    return true;
+}
+
+void RuntimeEnvironmentDebugController::clear_weather_sim_overrides() noexcept {
+    state_.weather_sim_seed_override.reset();
+    state_.weather_sim_coastal_override.reset();
+}
+
 RuntimeWeatherState RuntimeEnvironmentDebugController::current_weather_state() const noexcept {
     if (state_.weather_cycle_enabled && state_.weather_cycle_period_seconds > 0.0) {
         const double normalized = std::fmod(
@@ -634,7 +664,10 @@ RuntimeEnvironmentDebugEvaluation RuntimeEnvironmentDebugController::evaluate(
     const RuntimeAstronomySettings& base_astronomy,
     const std::uint64_t world_ticks,
     const RuntimeWeatherState& fallback_weather,
-    const float camera_altitude_m
+    const float camera_altitude_m,
+    const RuntimeWeatherSimSettings& base_weather_sim,
+    const RuntimeWeatherSource fallback_source,
+    const bool simulate_when_no_override
 ) const noexcept {
     RuntimeEnvironmentDebugEvaluation eval{};
     const RuntimeAstronomySettings valid_base = runtime_astronomy_settings_valid(base_astronomy)
@@ -685,6 +718,29 @@ RuntimeEnvironmentDebugEvaluation RuntimeEnvironmentDebugController::evaluate(
         eval.weather_overridden = false;
     }
 
+    RuntimeWeatherSimSettings effective_sim = runtime_weather_sim_settings_valid(base_weather_sim)
+        ? base_weather_sim : RuntimeWeatherSimSettings{};
+    if (active()) {
+        if (state_.weather_sim_seed_override) {
+            effective_sim.seed = *state_.weather_sim_seed_override;
+        }
+        if (state_.weather_sim_coastal_override) {
+            effective_sim.coastal_factor = *state_.weather_sim_coastal_override;
+        }
+    }
+    eval.weather_sim = evaluate_runtime_weather_sim_at_unix_seconds(
+        effective_unix, valid_base, effective_sim
+    );
+
+    RuntimeWeatherSource effective_source = fallback_source;
+    if (eval.weather_overridden) {
+        effective_source = RuntimeWeatherSource::debug_override;
+    } else if (simulate_when_no_override && effective_sim.enabled &&
+               fallback_source == RuntimeWeatherSource::simulation) {
+        eval.weather = eval.weather_sim.weather;
+        effective_source = RuntimeWeatherSource::simulation;
+    }
+
     RuntimeAtmosphereSettings atmo_settings;
     atmo_settings.planetary_radius_m = static_cast<float>(valid_base.planetary_radius_m);
     atmo_settings.rayleigh_scale_height_m = static_cast<float>(valid_base.atmospheric_scale_height_m);
@@ -725,6 +781,18 @@ RuntimeEnvironmentDebugEvaluation RuntimeEnvironmentDebugController::evaluate(
         .cloud_coverage = average_cloud_coverage(eval.weather),
         .precipitation_mm_h = eval.weather.precipitation_mm_h,
         .turbidity = eval.weather.turbidity,
+        .weather_source = effective_source,
+        .weather_sim_seed = effective_sim.seed,
+        .weather_sim_coastal_factor = eval.weather_sim.effective_coastal_factor,
+        .weather_regime = eval.weather_sim.regime,
+        .temperature_c = eval.weather_sim.temperature_c,
+        .relative_humidity = eval.weather_sim.relative_humidity,
+        .pressure_hpa = eval.weather_sim.pressure_hpa,
+        .wind_speed_m_s = eval.weather_sim.wind_speed_m_s,
+        .wind_direction_deg = eval.weather_sim.wind_direction_deg,
+        .visibility_m = eval.weather_sim.visibility_m,
+        .fog_density = eval.weather_sim.fog_density,
+        .surface_wetness = eval.weather_sim.surface_wetness,
     };
     return eval;
 }
@@ -856,6 +924,27 @@ bool RuntimeEnvironmentDebugController::load_from_environment(
         if (!period || !set_weather_cycle(*period > 0.0, *period)) {
             set_diag(diagnostics, "Invalid VICE_DEBUG_WEATHER_CYCLE_SECONDS value.");
             return false;
+        }
+        loaded_any = true;
+    }
+    if (const char* v = std::getenv("VICE_DEBUG_WEATHER_SEED"); v != nullptr && *v != '\0') {
+        const auto seed = parse_u64_sv(v);
+        if (!seed || !set_weather_sim_seed(*seed)) {
+            set_diag(diagnostics, "Invalid VICE_DEBUG_WEATHER_SEED value (expected unsigned integer).");
+            return false;
+        }
+        loaded_any = true;
+    }
+    if (const char* v = std::getenv("VICE_DEBUG_WEATHER_COASTAL"); v != nullptr && *v != '\0') {
+        const std::string_view sv{v};
+        if (sv == "auto") {
+            (void)set_weather_sim_coastal_factor(-1.0F);
+        } else {
+            const auto coastal = parse_double_sv(sv);
+            if (!coastal || !set_weather_sim_coastal_factor(static_cast<float>(*coastal))) {
+                set_diag(diagnostics, "Invalid VICE_DEBUG_WEATHER_COASTAL value (expected 0..1 or auto).");
+                return false;
+            }
         }
         loaded_any = true;
     }
@@ -1061,6 +1150,42 @@ bool RuntimeEnvironmentDebugController::apply_command_json(
         set_diag(diagnostics, "");
         return true;
     }
+    if (*action == "weather_sim") {
+        if (json_bool_field(command_json, "auto").value_or(false)) {
+            clear_weather_sim_overrides();
+            set_diag(diagnostics, "");
+            return true;
+        }
+        bool applied = false;
+        if (const auto seed_str = json_string_field(command_json, "seed")) {
+            const auto seed = parse_u64_sv(*seed_str);
+            if (!seed || !set_weather_sim_seed(*seed)) {
+                set_diag(diagnostics, "Invalid weather_sim seed.");
+                return false;
+            }
+            applied = true;
+        } else if (const auto seed_num = json_number_field(command_json, "seed")) {
+            if (!std::isfinite(*seed_num) || *seed_num < 0.0) {
+                set_diag(diagnostics, "Invalid weather_sim seed.");
+                return false;
+            }
+            (void)set_weather_sim_seed(static_cast<std::uint64_t>(*seed_num));
+            applied = true;
+        }
+        if (const auto coastal = json_number_field(command_json, "coastal")) {
+            if (!set_weather_sim_coastal_factor(static_cast<float>(*coastal))) {
+                set_diag(diagnostics, "Invalid weather_sim coastal factor (expected [0, 1] or < 0 for auto).");
+                return false;
+            }
+            applied = true;
+        }
+        if (!applied) {
+            set_diag(diagnostics, "weather_sim requires seed, coastal, or auto: true.");
+            return false;
+        }
+        set_diag(diagnostics, "");
+        return true;
+    }
 
     set_diag(diagnostics, "Unknown environment debug action.");
     return false;
@@ -1098,7 +1223,19 @@ std::string serialize_environment_debug_snapshot_json(
         << ",\"preset\":\"" << weather_preset_name(s.weather_preset) << "\""
         << ",\"coverage\":" << std::setprecision(3) << s.cloud_coverage
         << ",\"precip_mm_h\":" << std::setprecision(2) << s.precipitation_mm_h
-        << ",\"turbidity\":" << s.turbidity << "}}";
+        << ",\"turbidity\":" << s.turbidity
+        << ",\"source\":\"" << weather_source_name(s.weather_source) << "\""
+        << ",\"sim\":{\"seed\":\"" << s.weather_sim_seed << "\""
+        << ",\"coastal\":" << std::setprecision(3) << s.weather_sim_coastal_factor
+        << ",\"regime\":\"" << weather_regime_name(s.weather_regime) << "\""
+        << ",\"temp_c\":" << std::setprecision(2) << s.temperature_c
+        << ",\"rh\":" << std::setprecision(3) << s.relative_humidity
+        << ",\"pressure_hpa\":" << std::setprecision(2) << s.pressure_hpa
+        << ",\"wind_m_s\":" << std::setprecision(2) << s.wind_speed_m_s
+        << ",\"wind_deg\":" << std::setprecision(1) << s.wind_direction_deg
+        << ",\"vis_m\":" << std::setprecision(0) << s.visibility_m
+        << ",\"fog\":" << std::setprecision(3) << s.fog_density
+        << ",\"wetness\":" << std::setprecision(3) << s.surface_wetness << "}}}";
     return out.str();
 }
 

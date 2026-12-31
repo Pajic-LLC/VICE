@@ -693,10 +693,15 @@ int run_native_game(
         hud_carrier=packet_carrier();
 #endif
         if constexpr (runtime_environment_debug_compiled) {
+            const auto wx_source = scene_renderer.last_weather_source();
             hud_snapshot.environment = environment_debug.evaluate(
                 effective_astronomy,
                 runtime_project.world->world_clock().ticks,
-                scene_renderer.weather_state()
+                scene_renderer.weather_state(),
+                0.0F,
+                scene_renderer.weather_sim_settings(),
+                wx_source,
+                wx_source == RuntimeWeatherSource::simulation
             ).snapshot;
         }
                 window->set_debug_overlay(developer_hud_label(hud_snapshot,developer_hud.menu_open()));

@@ -2689,6 +2689,11 @@ struct RuntimeSceneRenderer::State {
     RuntimeWeatherState previous_weather_state{};
     bool previous_weather_state_valid = false;
     bool weather_authored = false;
+    RuntimeWeatherSimSettings weather_sim_settings{};
+    RuntimeWeatherSimState cached_weather_sim{};
+    double cached_weather_sim_unix = 0.0;
+    bool cached_weather_sim_valid = false;
+    RuntimeWeatherSource last_weather_source = RuntimeWeatherSource::simulation;
     bool volumetric_clouds_active_last_frame = false;
     bool volumetric_clouds_composited_last_frame = false;
     RuntimeWeatherPlanetFrame weather_planet{};
@@ -3625,6 +3630,7 @@ bool RuntimeSceneRenderer::set_astronomy_settings(
         return false;
     }
     state_->astronomy_settings = settings;
+    state_->cached_weather_sim_valid = false;
     if (diagnostics != nullptr) diagnostics->clear();
     return true;
 }
@@ -3827,9 +3833,48 @@ bool RuntimeSceneRenderer::set_weather_transition(
 }
 
 RuntimeWeatherState RuntimeSceneRenderer::weather_state() const noexcept {
-    return state_ == nullptr
-        ? runtime_weather_preset(RuntimeWeatherPreset::partly_cloudy)
-        : state_->weather_transition.to;
+    if (state_ == nullptr) {
+        return runtime_weather_preset(RuntimeWeatherPreset::partly_cloudy);
+    }
+    if (!state_->weather_authored && state_->cached_weather_sim_valid) {
+        return state_->cached_weather_sim.weather;
+    }
+    return state_->weather_transition.to;
+}
+
+void RuntimeSceneRenderer::clear_authored_weather() noexcept {
+    if (state_ == nullptr) return;
+    state_->weather_authored = false;
+}
+
+bool RuntimeSceneRenderer::set_weather_sim_settings(
+    const RuntimeWeatherSimSettings settings,
+    std::string* const diagnostics
+) {
+    if (state_ == nullptr) {
+        set_diagnostics(diagnostics, "Runtime scene renderer is not initialized.");
+        return false;
+    }
+    if (!runtime_weather_sim_settings_valid(settings)) {
+        set_diagnostics(diagnostics, "Runtime weather simulation settings require a finite coastal_factor in [0, 1] or < 0 for auto.");
+        return false;
+    }
+    state_->weather_sim_settings = settings;
+    state_->cached_weather_sim_valid = false;
+    if (diagnostics != nullptr) diagnostics->clear();
+    return true;
+}
+
+RuntimeWeatherSimSettings RuntimeSceneRenderer::weather_sim_settings() const noexcept {
+    return state_ == nullptr ? RuntimeWeatherSimSettings{} : state_->weather_sim_settings;
+}
+
+RuntimeWeatherSimState RuntimeSceneRenderer::last_weather_sim_state() const noexcept {
+    return state_ == nullptr ? RuntimeWeatherSimState{} : state_->cached_weather_sim;
+}
+
+RuntimeWeatherSource RuntimeSceneRenderer::last_weather_source() const noexcept {
+    return state_ == nullptr ? RuntimeWeatherSource::simulation : state_->last_weather_source;
 }
 
 bool RuntimeSceneRenderer::set_vignette(
@@ -4430,19 +4475,17 @@ bool RuntimeSceneRenderer::render_legacy(
     const float camera_world_height_m = static_cast<float>(std::max(
         camera_global_position.y, 0.0
     ));
+    // Precedence (ADR 0058): debug weather override > runtime weather API >
+    // authored .venv environment weather > engine weather simulation.
+    RuntimeWeatherSource base_weather_source = RuntimeWeatherSource::simulation;
     RuntimeWeatherFrame weather_frame = make_runtime_weather_frame(
         state_->weather_transition, world.world_clock()
     );
-    // An authored environment may carry a weather preset. It feeds the same
-    // weather frame the runtime setters do, and only while nothing has called
-    // set_cloud_weather, set_weather_state or set_weather_transition. A
-    // panorama with no weather block keeps the engine default weather, which
-    // has clouds. See ADR 0052 amendment.
-    // Precedence: debug weather override, then runtime weather API, then the
-    // environment preset, then the engine default. The debug override below
-    // replaces this frame when it is active.
-    if (!state_->weather_authored && environment_profile.weather_preset &&
-        *environment_profile.weather_preset < render::environment_weather_preset_count) {
+    if (state_->weather_authored) {
+        base_weather_source = RuntimeWeatherSource::runtime_api;
+    } else if (environment_profile.weather_preset &&
+               *environment_profile.weather_preset < render::environment_weather_preset_count) {
+        base_weather_source = RuntimeWeatherSource::environment;
         const RuntimeWeatherState environment_weather = runtime_weather_preset(
             static_cast<RuntimeWeatherPreset>(*environment_profile.weather_preset)
         );
@@ -4462,23 +4505,55 @@ bool RuntimeSceneRenderer::render_legacy(
             state_->astronomy_settings,
             world.world_clock().ticks,
             weather_frame.state,
-            camera_world_height_m
+            camera_world_height_m,
+            state_->weather_sim_settings,
+            base_weather_source,
+            base_weather_source == RuntimeWeatherSource::simulation
         );
         celestial = env_eval.celestial;
         moonlight = env_eval.moonlight;
         moon_phase_overridden = env_eval.snapshot.moon_phase_override;
         state_->last_environment_snapshot = env_eval.snapshot;
-        if (env_eval.weather_overridden) {
-            RuntimeWeatherTransition debug_transition{
+        state_->cached_weather_sim = env_eval.weather_sim;
+        state_->cached_weather_sim_unix = env_eval.snapshot.unix_seconds;
+        state_->cached_weather_sim_valid = true;
+        state_->last_weather_source = env_eval.snapshot.weather_source;
+        if (env_eval.weather_overridden || base_weather_source == RuntimeWeatherSource::simulation) {
+            RuntimeWeatherTransition effective_transition{
                 .from = env_eval.weather,
                 .to = env_eval.weather,
                 .start_ticks = 0U,
                 .duration_ticks = 0U,
                 .enabled = false,
             };
-            weather_frame = make_runtime_weather_frame(debug_transition, world.world_clock());
+            weather_frame = make_runtime_weather_frame(effective_transition, world.world_clock());
         }
     } else {
+        const double effective_unix = state_->astronomy_settings.epoch_unix_seconds +
+            static_cast<double>(world.world_clock().ticks) /
+                static_cast<double>(world::world_ticks_per_second);
+        // Re-evaluate the deterministic weather simulation at most 4 Hz at 1x speed
+        // (and immediately when settings change or time jumps).
+        if (!state_->cached_weather_sim_valid ||
+            std::abs(effective_unix - state_->cached_weather_sim_unix) >= 0.25) {
+            state_->cached_weather_sim = evaluate_runtime_weather_sim_at_unix_seconds(
+                effective_unix, state_->astronomy_settings, state_->weather_sim_settings
+            );
+            state_->cached_weather_sim_unix = effective_unix;
+            state_->cached_weather_sim_valid = true;
+        }
+        if (base_weather_source == RuntimeWeatherSource::simulation &&
+            state_->weather_sim_settings.enabled) {
+            RuntimeWeatherTransition sim_transition{
+                .from = state_->cached_weather_sim.weather,
+                .to = state_->cached_weather_sim.weather,
+                .start_ticks = 0U,
+                .duration_ticks = 0U,
+                .enabled = false,
+            };
+            weather_frame = make_runtime_weather_frame(sim_transition, world.world_clock());
+        }
+        state_->last_weather_source = base_weather_source;
         celestial = evaluate_runtime_celestial_frame(
             world.world_clock().ticks, state_->astronomy_settings, camera_world_height_m
         );
@@ -4493,6 +4568,41 @@ bool RuntimeSceneRenderer::render_legacy(
             weather_frame.direct_sun_transmittance,
             weather_frame.sky_ambient_factor
         );
+        float max_cov = 0.0F;
+        for (const auto& layer : weather_frame.state.layers) {
+            max_cov = std::max(max_cov, layer.coverage);
+        }
+        state_->last_environment_snapshot = RuntimeEnvironmentDebugSnapshot{
+            .active = false,
+            .paused = false,
+            .unix_seconds = effective_unix,
+            .utc_iso8601 = format_iso8601_utc(effective_unix),
+            .time_of_day_hours = unix_seconds_to_utc(effective_unix).time_of_day_hours(),
+            .time_scale = 1.0,
+            .cycle_24h_period_seconds = 0.0,
+            .sun_direction = celestial.sun_direction,
+            .moon_phase = celestial.moon_phase,
+            .moon_illumination = celestial.moon_illumination,
+            .moon_direct_intensity = moonlight.direct_intensity,
+            .moon_ambient_intensity = moonlight.ambient_intensity,
+            .moon_direction = celestial.moon_direction,
+            .weather_override = false,
+            .cloud_coverage = max_cov,
+            .precipitation_mm_h = weather_frame.state.precipitation_mm_h,
+            .turbidity = weather_frame.state.turbidity,
+            .weather_source = base_weather_source,
+            .weather_sim_seed = state_->weather_sim_settings.seed,
+            .weather_sim_coastal_factor = state_->cached_weather_sim.effective_coastal_factor,
+            .weather_regime = state_->cached_weather_sim.regime,
+            .temperature_c = state_->cached_weather_sim.temperature_c,
+            .relative_humidity = state_->cached_weather_sim.relative_humidity,
+            .pressure_hpa = state_->cached_weather_sim.pressure_hpa,
+            .wind_speed_m_s = state_->cached_weather_sim.wind_speed_m_s,
+            .wind_direction_deg = state_->cached_weather_sim.wind_direction_deg,
+            .visibility_m = state_->cached_weather_sim.visibility_m,
+            .fog_density = state_->cached_weather_sim.fog_density,
+            .surface_wetness = state_->cached_weather_sim.surface_wetness,
+        };
     }
     state_->last_moonlight = moonlight;
 

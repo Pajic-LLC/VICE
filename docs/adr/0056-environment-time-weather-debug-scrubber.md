@@ -32,3 +32,7 @@ Reviewing lighting across every real-world condition (deep night, dawn, noon, go
 ## Amendment: engine-owned sky, single simulation
 
 Authored global `.venv` panoramas no longer override visible sky radiance, global sky IBL, or moonlight. The astronomy simulation and debug overrides always drive sun, moon, stars, sky IBL, volumetric clouds, and aerial haze as a single coherent simulation. Global `.venv` panoramas log a one-time deprecation warning while preserving non-sky fields (`weather`, `aerial_density_per_meter`). Surface directional moonlight/sunlight is suppressed only when a scene authors its own directional light (with a one-time warning advising use of the engine celestial light) so directional lighting is never double-counted.
+
+## Amendment: Engine weather simulation controls and telemetry (ADR 0058)
+
+`RuntimeEnvironmentDebugSnapshot` now carries the active weather source (`sim`, `env`, `runtime`, `debug`), simulation seed, effective coastal factor, weather regime, temperature, relative humidity, sea-level pressure, wind speed/direction, visibility, fog density, and surface wetness. `RuntimeEnvironmentDebugController`, `vice runtime env`, `vice runtime env-eval`, and the MCP server expose `weather-sim` / `--seed` / `--coastal` knobs (and `VICE_DEBUG_WEATHER_SEED`, `VICE_DEBUG_WEATHER_COASTAL`) while time scrubbing continuously drives the weather simulation whenever no weather override is active.

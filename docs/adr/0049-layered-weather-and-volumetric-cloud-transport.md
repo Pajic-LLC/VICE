@@ -53,3 +53,7 @@ The medium cost target is 1.5 to 2.5 ms at the runtime's scaled scene resolution
 ## Validation
 
 Tests cover preset content, deterministic transition evaluation, quality-tier budgets, frame-ring slot matching, temporal-history reset conditions, clear-sky zero transmittance loss, and near-total direct-sun extinction for a fully covered dense weather profile. Backend shader compilation and native frame-time captures remain CI and hardware validation requirements. Tests also cover wind integration continuity across wind changes, the CPU-side cloud sample offset direction, planet-frame altitude for spherical and flat worlds, and weather jump detection.
+
+## Amendment: Default engine weather simulation (ADR 0058)
+
+When no debug override, runtime weather API call, or authored `.venv` weather preset is active, the engine now evaluates the deterministic planetary weather simulation (`weather_sim.hpp`, ADR 0058) to produce `RuntimeWeatherState` instead of falling back to the legacy static `0.52` cloud coverage default. The five typed cloud layers, `RuntimeWeatherTransition`, and `RuntimeWeatherWindIntegrator` remain unchanged.

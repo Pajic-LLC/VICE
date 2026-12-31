@@ -166,6 +166,20 @@ TOOLS: list[dict[str, Any]] = [
         },
     },
     {
+        "name": "vice_env_weather_sim",
+        "description": "Configure the deterministic engine weather simulation (seed, coastal factor in [0, 1] or 'auto', or auto=true to reset).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "session": {"type": "string"},
+                "auto": {"type": "boolean"},
+                "seed": {"type": ["integer", "string"]},
+                "coastal": {"type": ["number", "string"]},
+            },
+            "required": ["session"],
+        },
+    },
+    {
         "name": "vice_env_reset",
         "description": "Reset all environment debug overrides back to simulation defaults.",
         "inputSchema": {
@@ -192,6 +206,8 @@ TOOLS: list[dict[str, Any]] = [
                 "weather": {"type": "string"},
                 "coverage": {"type": "number"},
                 "turbidity": {"type": "number"},
+                "seed": {"type": ["integer", "string"]},
+                "coastal": {"type": ["number", "string"]},
             },
         },
     },
@@ -221,6 +237,10 @@ def build_cli_args(tool_name: str, args: dict[str, Any]) -> list[str]:
             cmd += ["--coverage", str(args["coverage"])]
         if "turbidity" in args:
             cmd += ["--turbidity", str(args["turbidity"])]
+        if "seed" in args:
+            cmd += ["--seed", str(args["seed"])]
+        if "coastal" in args:
+            cmd += ["--coastal", str(args["coastal"])]
         return cmd
 
     session = str(args["session"])
@@ -272,6 +292,15 @@ def build_cli_args(tool_name: str, args: dict[str, Any]) -> list[str]:
         return cmd
     if tool_name == "vice_env_weather_cycle":
         return base + ["weather-cycle", str(args["period_seconds"])]
+    if tool_name == "vice_env_weather_sim":
+        if args.get("auto"):
+            return base + ["weather-sim", "auto"]
+        cmd = base + ["weather-sim"]
+        if "seed" in args:
+            cmd += ["--seed", str(args["seed"])]
+        if "coastal" in args:
+            cmd += ["--coastal", str(args["coastal"])]
+        return cmd
     raise ValueError(f"Unknown tool: {tool_name}")
 
 
