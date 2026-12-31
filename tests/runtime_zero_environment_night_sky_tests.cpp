@@ -170,7 +170,7 @@ int main() {
     });
     require(output != nullptr, "LDR target allocates");
 
-    struct Result { float moon_ldr = 0; float moon_hdr = 0; float sky_ldr_mean = 0; float median_ldr = 0; float star_ldr = 0; bool clouds = false; };
+    struct Result { float moon_ldr = 0; float moon_hdr = 0; float sky_ldr_mean = 0; float median_ldr = 0; float star_ldr = 0; float median_hdr = 0; bool clouds = false; };
     const auto run = [&](const char* label, const float phase, const runtime::RuntimeWeatherPreset weather, const bool adapt, const bool daytime = false) -> Result {
         runtime::RuntimeSceneRenderer renderer;
         std::string diagnostics;
@@ -347,6 +347,7 @@ int main() {
         result.sky_ldr_mean = static_cast<float>(ldr_sum / static_cast<double>(ldr.size()));
         result.median_ldr = ldr_luma[ldr_luma.size() / 2U];
         result.star_ldr = star_ldr;
+        result.median_hdr = hdr_luma[hdr_luma.size() / 2U];
         result.clouds = renderer.effective_volumetric_clouds_enabled();
         std::cerr << label << " median_ldr=" << result.median_ldr << '\n';
         renderer.set_environment_debug(nullptr);
@@ -371,6 +372,30 @@ int main() {
     require(full_cloudy.sky_ldr_mean > new_cloudy.sky_ldr_mean, "moonlit clouds are brighter than new-moon clouds");
     require(full_cloudy.median_ldr > 0.01F, "moonlit clouds are visible after tonemapping");
     require(full_clear.median_ldr < day.median_ldr, "night stays darker than day");
+    require(full_clear.median_ldr < 0.5F * day.median_ldr, "night median LDR is well below day");
+    require(full_cloudy.median_ldr < 0.5F * day.median_ldr, "cloudy night median LDR is well below day");
+    require(full_cloudy.median_ldr > new_cloudy.median_ldr, "full moon night is brighter than new moon night");
+    require(full_clear.median_ldr > new_clear.median_ldr, "full moon clear night is brighter than new moon");
+    require(full_clear.moon_ldr > 0.25F, "moon disc is still visible at the night exposure");
+    {
+        // Stand-in emissive check. The witness has no geometry, so estimate the
+        // night exposure from the frame's HDR median through the same meter
+        // curve the shader uses, then push a synthetic 0.5 HDR emissive patch
+        // through exposure and the ACES fit. It must stay below clipping.
+        const float meter = std::max(full_clear.median_hdr, 1.0e-5F);
+        const float key_ratio = 0.19F / meter;
+        float exposure = std::clamp(key_ratio, 0.62F, 1.72F);
+        if (key_ratio > 1.72F) {
+            exposure = std::min(1.72F * std::pow(key_ratio / 1.72F, 0.42F), 128.0F);
+        }
+        const float exposed = 0.5F * exposure;
+        const float mapped = std::clamp(
+            (exposed * (2.51F * exposed + 0.03F)) / (exposed * (2.43F * exposed + 0.59F) + 0.14F), 0.0F, 1.0F);
+        const float ldr = mapped <= 0.0031308F ? mapped * 12.92F : 1.055F * std::pow(mapped, 1.0F / 2.4F) - 0.055F;
+        std::cerr << "emissive stand-in meter_hdr_median=" << meter << " exposure=" << exposure
+            << " patch_hdr=0.5 patch_ldr=" << ldr << '\n';
+        require(ldr < 0.999F, "synthetic 0.5 HDR emissive patch does not clip to 1.0 at night exposure");
+    }
     require(full_cloudy.sky_ldr_mean < day.sky_ldr_mean, "moonlit cloudy night stays darker than day");
 
     std::filesystem::remove_all(root, error);
