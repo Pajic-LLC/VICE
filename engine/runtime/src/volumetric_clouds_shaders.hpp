@@ -439,7 +439,12 @@ float3 vice_cloud_scatter(
     const float3 sun_direction = normalize(sun_direction_intensity.xyz);
     const float3 sun_color = max(sun_color_turbidity.rgb, 0.0);
     const float sun_intensity = max(sun_direction_intensity.w, 0.0);
-    const float cosine_angle = dot(-ray_direction, sun_direction);
+    // Phase angle: ray_direction points from the camera toward the sample, and
+    // sun_direction points toward the sun, so looking at the sun gives +1.
+    // The scattering angle cosine is therefore dot(ray_direction, sun_direction);
+    // the previous negated ray made forward scattering and the silver lining
+    // peak on the anti-solar side.
+    const float cosine_angle = dot(ray_direction, sun_direction);
     const float dual_phase =
         0.78 * vice_cloud_henyey_greenstein(cosine_angle, 0.72) +
         0.22 * vice_cloud_henyey_greenstein(cosine_angle, -0.24);
@@ -459,7 +464,18 @@ float3 vice_cloud_scatter(
     const float moon_ambient_intensity = max(moon_color_ambient.w, 0.0);
     const float moon_direct_intensity = max(cloud_planet_parameters.z, 0.0);
     const float moon_horizon_visibility = smoothstep(-0.04, 0.12, dot(moon_direction, cloud_up));
-    const float moon_phase_cosine = saturate(dot(-ray_direction, moon_direction));
+    const float moon_cosine_angle = dot(ray_direction, moon_direction);
+    const float moon_phase_cosine = saturate(moon_cosine_angle);
+    const float moon_dual_phase =
+        0.78 * vice_cloud_henyey_greenstein(moon_cosine_angle, 0.72) +
+        0.22 * vice_cloud_henyey_greenstein(moon_cosine_angle, -0.24);
+    const float moon_silver_lining = pow(moon_phase_cosine, 24.0) * 0.16;
+    const float moon_light_intensity = moon_direct_intensity * moon_horizon_visibility;
+    // Dominant celestial light for the direct light march. The sun wins while
+    // it is above the horizon; otherwise the moon marches with the same
+    // dual-lobe phase, silver lining and powder.
+    const bool sun_is_direct = direct_sun_intensity > 0.001;
+    const bool moon_is_direct = !sun_is_direct && moon_light_intensity > 1.0e-5;
     const float3 night_cloud_ambient = moon_color * (
         moon_ambient_intensity +
         moon_direct_intensity * moon_horizon_visibility * (0.16 + 0.24 * pow(moon_phase_cosine, 4.0))
@@ -480,13 +496,19 @@ float3 vice_cloud_scatter(
         if (density <= 0.001) continue;
         const float beer = exp(-density * step_length * 0.00058);
         float3 direct = 0.0;
-        if (direct_sun_intensity > 0.001) {
+        if (sun_is_direct || moon_is_direct) {
+            const float3 light_direction = sun_is_direct ? sun_direction : moon_direction;
             const float light_transmittance = vice_cloud_light_transmittance(
-                sample_position, sun_direction, light_steps
+                sample_position, light_direction, light_steps
             );
             const float powder = 1.0 - exp(-density * step_length * 0.00115);
-            direct = sun_color * direct_sun_intensity * light_transmittance *
-                (dual_phase * 3.0 + silver_lining * 4.0) * (0.16 + powder * 2.2);
+            const float3 light_radiance = sun_is_direct
+                ? sun_color * direct_sun_intensity
+                : moon_color * moon_light_intensity;
+            const float phase_term = sun_is_direct
+                ? dual_phase * 3.0 + silver_lining * 4.0
+                : moon_dual_phase * 3.0 + moon_silver_lining * 4.0;
+            direct = light_radiance * light_transmittance * phase_term * (0.16 + powder * 2.2);
         }
         const float3 source = ambient_sky * 0.68 + direct;
         const float sample_opacity = 1.0 - beer;
@@ -501,6 +523,26 @@ float3 vice_cloud_scatter(
     }
 
     opacity = saturate(1.0 - transmittance);
+    if (moon_is_direct) {
+        // Lunar corona / aureole: diffraction and forward scattering by thin
+        // high cloud (cirrus, altostratus) in front of the moon. Low, thick
+        // cloud along the view ray hides it through the remaining transmittance.
+        float high_thin_cloud = 0.0;
+        [unroll] for (uint high_layer = 0u; high_layer < 5u; ++high_layer) {
+            const float4 high_parameters = weather_layer_parameters[high_layer];
+            const uint high_type = (uint)clamp(weather_layer_shape[high_layer].y, 0.0, 4.0);
+            if (high_type == 4u || high_parameters.z >= 4000.0) {
+                high_thin_cloud += saturate(high_parameters.x) * saturate(high_parameters.y);
+            }
+        }
+        high_thin_cloud = saturate(high_thin_cloud * 6.0);
+        const float moon_separation = acos(clamp(dot(ray_direction, moon_direction), -1.0, 1.0));
+        const float aureole = exp(-moon_separation * moon_separation / (2.0 * 0.020 * 0.020));
+        const float corona_ring = exp(-pow((moon_separation - 0.045) / 0.018, 2.0));
+        const float lunar_corona = (aureole * 0.9 + corona_ring * 0.25) * high_thin_cloud *
+            moon_light_intensity * (1.0 - daylight_factor) * transmittance;
+        accumulated += moon_color * lunar_corona;
+    }
     if (weighted_distance > 0.0001) mean_distance = distance_weight / weighted_distance;
     if (cloud_planet_parameters.y > 0.5) {
         const float camera_altitude = max(vice_cloud_camera_altitude(), 0.0);
@@ -1028,7 +1070,9 @@ float3 vice_cloud_scatter(
     const float3 sun_direction = normalize(frame.sun_direction_intensity.xyz);
     const float3 sun_color = max(frame.sun_color_turbidity.rgb, float3(0.0f));
     const float sun_intensity = max(frame.sun_direction_intensity.w, 0.0f);
-    const float cosine_angle = dot(-ray_direction, sun_direction);
+    // Phase angle: ray_direction points from the camera toward the sample, and
+    // sun_direction points toward the sun, so looking at the sun gives +1.
+    const float cosine_angle = dot(ray_direction, sun_direction);
     const float dual_phase =
         0.78f * vice_cloud_henyey_greenstein(cosine_angle, 0.72f) +
         0.22f * vice_cloud_henyey_greenstein(cosine_angle, -0.24f);
@@ -1048,7 +1092,15 @@ float3 vice_cloud_scatter(
     const float moon_ambient_intensity = max(frame.moon_color_ambient.w, 0.0f);
     const float moon_direct_intensity = max(frame.cloud_planet_parameters.z, 0.0f);
     const float moon_horizon_visibility = smoothstep(-0.04f, 0.12f, dot(moon_direction, cloud_up));
-    const float moon_phase_cosine = clamp(dot(-ray_direction, moon_direction), 0.0f, 1.0f);
+    const float moon_cosine_angle = dot(ray_direction, moon_direction);
+    const float moon_phase_cosine = clamp(moon_cosine_angle, 0.0f, 1.0f);
+    const float moon_dual_phase =
+        0.78f * vice_cloud_henyey_greenstein(moon_cosine_angle, 0.72f) +
+        0.22f * vice_cloud_henyey_greenstein(moon_cosine_angle, -0.24f);
+    const float moon_silver_lining = pow(moon_phase_cosine, 24.0f) * 0.16f;
+    const float moon_light_intensity = moon_direct_intensity * moon_horizon_visibility;
+    const bool sun_is_direct = direct_sun_intensity > 0.001f;
+    const bool moon_is_direct = !sun_is_direct && moon_light_intensity > 1.0e-5f;
     const float3 night_cloud_ambient = moon_color * (
         moon_ambient_intensity +
         moon_direct_intensity * moon_horizon_visibility * (0.16f + 0.24f * pow(moon_phase_cosine, 4.0f))
@@ -1069,13 +1121,19 @@ float3 vice_cloud_scatter(
         if (density <= 0.001f) continue;
         const float beer = exp(-density * step_length * 0.00058f);
         float3 direct = float3(0.0f);
-        if (direct_sun_intensity > 0.001f) {
+        if (sun_is_direct || moon_is_direct) {
+            const float3 light_direction = sun_is_direct ? sun_direction : moon_direction;
             const float light_transmittance = vice_cloud_light_transmittance(
-                sample_position, sun_direction, light_steps, frame
+                sample_position, light_direction, light_steps, frame
             );
             const float powder = 1.0f - exp(-density * step_length * 0.00115f);
-            direct = sun_color * direct_sun_intensity * light_transmittance *
-                (dual_phase * 3.0f + silver_lining * 4.0f) * (0.16f + powder * 2.2f);
+            const float3 light_radiance = sun_is_direct
+                ? sun_color * direct_sun_intensity
+                : moon_color * moon_light_intensity;
+            const float phase_term = sun_is_direct
+                ? dual_phase * 3.0f + silver_lining * 4.0f
+                : moon_dual_phase * 3.0f + moon_silver_lining * 4.0f;
+            direct = light_radiance * light_transmittance * phase_term * (0.16f + powder * 2.2f);
         }
         const float3 source = ambient_sky * 0.68f + direct;
         const float sample_opacity = 1.0f - beer;
@@ -1090,6 +1148,24 @@ float3 vice_cloud_scatter(
     }
 
     opacity = clamp(1.0f - transmittance, 0.0f, 1.0f);
+    if (moon_is_direct) {
+        // Lunar corona / aureole through thin high cloud in front of the moon.
+        float high_thin_cloud = 0.0f;
+        for (uint high_layer = 0u; high_layer < 5u; ++high_layer) {
+            const float4 high_parameters = frame.weather_layer_parameters[high_layer];
+            const uint high_type = (uint)clamp(frame.weather_layer_shape[high_layer].y, 0.0f, 4.0f);
+            if (high_type == 4u || high_parameters.z >= 4000.0f) {
+                high_thin_cloud += clamp(high_parameters.x, 0.0f, 1.0f) * clamp(high_parameters.y, 0.0f, 1.0f);
+            }
+        }
+        high_thin_cloud = clamp(high_thin_cloud * 6.0f, 0.0f, 1.0f);
+        const float moon_separation = acos(clamp(dot(ray_direction, moon_direction), -1.0f, 1.0f));
+        const float aureole = exp(-moon_separation * moon_separation / (2.0f * 0.020f * 0.020f));
+        const float corona_ring = exp(-pow((moon_separation - 0.045f) / 0.018f, 2.0f));
+        const float lunar_corona = (aureole * 0.9f + corona_ring * 0.25f) * high_thin_cloud *
+            moon_light_intensity * (1.0f - daylight_factor) * transmittance;
+        accumulated += moon_color * lunar_corona;
+    }
     if (weighted_distance > 0.0001f) mean_distance = distance_weight / weighted_distance;
     if (frame.cloud_planet_parameters.y > 0.5f) {
         const float camera_altitude = max(vice_cloud_camera_altitude(frame), 0.0f);

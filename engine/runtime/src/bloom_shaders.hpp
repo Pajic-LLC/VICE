@@ -21,6 +21,15 @@ constexpr render::ShaderBindingKey bloom_source_binding{
     .array_element = 0,
 };
 
+// Previous frame's adapted exposure (1x1), bound for highlight extraction so
+// the bloom threshold follows the eye's adaptation. Daylight stays unchanged.
+constexpr render::ShaderBindingKey bloom_exposure_binding{
+    .register_class = render::ShaderRegisterClass::shader_resource,
+    .binding = 2,
+    .space = 0,
+    .array_element = 0,
+};
+
 constexpr render::ShaderBindingKey bloom_texture_binding{
     .register_class = render::ShaderRegisterClass::shader_resource,
     .binding = 1,
@@ -46,6 +55,37 @@ static constexpr std::array bloom_single_fragment_resources{
     render::ShaderResourceBindingDesc{
         .register_class = render::ShaderRegisterClass::shader_resource,
         .binding = 0,
+        .space = 0,
+        .count = 1,
+        .unbounded = false,
+    },
+    render::ShaderResourceBindingDesc{
+        .register_class = render::ShaderRegisterClass::sampler,
+        .binding = 0,
+        .space = 0,
+        .count = 1,
+        .unbounded = false,
+    },
+};
+
+static constexpr std::array bloom_extract_fragment_resources{
+    render::ShaderResourceBindingDesc{
+        .register_class = render::ShaderRegisterClass::constant_buffer,
+        .binding = 0,
+        .space = 0,
+        .count = 1,
+        .unbounded = false,
+    },
+    render::ShaderResourceBindingDesc{
+        .register_class = render::ShaderRegisterClass::shader_resource,
+        .binding = 0,
+        .space = 0,
+        .count = 1,
+        .unbounded = false,
+    },
+    render::ShaderResourceBindingDesc{
+        .register_class = render::ShaderRegisterClass::shader_resource,
+        .binding = 2,
         .space = 0,
         .count = 1,
         .unbounded = false,
@@ -97,6 +137,7 @@ cbuffer BloomFrame : register(b0) {
 };
 Texture2D<float4> source_color : register(t0);
 Texture2D<float4> bloom_color : register(t1);
+Texture2D<float4> bloom_exposure : register(t2);
 SamplerState bloom_sampler : register(s0);
 
 struct BloomVertexOut {
@@ -133,8 +174,22 @@ float3 vice_bloom_extract(float3 color) {
     return color * (contribution / max(brightness, 0.00001));
 }
 
+// Exposure-relative extraction. The threshold applies to displayed brightness
+// (HDR * adapted exposure), and the extracted excess is divided back into HDR
+// so the later tonemap exposure scales it once. While exposure stays inside the
+// daylight range (<= 1.72) the factor is 1 and the result is identical to the
+// raw-HDR threshold. At night the adapted exposure lifts the moon disc and
+// bright points over the threshold, giving a subtle glare.
+float vice_bloom_glare_exposure() {
+    const float adapted = bloom_exposure.Load(int3(0, 0, 0)).x;
+    if (!(adapted > 1.72)) return 1.0;
+    return min(adapted, 128.0);
+}
+
 float4 vice_runtime_bloom_extract_fs(BloomVertexOut input) : SV_Target0 {
-    return float4(vice_bloom_extract(source_color.Sample(bloom_sampler, input.uv).rgb), 1.0);
+    const float glare_exposure = vice_bloom_glare_exposure();
+    const float3 color = source_color.Sample(bloom_sampler, input.uv).rgb * glare_exposure;
+    return float4(vice_bloom_extract(color) / glare_exposure, 1.0);
 }
 
 float4 vice_runtime_bloom_blur_fs(BloomVertexOut input) : SV_Target0 {
@@ -198,12 +253,21 @@ float3 vice_bloom_extract(float3 color, constant BloomFrame& frame) {
     return color * (contribution / max(brightness, 0.00001));
 }
 
+float vice_bloom_glare_exposure(texture2d<float> bloom_exposure) {
+    const float adapted = bloom_exposure.read(uint2(0)).x;
+    if (!(adapted > 1.72f)) return 1.0f;
+    return min(adapted, 128.0f);
+}
+
 fragment float4 vice_runtime_bloom_extract_fs(
     BloomVertexOut input [[stage_in]],
     constant BloomFrame& frame [[buffer(0)]],
     texture2d<float> source_color [[texture(0)]],
+    texture2d<float> bloom_exposure [[texture(2)]],
     sampler bloom_sampler [[sampler(0)]]) {
-    return float4(vice_bloom_extract(source_color.sample(bloom_sampler, input.uv).rgb, frame), 1.0);
+    const float glare_exposure = vice_bloom_glare_exposure(bloom_exposure);
+    const float3 color = source_color.sample(bloom_sampler, input.uv).rgb * glare_exposure;
+    return float4(vice_bloom_extract(color, frame) / glare_exposure, 1.0);
 }
 
 fragment float4 vice_runtime_bloom_blur_fs(

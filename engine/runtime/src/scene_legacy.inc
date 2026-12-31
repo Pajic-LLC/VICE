@@ -3131,7 +3131,7 @@ bool RuntimeSceneRenderer::initialize(
     bloom_extract_fragment_desc.stage = render::ShaderStage::fragment;
     bloom_extract_fragment_desc.language = vertex_desc.language;
     bloom_extract_fragment_desc.source = bloom_vertex_desc.source;
-    bloom_extract_fragment_desc.resources = detail::bloom_single_fragment_resources;
+    bloom_extract_fragment_desc.resources = detail::bloom_extract_fragment_resources;
     bloom_extract_fragment_desc.entry_point = "vice_runtime_bloom_extract_fs";
     bloom_extract_fragment_desc.debug_name = "VICE Runtime bloom extract fragment";
 
@@ -7729,6 +7729,10 @@ bool RuntimeSceneRenderer::render_legacy(
                     sizeof(BloomConstants)
                 ) ||
                 !commands->set_graphics_texture(detail::bloom_source_binding, *working_color) ||
+                !commands->set_graphics_texture(
+                    detail::bloom_exposure_binding,
+                    *state_->exposure_history[1U - state_->exposure_write_index]
+                ) ||
                 !commands->set_graphics_sampler(detail::bloom_sampler_binding, *state_->bloom_sampler) ||
                 !commands->draw(3U) || !commands->end_render_pass()) {
                 set_diagnostics(diagnostics, "VICE Runtime could not execute bloom highlight extraction.");

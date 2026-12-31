@@ -170,7 +170,8 @@ int main() {
     });
     require(output != nullptr, "LDR target allocates");
 
-    struct Result { float moon_ldr = 0; float moon_hdr = 0; float sky_ldr_mean = 0; float median_ldr = 0; float star_ldr = 0; float median_hdr = 0; bool clouds = false; };
+    struct Result { float moon_ldr = 0; float moon_hdr = 0; float sky_ldr_mean = 0; float median_ldr = 0; float star_ldr = 0; float median_hdr = 0; bool clouds = false;
+        float cloud_hdr_mean = 0; float near_moon_hdr = 0; float away_moon_hdr = 0; float halo_ldr = 0; float far_ldr = 0; float frame_ldr_mean = 0; };
     const auto run = [&](const char* label, const float phase, const runtime::RuntimeWeatherPreset weather, const bool adapt, const bool daytime = false) -> Result {
         runtime::RuntimeSceneRenderer renderer;
         std::string diagnostics;
@@ -349,6 +350,50 @@ int main() {
         result.star_ldr = star_ldr;
         result.median_hdr = hdr_luma[hdr_luma.size() / 2U];
         result.clouds = renderer.effective_volumetric_clouds_enabled();
+        {
+            // Angular rings around the moon, which sits at the frame center.
+            // Pixel angle uses the 60 degree vertical FOV of the witness camera.
+            const float radians_per_pixel = 1.0471975512F / static_cast<float>(hh);
+            const float ldr_radians_per_pixel = 1.0471975512F / static_cast<float>(height);
+            double cloud_sum = 0.0, near_sum = 0.0, away_sum = 0.0;
+            std::size_t cloud_n = 0, near_n = 0, away_n = 0;
+            for (std::uint32_t y = 0; y < hh; ++y) {
+                for (std::uint32_t x = 0; x < hw; ++x) {
+                    const float dx = static_cast<float>(static_cast<int>(x) - cx);
+                    const float dy = static_cast<float>(static_cast<int>(y) - cy);
+                    const float angle = std::sqrt(dx * dx + dy * dy) * radians_per_pixel;
+                    const float l = luma(hdr[static_cast<std::size_t>(y) * hw + x]);
+                    if (angle > 0.02F) { cloud_sum += l; ++cloud_n; }
+                    if (angle > 0.02F && angle < 0.14F) { near_sum += l; ++near_n; }
+                    if (angle > 0.30F) { away_sum += l; ++away_n; }
+                }
+            }
+            double halo_sum = 0.0, far_sum = 0.0, frame_sum = 0.0;
+            std::size_t halo_n = 0, far_n = 0;
+            for (std::uint32_t y = 0; y < height; ++y) {
+                for (std::uint32_t x = 0; x < width; ++x) {
+                    const float dx = static_cast<float>(static_cast<int>(x) - static_cast<int>(width / 2U));
+                    const float dy = static_cast<float>(static_cast<int>(y) - static_cast<int>(height / 2U));
+                    const float angle = std::sqrt(dx * dx + dy * dy) * ldr_radians_per_pixel;
+                    const float l = luma(ldr[static_cast<std::size_t>(y) * width + x]);
+                    frame_sum += l;
+                    if (angle > 0.012F && angle < 0.06F) { halo_sum += l; ++halo_n; }
+                    if (angle > 0.16F && angle < 0.28F) { far_sum += l; ++far_n; }
+                }
+            }
+            result.cloud_hdr_mean = cloud_n ? static_cast<float>(cloud_sum / static_cast<double>(cloud_n)) : 0.0F;
+            result.near_moon_hdr = near_n ? static_cast<float>(near_sum / static_cast<double>(near_n)) : 0.0F;
+            result.away_moon_hdr = away_n ? static_cast<float>(away_sum / static_cast<double>(away_n)) : 0.0F;
+            result.halo_ldr = halo_n ? static_cast<float>(halo_sum / static_cast<double>(halo_n)) : 0.0F;
+            result.far_ldr = far_n ? static_cast<float>(far_sum / static_cast<double>(far_n)) : 0.0F;
+            result.frame_ldr_mean = static_cast<float>(frame_sum / static_cast<double>(ldr.size()));
+            std::cerr << label << " moonlit_metrics cloud_hdr_mean=" << result.cloud_hdr_mean
+                << " near_moon_hdr=" << result.near_moon_hdr
+                << " away_moon_hdr=" << result.away_moon_hdr
+                << " halo_ldr=" << result.halo_ldr
+                << " far_ldr=" << result.far_ldr
+                << " frame_ldr_mean=" << result.frame_ldr_mean << '\n';
+        }
         std::cerr << label << " median_ldr=" << result.median_ldr << '\n';
         renderer.set_environment_debug(nullptr);
         return result;
@@ -397,6 +442,29 @@ int main() {
         require(ldr < 0.999F, "synthetic 0.5 HDR emissive patch does not clip to 1.0 at night exposure");
     }
     require(full_cloudy.sky_ldr_mean < day.sky_ldr_mean, "moonlit cloudy night stays darker than day");
+
+    std::cerr << "moonlit summary full_cloudy_cloud_hdr=" << full_cloudy.cloud_hdr_mean
+        << " new_cloudy_cloud_hdr=" << new_cloudy.cloud_hdr_mean
+        << " full_cloudy_near=" << full_cloudy.near_moon_hdr
+        << " full_cloudy_away=" << full_cloudy.away_moon_hdr
+        << " full_clear_halo=" << full_clear.halo_ldr
+        << " full_clear_far=" << full_clear.far_ldr
+        << " new_clear_halo=" << new_clear.halo_ldr
+        << " new_clear_far=" << new_clear.far_ldr
+        << " full_cloudy_halo=" << full_cloudy.halo_ldr
+        << " full_cloudy_far=" << full_cloudy.far_ldr
+        << " day_frame_ldr_mean=" << day.frame_ldr_mean
+        << '\n';
+    require(full_cloudy.cloud_hdr_mean > new_cloudy.cloud_hdr_mean * 1.5F + 1.0e-6F,
+        "moonlit cloud radiance is clearly above the moonless cloud baseline");
+    require(full_cloudy.near_moon_hdr > full_cloudy.away_moon_hdr * 1.15F,
+        "cloud near the moon is brighter than cloud away from it (forward scattering)");
+    require(full_clear.halo_ldr > full_clear.far_ldr * 1.08F,
+        "moon halo is present on a clear full moon night");
+    require(full_clear.halo_ldr - full_clear.far_ldr > new_clear.halo_ldr - new_clear.far_ldr,
+        "moon halo comes from the moon, not the background");
+    require(full_cloudy.halo_ldr > full_cloudy.far_ldr,
+        "lunar corona is present through thin cloud on a partly cloudy full moon night");
 
     std::filesystem::remove_all(root, error);
     std::cerr << "Zero-environment night sky witness finished\n";
