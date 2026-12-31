@@ -11,8 +11,7 @@ namespace {
 
 void require(const bool condition, const std::string& message) {
     if (!condition) {
-        std::cerr << "FAIL: " << message << '
-';
+        std::cerr << "FAIL: " << message << std::endl;
         std::exit(1);
     }
 }
@@ -134,7 +133,6 @@ int main() {
     require(gpu_stars.size() == catalog.size(), "GPU star buffer matches catalog size");
     require(std::abs(gpu_stars[0].vmag - (-1.46F)) < 0.05F, "first GPU star is Sirius");
 
-    std::cout << "PASS: runtime_star_catalog_tests (" << catalog.size() << " stars)
-";
+    std::cout << "PASS: runtime_star_catalog_tests (" << catalog.size() << " stars)" << std::endl;
     return 0;
 }
