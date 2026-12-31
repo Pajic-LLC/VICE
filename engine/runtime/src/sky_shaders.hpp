@@ -397,7 +397,7 @@ float3 vice_sky_radiance(float3 view_direction) {
                 atmosphere_multiscatter_lut, camera_altitude, dot(sun_direction, camera_up));
             sky = single_scattering * sun_color * sun_intensity *
                     (1.0 - transmittance) * solar_visibility +
-                multiple * sun_color * (1.0 - transmittance) * sun_intensity;
+                multiple * sun_color * (1.0 - transmittance) * sun_intensity * solar_visibility;
             }
         }
     }
@@ -414,8 +414,9 @@ float3 vice_sky_radiance(float3 view_direction) {
     sky += sun_color * sun_intensity * sun_disk * 7.5;
 
     const float sun_height = saturate(sun_direction.y * 0.5 + 0.5);
+    const float sun_scale = saturate(sun_intensity / 4.2);
     const float3 ground = max(ground_albedo.rgb, 0.0) *
-        sun_color * (0.12 + sun_intensity * 0.07 * sun_height) * solar_horizon_visibility;
+        sun_color * (0.12 * sun_scale + sun_intensity * 0.07 * sun_height) * solar_horizon_visibility;
     const float sky_weight = smoothstep(
         -horizon_dip_sine - 0.08,
         -horizon_dip_sine + 0.025,
@@ -747,7 +748,7 @@ float3 vice_sky_radiance(float3 view_direction, constant SkyFrame& frame,
                 atmosphere_multiscatter_lut, camera_altitude, dot(sun_direction, camera_up));
             sky = single_scattering * sun_color * sun_intensity *
                     (1.0f - transmittance) * solar_visibility +
-                multiple * sun_color * (1.0f - transmittance) * sun_intensity;
+                multiple * sun_color * (1.0f - transmittance) * sun_intensity * solar_visibility;
             }
         }
     }
@@ -764,8 +765,9 @@ float3 vice_sky_radiance(float3 view_direction, constant SkyFrame& frame,
     sky += sun_color * sun_intensity * sun_disk * 7.5f;
 
     const float sun_height = clamp(sun_direction.y * 0.5f + 0.5f, 0.0f, 1.0f);
+    const float sun_scale = clamp(sun_intensity / 4.2f, 0.0f, 1.0f);
     const float3 ground = max(frame.ground_albedo.rgb, float3(0.0f)) *
-        sun_color * (0.12f + sun_intensity * 0.07f * sun_height) * solar_horizon_visibility;
+        sun_color * (0.12f * sun_scale + sun_intensity * 0.07f * sun_height) * solar_horizon_visibility;
     const float sky_weight = smoothstep(
         -horizon_dip_sine - 0.08f,
         -horizon_dip_sine + 0.025f,

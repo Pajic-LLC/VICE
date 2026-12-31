@@ -1875,6 +1875,19 @@ RuntimeRayTracingTelemetry RuntimeSceneRenderer::ray_tracing_telemetry() const n
     return state_->ray_tracing_scene.telemetry();
 }
 
+bool RuntimeSceneRenderer::effective_screen_space_reflections_enabled() const noexcept {
+    return detail::runtime_screen_space_reflections_needed_for(*this);
+}
+
+bool RuntimeSceneRenderer::effective_screen_space_diffuse_gi_enabled() const noexcept {
+    return detail::runtime_screen_space_diffuse_gi_needed_for(*this);
+}
+
+bool RuntimeSceneRenderer::effective_volumetric_clouds_enabled() const noexcept {
+    if (state_ == nullptr) return false;
+    return state_->volumetric_clouds_active_last_frame;
+}
+
 render::DeviceCapabilities RuntimeSceneRenderer::device_capabilities() const noexcept {
     if (state_ == nullptr || state_->device == nullptr) return {};
     return state_->device->capabilities();

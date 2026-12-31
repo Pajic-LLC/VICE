@@ -542,9 +542,9 @@ int capture(char** argv, bool timing_only, bool gameplay) {
             << ',' << (sky ? sky->value.to_string() : std::string{})
             << ',' << runtime::review_profile_name(presentation.review_profile)
             << ',' << runtime::render_quality_tier_name(renderer.visual_quality().tier)
-            << ',' << renderer.render_diagnostics().screen_space_reflections
-            << ',' << renderer.render_diagnostics().screen_space_diffuse_gi
-            << ',' << renderer.visual_quality().volumetric_clouds << '\n';
+            << ',' << renderer.effective_screen_space_reflections_enabled()
+            << ',' << renderer.effective_screen_space_diffuse_gi_enabled()
+            << ',' << renderer.effective_volumetric_clouds_enabled() << '\n';
         if (profile_legacy_forward) {
             for (const auto& submission : renderer.legacy_forward_profile()) {
                 legacy_stats << i << ',' << submission.mesh.value.to_string()

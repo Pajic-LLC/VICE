@@ -650,7 +650,7 @@ float4 vice_planetary_terrain_fs(PlanetaryTerrainVertexOut input) : SV_Target0 {
         const float3 multiple = vice_terrain_lut_sample(atmosphere_multiscatter, camera_altitude,
             dot(world_light, camera_up));
         in_scattering = direct_sky + multiple * max(sun_color_ambient.rgb, 0.0) *
-            (1.0 - transmittance) * max(sun_direction_intensity.w, 0.0);
+            (1.0 - transmittance) * max(sun_direction_intensity.w, 0.0) * solar_visibility;
     } else {
         const float camera_altitude = spherical
             ? max(length(weather_planet_center.xyz) - planet_radius, 0.0)
@@ -1163,7 +1163,7 @@ fragment float4 vice_planetary_terrain_fs(
         const float3 multiple = vice_terrain_lut_sample(atmosphere_multiscatter, camera_altitude,
             dot(world_light, camera_up));
         in_scattering = direct_sky + multiple * max(frame.sun_color_ambient.rgb, float3(0.0f)) *
-            (1.0f - transmittance) * max(frame.sun_direction_intensity.w, 0.0f);
+            (1.0f - transmittance) * max(frame.sun_direction_intensity.w, 0.0f) * solar_visibility;
     } else {
         const float camera_altitude = spherical
             ? max(length(weather.weather_planet_center.xyz) - planet_radius, 0.0f)

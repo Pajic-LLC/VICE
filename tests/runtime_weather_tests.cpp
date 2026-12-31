@@ -213,5 +213,21 @@ int main() {
         assert(!runtime_weather_state_jumped(partly, partly));
     }
 
+    // Visible cloud detection gates volumetric cloud work on clear skies.
+    {
+        assert(!runtime_weather_has_visible_clouds(clear));
+        assert(runtime_weather_has_visible_clouds(partly));
+        assert(runtime_weather_has_visible_clouds(overcast));
+        auto zero_density = overcast;
+        for (auto& layer : zero_density.layers) layer.density = 0.0F;
+        assert(!runtime_weather_has_visible_clouds(zero_density));
+        auto inverted = clear;
+        inverted.layers[0].coverage = 0.8F;
+        inverted.layers[0].density = 0.8F;
+        inverted.layers[0].base_altitude_m = 2'000.0F;
+        inverted.layers[0].top_altitude_m = 1'000.0F;
+        assert(!runtime_weather_has_visible_clouds(inverted));
+    }
+
     return 0;
 }

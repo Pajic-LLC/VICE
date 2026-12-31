@@ -160,6 +160,24 @@ int main() {
             assert(renderer.render_diagnostics().screen_space_diffuse_gi);
         }
     }
+    // Effective telemetry reflects env overrides even under the probes review profile.
+    {
+        set_ssr_environment(nullptr);
+        set_environment(nullptr);
+        assert(renderer.set_gameplay_review_profile(false, &diagnostics));
+        assert(!renderer.render_diagnostics().screen_space_reflections);
+        assert(!renderer.effective_screen_space_reflections_enabled());
+        assert(!renderer.effective_screen_space_diffuse_gi_enabled());
+
+        set_ssr_environment("1");
+        assert(!renderer.render_diagnostics().screen_space_reflections);
+        assert(renderer.effective_screen_space_reflections_enabled());
+
+        set_environment("1");
+        assert(!renderer.render_diagnostics().screen_space_diffuse_gi);
+        assert(renderer.effective_screen_space_diffuse_gi_enabled());
+    }
+
     set_environment(had_environment ? saved_environment.c_str() : nullptr);
     set_ssr_environment(had_ssr_environment ? saved_ssr_environment.c_str() : nullptr);
     return 0;
