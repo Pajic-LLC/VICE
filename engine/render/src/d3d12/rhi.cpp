@@ -3134,15 +3134,18 @@ public:
 
         const bool blend_enabled = desc.blend != BlendMode::opaque;
         const bool transmission = desc.blend == BlendMode::colored_transmission;
+        const bool additive = desc.blend == BlendMode::additive;
         D3D12_RENDER_TARGET_BLEND_DESC blend{};
         blend.BlendEnable = blend_enabled ? TRUE : FALSE;
         blend.LogicOpEnable = FALSE;
         blend.SrcBlend = desc.blend == BlendMode::alpha ? D3D12_BLEND_SRC_ALPHA : D3D12_BLEND_ONE;
-        blend.DestBlend = transmission ? D3D12_BLEND_SRC1_COLOR :
+        blend.DestBlend = additive ? D3D12_BLEND_ONE :
+            transmission ? D3D12_BLEND_SRC1_COLOR :
             blend_enabled ? D3D12_BLEND_INV_SRC_ALPHA : D3D12_BLEND_ZERO;
         blend.BlendOp = D3D12_BLEND_OP_ADD;
-        blend.SrcBlendAlpha = D3D12_BLEND_ONE;
-        blend.DestBlendAlpha = blend_enabled ? D3D12_BLEND_INV_SRC_ALPHA : D3D12_BLEND_ZERO;
+        blend.SrcBlendAlpha = additive ? D3D12_BLEND_ZERO : D3D12_BLEND_ONE;
+        blend.DestBlendAlpha = additive ? D3D12_BLEND_ONE :
+            blend_enabled ? D3D12_BLEND_INV_SRC_ALPHA : D3D12_BLEND_ZERO;
         blend.BlendOpAlpha = D3D12_BLEND_OP_ADD;
         blend.LogicOp = D3D12_LOGIC_OP_NOOP;
         blend.RenderTargetWriteMask = desc.write_alpha ? D3D12_COLOR_WRITE_ENABLE_ALL :
