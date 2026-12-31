@@ -1,6 +1,7 @@
 # ADR 0047: Screen-space diffuse GI for non-ray-traced quality tiers
 
-Status: Accepted
+Status: Accepted. The default and override behavior are updated by
+ADR 0053.
 
 ## Context
 
