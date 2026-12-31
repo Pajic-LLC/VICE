@@ -269,6 +269,18 @@ int main() {
         for (const auto& px : hdr) {
             if (luma(px) > 0.002F) ++lit;
         }
+        std::cerr << label << " center5x5_hdr";
+        for (int y = cy - 2; y <= cy + 2; ++y) {
+            for (int x = cx - 2; x <= cx + 2; ++x) {
+                const auto& px = hdr[static_cast<std::size_t>(y) * hw + static_cast<std::size_t>(x)];
+                std::cerr << ' ' << px.r << '/' << px.g << '/' << px.b;
+            }
+        }
+        std::uint32_t nans = 0;
+        for (const auto& px : hdr) {
+            if (!std::isfinite(px.r) || !std::isfinite(px.g) || !std::isfinite(px.b)) ++nans;
+        }
+        std::cerr << " nans=" << nans << '\n';
         std::cerr << label
             << " hdr=" << hw << 'x' << hh
             << " clouds_reported=" << renderer.effective_volumetric_clouds_enabled()
