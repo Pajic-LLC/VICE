@@ -285,6 +285,8 @@ int main() {
     run("day noon clear adapted", 0.5F, runtime::RuntimeWeatherPreset::clear, true, true);
 
     std::filesystem::remove_all(root, error);
-    std::cout << "Zero-environment night sky witness finished\n";
-    return 0;
+    std::cerr << "Zero-environment night sky witness finished\n";
+    // CTest hides output of passing tests. Fail on purpose until visibility
+    // assertions land, so the measured values appear in CI logs.
+    return 2;
 }
