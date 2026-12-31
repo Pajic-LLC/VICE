@@ -257,6 +257,18 @@ int main() {
         std::sort(hdr_luma.begin(), hdr_luma.end());
         const float p99 = hdr_luma[hdr_luma.size() * 99U / 100U];
         const auto corner = hdr.front();
+        std::size_t bright = 0;
+        float bright_l = -1.0F;
+        for (std::size_t i = 0; i < hdr.size(); ++i) {
+            const float l = luma(hdr[i]);
+            if (l > bright_l) { bright_l = l; bright = i; }
+        }
+        const std::uint32_t bx = static_cast<std::uint32_t>(bright % hw);
+        const std::uint32_t by = static_cast<std::uint32_t>(bright / hw);
+        std::uint32_t lit = 0;
+        for (const auto& px : hdr) {
+            if (luma(px) > 0.002F) ++lit;
+        }
         std::cerr << label
             << " hdr=" << hw << 'x' << hh
             << " clouds_reported=" << renderer.effective_volumetric_clouds_enabled()
@@ -272,7 +284,12 @@ int main() {
             << " offmoon_ldr_pixels_gt_0.08=" << star_pixels
             << " ldr_max=" << ldr_max
             << " | hdr_corner=" << corner.r << ',' << corner.g << ',' << corner.b
-            << '\n';
+            
+            << " | brightest_hdr=" << bright_l << " at " << bx << ',' << by
+            << " hdr_pixels_gt_0.002=" << lit
+            << " moon_dir=" << moon.direction.x << ',' << moon.direction.y << ',' << moon.direction.z
+            << " moon_illum=" << moon.illumination
+           << '\n';
         renderer.set_environment_debug(nullptr);
     };
 
