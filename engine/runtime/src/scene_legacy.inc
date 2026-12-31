@@ -817,14 +817,45 @@ float4 vice_runtime_meter_fs(ToneMapVertexOut input) : SV_Target0 {
             weights += weight;
         }
     }
-    const float average = exp2(sum / weights);
+    const float log_average = sum / weights;
+    // Night-only percentile metering. A dark near-field cockpit or dash can
+    // dominate the center-weighted log average and demand huge night gain.
+    // Rank the 49 samples by log luminance and take the 65th percentile, so
+    // the brighter surroundings (sky, lit streets) set the night exposure.
+    float log_samples[49];
+    int sample_index = 0;
+    for (int y = 0; y < 7; ++y) {
+        for (int x = 0; x < 7; ++x) {
+            const float2 p = (float2(x,y) - 3.0) / 3.0;
+            const float2 uv = 0.5 + p * float2(0.40, 0.34);
+            const float3 rgb = scene_color.SampleLevel(scene_sampler, uv, 0.0).rgb;
+            const float luma = dot(max(rgb,0.0),float3(0.2126,0.7152,0.0722));
+            log_samples[sample_index++] = log2(clamp(luma, 1.0e-5, 8.0));
+        }
+    }
+    for (int i = 1; i < 49; ++i) {
+        const float value = log_samples[i];
+        int j = i - 1;
+        while (j >= 0 && log_samples[j] > value) {
+            log_samples[j + 1] = log_samples[j];
+            --j;
+        }
+        log_samples[j + 1] = value;
+    }
+    const float log_percentile = log_samples[32];
+    const float average = exp2(log_average);
     const float key_ratio = 0.19 / average;
-    // Daylight keeps the previous narrow response. Below middle gray the eye
-    // opens over a wide range (exposure multiplier up to 2^16, scene EV down
-    // to about -2) but only part of the way, so night stays darker than day.
+    // Daylight keeps the previous narrow response and the log average.
+    // Below middle gray the target key falls as the scene darkens
+    // (Krawczyk-style key that drops with luminance): exposure grows with
+    // key_ratio^0.42 instead of nearly tracking 1/luminance, capped at 128
+    // (2^7). At the 1e-5 meter floor the gain is about 86, so night stays
+    // low-key and emissive windows do not blow out.
     float target = clamp(key_ratio, 0.62, 1.72);
     if (key_ratio > 1.72) {
-        target = min(1.72 * pow(key_ratio / 1.72, 0.82), 65536.0);
+        const float night_average = exp2(max(log_average, log_percentile));
+        const float night_ratio = 0.19 / night_average;
+        target = min(1.72 * pow(max(night_ratio, 1.72) / 1.72, 0.42), 128.0);
     }
     if (tone_map_data.y < 0.5) return float4(target, average, 0.0, 1.0);
     const float previous = exposure_history.Load(int3(0,0,0)).x;
@@ -964,14 +995,45 @@ fragment float4 vice_runtime_meter_fs(
             weights += weight;
         }
     }
-    const float average = exp2(sum / weights);
+    const float log_average = sum / weights;
+    // Night-only percentile metering. A dark near-field cockpit or dash can
+    // dominate the center-weighted log average and demand huge night gain.
+    // Rank the 49 samples by log luminance and take the 65th percentile, so
+    // the brighter surroundings (sky, lit streets) set the night exposure.
+    float log_samples[49];
+    int sample_index = 0;
+    for (int y = 0; y < 7; ++y) {
+        for (int x = 0; x < 7; ++x) {
+            const float2 p = (float2(x,y) - 3.0f) / 3.0f;
+            const float2 uv = 0.5f + p * float2(0.40f, 0.34f);
+            const float3 rgb = scene_color.sample(scene_sampler,uv,level(0.0f)).rgb;
+            const float luma = dot(max(rgb,0.0f),float3(0.2126f,0.7152f,0.0722f));
+            log_samples[sample_index++] = log2(clamp(luma, 1.0e-5f, 8.0f));
+        }
+    }
+    for (int i = 1; i < 49; ++i) {
+        const float value = log_samples[i];
+        int j = i - 1;
+        while (j >= 0 && log_samples[j] > value) {
+            log_samples[j + 1] = log_samples[j];
+            --j;
+        }
+        log_samples[j + 1] = value;
+    }
+    const float log_percentile = log_samples[32];
+    const float average = exp2(log_average);
     const float key_ratio = 0.19f / average;
-    // Daylight keeps the previous narrow response. Below middle gray the eye
-    // opens over a wide range (exposure multiplier up to 2^16, scene EV down
-    // to about -2) but only part of the way, so night stays darker than day.
+    // Daylight keeps the previous narrow response and the log average.
+    // Below middle gray the target key falls as the scene darkens
+    // (Krawczyk-style key that drops with luminance): exposure grows with
+    // key_ratio^0.42 instead of nearly tracking 1/luminance, capped at 128
+    // (2^7). At the 1e-5 meter floor the gain is about 86, so night stays
+    // low-key and emissive windows do not blow out.
     float target = clamp(key_ratio, 0.62f, 1.72f);
     if (key_ratio > 1.72f) {
-        target = min(1.72f * pow(key_ratio / 1.72f, 0.82f), 65536.0f);
+        const float night_average = exp2(max(log_average, log_percentile));
+        const float night_ratio = 0.19f / night_average;
+        target = min(1.72f * pow(max(night_ratio, 1.72f) / 1.72f, 0.42f), 128.0f);
     }
     if (frame.tone_map_data.y < 0.5f) return float4(target, average, 0.0f, 1.0f);
     const float previous = exposure_history.read(uint2(0)).x;

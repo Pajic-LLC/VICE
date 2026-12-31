@@ -36,3 +36,21 @@ At 1280x720 the full-moon disc is present: HDR about 0.047, and after the wider 
 - Night backgrounds and moonlit clouds become visible without turning night into day.
 - Daylight exposure is unchanged.
 - A low-resolution capture can still miss a moon disc that lands between pixel centers. That is sampling, not a missing moon.
+
+## Amendment: low-key night exposure
+
+After the wide-range adaptation landed, a zero-environment Miami midnight capture on the M2 read like overcast dusk. Top-12% sky luminance (0-255) was 57.8 in the default cockpit, 93.0 on the follow camera, 127.7 on the full moon and 87.1 on the new moon. The cockpit interior, dash, skyline and building windows (emissive 0.41-0.68) were blown out to near white.
+
+Two causes:
+
+- The night curve `1.72 * (key_ratio / 1.72) ^ 0.82`, capped at `2^16`, compensated almost fully for falling luminance. At a metered average of `1e-4` the gain was about 538, and at the `1e-5` floor about 3550.
+- The center-weighted 7x7 log average let a dark near-field cockpit or dash pull the metered average down, which raised the night gain further.
+
+Decision:
+
+- Daylight is unchanged. While the key ratio is at most `1.72`, exposure stays `clamp(key_ratio, 0.62, 1.72)` from the same center-weighted log average.
+- Below that, the target key falls as scene luminance drops, in the spirit of Krawczyk's luminance-dependent key: `exposure = min(1.72 * (night_ratio / 1.72) ^ 0.42, 128)`, where `night_ratio = 0.19 / night_average`. The curve is continuous at `1.72`. The cap is `128` (`2^7`), inside the `2^6`-`2^8` range: at the `1e-5` meter floor the uncapped gain is about 86, so the cap only guards pathological frames. A gain near 86 still lifts a moonlit sky out of black while leaving night clearly darker than day.
+- Night-only percentile metering: the 49 meter samples are sorted by log luminance and the 65th percentile (index 32) is taken. The night average is the brighter of the log average and that percentile, so a dark near-field cannot drive the gain up, while a uniformly dark night sky still meters dark. Daylight keeps the log average.
+- The stored scene luminance used for the scotopic shift remains the log average.
+
+The night-sky witness now also asserts that the night median LDR is below half the day median, that full-moon nights are brighter than new-moon nights, that the moon disc stays visible, and that a synthetic 0.5 HDR emissive patch, exposed with the night curve evaluated at the frame's HDR median, does not clip to 1.0.
