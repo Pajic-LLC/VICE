@@ -6729,7 +6729,7 @@ bool RuntimeSceneRenderer::render_legacy(
             const float sim_seconds = static_cast<float>(
                 std::fmod(
                     static_cast<double>(world.world_clock().ticks) /
-                        static_cast<double>(world::WorldClock::ticks_per_second),
+                        static_cast<double>(world::world_ticks_per_second),
                     86'400.0
                 )
             );

@@ -89,7 +89,7 @@ int main() {
     require(sirius_miami.z > 0.55F, "Sirius is in the southern sky (+Z) at culmination");
 
     // 6 hours later, Sirius has set toward the west (-X) and lower altitude.
-    const std::uint64_t six_hours_ticks = 6ULL * 3600ULL * vice::world::WorldClock::ticks_per_second;
+    const std::uint64_t six_hours_ticks = 6ULL * 3600ULL * vice::world::world_ticks_per_second;
     const RuntimeCelestialFrame miami_dawn = evaluate_runtime_celestial_frame(six_hours_ticks, miami);
     const auto sirius_dawn = equatorial_to_local_direction(sirius.equatorial_direction, miami_dawn);
     require(sirius_dawn.y < sirius_miami.y - 0.5F, "Sirius descends westward over 6 sidereal hours");
