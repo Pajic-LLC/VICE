@@ -6400,8 +6400,9 @@ bool RuntimeSceneRenderer::render_legacy(
     std::vector<SkinReceiverDraw> skin_receiver_draws;
     const auto encode_skin_receiver_guide = [&]() -> bool {
         const bool has_foliage = state_->foliage_submission.has_value();
-        if (!ray_diffuse_gi_settings().enabled ||
-            (skin_receiver_draws.empty() && !has_foliage)) return true;
+        const bool diffuse_gi_active = ray_diffuse_gi_settings().enabled ||
+            detail::runtime_screen_space_diffuse_gi_needed_for(*this);
+        if (!diffuse_gi_active || (skin_receiver_draws.empty() && !has_foliage)) return true;
         auto* guide = detail::runtime_reflection_surface_guide_texture(this);
         if (!guide) return true;
         render::RenderPassDesc pass;
