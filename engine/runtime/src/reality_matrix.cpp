@@ -49,6 +49,31 @@ namespace {
 
 } // namespace
 
+bool runtime_artificial_light_sources_valid(
+    const std::span<const RuntimeArtificialLightSource> sources
+) noexcept {
+    return sources.size() <= 4'096U &&
+        std::all_of(sources.begin(), sources.end(),
+            [](const RuntimeArtificialLightSource& source) {
+                return std::isfinite(source.latitude_degrees) &&
+                    source.latitude_degrees >= -90.0 && source.latitude_degrees <= 90.0 &&
+                    std::isfinite(source.longitude_degrees) &&
+                    source.longitude_degrees >= -180.0 && source.longitude_degrees <= 180.0 &&
+                    std::isfinite(source.zenith_skyglow_nits) &&
+                    source.zenith_skyglow_nits >= 0.0F &&
+                    source.zenith_skyglow_nits <= 10.0F &&
+                    std::isfinite(source.ground_illuminance_lux) &&
+                    source.ground_illuminance_lux >= 0.0F &&
+                    source.ground_illuminance_lux <= 100'000.0F &&
+                    std::isfinite(source.influence_radius_km) &&
+                    source.influence_radius_km >= 1.0F &&
+                    source.influence_radius_km <= 5'000.0F &&
+                    std::isfinite(source.color_r) && source.color_r >= 0.0F && source.color_r <= 4.0F &&
+                    std::isfinite(source.color_g) && source.color_g >= 0.0F && source.color_g <= 4.0F &&
+                    std::isfinite(source.color_b) && source.color_b >= 0.0F && source.color_b <= 4.0F;
+            });
+}
+
 bool runtime_reality_matrix_input_valid(
     const RuntimeRealityMatrixInput& input
 ) noexcept {
@@ -60,6 +85,7 @@ bool runtime_reality_matrix_input_valid(
         input.observer_altitude_m >= -1'000.0F &&
         input.observer_altitude_m <= 1.0e7F &&
         input.quality <= RenderQualityTier::ultra &&
+        runtime_artificial_light_sources_valid(input.artificial_light_sources) &&
         (!input.weather_state_override ||
             runtime_weather_state_valid(*input.weather_state_override)) &&
         (!input.meteorology_override ||
@@ -82,26 +108,7 @@ bool runtime_reality_matrix_input_valid(
              std::isfinite(input.celestial_override->moon_direction.x) &&
              std::isfinite(input.celestial_override->moon_direction.y) &&
              std::isfinite(input.celestial_override->moon_direction.z))) &&
-        input.artificial_light_sources.size() <= 4'096U &&
-        std::all_of(input.artificial_light_sources.begin(),
-            input.artificial_light_sources.end(), [](const RuntimeArtificialLightSource& source) {
-                return std::isfinite(source.latitude_degrees) &&
-                    source.latitude_degrees >= -90.0 && source.latitude_degrees <= 90.0 &&
-                    std::isfinite(source.longitude_degrees) &&
-                    source.longitude_degrees >= -180.0 && source.longitude_degrees <= 180.0 &&
-                    std::isfinite(source.zenith_skyglow_nits) &&
-                    source.zenith_skyglow_nits >= 0.0F &&
-                    source.zenith_skyglow_nits <= 10.0F &&
-                    std::isfinite(source.ground_illuminance_lux) &&
-                    source.ground_illuminance_lux >= 0.0F &&
-                    source.ground_illuminance_lux <= 100'000.0F &&
-                    std::isfinite(source.influence_radius_km) &&
-                    source.influence_radius_km >= 1.0F &&
-                    source.influence_radius_km <= 5'000.0F &&
-                    std::isfinite(source.color_r) && source.color_r >= 0.0F && source.color_r <= 4.0F &&
-                    std::isfinite(source.color_g) && source.color_g >= 0.0F && source.color_g <= 4.0F &&
-                    std::isfinite(source.color_b) && source.color_b >= 0.0F && source.color_b <= 4.0F;
-            });
+        true;
 }
 
 RuntimeRealityMatrixFrame evaluate_runtime_reality_matrix(
