@@ -107,7 +107,7 @@ RuntimeVegetationResponse evaluate_runtime_vegetation_response(
     result.wind_direction_world = normalize_or_x(horizontal_wind);
 
     // Storm state supplies a deterministic gust boost, without using wall-clock noise.
-    const float gust = std::clamp(1.0F + reality.storm.intensity * 0.65F, 1.0F, 1.8F);
+    const float gust = std::clamp(1.0F + reality.storm.convective_intensity * 0.65F, 1.0F, 1.8F);
     result.gust_factor = gust;
     const float normalized_wind = clamp01(wind_speed / 32.0F);
     const float flexibility = 1.0F - species.stem_stiffness;
