@@ -3102,14 +3102,18 @@ public:
             }
             if (desc.blend != BlendMode::opaque) {
                 const bool transmission = desc.blend == BlendMode::colored_transmission;
+                const bool additive = desc.blend == BlendMode::additive;
                 color_attachment.blendingEnabled = YES;
-                color_attachment.sourceRGBBlendFactor = transmission
+                color_attachment.sourceRGBBlendFactor = (transmission || additive)
                     ? MTLBlendFactorOne : MTLBlendFactorSourceAlpha;
-                color_attachment.destinationRGBBlendFactor = transmission
-                    ? MTLBlendFactorSource1Color : MTLBlendFactorOneMinusSourceAlpha;
+                color_attachment.destinationRGBBlendFactor = additive
+                    ? MTLBlendFactorOne
+                    : (transmission ? MTLBlendFactorSource1Color : MTLBlendFactorOneMinusSourceAlpha);
                 color_attachment.rgbBlendOperation = MTLBlendOperationAdd;
-                color_attachment.sourceAlphaBlendFactor = MTLBlendFactorOne;
-                color_attachment.destinationAlphaBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
+                color_attachment.sourceAlphaBlendFactor = additive
+                    ? MTLBlendFactorZero : MTLBlendFactorOne;
+                color_attachment.destinationAlphaBlendFactor = additive
+                    ? MTLBlendFactorOne : MTLBlendFactorOneMinusSourceAlpha;
                 color_attachment.alphaBlendOperation = MTLBlendOperationAdd;
             }
         }

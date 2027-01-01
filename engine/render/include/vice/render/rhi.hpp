@@ -473,6 +473,8 @@ enum class BlendMode : std::uint8_t {
     alpha,
     // Src0 contains HDR radiance and expected scalar coverage; Src1 contains RGB transmittance.
     colored_transmission,
+    // Additive RGB accumulation (Src * 1 + Dst * 1), preserving destination alpha.
+    additive,
 };
 
 enum class CompareOp : std::uint8_t {

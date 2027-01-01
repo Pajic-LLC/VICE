@@ -442,10 +442,7 @@ float3 vice_sky_radiance(float3 view_direction) {
         radiance += float3(0.72, 0.78, 0.90) * max(lunar - 0.0012, 0.0) *
             0.16 * moon_scatter * night * sky_weight;
     }
-    if (celestial_parameters.y > 0.001) {
-        radiance += vice_procedural_stars(view_direction) *
-            saturate(celestial_parameters.y) * sky_weight;
-    }
+    // Catalog stars are rendered by the dedicated additive star-field pass (ADR 0059).
     radiance = vice_apply_cloud_layer(radiance, view_direction);
     return max(radiance, 0.0);
 }
@@ -807,10 +804,7 @@ float3 vice_sky_radiance(float3 view_direction, constant SkyFrame& frame,
         radiance += float3(0.72f, 0.78f, 0.90f) * max(lunar - 0.0012f, 0.0f) *
             0.16f * moon_scatter * night * sky_weight;
     }
-    if (frame.celestial_parameters.y > 0.001f) {
-        radiance += vice_procedural_stars(view_direction, frame) *
-            clamp(frame.celestial_parameters.y, 0.0f, 1.0f) * sky_weight;
-    }
+    // Catalog stars are rendered by the dedicated additive star-field pass (ADR 0059).
     radiance = vice_apply_cloud_layer(radiance, view_direction, frame);
     return max(radiance, float3(0.0f));
 }
@@ -865,6 +859,455 @@ fragment float4 vice_runtime_panorama_fs(
     return float4(vice_sky_composite_cloud_volume(
         radiance, input.position.xy, frame, cloud_volume_texture
     ), 1.0f);
+}
+)";
+
+
+struct StarFieldConstants {
+    float camera_forward_tan_half_fov[4]{};
+    float camera_right_aspect[4]{};
+    float camera_up_horizon_sin[4]{};
+    float celestial_star_transform[4]{};
+    float viewport_and_limits[4]{};
+    float scintillation_and_scale[4]{};
+    float cloud_layer_parameters[4]{};
+    float cloud_animation[4]{};
+    float cloud_volume_parameters[4]{};
+};
+
+static_assert(sizeof(StarFieldConstants) == 144U);
+static_assert(offsetof(StarFieldConstants, camera_forward_tan_half_fov) == 0U);
+static_assert(offsetof(StarFieldConstants, camera_right_aspect) == 16U);
+static_assert(offsetof(StarFieldConstants, camera_up_horizon_sin) == 32U);
+static_assert(offsetof(StarFieldConstants, celestial_star_transform) == 48U);
+static_assert(offsetof(StarFieldConstants, viewport_and_limits) == 64U);
+static_assert(offsetof(StarFieldConstants, scintillation_and_scale) == 80U);
+static_assert(offsetof(StarFieldConstants, cloud_layer_parameters) == 96U);
+static_assert(offsetof(StarFieldConstants, cloud_animation) == 112U);
+static_assert(offsetof(StarFieldConstants, cloud_volume_parameters) == 128U);
+
+inline constexpr render::ShaderBindingKey star_field_constants_binding{
+    .register_class = render::ShaderRegisterClass::constant_buffer,
+    .binding = 0,
+    .space = 0,
+    .array_element = 0,
+};
+
+inline constexpr render::ShaderBindingKey star_field_instances_binding{
+    .register_class = render::ShaderRegisterClass::shader_resource,
+    .binding = 1,
+    .space = 0,
+    .array_element = 0,
+};
+
+inline constexpr render::ShaderBindingKey star_field_cloud_volume_binding{
+    .register_class = render::ShaderRegisterClass::shader_resource,
+    .binding = 2,
+    .space = 0,
+    .array_element = 0,
+};
+
+inline constexpr std::array star_field_vertex_resources{
+    render::ShaderResourceBindingDesc{
+        .register_class = render::ShaderRegisterClass::constant_buffer,
+        .binding = 0,
+        .space = 0,
+        .count = 1,
+        .unbounded = false,
+    },
+    render::ShaderResourceBindingDesc{
+        .register_class = render::ShaderRegisterClass::shader_resource,
+        .binding = 1,
+        .space = 0,
+        .count = 1,
+        .unbounded = false,
+    },
+};
+
+inline constexpr std::array star_field_fragment_resources{
+    render::ShaderResourceBindingDesc{
+        .register_class = render::ShaderRegisterClass::constant_buffer,
+        .binding = 0,
+        .space = 0,
+        .count = 1,
+        .unbounded = false,
+    },
+    render::ShaderResourceBindingDesc{
+        .register_class = render::ShaderRegisterClass::shader_resource,
+        .binding = 2,
+        .space = 0,
+        .count = 1,
+        .unbounded = false,
+    },
+};
+
+inline constexpr std::string_view star_field_hlsl_source = R"(
+cbuffer StarFieldFrame : register(b0) {
+    float4 camera_forward_tan_half_fov;
+    float4 camera_right_aspect;
+    float4 camera_up_horizon_sin;
+    float4 celestial_star_transform;
+    float4 viewport_and_limits;
+    float4 scintillation_and_scale;
+    float4 cloud_layer_parameters;
+    float4 cloud_animation;
+    float4 cloud_volume_parameters;
+};
+
+struct GpuStar {
+    float4 dir_vmag;
+    float4 color_phase;
+};
+
+StructuredBuffer<GpuStar> star_instances : register(t1);
+Texture2D<float4> cloud_volume_texture : register(t2);
+
+struct StarVertexOut {
+    float4 position : SV_Position;
+    float2 local_px : TEXCOORD0;
+    float3 radiance : TEXCOORD1;
+    float3 world_dir : TEXCOORD2;
+};
+
+float vice_star_airmass(float altitude_rad) {
+    const float alt_deg = clamp(altitude_rad * 57.2957795, 0.0, 90.0);
+    const float sin_alt = sin(max(altitude_rad, 0.0));
+    const float denom = sin_alt + 0.50572 * pow(alt_deg + 6.07995, -1.6364);
+    return clamp(1.0 / max(denom, 0.001), 1.0, 38.0);
+}
+
+StarVertexOut vice_runtime_stars_vs(uint vertex_id : SV_VertexID, uint instance_id : SV_InstanceID) {
+    StarVertexOut output;
+    output.position = float4(0.0, 0.0, 0.0, 0.0);
+    output.local_px = float2(0.0, 0.0);
+    output.radiance = float3(0.0, 0.0, 0.0);
+    output.world_dir = float3(0.0, 1.0, 0.0);
+
+    const GpuStar star = star_instances[instance_id];
+    const float3 eq = star.dir_vmag.xyz;
+    const float vmag = star.dir_vmag.w;
+    const float limiting_mag = viewport_and_limits.z;
+    const float star_visibility = saturate(viewport_and_limits.w);
+    if (star_visibility <= 0.001 || vmag > limiting_mag) {
+        return output;
+    }
+
+    const float sin_lat = celestial_star_transform.x;
+    const float cos_lat = celestial_star_transform.y;
+    const float sin_lst = celestial_star_transform.z;
+    const float cos_lst = celestial_star_transform.w;
+
+    const float east = -sin_lst * eq.x + cos_lst * eq.y;
+    const float north = -sin_lat * cos_lst * eq.x - sin_lat * sin_lst * eq.y + cos_lat * eq.z;
+    const float up = cos_lat * cos_lst * eq.x + cos_lat * sin_lst * eq.y + sin_lat * eq.z;
+    const float3 world_dir = normalize(float3(east, up, -north));
+
+    const float horizon_sin = camera_up_horizon_sin.w;
+    if (world_dir.y < horizon_sin - 0.02) {
+        return output;
+    }
+
+    const float3 cam_fwd = camera_forward_tan_half_fov.xyz;
+    const float tan_half_fov = max(camera_forward_tan_half_fov.w, 0.001);
+    const float3 cam_right = camera_right_aspect.xyz;
+    const float aspect = max(camera_right_aspect.w, 0.001);
+    const float3 cam_up = camera_up_horizon_sin.xyz;
+
+    const float fwd_dot = dot(world_dir, cam_fwd);
+    if (fwd_dot <= 0.001) {
+        return output;
+    }
+
+    const float ndc_x = dot(world_dir, cam_right) / (fwd_dot * aspect * tan_half_fov);
+    const float ndc_y = dot(world_dir, cam_up) / (fwd_dot * tan_half_fov);
+    if (abs(ndc_x) > 1.05 || abs(ndc_y) > 1.05) {
+        return output;
+    }
+
+    const float altitude_rad = asin(clamp(world_dir.y, -1.0, 1.0));
+    const float airmass = vice_star_airmass(max(altitude_rad, 0.0));
+    const float horizon_fade = smoothstep(horizon_sin - 0.015, horizon_sin + 0.035, world_dir.y);
+    const float3 extinction = float3(
+        exp(-0.14 * airmass),
+        exp(-0.20 * airmass),
+        exp(-0.31 * airmass)
+    ) * horizon_fade;
+
+    const float mag_fade = smoothstep(limiting_mag, limiting_mag - 0.75, vmag);
+    const float relative_flux = pow(10.0, -0.4 * vmag);
+    const float sky_dimming = saturate(scintillation_and_scale.z);
+    const float flux_scale = max(scintillation_and_scale.w, 0.0);
+
+    float scint = 1.0;
+    const float scint_strength = scintillation_and_scale.y;
+    if (scint_strength > 0.001) {
+        const float t = scintillation_and_scale.x;
+        const float phase = star.color_phase.w;
+        const float amp = min(0.28 * pow(airmass, 1.15) * 0.16, 0.32) * scint_strength;
+        const float wave = 0.60 * sin(t * 7.3 + phase) + 0.40 * sin(t * 13.1 + phase * 2.37);
+        scint = max(0.55, 1.0 + amp * wave);
+    }
+
+    const float bright_boost = clamp((1.0 - vmag) * 0.35, 0.0, 1.1);
+    const float half_size_px = 2.4 + bright_boost;
+
+    static const float2 kQuadCorners[6] = {
+        float2(-1.0, -1.0),
+        float2( 1.0, -1.0),
+        float2( 1.0,  1.0),
+        float2(-1.0, -1.0),
+        float2( 1.0,  1.0),
+        float2(-1.0,  1.0)
+    };
+    const float2 corner = kQuadCorners[vertex_id % 6U] * half_size_px;
+    const float2 pixel_to_ndc = float2(
+        2.0 / max(viewport_and_limits.x, 1.0),
+        2.0 / max(viewport_and_limits.y, 1.0)
+    );
+
+    output.position = float4(float2(ndc_x, ndc_y) + corner * pixel_to_ndc, 0.0, 1.0);
+    output.local_px = corner;
+    output.radiance = star.color_phase.rgb * (relative_flux * flux_scale * star_visibility * sky_dimming * mag_fade * scint) * extinction;
+    output.world_dir = world_dir;
+    return output;
+}
+
+float vice_star_cloud_hash(float2 p) {
+    p = p - floor(p / 32.0) * 32.0;
+    return frac(sin(dot(p, float2(127.1, 311.7))) * 43758.5453);
+}
+
+float vice_star_cloud_noise(float2 p) {
+    const float2 cell = floor(p);
+    float2 f = frac(p);
+    f = f * f * (3.0 - 2.0 * f);
+    return lerp(
+        lerp(vice_star_cloud_hash(cell), vice_star_cloud_hash(cell + float2(1.0, 0.0)), f.x),
+        lerp(vice_star_cloud_hash(cell + float2(0.0, 1.0)), vice_star_cloud_hash(cell + float2(1.0, 1.0)), f.x),
+        f.y
+    );
+}
+
+float vice_star_analytic_cloud_transmittance(float3 view_dir) {
+    const float coverage = saturate(cloud_layer_parameters.x);
+    if (coverage <= 0.001 || view_dir.y <= 0.02) {
+        return 1.0;
+    }
+    const float height_above = max(cloud_layer_parameters.z - cloud_volume_parameters.w, 60.0);
+    const float dist = min(height_above / max(view_dir.y, 0.04), 32000.0);
+    const float2 world_xz = cloud_animation.zw + view_dir.xz * dist + cloud_animation.xy;
+    const float2 uv = world_xz * max(cloud_layer_parameters.w, 0.00001);
+    const float fbm = 0.62 * vice_star_cloud_noise(uv) + 0.38 * vice_star_cloud_noise(uv * 2.07 + 7.3);
+    const float cloud_alpha = smoothstep(1.0 - coverage, 1.0 - coverage * 0.25, fbm) *
+        saturate(cloud_layer_parameters.y) * smoothstep(0.02, 0.16, view_dir.y);
+    return 1.0 - saturate(cloud_alpha);
+}
+
+float4 vice_runtime_stars_fs(StarVertexOut input) : SV_Target0 {
+    const float sigma = 0.65;
+    const float r2 = dot(input.local_px, input.local_px);
+    const float psf = exp(-0.5 * r2 / (sigma * sigma));
+    if (psf <= 0.001) {
+        discard;
+    }
+    float cloud_transmittance = 1.0;
+    if (cloud_volume_parameters.x >= 0.5) {
+        const float4 cloud = cloud_volume_texture.Load(int3(int2(input.position.xy), 0));
+        cloud_transmittance = 1.0 - saturate(cloud.a);
+    } else {
+        cloud_transmittance = vice_star_analytic_cloud_transmittance(normalize(input.world_dir));
+    }
+    return float4(max(input.radiance * psf * cloud_transmittance, 0.0), 0.0);
+}
+)";
+
+inline constexpr std::string_view star_field_metal_source = R"(
+#include <metal_stdlib>
+using namespace metal;
+
+struct StarFieldFrame {
+    float4 camera_forward_tan_half_fov;
+    float4 camera_right_aspect;
+    float4 camera_up_horizon_sin;
+    float4 celestial_star_transform;
+    float4 viewport_and_limits;
+    float4 scintillation_and_scale;
+    float4 cloud_layer_parameters;
+    float4 cloud_animation;
+    float4 cloud_volume_parameters;
+};
+
+struct GpuStar {
+    float4 dir_vmag;
+    float4 color_phase;
+};
+
+struct StarVertexOut {
+    float4 position [[position]];
+    float2 local_px;
+    float3 radiance;
+    float3 world_dir;
+};
+
+float vice_star_airmass(float altitude_rad) {
+    const float alt_deg = clamp(altitude_rad * 57.2957795f, 0.0f, 90.0f);
+    const float sin_alt = sin(max(altitude_rad, 0.0f));
+    const float denom = sin_alt + 0.50572f * pow(alt_deg + 6.07995f, -1.6364f);
+    return clamp(1.0f / max(denom, 0.001f), 1.0f, 38.0f);
+}
+
+vertex StarVertexOut vice_runtime_stars_vs(
+    uint vertex_id [[vertex_id]],
+    uint instance_id [[instance_id]],
+    constant StarFieldFrame& frame [[buffer(0)]],
+    device const GpuStar* star_instances [[buffer(1)]]
+) {
+    StarVertexOut output;
+    output.position = float4(0.0f, 0.0f, 0.0f, 0.0f);
+    output.local_px = float2(0.0f, 0.0f);
+    output.radiance = float3(0.0f, 0.0f, 0.0f);
+    output.world_dir = float3(0.0f, 1.0f, 0.0f);
+
+    const GpuStar star = star_instances[instance_id];
+    const float3 eq = star.dir_vmag.xyz;
+    const float vmag = star.dir_vmag.w;
+    const float limiting_mag = frame.viewport_and_limits.z;
+    const float star_visibility = clamp(frame.viewport_and_limits.w, 0.0f, 1.0f);
+    if (star_visibility <= 0.001f || vmag > limiting_mag) {
+        return output;
+    }
+
+    const float sin_lat = frame.celestial_star_transform.x;
+    const float cos_lat = frame.celestial_star_transform.y;
+    const float sin_lst = frame.celestial_star_transform.z;
+    const float cos_lst = frame.celestial_star_transform.w;
+
+    const float east = -sin_lst * eq.x + cos_lst * eq.y;
+    const float north = -sin_lat * cos_lst * eq.x - sin_lat * sin_lst * eq.y + cos_lat * eq.z;
+    const float up = cos_lat * cos_lst * eq.x + cos_lat * sin_lst * eq.y + sin_lat * eq.z;
+    const float3 world_dir = normalize(float3(east, up, -north));
+
+    const float horizon_sin = frame.camera_up_horizon_sin.w;
+    if (world_dir.y < horizon_sin - 0.02f) {
+        return output;
+    }
+
+    const float3 cam_fwd = frame.camera_forward_tan_half_fov.xyz;
+    const float tan_half_fov = max(frame.camera_forward_tan_half_fov.w, 0.001f);
+    const float3 cam_right = frame.camera_right_aspect.xyz;
+    const float aspect = max(frame.camera_right_aspect.w, 0.001f);
+    const float3 cam_up = frame.camera_up_horizon_sin.xyz;
+
+    const float fwd_dot = dot(world_dir, cam_fwd);
+    if (fwd_dot <= 0.001f) {
+        return output;
+    }
+
+    const float ndc_x = dot(world_dir, cam_right) / (fwd_dot * aspect * tan_half_fov);
+    const float ndc_y = dot(world_dir, cam_up) / (fwd_dot * tan_half_fov);
+    if (abs(ndc_x) > 1.05f || abs(ndc_y) > 1.05f) {
+        return output;
+    }
+
+    const float altitude_rad = asin(clamp(world_dir.y, -1.0f, 1.0f));
+    const float airmass = vice_star_airmass(max(altitude_rad, 0.0f));
+    const float horizon_fade = smoothstep(horizon_sin - 0.015f, horizon_sin + 0.035f, world_dir.y);
+    const float3 extinction = float3(
+        exp(-0.14f * airmass),
+        exp(-0.20f * airmass),
+        exp(-0.31f * airmass)
+    ) * horizon_fade;
+
+    const float mag_fade = smoothstep(limiting_mag, limiting_mag - 0.75f, vmag);
+    const float relative_flux = pow(10.0f, -0.4f * vmag);
+    const float sky_dimming = clamp(frame.scintillation_and_scale.z, 0.0f, 1.0f);
+    const float flux_scale = max(frame.scintillation_and_scale.w, 0.0f);
+
+    float scint = 1.0f;
+    const float scint_strength = frame.scintillation_and_scale.y;
+    if (scint_strength > 0.001f) {
+        const float t = frame.scintillation_and_scale.x;
+        const float phase = star.color_phase.w;
+        const float amp = min(0.28f * pow(airmass, 1.15f) * 0.16f, 0.32f) * scint_strength;
+        const float wave = 0.60f * sin(t * 7.3f + phase) + 0.40f * sin(t * 13.1f + phase * 2.37f);
+        scint = max(0.55f, 1.0f + amp * wave);
+    }
+
+    const float bright_boost = clamp((1.0f - vmag) * 0.35f, 0.0f, 1.1f);
+    const float half_size_px = 2.4f + bright_boost;
+
+    const float2 kQuadCorners[6] = {
+        float2(-1.0f, -1.0f),
+        float2( 1.0f, -1.0f),
+        float2( 1.0f,  1.0f),
+        float2(-1.0f, -1.0f),
+        float2( 1.0f,  1.0f),
+        float2(-1.0f,  1.0f)
+    };
+    const float2 corner = kQuadCorners[vertex_id % 6U] * half_size_px;
+    const float2 pixel_to_ndc = float2(
+        2.0f / max(frame.viewport_and_limits.x, 1.0f),
+        2.0f / max(frame.viewport_and_limits.y, 1.0f)
+    );
+
+    output.position = float4(float2(ndc_x, ndc_y) + corner * pixel_to_ndc, 0.0f, 1.0f);
+    output.local_px = corner;
+    output.radiance = star.color_phase.rgb * (relative_flux * flux_scale * star_visibility * sky_dimming * mag_fade * scint) * extinction;
+    output.world_dir = world_dir;
+    return output;
+}
+
+float vice_star_cloud_hash(float2 p) {
+    p = p - floor(p / 32.0f) * 32.0f;
+    return fract(sin(dot(p, float2(127.1f, 311.7f))) * 43758.5453f);
+}
+
+float vice_star_cloud_noise(float2 p) {
+    const float2 cell = floor(p);
+    float2 f = fract(p);
+    f = f * f * (3.0f - 2.0f * f);
+    return mix(
+        mix(vice_star_cloud_hash(cell), vice_star_cloud_hash(cell + float2(1.0f, 0.0f)), f.x),
+        mix(vice_star_cloud_hash(cell + float2(0.0f, 1.0f)), vice_star_cloud_hash(cell + float2(1.0f, 1.0f)), f.x),
+        f.y
+    );
+}
+
+float vice_star_analytic_cloud_transmittance(float3 view_dir, constant StarFieldFrame& frame) {
+    const float coverage = clamp(frame.cloud_layer_parameters.x, 0.0f, 1.0f);
+    if (coverage <= 0.001f || view_dir.y <= 0.02f) {
+        return 1.0f;
+    }
+    const float height_above = max(frame.cloud_layer_parameters.z - frame.cloud_volume_parameters.w, 60.0f);
+    const float dist = min(height_above / max(view_dir.y, 0.04f), 32000.0f);
+    const float2 world_xz = frame.cloud_animation.zw + view_dir.xz * dist + frame.cloud_animation.xy;
+    const float2 uv = world_xz * max(frame.cloud_layer_parameters.w, 0.00001f);
+    const float fbm = 0.62f * vice_star_cloud_noise(uv) + 0.38f * vice_star_cloud_noise(uv * 2.07f + 7.3f);
+    const float cloud_alpha = smoothstep(1.0f - coverage, 1.0f - coverage * 0.25f, fbm) *
+        clamp(frame.cloud_layer_parameters.y, 0.0f, 1.0f) * smoothstep(0.02f, 0.16f, view_dir.y);
+    return 1.0f - clamp(cloud_alpha, 0.0f, 1.0f);
+}
+
+fragment float4 vice_runtime_stars_fs(
+    StarVertexOut input [[stage_in]],
+    constant StarFieldFrame& frame [[buffer(0)]],
+    texture2d<float> cloud_volume_texture [[texture(2)]]
+) {
+    const float sigma = 0.65f;
+    const float r2 = dot(input.local_px, input.local_px);
+    const float psf = exp(-0.5f * r2 / (sigma * sigma));
+    if (psf <= 0.001f) {
+        discard_fragment();
+    }
+    float cloud_transmittance = 1.0f;
+    if (frame.cloud_volume_parameters.x >= 0.5f) {
+        const uint2 coord = uint2(max(input.position.xy, float2(0.0f)));
+        const float4 cloud = cloud_volume_texture.read(coord);
+        cloud_transmittance = 1.0f - clamp(cloud.a, 0.0f, 1.0f);
+    } else {
+        cloud_transmittance = vice_star_analytic_cloud_transmittance(normalize(input.world_dir), frame);
+    }
+    return float4(max(input.radiance * psf * cloud_transmittance, 0.0f), 0.0f);
 }
 )";
 
