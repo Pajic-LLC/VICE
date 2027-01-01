@@ -6755,7 +6755,7 @@ bool RuntimeSceneRenderer::render_legacy(
     sky_constants.sun_color_intensity[3] =
         atmosphere.sun_intensity * weather_frame.sky_ambient_factor;
     sky_constants.atmosphere_parameters[0] = atmosphere.settings.mie_anisotropy;
-    sky_constants.atmosphere_parameters[1] = atmosphere.settings.sun_angular_radius;
+    sky_constants.atmosphere_parameters[1] = celestial.sun_angular_radius_radians;
     sky_constants.atmosphere_parameters[2] = atmosphere.settings.aerial_density;
     sky_constants.atmosphere_parameters[3] = atmosphere.settings.horizon_falloff;
     sky_constants.ground_albedo[0] = atmosphere.settings.ground_albedo.x;
@@ -6805,6 +6805,28 @@ bool RuntimeSceneRenderer::render_legacy(
     sky_constants.cloud_planet_parameters[0] = state_->weather_planet.spherical ? 1.0F : 0.0F;
     sky_constants.cloud_planet_parameters[1] = weather_frame.state.turbidity;
     sky_constants.cloud_planet_parameters[2] = atmosphere_gpu.lut_enabled ? 1.0F : 0.0F;
+    {
+        // Physical lunar disc basis and earthshine (ADR 0064).
+        const RuntimeMoonDiscFrame moon_disc = evaluate_runtime_moon_disc(celestial);
+        sky_constants.moon_selenographic_x[0] = moon_disc.selenographic_x.x;
+        sky_constants.moon_selenographic_x[1] = moon_disc.selenographic_x.y;
+        sky_constants.moon_selenographic_x[2] = moon_disc.selenographic_x.z;
+        sky_constants.moon_selenographic_x[3] = moon_disc.earthshine_factor;
+        sky_constants.moon_selenographic_y[0] = moon_disc.selenographic_y.x;
+        sky_constants.moon_selenographic_y[1] = moon_disc.selenographic_y.y;
+        sky_constants.moon_selenographic_y[2] = moon_disc.selenographic_y.z;
+        sky_constants.moon_selenographic_z[0] = moon_disc.selenographic_z.x;
+        sky_constants.moon_selenographic_z[1] = moon_disc.selenographic_z.y;
+        sky_constants.moon_selenographic_z[2] = moon_disc.selenographic_z.z;
+    }
+    // Physical body ranges/radii are uploaded in 1000 km to keep float
+    // intersection arithmetic well-conditioned while preserving real ratios.
+    sky_constants.celestial_body_geometry[0] =
+        static_cast<float>(celestial.moon_distance_km / 1'000.0);
+    sky_constants.celestial_body_geometry[1] = 1.7374F;
+    sky_constants.celestial_body_geometry[2] =
+        static_cast<float>(celestial.sun_distance_km / 1'000.0);
+    sky_constants.celestial_body_geometry[3] = 695.7F;
     if (!state_->sky_constants->write(0U, std::as_bytes(std::span{&sky_constants, 1}))) {
         set_diagnostics(diagnostics, "VICE Runtime could not update sky/atmosphere constants.");
         return false;
