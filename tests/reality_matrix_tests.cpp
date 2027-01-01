@@ -58,6 +58,8 @@ int main() {
     CHECK(a.surface.snow_cover_potential >= 0.0F && a.surface.snow_cover_potential <= 1.0F);
     CHECK(a.surface.surface_ice_potential >= 0.0F && a.surface.surface_ice_potential <= 1.0F);
     CHECK(a.surface.runoff_mm_h >= 0.0F);
+    CHECK(std::isfinite(a.surface.astronomical_tide_height_m));
+    CHECK(std::abs(a.surface.astronomical_tide_height_m) <= 0.53F);
     CHECK(a.surface.flood_potential >= 0.0F && a.surface.flood_potential <= 1.0F);
     CHECK(a.surface.significant_wave_height_m >= 0.0F &&
         a.surface.significant_wave_height_m <= 12.0F);
