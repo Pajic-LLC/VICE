@@ -1841,6 +1841,17 @@ math::Vec3 evaluate_runtime_sky_radiance(
         std::max(atmosphere.sun_color.y, 0.0F),
         std::max(atmosphere.sun_color.z, 0.0F),
     };
+    const float artificial_skyglow_color[3]{
+        std::max(atmosphere.artificial_skyglow_color.x, 0.0F),
+        std::max(atmosphere.artificial_skyglow_color.y, 0.0F),
+        std::max(atmosphere.artificial_skyglow_color.z, 0.0F),
+    };
+    const float artificial_skyglow = std::max(
+        atmosphere.artificial_skyglow_zenith_nits, 0.0F
+    ) * 0.02F;
+    const float artificial_ground_radiance = std::max(
+        atmosphere.artificial_ground_illuminance_lux, 0.0F
+    ) * 0.000318309886F;
     const float ground[3]{
         std::max(settings.ground_albedo.x, 0.0F),
         std::max(settings.ground_albedo.y, 0.0F),
@@ -1868,6 +1879,9 @@ math::Vec3 evaluate_runtime_sky_radiance(
         if (include_sun_disk) {
             sky += sun_color[channel] * sun_intensity * sun_disk * 7.5F;
         }
+        const float artificial_horizon_profile = 0.18F + 0.82F * horizon;
+        sky += artificial_skyglow_color[channel] * artificial_skyglow *
+            artificial_horizon_profile;
         if (atmosphere.moon_ambient_intensity > 0.0F) {
             const math::Vec3 moon_dir = math::normalize(atmosphere.moon_direction);
             const float moon_mu = std::clamp(math::dot(view_direction, moon_dir), -1.0F, 1.0F);
@@ -1886,7 +1900,8 @@ math::Vec3 evaluate_runtime_sky_radiance(
         );
         const float ground_radiance = ground[channel] * (
             sun_color[channel] * (0.12F * std::clamp(sun_intensity / 4.2F, 0.0F, 1.0F) + sun_intensity * 0.07F * sun_height) * solar_visibility_smooth +
-            moon_ground_c * atmosphere.moon_ambient_intensity * 0.35F
+            moon_ground_c * atmosphere.moon_ambient_intensity * 0.35F +
+            artificial_ground_radiance
         );
         output[channel] = std::max(
             ground_radiance + (sky - ground_radiance) * sky_weight,
