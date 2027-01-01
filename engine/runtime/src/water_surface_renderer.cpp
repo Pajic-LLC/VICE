@@ -21,9 +21,9 @@ constexpr std::uint32_t maximum_grid_resolution = 256U;
 struct WaterGpuVertex {
     float camera_position[3]{};
     float camera_normal[3]{};
-    float foam = 0.0F;
+    float surface_data[2]{}; // foam coverage, world-up normal component.
 };
-static_assert(sizeof(WaterGpuVertex) == 7U * sizeof(float));
+static_assert(sizeof(WaterGpuVertex) == 8U * sizeof(float));
 
 struct WaterFrameConstants {
     math::Mat4 clip_from_camera{};
@@ -67,13 +67,14 @@ cbuffer WaterFrame : register(b0, space0) {
 struct WaterVertexIn {
     float3 camera_position : POSITION0;
     float3 camera_normal : NORMAL0;
-    float foam : TEXCOORD0;
+    float2 surface_data : TEXCOORD0;
 };
 struct WaterVertexOut {
     float4 position : SV_Position;
     float3 camera_position : TEXCOORD0;
     float3 camera_normal : TEXCOORD1;
     float foam : TEXCOORD2;
+    float world_up_normal : TEXCOORD3;
 };
 
 WaterVertexOut vice_water_vs(WaterVertexIn input) {
@@ -81,7 +82,8 @@ WaterVertexOut vice_water_vs(WaterVertexIn input) {
     output.position = mul(clip_from_camera, float4(input.camera_position, 1.0));
     output.camera_position = input.camera_position;
     output.camera_normal = normalize(input.camera_normal);
-    output.foam = saturate(input.foam);
+    output.foam = saturate(input.surface_data.x);
+    output.world_up_normal = saturate(input.surface_data.y);
     return output;
 }
 
@@ -97,7 +99,7 @@ float4 vice_water_fs(WaterVertexOut input) : SV_Target0 {
     const float specular_power = lerp(180.0, 18.0, roughness);
     const float specular = pow(saturate(dot(normal, half_direction)), specular_power) *
         max(sun_direction_intensity.w, 0.0);
-    const float depth_tint = saturate(0.38 + (1.0 - normal.y) * 0.62);
+    const float depth_tint = saturate(0.38 + (1.0 - input.world_up_normal) * 0.62);
     const float3 body_color = lerp(shallow_color.rgb, deep_color.rgb, depth_tint);
     const float3 ambient = body_color * max(sky_irradiance_opacity.rgb, 0.0);
     const float3 direct = body_color * max(sun_color_roughness.rgb, 0.0) *
@@ -127,13 +129,14 @@ struct WaterFrame {
 struct WaterVertexIn {
     float3 camera_position [[attribute(11)]];
     float3 camera_normal [[attribute(12)]];
-    float foam [[attribute(13)]];
+    float2 surface_data [[attribute(13)]];
 };
 struct WaterVertexOut {
     float4 position [[position]];
     float3 camera_position;
     float3 camera_normal;
     float foam;
+    float world_up_normal;
 };
 
 vertex WaterVertexOut vice_water_vs(
@@ -144,7 +147,8 @@ vertex WaterVertexOut vice_water_vs(
     output.position = frame.clip_from_camera * float4(input.camera_position, 1.0f);
     output.camera_position = input.camera_position;
     output.camera_normal = normalize(input.camera_normal);
-    output.foam = clamp(input.foam, 0.0f, 1.0f);
+    output.foam = clamp(input.surface_data.x, 0.0f, 1.0f);
+    output.world_up_normal = clamp(input.surface_data.y, 0.0f, 1.0f);
     return output;
 }
 
@@ -163,7 +167,7 @@ fragment float4 vice_water_fs(
     const float specular_power = mix(180.0f, 18.0f, roughness);
     const float specular = pow(clamp(dot(normal, half_direction), 0.0f, 1.0f),
         specular_power) * max(frame.sun_direction_intensity.w, 0.0f);
-    const float depth_tint = clamp(0.38f + (1.0f - normal.y) * 0.62f, 0.0f, 1.0f);
+    const float depth_tint = clamp(0.38f + (1.0f - input.world_up_normal) * 0.62f, 0.0f, 1.0f);
     const float3 body_color = mix(frame.shallow_color.rgb, frame.deep_color.rgb, depth_tint);
     const float3 ambient = body_color * max(frame.sky_irradiance_opacity.rgb, float3(0.0f));
     const float3 direct = body_color * max(frame.sun_color_roughness.rgb, float3(0.0f)) *
@@ -192,6 +196,20 @@ fragment float4 vice_water_fs(
     };
 }
 
+[[nodiscard]] bool valid_rotation_matrix(const math::Mat4& matrix) noexcept {
+    const std::array rows{
+        math::Vec3{matrix(0U, 0U), matrix(0U, 1U), matrix(0U, 2U)},
+        math::Vec3{matrix(1U, 0U), matrix(1U, 1U), matrix(1U, 2U)},
+        math::Vec3{matrix(2U, 0U), matrix(2U, 1U), matrix(2U, 2U)},
+    };
+    for (const auto& row : rows) {
+        if (std::abs(math::dot(row, row) - 1.0F) > 0.02F) return false;
+    }
+    return std::abs(math::dot(rows[0], rows[1])) < 0.02F &&
+        std::abs(math::dot(rows[0], rows[2])) < 0.02F &&
+        std::abs(math::dot(rows[1], rows[2])) < 0.02F;
+}
+
 [[nodiscard]] bool valid_render_desc(const RuntimeWaterSurfaceRenderDesc& desc) noexcept {
     const auto finite_matrix = [](const math::Mat4& matrix) {
         return std::ranges::all_of(matrix.values, [](const float value) {
@@ -200,6 +218,7 @@ fragment float4 vice_water_fs(
     };
     return finite_matrix(desc.clip_from_camera) &&
         finite_matrix(desc.world_to_camera_rotation) &&
+        valid_rotation_matrix(desc.world_to_camera_rotation) &&
         std::isfinite(desc.camera_position.x) &&
         std::isfinite(desc.camera_position.y) &&
         std::isfinite(desc.camera_position.z) &&
@@ -236,7 +255,7 @@ render::VertexBufferLayoutDesc runtime_water_surface_vertex_layout() noexcept {
         },
         render::VertexAttributeDesc{
             .semantic = "TEXCOORD", .semantic_index = 0U, .shader_location = 2U,
-            .format = render::VertexFormat::float32, .offset = 24U,
+            .format = render::VertexFormat::float32x2, .offset = 24U,
         },
     };
     return render::VertexBufferLayoutDesc{
@@ -473,7 +492,10 @@ RuntimeWaterSurfaceRenderResult RuntimeWaterSurfaceRenderer::draw(
             vertices.push_back(WaterGpuVertex{
                 .camera_position = {camera_position.x, camera_position.y, camera_position.z},
                 .camera_normal = {camera_normal.x, camera_normal.y, camera_normal.z},
-                .foam = std::clamp(surface.foam_potential, 0.0F, 1.0F),
+                .surface_data = {
+                    std::clamp(surface.foam_potential, 0.0F, 1.0F),
+                    std::clamp(surface.normal_y, 0.0F, 1.0F),
+                },
             });
         }
     }
