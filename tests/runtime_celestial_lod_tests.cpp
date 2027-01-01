@@ -40,6 +40,10 @@ int main() {
     const auto solar = evaluate_runtime_celestial_body_lod(sun);
     CHECK(solar.valid);
     CHECK(solar.mode == RuntimeCelestialBodyLodMode::analytic_sphere);
+    sun.observer_distance_km = sun.physical_radius_km * 1.5;
+    const auto close_star = evaluate_runtime_celestial_body_lod(sun);
+    CHECK(close_star.valid);
+    CHECK(close_star.mode == RuntimeCelestialBodyLodMode::analytic_sphere);
 
     sun.observer_distance_km = 1.0e12;
     const auto point_star = evaluate_runtime_celestial_body_lod(sun);
