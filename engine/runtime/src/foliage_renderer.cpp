@@ -74,6 +74,11 @@ cbuffer FoliageFrame : register(b0, space0) {
     float4 camera_position;
 };
 
+float3 vice_foliage_safe_normalize(float3 value, float3 fallback) {
+    float length_squared = dot(value, value);
+    return length_squared > 1.0e-8 ? value * rsqrt(length_squared) : fallback;
+}
+
 struct FoliageVertexIn {
     float3 position : POSITION0;
     float3 normal : NORMAL0;
@@ -103,10 +108,10 @@ FoliageVertexOut vice_foliage_vs(FoliageVertexIn input) {
 }
 
 float4 vice_foliage_fs(FoliageVertexOut input, bool front_face : SV_IsFrontFace) : SV_Target0 {
-    float3 normal = normalize(front_face ? input.world_normal : -input.world_normal);
-    float3 light_direction = normalize(sun_direction_intensity.xyz);
-    float3 view_direction = normalize(camera_position.xyz - input.world_position);
-    float3 half_direction = normalize(light_direction + view_direction);
+    float3 normal = vice_foliage_safe_normalize(front_face ? input.world_normal : -input.world_normal, float3(0.0, 1.0, 0.0));
+    float3 light_direction = vice_foliage_safe_normalize(sun_direction_intensity.xyz, float3(0.0, 1.0, 0.0));
+    float3 view_direction = vice_foliage_safe_normalize(camera_position.xyz - input.world_position, normal);
+    float3 half_direction = vice_foliage_safe_normalize(light_direction + view_direction, light_direction);
     float ndl = max(dot(normal, light_direction), 0.0);
     float backlight = max(dot(-normal, light_direction), 0.0);
     float thickness = saturate(input.surface_state.x);
@@ -172,6 +177,11 @@ constexpr std::string_view foliage_metal_source = R"(
 #include <metal_stdlib>
 using namespace metal;
 
+float3 vice_foliage_safe_normalize(float3 value, float3 fallback) {
+    const float length_squared = dot(value, value);
+    return length_squared > 1.0e-8f ? value * rsqrt(length_squared) : fallback;
+}
+
 struct FoliageFrame {
     float4x4 clip_from_world;
     float4 base_color;
@@ -217,10 +227,10 @@ fragment float4 vice_foliage_fs(
     bool front_facing [[front_facing]],
     constant FoliageFrame& frame [[buffer(0)]]
 ) {
-    const float3 normal = normalize(front_facing ? input.world_normal : -input.world_normal);
-    const float3 light_direction = normalize(frame.sun_direction_intensity.xyz);
-    const float3 view_direction = normalize(frame.camera_position.xyz - input.world_position);
-    const float3 half_direction = normalize(light_direction + view_direction);
+    const float3 normal = vice_foliage_safe_normalize(front_facing ? input.world_normal : -input.world_normal, float3(0.0f, 1.0f, 0.0f));
+    const float3 light_direction = vice_foliage_safe_normalize(frame.sun_direction_intensity.xyz, float3(0.0f, 1.0f, 0.0f));
+    const float3 view_direction = vice_foliage_safe_normalize(frame.camera_position.xyz - input.world_position, normal);
+    const float3 half_direction = vice_foliage_safe_normalize(light_direction + view_direction, light_direction);
     const float ndl = max(dot(normal, light_direction), 0.0f);
     const float backlight = max(dot(-normal, light_direction), 0.0f);
     const float thickness = clamp(input.surface_state.x, 0.0f, 1.0f);
