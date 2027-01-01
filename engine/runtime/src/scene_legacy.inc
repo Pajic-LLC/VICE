@@ -6660,8 +6660,8 @@ bool RuntimeSceneRenderer::render_legacy(
     // GPU PBR reads ray visibility when it was produced successfully. Other
     // material paths and frames without valid ray visibility still need cascades.
     const bool uses_shadow_cascades = shadow_view.has_value() &&
-        (has_masked_shadow_casters || has_other_shadow_receivers ||
-         !detail::runtime_gpu_pbr_has_directional_ray_visibility());
+        (state_->foliage_submission.has_value() || has_masked_shadow_casters ||
+         has_other_shadow_receivers || !detail::runtime_gpu_pbr_has_directional_ray_visibility());
     auto& next_shadows = state_->next_directional_shadow_snapshot;
     auto& shadow_caster_indices = state_->directional_shadow_caster_indices;
     std::array<bool, runtime_shadow_cascade_count> redraw_cascades{};
@@ -6721,6 +6721,16 @@ bool RuntimeSceneRenderer::render_legacy(
             });
         }
         repair_masks=previous.dirty_shadow_tiles(next_shadows);
+        // Plant positions and Reality Matrix deformation are not represented in
+        // the static mesh caster cache. Conservatively redraw every cascade while
+        // foliage is submitted, so a moved/growing/wind-bent plant cannot leave
+        // stale depth in a cached shadow map.
+        if (state_->foliage_submission.has_value()) {
+            for (std::size_t i = 0U; i < repair_masks.size(); ++i) {
+                repair_masks[i] = detail::all_shadow_tiles;
+                redraw_cascades[i] = true;
+            }
+        }
         for(std::size_t i=0;i<repair_masks.size();++i) {
             redraw_cascades[i]=repair_masks[i]!=0U;
             if (!state_->shadow_tile_clear_pipeline && redraw_cascades[i]) repair_masks[i]=detail::all_shadow_tiles;
@@ -6910,6 +6920,32 @@ bool RuntimeSceneRenderer::render_legacy(
                         set_diagnostics(diagnostics, "VICE Runtime could not draw masked directional shadow casters.");
                         return false;
                     }
+                }
+            }
+            if (state_->foliage_submission.has_value()) {
+                if (state_->foliage_renderer == nullptr) {
+                    auto foliage_renderer = std::make_unique<RuntimeFoliageRenderer>();
+                    if (!foliage_renderer->initialize(
+                            *state_->device, scene_color->format(), diagnostics
+                        )) {
+                        return false;
+                    }
+                    state_->foliage_renderer = std::move(foliage_renderer);
+                }
+                const auto foliage_shadow = state_->foliage_renderer->draw_shadow(
+                    *commands,
+                    state_->last_reality_matrix,
+                    make_foliage_render_desc(),
+                    shadow_view->cascades[cascade_index].view_projection,
+                    static_cast<std::uint32_t>(cascade_index)
+                );
+                if (!foliage_shadow) {
+                    set_diagnostics(
+                        diagnostics,
+                        "VICE Runtime could not draw foliage into directional shadow cascade: " +
+                            foliage_shadow.diagnostics
+                    );
+                    return false;
                 }
             }
             if (!commands->end_render_pass()) {
