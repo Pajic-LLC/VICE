@@ -28,9 +28,11 @@ struct SkyConstants {
     float cloud_planet_center[4]{};
     // x: 1 when a planet body exists, otherwise flat-world global +Y up.
     float cloud_planet_parameters[4]{};
+    // x: rain-droplet potential, y: ice-crystal column, z: aerosol, w: direct Sun visibility.
+    float optical_phenomena[4]{};
 };
 
-static_assert(sizeof(SkyConstants) == 272U);
+static_assert(sizeof(SkyConstants) == 288U);
 static_assert(offsetof(SkyConstants, camera_forward_tan_half_fov) == 0U);
 static_assert(offsetof(SkyConstants, camera_right_aspect) == 16U);
 static_assert(offsetof(SkyConstants, camera_up_rayleigh) == 32U);
@@ -48,6 +50,7 @@ static_assert(offsetof(SkyConstants, cloud_camera_height) == 208U);
 static_assert(offsetof(SkyConstants, cloud_volume_parameters) == 224U);
 static_assert(offsetof(SkyConstants, cloud_planet_center) == 240U);
 static_assert(offsetof(SkyConstants, cloud_planet_parameters) == 256U);
+static_assert(offsetof(SkyConstants, optical_phenomena) == 272U);
 
 inline constexpr render::ShaderBindingKey sky_constants_binding{
     .register_class = render::ShaderRegisterClass::constant_buffer,
@@ -138,6 +141,7 @@ cbuffer SkyFrame : register(b0, space0) {
     float4 cloud_planet_center;
     // x: 1 when a planet body exists, otherwise flat-world global +Y up.
     float4 cloud_planet_parameters;
+    float4 optical_phenomena;
 };
 Texture2D<float4> sky_panorama : register(t0, space0);
 Texture2D<float4> cloud_volume_texture : register(t1, space0);
@@ -416,6 +420,94 @@ float3 vice_milky_way_airglow(float3 view_direction) {
     return airglow + milky_way;
 }
 
+float3 vice_optical_phenomena(float3 view_direction) {
+    const float rain = saturate(optical_phenomena.x);
+    const float ice = saturate(optical_phenomena.y);
+    const float aerosol = saturate(optical_phenomena.z);
+    const float solar_visibility = saturate(optical_phenomena.w);
+    const float3 sun_direction = normalize(sun_direction_mie.xyz);
+    const float sun_above_horizon = smoothstep(-0.015, 0.06, sun_direction.y);
+    float3 radiance = float3(0.0, 0.0, 0.0);
+
+    // Primary rainbow: red is refracted to the outer radius (~42.4 deg),
+    // violet to the inner radius (~40.6 deg). Rain and visible sunlight are
+    // both required; the scene cloud composite subsequently occludes the bow.
+    if (rain > 0.01 && solar_visibility > 0.01 && sun_above_horizon > 0.01) {
+        const float anti_solar_angle = degrees(acos(clamp(
+            dot(view_direction, -sun_direction), -1.0, 1.0
+        )));
+        const float spectrum = saturate((anti_solar_angle - 40.6) / 1.8);
+        const float3 violet = float3(0.34, 0.08, 0.72);
+        const float3 blue = float3(0.12, 0.28, 0.82);
+        const float3 cyan = float3(0.10, 0.62, 0.76);
+        const float3 green = float3(0.18, 0.62, 0.22);
+        const float3 yellow = float3(0.88, 0.62, 0.10);
+        const float3 red = float3(0.76, 0.12, 0.06);
+        float3 spectral_color = lerp(violet, blue, saturate(spectrum / 0.20));
+        spectral_color = lerp(spectral_color, cyan, saturate((spectrum - 0.20) / 0.18));
+        spectral_color = lerp(spectral_color, green, saturate((spectrum - 0.38) / 0.20));
+        spectral_color = lerp(spectral_color, yellow, saturate((spectrum - 0.58) / 0.20));
+        spectral_color = lerp(spectral_color, red, saturate((spectrum - 0.78) / 0.22));
+        const float bow_profile = exp(-0.5 * pow((anti_solar_angle - 41.5) / 0.74, 2.0));
+        const float rain_gate = smoothstep(0.08, 0.42, rain);
+        const float transmission_gate = smoothstep(0.025, 0.35, solar_visibility);
+        radiance += spectral_color * bow_profile * rain_gate * transmission_gate *
+            sun_above_horizon * (0.035 * (1.0 - 0.35 * aerosol));
+    }
+
+    // 22-degree halo from randomly oriented hexagonal ice crystals. It is
+    // weak and broad, unlike the sharp lunar/solar disc; no ice column, no halo.
+    if (ice > 0.005) {
+        const float solar_angle = degrees(acos(clamp(
+            dot(view_direction, sun_direction), -1.0, 1.0
+        )));
+        const float solar_halo = exp(-0.5 * pow((solar_angle - 22.0) / 1.05, 2.0));
+        const float3 halo_inner = float3(0.92, 0.43, 0.32);
+        const float3 halo_outer = float3(0.56, 0.70, 0.94);
+        const float halo_tint = smoothstep(21.0, 23.0, solar_angle);
+        const float3 halo_color = lerp(halo_inner, halo_outer, halo_tint);
+        radiance += halo_color * solar_halo * ice * solar_visibility *
+            sun_above_horizon * (0.012 * (1.0 - 0.25 * aerosol));
+
+        // Lunar 22-degree halo uses the same crystal column but the weaker
+        // reflected lunar illumination, never an independent emissive source.
+        const float3 moon_direction = normalize(celestial_moon_direction_illumination.xyz);
+        const float lunar_angle = degrees(acos(clamp(
+            dot(view_direction, moon_direction), -1.0, 1.0
+        )));
+        const float lunar_halo = exp(-0.5 * pow((lunar_angle - 22.0) / 1.15, 2.0));
+        const float moon_irradiance = saturate(celestial_parameters.z);
+        radiance += float3(0.65, 0.74, 0.92) * lunar_halo * ice *
+            moon_irradiance * (0.018 * (1.0 - 0.25 * aerosol));
+
+        // Sundogs (parhelia) occur at the Sun's altitude, about 22 degrees
+        // to either side. The plate-crystal approximation is only enabled for
+        // a low Sun; the halo ring above remains the broader ice-crystal term.
+        const float low_sun = 1.0 - smoothstep(0.12, 0.58, sun_direction.y);
+        const float a = 22.0 * (VICE_PI / 180.0);
+        const float c = cos(a);
+        const float si = sin(a);
+        const float3 dog_left = normalize(float3(
+            c * sun_direction.x - si * sun_direction.z,
+            sun_direction.y,
+            si * sun_direction.x + c * sun_direction.z
+        ));
+        const float3 dog_right = normalize(float3(
+            c * sun_direction.x + si * sun_direction.z,
+            sun_direction.y,
+            -si * sun_direction.x + c * sun_direction.z
+        ));
+        const float left_angle = degrees(acos(clamp(dot(view_direction, dog_left), -1.0, 1.0)));
+        const float right_angle = degrees(acos(clamp(dot(view_direction, dog_right), -1.0, 1.0)));
+        const float dog_profile =
+            exp(-0.5 * pow(left_angle / 1.15, 2.0)) +
+            exp(-0.5 * pow(right_angle / 1.15, 2.0));
+        radiance += sun_color_intensity.rgb * dog_profile * ice *
+            solar_visibility * sun_above_horizon * low_sun * 0.018;
+    }
+    return radiance;
+}
+
 float3 vice_sky_radiance(float3 view_direction) {
     view_direction = normalize(view_direction);
     const float3 sun_direction = normalize(sun_direction_mie.xyz);
@@ -525,6 +617,7 @@ float3 vice_sky_radiance(float3 view_direction) {
         view_direction.y
     );
     float3 radiance = lerp(ground, sky, sky_weight);
+    radiance += vice_optical_phenomena(view_direction) * sky_weight;
     radiance += vice_moon_radiance(view_direction) * sky_weight;
     // Night sky background: starlight and lunar skylight. Solar scattering is
     // gone after sunset, so without this the clear sky is exactly zero and
@@ -610,6 +703,7 @@ struct SkyFrame {
     float4 cloud_planet_center;
     // x: 1 when a planet body exists, otherwise flat-world global +Y up.
     float4 cloud_planet_parameters;
+    float4 optical_phenomena;
 };
 
 struct SkyVertexOut {
@@ -886,6 +980,85 @@ float3 vice_milky_way_airglow(float3 view_direction, constant SkyFrame& frame) {
     return airglow + milky_way;
 }
 
+float3 vice_optical_phenomena(float3 view_direction, constant SkyFrame& frame) {
+    const float rain = clamp(frame.optical_phenomena.x, 0.0f, 1.0f);
+    const float ice = clamp(frame.optical_phenomena.y, 0.0f, 1.0f);
+    const float aerosol = clamp(frame.optical_phenomena.z, 0.0f, 1.0f);
+    const float solar_visibility = clamp(frame.optical_phenomena.w, 0.0f, 1.0f);
+    const float3 sun_direction = normalize(frame.sun_direction_mie.xyz);
+    const float sun_above_horizon = smoothstep(-0.015f, 0.06f, sun_direction.y);
+    float3 radiance = float3(0.0f);
+
+    // Primary rainbow: wavelength dispersion gives an inner violet and outer red edge.
+    if (rain > 0.01f && solar_visibility > 0.01f && sun_above_horizon > 0.01f) {
+        const float anti_solar_angle = degrees(acos(clamp(
+            dot(view_direction, -sun_direction), -1.0f, 1.0f
+        )));
+        const float spectrum = clamp((anti_solar_angle - 40.6f) / 1.8f, 0.0f, 1.0f);
+        const float3 violet = float3(0.34f, 0.08f, 0.72f);
+        const float3 blue = float3(0.12f, 0.28f, 0.82f);
+        const float3 cyan = float3(0.10f, 0.62f, 0.76f);
+        const float3 green = float3(0.18f, 0.62f, 0.22f);
+        const float3 yellow = float3(0.88f, 0.62f, 0.10f);
+        const float3 red = float3(0.76f, 0.12f, 0.06f);
+        float3 spectral_color = mix(violet, blue, clamp(spectrum / 0.20f, 0.0f, 1.0f));
+        spectral_color = mix(spectral_color, cyan, clamp((spectrum - 0.20f) / 0.18f, 0.0f, 1.0f));
+        spectral_color = mix(spectral_color, green, clamp((spectrum - 0.38f) / 0.20f, 0.0f, 1.0f));
+        spectral_color = mix(spectral_color, yellow, clamp((spectrum - 0.58f) / 0.20f, 0.0f, 1.0f));
+        spectral_color = mix(spectral_color, red, clamp((spectrum - 0.78f) / 0.22f, 0.0f, 1.0f));
+        const float bow_profile = exp(-0.5f * pow((anti_solar_angle - 41.5f) / 0.74f, 2.0f));
+        const float rain_gate = smoothstep(0.08f, 0.42f, rain);
+        const float transmission_gate = smoothstep(0.025f, 0.35f, solar_visibility);
+        radiance += spectral_color * bow_profile * rain_gate * transmission_gate *
+            sun_above_horizon * (0.035f * (1.0f - 0.35f * aerosol));
+    }
+
+    if (ice > 0.005f) {
+        const float solar_angle = degrees(acos(clamp(
+            dot(view_direction, sun_direction), -1.0f, 1.0f
+        )));
+        const float solar_halo = exp(-0.5f * pow((solar_angle - 22.0f) / 1.05f, 2.0f));
+        const float3 halo_inner = float3(0.92f, 0.43f, 0.32f);
+        const float3 halo_outer = float3(0.56f, 0.70f, 0.94f);
+        const float halo_tint = smoothstep(21.0f, 23.0f, solar_angle);
+        const float3 halo_color = mix(halo_inner, halo_outer, halo_tint);
+        radiance += halo_color * solar_halo * ice * solar_visibility *
+            sun_above_horizon * (0.012f * (1.0f - 0.25f * aerosol));
+
+        const float3 moon_direction = normalize(frame.celestial_moon_direction_illumination.xyz);
+        const float lunar_angle = degrees(acos(clamp(
+            dot(view_direction, moon_direction), -1.0f, 1.0f
+        )));
+        const float lunar_halo = exp(-0.5f * pow((lunar_angle - 22.0f) / 1.15f, 2.0f));
+        const float moon_irradiance = clamp(frame.celestial_parameters.z, 0.0f, 1.0f);
+        radiance += float3(0.65f, 0.74f, 0.92f) * lunar_halo * ice *
+            moon_irradiance * (0.018f * (1.0f - 0.25f * aerosol));
+
+        const float low_sun = 1.0f - smoothstep(0.12f, 0.58f, sun_direction.y);
+        const float a = 22.0f * (VICE_PI / 180.0f);
+        const float c = cos(a);
+        const float si = sin(a);
+        const float3 dog_left = normalize(float3(
+            c * sun_direction.x - si * sun_direction.z,
+            sun_direction.y,
+            si * sun_direction.x + c * sun_direction.z
+        ));
+        const float3 dog_right = normalize(float3(
+            c * sun_direction.x + si * sun_direction.z,
+            sun_direction.y,
+            -si * sun_direction.x + c * sun_direction.z
+        ));
+        const float left_angle = degrees(acos(clamp(dot(view_direction, dog_left), -1.0f, 1.0f)));
+        const float right_angle = degrees(acos(clamp(dot(view_direction, dog_right), -1.0f, 1.0f)));
+        const float dog_profile =
+            exp(-0.5f * pow(left_angle / 1.15f, 2.0f)) +
+            exp(-0.5f * pow(right_angle / 1.15f, 2.0f));
+        radiance += frame.sun_color_intensity.rgb * dog_profile * ice *
+            solar_visibility * sun_above_horizon * low_sun * 0.018f;
+    }
+    return radiance;
+}
+
 float3 vice_sky_radiance(float3 view_direction, constant SkyFrame& frame,
     texture2d<float, access::read> atmosphere_transmittance_lut,
     texture2d<float, access::read> atmosphere_multiscatter_lut) {
@@ -996,6 +1169,7 @@ float3 vice_sky_radiance(float3 view_direction, constant SkyFrame& frame,
         view_direction.y
     );
     float3 radiance = mix(ground, sky, sky_weight);
+    radiance += vice_optical_phenomena(view_direction, frame) * sky_weight;
     radiance += vice_moon_radiance(view_direction, frame) * sky_weight;
     // Night sky background: starlight and lunar skylight.
     {
