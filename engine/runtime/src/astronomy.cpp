@@ -105,6 +105,7 @@ struct EclipticPosition {
     const double latitude,
     const double local_sidereal,
     const double observer_altitude_m,
+    const double planetary_radius_km,
     double& topocentric_distance_km
 ) noexcept {
     // Convert the geocentric equatorial body position into an inertial vector,
@@ -117,7 +118,10 @@ struct EclipticPosition {
 
     const double safe_altitude_km = std::isfinite(observer_altitude_m)
         ? std::max(observer_altitude_m, 0.0) / 1'000.0 : 0.0;
-    const double observer_radius_km = earth_radius_km + safe_altitude_km;
+    const double safe_planetary_radius_km =
+        std::isfinite(planetary_radius_km) && planetary_radius_km > 1.0
+            ? planetary_radius_km : earth_radius_km;
+    const double observer_radius_km = safe_planetary_radius_km + safe_altitude_km;
     const double cos_latitude = std::cos(latitude);
     const double sin_latitude = std::sin(latitude);
     const double cos_sidereal = std::cos(local_sidereal);
@@ -345,7 +349,8 @@ RuntimeCelestialFrame evaluate_runtime_celestial_frame(
         sun_ecliptic.distance_earth_radii * earth_radius_km;
     frame.sun_direction = horizontal_direction_topocentric(
         sun_equatorial, geocentric_sun_distance_km, latitude, local_sidereal,
-        safe_observer_altitude_m, frame.sun_distance_km
+        safe_observer_altitude_m, settings.planetary_radius_m / 1'000.0,
+        frame.sun_distance_km
     );
     frame.sun_altitude_radians = altitude(frame.sun_direction);
     frame.sun_angular_radius_radians = static_cast<float>(std::asin(std::clamp(
@@ -364,7 +369,8 @@ RuntimeCelestialFrame evaluate_runtime_celestial_frame(
     );
     frame.moon_direction = horizontal_direction_topocentric(
         moon_equatorial, disc.distance_km, latitude, local_sidereal,
-        safe_observer_altitude_m, frame.moon_distance_km
+        safe_observer_altitude_m, settings.planetary_radius_m / 1'000.0,
+        frame.moon_distance_km
     );
     frame.geocentric_moon_distance_km = disc.distance_km;
     frame.moon_altitude_radians = altitude(frame.moon_direction);
