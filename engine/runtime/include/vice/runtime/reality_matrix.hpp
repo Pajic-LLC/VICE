@@ -31,6 +31,10 @@ struct RuntimeArtificialLightSource {
     float color_b = 0.62F;
 };
 
+[[nodiscard]] bool runtime_artificial_light_sources_valid(
+    std::span<const RuntimeArtificialLightSource> sources
+) noexcept;
+
 struct RuntimeNightEnvironmentFrame {
     float astronomical_night_factor = 0.0F;
     float cloud_skyglow_amplification = 1.0F;
