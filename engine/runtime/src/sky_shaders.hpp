@@ -33,9 +33,11 @@ struct SkyConstants {
     float moon_selenographic_x[4]{};
     float moon_selenographic_y[4]{};
     float moon_selenographic_z[4]{};
+    // Moon distance/radius and Sun distance/radius, in 1000 km.
+    float celestial_body_geometry[4]{};
 };
 
-static_assert(sizeof(SkyConstants) == 320U);
+static_assert(sizeof(SkyConstants) == 336U);
 static_assert(offsetof(SkyConstants, camera_forward_tan_half_fov) == 0U);
 static_assert(offsetof(SkyConstants, camera_right_aspect) == 16U);
 static_assert(offsetof(SkyConstants, camera_up_rayleigh) == 32U);
@@ -56,6 +58,7 @@ static_assert(offsetof(SkyConstants, cloud_planet_parameters) == 256U);
 static_assert(offsetof(SkyConstants, moon_selenographic_x) == 272U);
 static_assert(offsetof(SkyConstants, moon_selenographic_y) == 288U);
 static_assert(offsetof(SkyConstants, moon_selenographic_z) == 304U);
+static_assert(offsetof(SkyConstants, celestial_body_geometry) == 320U);
 
 inline constexpr render::ShaderBindingKey sky_constants_binding{
     .register_class = render::ShaderRegisterClass::constant_buffer,
@@ -150,6 +153,8 @@ cbuffer SkyFrame : register(b0, space0) {
     float4 moon_selenographic_x;
     float4 moon_selenographic_y;
     float4 moon_selenographic_z;
+    // x/y: Moon observer range/radius; z/w: Sun observer range/radius (1000 km).
+    float4 celestial_body_geometry;
 };
 Texture2D<float4> sky_panorama : register(t0, space0);
 Texture2D<float4> cloud_volume_texture : register(t1, space0);
@@ -250,12 +255,15 @@ float vice_moon_albedo(float2 selenographic) {
 
 float3 vice_moon_radiance(float3 view_direction) {
     const float3 moon_direction = normalize(celestial_moon_direction_illumination.xyz);
-    const float angular_radius = clamp(celestial_parameters.x, 0.0001, 0.05);
+    // Use the physical observer-to-Moon range and lunar radius, both in
+    // 1000 km. Normalize by lunar radius for stable floating-point ray tests.
+    const float moon_distance = max(celestial_body_geometry.x, 1.0e-6);
+    const float moon_radius = max(celestial_body_geometry.y, 1.0e-6);
+    const float angular_radius = asin(clamp(moon_radius / moon_distance, 0.0, 1.0));
 
-    // Exact observer-relative ray/sphere intersection. The sphere radius is
-    // one normalized lunar radius; its centre is placed at the distance that
-    // produces the ephemeris-derived angular radius. No quad or planar disc.
-    const float sphere_distance = 1.0 / max(sin(angular_radius), 1.0e-6);
+    // Exact ray/physical-sphere intersection. Unit radius here is a numerical
+    // scale only: its centre distance is the actual physical distance/radius.
+    const float sphere_distance = moon_distance / moon_radius;
     const float3 sphere_center = moon_direction * sphere_distance;
     const float alignment = dot(view_direction, moon_direction);
     const float pixel_width = max(fwidth(alignment), 1.0e-7);
@@ -498,7 +506,9 @@ float3 vice_sky_radiance(float3 view_direction) {
     const float rayleigh_strength = max(camera_up_rayleigh.w, 0.0);
     const float mie_strength = max(sun_direction_mie.w, 0.0);
     const float g = clamp(atmosphere_parameters.x, 0.0, 0.98);
-    const float sun_radius = max(atmosphere_parameters.y, 0.0001);
+    const float sun_body_distance = max(celestial_body_geometry.z, 1.0e-6);
+    const float sun_body_radius = max(celestial_body_geometry.w, 1.0e-6);
+    const float sun_radius = asin(clamp(sun_body_radius / sun_body_distance, 0.0, 1.0));
     const float horizon_falloff = max(atmosphere_parameters.w, 0.01);
 
     const float mu = clamp(dot(view_direction, sun_direction), -1.0, 1.0);
@@ -587,8 +597,10 @@ float3 vice_sky_radiance(float3 view_direction) {
     // The visible Sun is the near-side surface of a distant luminous sphere.
     // Its normalized radius is one; the centre distance preserves the real
     // apparent angular radius supplied by the atmospheric profile.
-    const float sun_angular_radius = clamp(sun_radius, 0.0001, 0.05);
-    const float sun_sphere_distance = 1.0 / max(sin(sun_angular_radius), 1.0e-6);
+    const float sun_angular_radius = sun_radius;
+    // Unit photosphere radius is a numerical scale; preserve the actual
+    // topocentric Sun distance/physical radius ratio from the ephemeris.
+    const float sun_sphere_distance = sun_body_distance / sun_body_radius;
     const float3 sun_sphere_center = sun_direction * sun_sphere_distance;
     const float sun_alignment = dot(view_direction, sun_direction);
     const float sun_pixel_width = max(fwidth(sun_alignment), 1.0e-7);
@@ -714,6 +726,7 @@ struct SkyFrame {
     float4 moon_selenographic_x;
     float4 moon_selenographic_y;
     float4 moon_selenographic_z;
+    float4 celestial_body_geometry;
 };
 
 struct SkyVertexOut {
@@ -809,12 +822,13 @@ float vice_moon_albedo(float2 selenographic) {
 
 float3 vice_moon_radiance(float3 view_direction, constant SkyFrame& frame) {
     const float3 moon_direction = normalize(frame.celestial_moon_direction_illumination.xyz);
-    const float angular_radius = clamp(frame.celestial_parameters.x, 0.0001f, 0.05f);
+    const float moon_distance = max(frame.celestial_body_geometry.x, 1.0e-6f);
+    const float moon_radius = max(frame.celestial_body_geometry.y, 1.0e-6f);
+    const float angular_radius = asin(clamp(moon_radius / moon_distance, 0.0f, 1.0f));
 
-    // Exact observer-relative ray/sphere intersection. The sphere radius is
-    // one normalized lunar radius; its centre is placed at the distance that
-    // produces the ephemeris-derived angular radius. No quad or planar disc.
-    const float sphere_distance = 1.0f / max(sin(angular_radius), 1.0e-6f);
+    // Unit radius is only a numerical scale; the centre distance is the
+    // observer-to-Moon range divided by the actual physical lunar radius.
+    const float sphere_distance = moon_distance / moon_radius;
     const float3 sphere_center = moon_direction * sphere_distance;
     const float alignment = dot(view_direction, moon_direction);
     const float pixel_width = max(fwidth(alignment), 1.0e-7f);
@@ -1060,7 +1074,9 @@ float3 vice_sky_radiance(float3 view_direction, constant SkyFrame& frame,
     const float rayleigh_strength = max(frame.camera_up_rayleigh.w, 0.0f);
     const float mie_strength = max(frame.sun_direction_mie.w, 0.0f);
     const float g = clamp(frame.atmosphere_parameters.x, 0.0f, 0.98f);
-    const float sun_radius = max(frame.atmosphere_parameters.y, 0.0001f);
+    const float sun_body_distance = max(frame.celestial_body_geometry.z, 1.0e-6f);
+    const float sun_body_radius = max(frame.celestial_body_geometry.w, 1.0e-6f);
+    const float sun_radius = asin(clamp(sun_body_radius / sun_body_distance, 0.0f, 1.0f));
     const float horizon_falloff = max(frame.atmosphere_parameters.w, 0.01f);
 
     const float mu = clamp(dot(view_direction, sun_direction), -1.0f, 1.0f);
@@ -1146,8 +1162,8 @@ float3 vice_sky_radiance(float3 view_direction, constant SkyFrame& frame,
     }
 
     // The visible Sun is the near-side surface of a distant luminous sphere.
-    const float sun_angular_radius = clamp(sun_radius, 0.0001f, 0.05f);
-    const float sun_sphere_distance = 1.0f / max(sin(sun_angular_radius), 1.0e-6f);
+    const float sun_angular_radius = sun_radius;
+    const float sun_sphere_distance = sun_body_distance / sun_body_radius;
     const float3 sun_sphere_center = sun_direction * sun_sphere_distance;
     const float sun_alignment = dot(view_direction, sun_direction);
     const float sun_pixel_width = max(fwidth(sun_alignment), 1.0e-7f);
