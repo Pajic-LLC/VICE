@@ -117,7 +117,7 @@ FoliageVertexOut vice_foliage_vs(FoliageVertexIn input) {
     FoliageVertexOut output;
     output.position = mul(clip_from_world, float4(input.position, 1.0));
     output.world_position = input.position;
-    output.world_normal = normalize(input.normal);
+    output.world_normal = vice_foliage_safe_normalize(input.normal, float3(0.0, 1.0, 0.0));
     output.uv = input.uv;
     output.surface_state = input.surface_state;
     output.response_state = input.response_state;
@@ -232,7 +232,7 @@ vertex FoliageVertexOut vice_foliage_vs(
     FoliageVertexOut output;
     output.position = frame.clip_from_world * float4(input.position, 1.0f);
     output.world_position = input.position;
-    output.world_normal = normalize(input.normal);
+    output.world_normal = vice_foliage_safe_normalize(input.normal, float3(0.0f, 1.0f, 0.0f));
     output.uv = input.uv;
     output.surface_state = input.surface_state;
     output.response_state = input.response_state;
