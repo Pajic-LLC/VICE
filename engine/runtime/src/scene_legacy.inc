@@ -5196,7 +5196,8 @@ bool RuntimeSceneRenderer::render_legacy(
         detail::runtime_ray_ambient_occlusion_needs_camera_depth_prepass() ||
         detail::runtime_reflection_surface_guide_needs_camera_depth_prepass(state_->device) ||
         detail::runtime_screen_space_reflections_needed_for(*this) ||
-        detail::runtime_screen_space_diffuse_gi_needed_for(*this);
+        detail::runtime_screen_space_diffuse_gi_needed_for(*this) ||
+        (state_->foliage_submission.has_value() && ray_diffuse_gi_settings().enabled);
 
     auto atmosphere = runtime_atmosphere_frame(authored_lights);
     atmosphere.polarizer_angle_radians = state_->sky_polarizer_angle_radians;
@@ -6200,7 +6201,9 @@ bool RuntimeSceneRenderer::render_legacy(
     };
     std::vector<SkinReceiverDraw> skin_receiver_draws;
     const auto encode_skin_receiver_guide = [&]() -> bool {
-        if (!ray_diffuse_gi_settings().enabled || skin_receiver_draws.empty()) return true;
+        const bool has_foliage = state_->foliage_submission.has_value();
+        if (!ray_diffuse_gi_settings().enabled ||
+            (skin_receiver_draws.empty() && !has_foliage)) return true;
         auto* guide = detail::runtime_reflection_surface_guide_texture(this);
         if (!guide) return true;
         render::RenderPassDesc pass;
@@ -6235,8 +6238,36 @@ bool RuntimeSceneRenderer::render_legacy(
                 break;
             }
         }
+        if (encoded && has_foliage) {
+            if (state_->foliage_renderer == nullptr) {
+                auto foliage_renderer = std::make_unique<RuntimeFoliageRenderer>();
+                if (!foliage_renderer->initialize(
+                        *state_->device, scene_color->format(), diagnostics
+                    )) {
+                    encoded = false;
+                } else {
+                    state_->foliage_renderer = std::move(foliage_renderer);
+                }
+            }
+            if (encoded) {
+                const auto foliage_guide = state_->foliage_renderer->draw_surface_guide(
+                    *commands,
+                    state_->last_reality_matrix,
+                    make_foliage_render_desc(),
+                    view_projection
+                );
+                if (!foliage_guide) {
+                    set_diagnostics(
+                        diagnostics,
+                        "VICE Runtime could not encode foliage diffuse-GI normals: " +
+                            foliage_guide.diagnostics
+                    );
+                    encoded = false;
+                }
+            }
+        }
         const bool ended = commands->end_render_pass();
-        if (!encoded || !ended) set_diagnostics(diagnostics, "Could not draw the V3 skin normal guide.");
+        if (!encoded || !ended) set_diagnostics(diagnostics, "Could not draw the V3 skin/foliage normal guide.");
         return encoded && ended;
     };
 
@@ -6620,6 +6651,32 @@ bool RuntimeSceneRenderer::render_legacy(
                 return false;
             }
         }
+        if (state_->foliage_submission.has_value()) {
+            if (state_->foliage_renderer == nullptr) {
+                auto foliage_renderer = std::make_unique<RuntimeFoliageRenderer>();
+                if (!foliage_renderer->initialize(
+                        *state_->device, scene_color->format(), diagnostics
+                    )) {
+                    return false;
+                }
+                state_->foliage_renderer = std::move(foliage_renderer);
+            }
+            const auto foliage_depth = state_->foliage_renderer->draw_shadow(
+                *commands,
+                state_->last_reality_matrix,
+                make_foliage_render_desc(),
+                view_projection,
+                runtime_foliage_shadow_view_count - 1U
+            );
+            if (!foliage_depth) {
+                set_diagnostics(
+                    diagnostics,
+                    "VICE Runtime could not draw foliage into camera depth for GI: " +
+                        foliage_depth.diagnostics
+                );
+                return false;
+            }
+        }
         if (!commands->end_render_pass()) {
             set_diagnostics(diagnostics, "VICE Runtime could not finish the camera depth prepass.");
             return false;
@@ -6629,6 +6686,7 @@ bool RuntimeSceneRenderer::render_legacy(
             !detail::runtime_ray_ambient_occlusion_after_end_render_pass(*commands)) {
             return false;
         }
+        if (!encode_skin_receiver_guide()) return false;
         // Current depth is authoritative here, so Stage E temporal consumers can use the
         // same motion texture before forward PBR without a second motion representation.
         if (!encode_motion_vectors()) return false;
