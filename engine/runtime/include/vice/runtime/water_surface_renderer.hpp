@@ -94,6 +94,7 @@ private:
     std::unique_ptr<Impl> impl_;
 };
 
-[[nodiscard]] render::VertexBufferLayoutDesc runtime_water_surface_vertex_layout() noexcept;\n[[nodiscard]] render::VertexBufferLayoutDesc runtime_water_surface_motion_vertex_layout() noexcept;
+[[nodiscard]] render::VertexBufferLayoutDesc runtime_water_surface_vertex_layout() noexcept;
+[[nodiscard]] render::VertexBufferLayoutDesc runtime_water_surface_motion_vertex_layout() noexcept;
 
 } // namespace vice::runtime
