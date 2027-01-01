@@ -6755,7 +6755,7 @@ bool RuntimeSceneRenderer::render_legacy(
     sky_constants.sun_color_intensity[3] =
         atmosphere.sun_intensity * weather_frame.sky_ambient_factor;
     sky_constants.atmosphere_parameters[0] = atmosphere.settings.mie_anisotropy;
-    sky_constants.atmosphere_parameters[1] = atmosphere.settings.sun_angular_radius;
+    sky_constants.atmosphere_parameters[1] = celestial.sun_angular_radius_radians;
     sky_constants.atmosphere_parameters[2] = atmosphere.settings.aerial_density;
     sky_constants.atmosphere_parameters[3] = atmosphere.settings.horizon_falloff;
     sky_constants.ground_albedo[0] = atmosphere.settings.ground_albedo.x;
