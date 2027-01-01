@@ -31,20 +31,6 @@ constexpr double lunar_rotation_seconds = 27.321661 * 86'400.0;
     return wrapped - 180.0;
 }
 
-[[nodiscard]] double angular_distance_radians(
-    const double latitude_a,
-    const double longitude_a,
-    const double latitude_b,
-    const double longitude_b
-) noexcept {
-    const double lat_a = latitude_a * pi / 180.0;
-    const double lat_b = latitude_b * pi / 180.0;
-    const double delta_lon = wrap_degrees(longitude_b - longitude_a) * pi / 180.0;
-    const double cosine = std::sin(lat_a) * std::sin(lat_b) +
-        std::cos(lat_a) * std::cos(lat_b) * std::cos(delta_lon);
-    return std::acos(std::clamp(cosine, -1.0, 1.0));
-}
-
 [[nodiscard]] world::PlanetaryBodyDesc make_lunar_body(
     const RuntimeLunarTerrainControllerSettings& settings
 ) {
@@ -324,18 +310,23 @@ double runtime_lunar_terrain_elevation_m(
         {13.0, 3.0, 6.0},     // Mare Vaporum
     }};
 
-    double mare_coverage = 0.0;
-    for (const auto& mare : maria) {
-        const double distance = angular_distance_radians(
-            latitude_degrees, longitude_degrees, mare.latitude, mare.longitude
-        ) * 180.0 / pi;
-        const double normalized = distance / mare.radius_degrees;
-        const double weight = std::exp(-0.5 * normalized * normalized * normalized * normalized);
-        mare_coverage = std::max(mare_coverage, weight);
-    }
-
     const double lat = latitude_degrees * pi / 180.0;
     const double lon = longitude_degrees * pi / 180.0;
+    const double cos_latitude = std::max(std::abs(std::cos(lat)), 0.02);
+    double mare_coverage = 0.0;
+    for (const auto& mare : maria) {
+        const double delta_latitude = latitude_degrees - mare.latitude;
+        const double delta_longitude =
+            wrap_degrees(longitude_degrees - mare.longitude) * cos_latitude;
+        const double distance_degrees = std::sqrt(
+            delta_latitude * delta_latitude +
+            delta_longitude * delta_longitude
+        );
+        const double normalized = distance_degrees / mare.radius_degrees;
+        const double normalized_squared = normalized * normalized;
+        const double weight = std::exp(-0.5 * normalized_squared * normalized_squared);
+        mare_coverage = std::max(mare_coverage, weight);
+    }
     const double highland_noise =
         260.0 * std::sin(lat * 13.0 + std::cos(lon * 5.0)) *
             std::cos(lon * 9.0 - lat * 3.0) +
@@ -343,8 +334,8 @@ double runtime_lunar_terrain_elevation_m(
         42.0 * std::cos(lat * 91.0 - lon * 57.0);
     double elevation = 1'650.0 - mare_coverage * 4'700.0 + highland_noise;
 
-    constexpr std::array<double, 5> crater_cell_degrees{30.0, 10.0, 3.0, 1.0, 0.3};
-    constexpr std::array<double, 5> crater_density{0.42, 0.55, 0.66, 0.74, 0.82};
+    constexpr std::array<double, 4> crater_cell_degrees{30.0, 6.0, 1.2, 0.3};
+    constexpr std::array<double, 4> crater_density{0.42, 0.58, 0.72, 0.82};
     const double longitude_wrapped = wrap_degrees(longitude_degrees);
 
     for (std::size_t level = 0; level < crater_cell_degrees.size(); ++level) {
@@ -382,9 +373,14 @@ double runtime_lunar_terrain_elevation_m(
                 const double radius_km = std::max(
                     radius_degrees * pi / 180.0 * lunar_radius_km, 0.05
                 );
-                const double distance_km = angular_distance_radians(
-                    latitude_degrees, longitude_degrees,
-                    center_latitude, center_longitude
+                const double crater_delta_latitude =
+                    (latitude_degrees - center_latitude) * pi / 180.0;
+                const double crater_delta_longitude =
+                    wrap_degrees(longitude_degrees - center_longitude) *
+                    pi / 180.0 * cos_latitude;
+                const double distance_km = std::sqrt(
+                    crater_delta_latitude * crater_delta_latitude +
+                    crater_delta_longitude * crater_delta_longitude
                 ) * lunar_radius_km;
                 const double normalized_radius = distance_km / radius_km;
                 if (normalized_radius > 1.25) continue;
