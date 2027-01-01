@@ -254,9 +254,10 @@ RuntimeRealityMatrixFrame evaluate_runtime_reality_matrix(
         : evaluate_runtime_weather_sim(input.clock.ticks, astronomy, weather_settings);
     frame.planets = evaluate_runtime_planets(frame.celestial);
 
-    const RuntimeWeatherState& resolved_weather =
-        frame.valid && input.weather_state_override
-            ? *input.weather_state_override : frame.meteorology.weather;
+    if (frame.valid && input.weather_state_override) {
+        frame.meteorology.weather = *input.weather_state_override;
+    }
+    const RuntimeWeatherState& resolved_weather = frame.meteorology.weather;
     const RuntimeWeatherTransition steady_weather{
         .from = resolved_weather,
         .to = resolved_weather,
@@ -362,23 +363,23 @@ RuntimeRealityMatrixFrame evaluate_runtime_reality_matrix(
     );
     if (frame.valid) {
         for (const auto& source : input.artificial_light_sources) {
-        const double distance_km = haversine_distance_km(
-            astronomy.observer_latitude_degrees,
-            astronomy.observer_longitude_degrees,
-            source.latitude_degrees,
-            source.longitude_degrees
-        );
-        const double radius_km = std::max(
-            static_cast<double>(source.influence_radius_km), 1.0
-        );
-        const double sky_weight = std::exp(-distance_km / radius_km);
-        const double ground_weight = std::exp(-distance_km / (radius_km * 0.35));
-        const double sky_contribution = source.zenith_skyglow_nits * sky_weight;
-        skyglow_sum += sky_contribution;
-        ground_illuminance_sum += source.ground_illuminance_lux * ground_weight;
-        color_r_sum += sky_contribution * source.color_r;
-        color_g_sum += sky_contribution * source.color_g;
-        color_b_sum += sky_contribution * source.color_b;
+            const double distance_km = haversine_distance_km(
+                astronomy.observer_latitude_degrees,
+                astronomy.observer_longitude_degrees,
+                source.latitude_degrees,
+                source.longitude_degrees
+            );
+            const double radius_km = std::max(
+                static_cast<double>(source.influence_radius_km), 1.0
+            );
+            const double sky_weight = std::exp(-distance_km / radius_km);
+            const double ground_weight = std::exp(-distance_km / (radius_km * 0.35));
+            const double sky_contribution = source.zenith_skyglow_nits * sky_weight;
+            skyglow_sum += sky_contribution;
+            ground_illuminance_sum += source.ground_illuminance_lux * ground_weight;
+            color_r_sum += sky_contribution * source.color_r;
+            color_g_sum += sky_contribution * source.color_g;
+            color_b_sum += sky_contribution * source.color_b;
             color_weight += sky_contribution;
         }
     }
