@@ -8,6 +8,7 @@
 #include <vice/render/rhi.hpp>
 #include <vice/render/upscaler.hpp>
 #include <vice/runtime/astronomy.hpp>
+#include <vice/runtime/reality_matrix.hpp>
 #include <vice/runtime/environment_debug.hpp>
 #include <vice/runtime/color_grade.hpp>
 #include <vice/runtime/directional_shadow.hpp>
@@ -481,6 +482,7 @@ public:
     // pass nullptr to restore normal simulation-driven astronomy and weather.
     void set_environment_debug(const RuntimeEnvironmentDebugController* controller) noexcept;
     [[nodiscard]] RuntimeMoonlightFrame last_moonlight_frame() const noexcept;
+    [[nodiscard]] RuntimeRealityMatrixFrame last_reality_matrix_frame() const noexcept;
     [[nodiscard]] RuntimeEnvironmentDebugSnapshot last_environment_snapshot() const noexcept;
     void set_adaptive_exposure(bool enabled) noexcept;
     [[nodiscard]] bool set_exposure(
