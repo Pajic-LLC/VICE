@@ -142,7 +142,6 @@ double runtime_lunar_terrain_elevation_m(
 
     constexpr std::array<double, 5> crater_cell_degrees{30.0, 10.0, 3.0, 1.0, 0.3};
     constexpr std::array<double, 5> crater_density{0.42, 0.55, 0.66, 0.74, 0.82};
-    const double latitude_cell_base = std::floor((latitude_degrees + 90.0) / 30.0);
     const double longitude_wrapped = wrap_degrees(longitude_degrees);
 
     for (std::size_t level = 0; level < crater_cell_degrees.size(); ++level) {
@@ -212,7 +211,7 @@ RuntimeLunarTerrainController::RuntimeLunarTerrainController(
         settings_.terrain.build.elevation_m = runtime_lunar_terrain_elevation_m;
     }
     settings_.terrain.lod.maximum_level = std::clamp(
-        settings_.terrain.lod.maximum_level, 8U, 16U
+        settings_.terrain.lod.maximum_level, std::uint8_t{8U}, std::uint8_t{16U}
     );
     settings_.terrain.lod.maximum_selected_tiles = std::clamp(
         settings_.terrain.lod.maximum_selected_tiles, 256U, 4'096U
