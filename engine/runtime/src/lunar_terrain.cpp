@@ -437,6 +437,7 @@ RuntimeLunarTerrainFrameResult RuntimeLunarTerrainController::update_and_submit(
 ) {
     RuntimeLunarTerrainFrameResult result{};
     if (!valid()) {
+        scene.set_far_field_moon_visible(true);
         result.diagnostics = "Lunar terrain controller is not initialized.";
         return result;
     }
@@ -454,6 +455,7 @@ RuntimeLunarTerrainFrameResult RuntimeLunarTerrainController::update_and_submit(
         input.viewport_height_pixels == 0U ||
         !std::isfinite(input.vertical_fov_radians) ||
         input.vertical_fov_radians <= 0.01F || input.vertical_fov_radians >= 3.0F) {
+        clear_scene(scene);
         result.diagnostics = "Lunar terrain frame input is invalid.";
         return result;
     }
@@ -466,6 +468,7 @@ RuntimeLunarTerrainFrameResult RuntimeLunarTerrainController::update_and_submit(
     lod_input.viewport_height_pixels = input.viewport_height_pixels;
     result.lod = evaluate_runtime_celestial_body_lod(lod_input, settings_.lod);
     if (!result.lod.valid) {
+        clear_scene(scene);
         result.diagnostics = "Lunar celestial LOD evaluation failed.";
         return result;
     }
