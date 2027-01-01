@@ -46,6 +46,9 @@ int main() {
     CHECK(a.weather.haze >= 0.0F && a.weather.haze <= 1.0F);
     CHECK(a.atmosphere.turbidity >= 0.05F && a.atmosphere.turbidity <= 16.0F);
     CHECK(a.quality_plan.cloud_view_steps == 12U);
+    CHECK(a.horizon_dip_radians > 0.0F);
+    CHECK(a.horizon_dip_radians < 0.01F);
+    CHECK(a.moonlight.direction.x == a.celestial.moon_direction.x);
 
     // The weather and aerosol state are coupled from the same meteorological sample.
     const float expected_turbidity = std::clamp(
