@@ -585,6 +585,7 @@ public:
 
     // Submit indexed two-sided foliage geometry for the current and temporal
     // motion-vector passes. Input spans are copied and owned by the scene renderer.
+    // Use update_foliage_instances() for low-copy per-frame transform refreshes.
     [[nodiscard]] bool set_foliage(
         const RuntimeFoliageRenderDesc& desc,
         std::string* diagnostics = nullptr
