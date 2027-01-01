@@ -975,10 +975,19 @@ bool RuntimeFoliageRenderer::initialize(
 
 namespace {
 
+struct FoliageInstancedDrawRange {
+    std::uint32_t index_count = 0U;
+    std::uint32_t first_index = 0U;
+    std::int32_t vertex_offset = 0;
+    std::uint32_t first_instance = 0U;
+    std::uint32_t instance_count = 0U;
+};
+
 struct BuiltFoliageInstancedBatch {
     std::vector<FoliageGpuVertex> vertices;
     std::vector<FoliageGpuInstance> instances;
     std::vector<std::uint32_t> indices;
+    std::array<FoliageInstancedDrawRange, 3U> draws{};
     std::string diagnostics;
 
     [[nodiscard]] explicit operator bool() const noexcept {
@@ -998,44 +1007,80 @@ struct BuiltFoliageInstancedBatch {
     };
     if (!reality.valid || !std::isfinite(reality.unix_seconds) ||
         !finite_matrix(desc.clip_from_world) || !finite_vec3(desc.camera_position_world) ||
-        !valid_material(desc.material)) {
-        return fail("Invalid Reality Matrix frame or foliage render constants.");
+        !valid_material(desc.material) || !runtime_foliage_lod_settings_valid(desc.lod_settings)) {
+        return fail("Invalid Reality Matrix frame, LOD settings or foliage render constants.");
     }
     if (desc.vertices.empty() || desc.indices.empty() || desc.plants.empty() ||
         desc.indices.size() % 3U != 0U) {
         return fail("Instanced foliage requires vertices, triangle indices and plant instances.");
     }
-    if (desc.vertices.size() > settings.maximum_vertices ||
-        desc.indices.size() > settings.maximum_indices ||
-        desc.plants.size() > settings.maximum_instances ||
-        desc.vertices.size() > std::numeric_limits<std::uint32_t>::max() ||
-        desc.indices.size() > std::numeric_limits<std::uint32_t>::max()) {
-        return fail("Instanced foliage exceeds its configured mesh or instance budget.");
+    const bool medium_vertices_present = !desc.medium_detail_vertices.empty();
+    const bool medium_indices_present = !desc.medium_detail_indices.empty();
+    const bool low_vertices_present = !desc.low_detail_vertices.empty();
+    const bool low_indices_present = !desc.low_detail_indices.empty();
+    if (medium_vertices_present != medium_indices_present ||
+        low_vertices_present != low_indices_present) {
+        return fail("Each optional foliage LOD must provide both vertices and indices.");
     }
-    for (const auto index : desc.indices) {
-        if (index >= desc.vertices.size()) {
-            return fail("Foliage index references a vertex outside the source mesh.");
+    if (desc.plants.size() > settings.maximum_instances) {
+        return fail("Instanced foliage exceeds its configured instance budget.");
+    }
+
+    const std::span<const RuntimeFoliageVertex> mesh_vertices[3]{
+        desc.vertices,
+        medium_vertices_present ? desc.medium_detail_vertices : desc.vertices,
+        low_vertices_present ? desc.low_detail_vertices :
+            (medium_vertices_present ? desc.medium_detail_vertices : desc.vertices),
+    };
+    const std::span<const std::uint32_t> mesh_indices[3]{
+        desc.indices,
+        medium_indices_present ? desc.medium_detail_indices : desc.indices,
+        low_indices_present ? desc.low_detail_indices :
+            (medium_indices_present ? desc.medium_detail_indices : desc.indices),
+    };
+    std::array<std::vector<FoliageGpuInstance>, 3U> grouped_instances;
+    std::array<std::uint32_t, 3U> vertex_offsets{};
+    std::array<std::uint32_t, 3U> first_indices{};
+
+    for (std::size_t lod = 0U; lod < 3U; ++lod) {
+        if (mesh_vertices[lod].empty() || mesh_indices[lod].empty() ||
+            mesh_indices[lod].size() % 3U != 0U ||
+            result.vertices.size() > settings.maximum_vertices - mesh_vertices[lod].size() ||
+            result.indices.size() > settings.maximum_indices - mesh_indices[lod].size() ||
+            result.vertices.size() > static_cast<std::size_t>(std::numeric_limits<std::int32_t>::max())) {
+            return fail("Foliage LOD mesh is empty, malformed or exceeds the shared geometry budget.");
         }
-    }
-    result.vertices.reserve(desc.vertices.size());
-    for (const auto& vertex : desc.vertices) {
-        if (!finite_vec3(vertex.position) || !finite_vec3(vertex.normal) ||
-            !std::isfinite(vertex.uv[0]) || !std::isfinite(vertex.uv[1]) ||
-            !std::isfinite(vertex.optical_thickness) ||
-            math::dot(vertex.normal, vertex.normal) <= 1.0e-8F ||
-            vertex.optical_thickness < 0.0F || vertex.optical_thickness > 1.0F) {
-            return fail("Foliage mesh contains a non-finite vertex or invalid optical thickness.");
+        vertex_offsets[lod] = static_cast<std::uint32_t>(result.vertices.size());
+        first_indices[lod] = static_cast<std::uint32_t>(result.indices.size());
+        for (const auto& vertex : mesh_vertices[lod]) {
+            if (!finite_vec3(vertex.position) || !finite_vec3(vertex.normal) ||
+                !std::isfinite(vertex.uv[0]) || !std::isfinite(vertex.uv[1]) ||
+                !std::isfinite(vertex.optical_thickness) ||
+                math::dot(vertex.normal, vertex.normal) <= 1.0e-8F ||
+                vertex.optical_thickness < 0.0F || vertex.optical_thickness > 1.0F) {
+                return fail("Foliage LOD mesh contains a non-finite vertex or invalid optical thickness.");
+            }
+            result.vertices.push_back(FoliageGpuVertex{
+                .position = {vertex.position.x, vertex.position.y, vertex.position.z},
+                .normal = {vertex.normal.x, vertex.normal.y, vertex.normal.z},
+                .uv = {vertex.uv[0], vertex.uv[1]},
+                .surface_state = {vertex.optical_thickness, 0.0F, 0.0F, 0.0F},
+                .response_state = {},
+            });
         }
-        result.vertices.push_back(FoliageGpuVertex{
-            .position = {vertex.position.x, vertex.position.y, vertex.position.z},
-            .normal = {vertex.normal.x, vertex.normal.y, vertex.normal.z},
-            .uv = {vertex.uv[0], vertex.uv[1]},
-            .surface_state = {vertex.optical_thickness, 0.0F, 0.0F, 0.0F},
-            .response_state = {},
-        });
+        for (const auto index : mesh_indices[lod]) {
+            if (index >= mesh_vertices[lod].size()) {
+                return fail("Foliage LOD index references a vertex outside its mesh.");
+            }
+            result.indices.push_back(index);
+        }
+        result.draws[lod] = FoliageInstancedDrawRange{
+            .index_count = static_cast<std::uint32_t>(mesh_indices[lod].size()),
+            .first_index = first_indices[lod],
+            .vertex_offset = static_cast<std::int32_t>(vertex_offsets[lod]),
+        };
     }
-    result.indices.assign(desc.indices.begin(), desc.indices.end());
-    result.instances.reserve(desc.plants.size());
+
     for (const auto& plant : desc.plants) {
         if (!finite_vec3(plant.root_world) || !std::isfinite(plant.heading_radians) ||
             !std::isfinite(plant.scale) || plant.scale < 0.01F || plant.scale > 100.0F ||
@@ -1044,11 +1089,18 @@ struct BuiltFoliageInstancedBatch {
             !runtime_vegetation_species_settings_valid(plant.species)) {
             return fail("Foliage instance contains an invalid transform or species profile.");
         }
+        const float dx = plant.root_world.x - desc.camera_position_world.x;
+        const float dy = plant.root_world.y - desc.camera_position_world.y;
+        const float dz = plant.root_world.z - desc.camera_position_world.z;
+        const float distance = std::sqrt(dx * dx + dy * dy + dz * dz);
+        const RuntimeFoliageLod lod = select_runtime_foliage_lod(distance, desc.lod_settings);
+        if (lod == RuntimeFoliageLod::culled) continue;
+        const std::size_t lod_index = static_cast<std::size_t>(lod);
         const RuntimeVegetationResponse response =
             evaluate_runtime_vegetation_response(reality, plant.species);
         const float cosine = std::cos(plant.heading_radians);
         const float sine = std::sin(plant.heading_radians);
-        result.instances.push_back(FoliageGpuInstance{
+        grouped_instances[lod_index].push_back(FoliageGpuInstance{
             .root_scale = {plant.root_world.x, plant.root_world.y, plant.root_world.z, plant.scale},
             .heading_height_bend = {
                 cosine, sine, plant.plant_height_m * plant.scale, response.bend_angle_radians
@@ -1068,6 +1120,14 @@ struct BuiltFoliageInstancedBatch {
                 std::clamp(response.growth_factor, 0.0F, 1.0F), 0.0F
             },
         });
+    }
+
+    for (std::size_t lod = 0U; lod < 3U; ++lod) {
+        auto& draw = result.draws[lod];
+        draw.first_instance = static_cast<std::uint32_t>(result.instances.size());
+        draw.instance_count = static_cast<std::uint32_t>(grouped_instances[lod].size());
+        result.instances.insert(result.instances.end(),
+            grouped_instances[lod].begin(), grouped_instances[lod].end());
     }
     return result;
 }
@@ -1138,19 +1198,23 @@ RuntimeFoliageRenderResult RuntimeFoliageRenderer::draw(
         ) ||
         !commands.set_vertex_buffer_resolved(0U, *impl_->visible_vertices[slot]) ||
         !commands.set_vertex_buffer_resolved(1U, *impl_->instance_data[slot]) ||
-        !commands.set_index_buffer_resolved(*impl_->indices[slot], render::IndexFormat::uint32) ||
-        !commands.draw_indexed(
-            static_cast<std::uint32_t>(batch.indices.size()),
-            static_cast<std::uint32_t>(batch.instances.size())
-        )) {
-        return fail("Could not upload foliage mesh/instances/constants or encode the instanced HDR draw.");
+        !commands.set_index_buffer_resolved(*impl_->indices[slot], render::IndexFormat::uint32)) {
+        return fail("Could not upload foliage mesh/instances/constants or bind the instanced HDR draw.");
     }
 
-    result.plants = static_cast<std::uint32_t>(batch.instances.size());
-    result.vertices = static_cast<std::uint32_t>(batch.vertices.size() * batch.instances.size());
-    result.triangles = static_cast<std::uint32_t>(
-        (batch.indices.size() / 3U) * batch.instances.size()
-    );
+    for (const auto& draw : batch.draws) {
+        if (draw.instance_count == 0U) continue;
+        if (!commands.draw_indexed(
+                draw.index_count, draw.instance_count, draw.first_index,
+                draw.vertex_offset, draw.first_instance)) {
+            return fail("Could not encode a foliage LOD instanced draw.");
+        }
+        result.plants += draw.instance_count;
+        result.vertices += static_cast<std::uint32_t>(
+            (draw.index_count > 0U ? batch.vertices.size() : 0U) * draw.instance_count
+        );
+        result.triangles += (draw.index_count / 3U) * draw.instance_count;
+    }
     return result;
 }
 
