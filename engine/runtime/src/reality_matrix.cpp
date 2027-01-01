@@ -209,7 +209,7 @@ RuntimeRealityMatrixFrame evaluate_runtime_reality_matrix(
         1.0 + 2.5 * mean_cloud_coverage *
             frame.night_environment.astronomical_night_factor
     );
-    for (const auto& source : input.artificial_light_sources) {
+    if (frame.valid) for (const auto& source : input.artificial_light_sources) {
         const double distance_km = haversine_distance_km(
             astronomy.observer_latitude_degrees,
             astronomy.observer_longitude_degrees,
