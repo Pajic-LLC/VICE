@@ -16,6 +16,8 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("input_tif", type=Path)
     parser.add_argument("output_inc", type=Path)
+    parser.add_argument("--band", type=int, default=1,
+                        help="GeoTIFF band containing average-masked or median-masked radiance")
     parser.add_argument("--max-sources", type=int, default=4096)
     parser.add_argument("--threshold", type=float, default=1.0,
                         help="minimum radiance in nW/cm^2/sr")
@@ -30,11 +32,13 @@ def main() -> int:
     with rasterio.open(args.input_tif) as src:
         if src.crs is None or src.crs.to_epsg() != 4326:
             parser.error("input must be a geographic EPSG:4326 GeoTIFF")
+        if args.band < 1 or args.band > src.count:
+            parser.error(f"--band must be between 1 and {src.count}")
         west, south, east, north = src.bounds
         width = max(1, int(round((east - west) / args.spacing_degrees)))
         height = max(1, int(round((north - south) / args.spacing_degrees)))
         data = src.read(
-            1,
+            args.band,
             out_shape=(height, width),
             resampling=Resampling.average,
             masked=True,
