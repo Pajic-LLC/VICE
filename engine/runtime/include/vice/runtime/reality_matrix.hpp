@@ -5,6 +5,7 @@
 #include <vice/runtime/planets.hpp>
 #include <vice/runtime/render_quality.hpp>
 #include <vice/runtime/weather.hpp>
+#include <vice/runtime/weather_events.hpp>
 #include <vice/runtime/weather_sim.hpp>
 #include <vice/world/clock.hpp>
 
@@ -57,6 +58,7 @@ struct RuntimeRealityMatrixFrame {
     RuntimeWeatherSimState meteorology{};
     RuntimeWeatherFrame weather{};
     RuntimeSurfaceEnvironmentFrame surface{};
+    RuntimeStormFrame storm{};
     PlanetaryAtmosphereProfile atmosphere{};
     PlanetaryAtmosphereTierPlan quality_plan{};
 };
