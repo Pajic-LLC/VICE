@@ -453,12 +453,15 @@ fragment float4 vice_foliage_motion_fs(FoliageMotionVertexOut input [[stage_in]]
 
 struct FoliageCullConstants {
     float camera_position[4]{};
-    float lod_distances[4]{};
+    float camera_forward_near[4]{};
+    float camera_right_tan_half_fov[4]{};
+    float camera_up_aspect[4]{};
+    float lod_distances_far[4]{};
     std::uint32_t instance_count = 0U;
     std::uint32_t maximum_instances = 0U;
     std::uint32_t padding[2]{};
 };
-static_assert(sizeof(FoliageCullConstants) == 48U);
+static_assert(sizeof(FoliageCullConstants) == 96U);
 
 struct FoliageFinalizeConstants {
     std::uint32_t maximum_instances = 0U;
@@ -541,7 +544,10 @@ inline constexpr std::array foliage_finalize_shader_resources{
 constexpr std::string_view foliage_compute_hlsl_source = R"(
 cbuffer FoliageCullFrame : register(b0, space0) {
     float4 camera_position;
-    float4 lod_distances;
+    float4 camera_forward_near;
+    float4 camera_right_tan_half_fov;
+    float4 camera_up_aspect;
+    float4 lod_distances_far;
     uint instance_count;
     uint maximum_instances;
     uint2 cull_padding;
@@ -566,10 +572,22 @@ void vice_foliage_cull_cs(uint3 dispatch_id : SV_DispatchThreadID) {
     const FoliageInstance instance = source_instances[instance_index];
     const float3 delta = instance.root_scale.xyz - camera_position.xyz;
     const float distance_squared = dot(delta, delta);
+    const float distance = sqrt(max(distance_squared, 0.0));
+    const float depth = dot(delta, camera_forward_near.xyz);
+    const float radius = max(instance.heading_height_bend.z * 0.65, 0.25);
+    if (depth + radius < camera_forward_near.w ||
+        depth - radius > lod_distances_far.w) return;
+    const float projected_depth = max(depth, camera_forward_near.w);
+    const float horizontal_extent =
+        projected_depth * camera_right_tan_half_fov.w * camera_up_aspect.w + radius;
+    const float vertical_extent =
+        projected_depth * camera_right_tan_half_fov.w + radius;
+    if (abs(dot(delta, camera_right_tan_half_fov.xyz)) > horizontal_extent ||
+        abs(dot(delta, camera_up_aspect.xyz)) > vertical_extent) return;
     uint lod = 0U;
-    if (distance_squared > lod_distances.x * lod_distances.x) lod = 1U;
-    if (distance_squared > lod_distances.y * lod_distances.y) lod = 2U;
-    if (distance_squared > lod_distances.z * lod_distances.z) return;
+    if (distance > lod_distances_far.x) lod = 1U;
+    if (distance > lod_distances_far.y) lod = 2U;
+    if (distance > lod_distances_far.z) return;
     uint local_index = 0U;
     InterlockedAdd(lod_counts[lod], 1U, local_index);
     if (local_index < maximum_instances) {
@@ -614,7 +632,10 @@ struct FoliageInstance {
 
 struct FoliageCullFrame {
     float4 camera_position;
-    float4 lod_distances;
+    float4 camera_forward_near;
+    float4 camera_right_tan_half_fov;
+    float4 camera_up_aspect;
+    float4 lod_distances_far;
     uint instance_count;
     uint maximum_instances;
     uint2 cull_padding;
@@ -637,10 +658,22 @@ kernel void vice_foliage_cull_cs(
     const FoliageInstance instance = source_instances[instance_index];
     const float3 delta = instance.root_scale.xyz - frame.camera_position.xyz;
     const float distance_squared = dot(delta, delta);
+    const float distance = sqrt(max(distance_squared, 0.0f));
+    const float depth = dot(delta, frame.camera_forward_near.xyz);
+    const float radius = max(instance.heading_height_bend.z * 0.65f, 0.25f);
+    if (depth + radius < frame.camera_forward_near.w ||
+        depth - radius > frame.lod_distances_far.w) return;
+    const float projected_depth = max(depth, frame.camera_forward_near.w);
+    const float horizontal_extent =
+        projected_depth * frame.camera_right_tan_half_fov.w * frame.camera_up_aspect.w + radius;
+    const float vertical_extent =
+        projected_depth * frame.camera_right_tan_half_fov.w + radius;
+    if (abs(dot(delta, frame.camera_right_tan_half_fov.xyz)) > horizontal_extent ||
+        abs(dot(delta, frame.camera_up_aspect.xyz)) > vertical_extent) return;
     uint lod = 0U;
-    if (distance_squared > frame.lod_distances.x * frame.lod_distances.x) lod = 1U;
-    if (distance_squared > frame.lod_distances.y * frame.lod_distances.y) lod = 2U;
-    if (distance_squared > frame.lod_distances.z * frame.lod_distances.z) return;
+    if (distance > frame.lod_distances_far.x) lod = 1U;
+    if (distance > frame.lod_distances_far.y) lod = 2U;
+    if (distance > frame.lod_distances_far.z) return;
     const uint local_index = atomic_fetch_add_explicit(
         &lod_counts[lod], 1U, memory_order_relaxed
     );
@@ -1561,6 +1594,14 @@ struct BuiltFoliageInstancedBatch {
     };
     if (!reality.valid || !std::isfinite(reality.unix_seconds) ||
         !finite_matrix(desc.clip_from_world) || !finite_vec3(desc.camera_position_world) ||
+        !finite_vec3(desc.camera_forward_world) || !finite_vec3(desc.camera_up_world) ||
+        math::dot(desc.camera_forward_world, desc.camera_forward_world) <= 1.0e-8F ||
+        math::dot(desc.camera_up_world, desc.camera_up_world) <= 1.0e-8F ||
+        !std::isfinite(desc.camera_vertical_fov_radians) ||
+        desc.camera_vertical_fov_radians <= 0.01F || desc.camera_vertical_fov_radians >= 3.13F ||
+        !std::isfinite(desc.camera_aspect_ratio) || desc.camera_aspect_ratio <= 0.01F ||
+        !std::isfinite(desc.camera_near_plane_m) || desc.camera_near_plane_m <= 0.0F ||
+        !std::isfinite(desc.camera_far_plane_m) || desc.camera_far_plane_m <= desc.camera_near_plane_m ||
         !valid_material(desc.material) || !runtime_foliage_lod_settings_valid(desc.lod_settings)) {
         return fail("Invalid Reality Matrix frame, LOD settings or foliage render constants.");
     }
@@ -1746,13 +1787,33 @@ RuntimeFoliageRenderResult RuntimeFoliageRenderer::prepare_draw(
     }
 
     FoliageCullConstants cull{};
+    const math::Vec3 camera_forward = math::normalize(desc.camera_forward_world);
+    const math::Vec3 camera_up = math::normalize(desc.camera_up_world);
+    const math::Vec3 camera_right = math::normalize(math::cross(camera_forward, camera_up));
+    if (math::dot(camera_right, camera_right) <= 1.0e-8F) {
+        return fail("Foliage GPU culling requires a non-degenerate camera basis.");
+    }
+    const float tan_half_fov = std::tan(desc.camera_vertical_fov_radians * 0.5F);
     cull.camera_position[0] = desc.camera_position_world.x;
     cull.camera_position[1] = desc.camera_position_world.y;
     cull.camera_position[2] = desc.camera_position_world.z;
     cull.camera_position[3] = 1.0F;
-    cull.lod_distances[0] = desc.lod_settings.high_detail_distance_m;
-    cull.lod_distances[1] = desc.lod_settings.medium_detail_distance_m;
-    cull.lod_distances[2] = desc.lod_settings.low_detail_distance_m;
+    cull.camera_forward_near[0] = camera_forward.x;
+    cull.camera_forward_near[1] = camera_forward.y;
+    cull.camera_forward_near[2] = camera_forward.z;
+    cull.camera_forward_near[3] = desc.camera_near_plane_m;
+    cull.camera_right_tan_half_fov[0] = camera_right.x;
+    cull.camera_right_tan_half_fov[1] = camera_right.y;
+    cull.camera_right_tan_half_fov[2] = camera_right.z;
+    cull.camera_right_tan_half_fov[3] = tan_half_fov;
+    cull.camera_up_aspect[0] = camera_up.x;
+    cull.camera_up_aspect[1] = camera_up.y;
+    cull.camera_up_aspect[2] = camera_up.z;
+    cull.camera_up_aspect[3] = desc.camera_aspect_ratio;
+    cull.lod_distances_far[0] = desc.lod_settings.high_detail_distance_m;
+    cull.lod_distances_far[1] = desc.lod_settings.medium_detail_distance_m;
+    cull.lod_distances_far[2] = desc.lod_settings.low_detail_distance_m;
+    cull.lod_distances_far[3] = desc.camera_far_plane_m;
     cull.instance_count = static_cast<std::uint32_t>(batch.instances.size());
     cull.maximum_instances = impl_->settings.maximum_instances;
 
