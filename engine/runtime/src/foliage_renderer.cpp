@@ -65,6 +65,15 @@ struct FoliageMotionGpuVertex {
 };
 static_assert(sizeof(FoliageMotionGpuVertex) == 24U);
 
+struct FoliageGpuInstance {
+    float root_scale[4]{};
+    float heading_height_bend[4]{};
+    float wind_snow[4]{};
+    float surface_state[4]{};
+    float response_state[4]{};
+};
+static_assert(sizeof(FoliageGpuInstance) == 80U);
+
 struct FoliageFrameConstants {
     math::Mat4 clip_from_world{};
     float base_color[4]{};
@@ -102,6 +111,11 @@ struct FoliageVertexIn {
     float2 uv : TEXCOORD0;
     float4 surface_state : TEXCOORD1;
     float4 response_state : TEXCOORD2;
+    float4 root_scale : TEXCOORD3;
+    float4 heading_height_bend : TEXCOORD4;
+    float4 wind_snow : TEXCOORD5;
+    float4 instance_surface_state : TEXCOORD6;
+    float4 instance_response_state : TEXCOORD7;
 };
 
 struct FoliageVertexOut {
@@ -113,14 +127,51 @@ struct FoliageVertexOut {
     float4 response_state : TEXCOORD4;
 };
 
+float3 vice_foliage_rotate_y(float3 value, float cosine, float sine) {
+    return float3(cosine * value.x + sine * value.z, value.y,
+        -sine * value.x + cosine * value.z);
+}
+
+float3 vice_foliage_rodrigues(float3 value, float3 axis, float angle) {
+    float cosine = cos(angle);
+    float sine = sin(angle);
+    return value * cosine + cross(axis, value) * sine +
+        axis * dot(axis, value) * (1.0 - cosine);
+}
+
 FoliageVertexOut vice_foliage_vs(FoliageVertexIn input) {
     FoliageVertexOut output;
-    output.position = mul(clip_from_world, float4(input.position, 1.0));
-    output.world_position = input.position;
-    output.world_normal = vice_foliage_safe_normalize(input.normal, float3(0.0, 1.0, 0.0));
+    float3 local_position = vice_foliage_rotate_y(
+        input.position * input.root_scale.w,
+        input.heading_height_bend.x,
+        input.heading_height_bend.y);
+    float3 local_normal = vice_foliage_safe_normalize(
+        vice_foliage_rotate_y(input.normal, input.heading_height_bend.x,
+            input.heading_height_bend.y),
+        float3(0.0, 1.0, 0.0));
+    float height_fraction = saturate(local_position.y /
+        max(input.heading_height_bend.z, 0.0001));
+    float3 wind_direction = vice_foliage_safe_normalize(
+        input.wind_snow.xyz, float3(1.0, 0.0, 0.0));
+    float3 bend_axis = vice_foliage_safe_normalize(
+        cross(float3(0.0, 1.0, 0.0), wind_direction),
+        float3(1.0, 0.0, 0.0));
+    float weighted_bend = input.heading_height_bend.w *
+        height_fraction * height_fraction;
+    local_position = vice_foliage_rodrigues(local_position, bend_axis, weighted_bend);
+    local_normal = vice_foliage_safe_normalize(
+        vice_foliage_rodrigues(local_normal, bend_axis, weighted_bend),
+        float3(0.0, 1.0, 0.0));
+    local_position.y -= saturate(input.wind_snow.w) *
+        input.heading_height_bend.z * 0.12 * height_fraction * height_fraction;
+    float3 world_position = input.root_scale.xyz + local_position;
+    output.position = mul(clip_from_world, float4(world_position, 1.0));
+    output.world_position = world_position;
+    output.world_normal = local_normal;
     output.uv = input.uv;
-    output.surface_state = input.surface_state;
-    output.response_state = input.response_state;
+    output.surface_state = float4(input.surface_state.x,
+        input.instance_surface_state.xyz);
+    output.response_state = input.instance_response_state;
     return output;
 }
 
@@ -214,6 +265,11 @@ struct FoliageVertexIn {
     float2 uv [[attribute(13)]];
     float4 surface_state [[attribute(14)]];
     float4 response_state [[attribute(15)]];
+    float4 root_scale [[attribute(16)]];
+    float4 heading_height_bend [[attribute(17)]];
+    float4 wind_snow [[attribute(18)]];
+    float4 instance_surface_state [[attribute(19)]];
+    float4 instance_response_state [[attribute(20)]];
 };
 
 struct FoliageVertexOut {
@@ -225,17 +281,53 @@ struct FoliageVertexOut {
     float4 response_state;
 };
 
+float3 vice_foliage_rotate_y(float3 value, float cosine, float sine) {
+    return float3(cosine * value.x + sine * value.z, value.y,
+        -sine * value.x + cosine * value.z);
+}
+
+float3 vice_foliage_rodrigues(float3 value, float3 axis, float angle) {
+    const float cosine = cos(angle);
+    const float sine = sin(angle);
+    return value * cosine + cross(axis, value) * sine +
+        axis * dot(axis, value) * (1.0f - cosine);
+}
+
 vertex FoliageVertexOut vice_foliage_vs(
     FoliageVertexIn input [[stage_in]],
     constant FoliageFrame& frame [[buffer(0)]]
 ) {
     FoliageVertexOut output;
-    output.position = frame.clip_from_world * float4(input.position, 1.0f);
-    output.world_position = input.position;
-    output.world_normal = vice_foliage_safe_normalize(input.normal, float3(0.0f, 1.0f, 0.0f));
+    float3 local_position = vice_foliage_rotate_y(
+        input.position * input.root_scale.w,
+        input.heading_height_bend.x,
+        input.heading_height_bend.y);
+    float3 local_normal = vice_foliage_safe_normalize(
+        vice_foliage_rotate_y(input.normal, input.heading_height_bend.x,
+            input.heading_height_bend.y),
+        float3(0.0f, 1.0f, 0.0f));
+    const float height_fraction = clamp(local_position.y /
+        max(input.heading_height_bend.z, 0.0001f), 0.0f, 1.0f);
+    const float3 wind_direction = vice_foliage_safe_normalize(
+        input.wind_snow.xyz, float3(1.0f, 0.0f, 0.0f));
+    const float3 bend_axis = vice_foliage_safe_normalize(
+        cross(float3(0.0f, 1.0f, 0.0f), wind_direction),
+        float3(1.0f, 0.0f, 0.0f));
+    const float weighted_bend = input.heading_height_bend.w *
+        height_fraction * height_fraction;
+    local_position = vice_foliage_rodrigues(local_position, bend_axis, weighted_bend);
+    local_normal = vice_foliage_safe_normalize(
+        vice_foliage_rodrigues(local_normal, bend_axis, weighted_bend),
+        float3(0.0f, 1.0f, 0.0f));
+    local_position.y -= clamp(input.wind_snow.w, 0.0f, 1.0f) *
+        input.heading_height_bend.z * 0.12f * height_fraction * height_fraction;
+    const float3 world_position = input.root_scale.xyz + local_position;
+    output.position = frame.clip_from_world * float4(world_position, 1.0f);
+    output.world_position = world_position;
+    output.world_normal = local_normal;
     output.uv = input.uv;
-    output.surface_state = input.surface_state;
-    output.response_state = input.response_state;
+    output.surface_state = float4(input.surface_state.x, input.instance_surface_state.xyz);
+    output.response_state = input.instance_response_state;
     return output;
 }
 
@@ -637,6 +729,37 @@ render::VertexBufferLayoutDesc runtime_foliage_vertex_layout() noexcept {
     };
 }
 
+render::VertexBufferLayoutDesc runtime_foliage_instance_layout() noexcept {
+    static constexpr std::array attributes{
+        render::VertexAttributeDesc{
+            .semantic = "TEXCOORD", .semantic_index = 3U, .shader_location = 5U,
+            .format = render::VertexFormat::float32x4, .offset = 0U,
+        },
+        render::VertexAttributeDesc{
+            .semantic = "TEXCOORD", .semantic_index = 4U, .shader_location = 6U,
+            .format = render::VertexFormat::float32x4, .offset = 16U,
+        },
+        render::VertexAttributeDesc{
+            .semantic = "TEXCOORD", .semantic_index = 5U, .shader_location = 7U,
+            .format = render::VertexFormat::float32x4, .offset = 32U,
+        },
+        render::VertexAttributeDesc{
+            .semantic = "TEXCOORD", .semantic_index = 6U, .shader_location = 8U,
+            .format = render::VertexFormat::float32x4, .offset = 48U,
+        },
+        render::VertexAttributeDesc{
+            .semantic = "TEXCOORD", .semantic_index = 7U, .shader_location = 9U,
+            .format = render::VertexFormat::float32x4, .offset = 64U,
+        },
+    };
+    return render::VertexBufferLayoutDesc{
+        .stride = static_cast<std::uint32_t>(sizeof(FoliageGpuInstance)),
+        .step_mode = render::VertexStepMode::per_instance,
+        .step_rate = 1U,
+        .attributes = attributes,
+    };
+}
+
 render::VertexBufferLayoutDesc runtime_foliage_motion_vertex_layout() noexcept {
     static constexpr std::array attributes{
         render::VertexAttributeDesc{
@@ -662,7 +785,9 @@ public:
         config_valid = settings.maximum_vertices >= 3U &&
             settings.maximum_vertices <= 1'000'000U &&
             settings.maximum_indices >= 3U &&
-            settings.maximum_indices <= 6'000'000U;
+            settings.maximum_indices <= 6'000'000U &&
+            settings.maximum_instances >= 1U &&
+            settings.maximum_instances <= 1'000'000U;
     }
 
     RuntimeFoliageRendererSettings settings{};
@@ -675,6 +800,7 @@ public:
     std::unique_ptr<render::GraphicsPipeline> pipeline;
     std::unique_ptr<render::GraphicsPipeline> motion_pipeline;
     std::array<std::unique_ptr<render::Buffer>, render::max_frames_in_flight> visible_vertices{};
+    std::array<std::unique_ptr<render::Buffer>, render::max_frames_in_flight> instance_data{};
     std::array<std::unique_ptr<render::Buffer>, render::max_frames_in_flight> motion_vertices{};
     std::array<std::unique_ptr<render::Buffer>, render::max_frames_in_flight> indices{};
     std::unique_ptr<render::Buffer> frame_constants;
@@ -754,7 +880,8 @@ bool RuntimeFoliageRenderer::initialize(
     }
 
     const auto visible_layout = runtime_foliage_vertex_layout();
-    const std::array visible_layouts{visible_layout};
+    const auto instance_layout = runtime_foliage_instance_layout();
+    const std::array visible_layouts{visible_layout, instance_layout};
     render::GraphicsPipelineDesc pipeline_desc;
     pipeline_desc.vertex_shader = vertex_shader.get();
     pipeline_desc.fragment_shader = fragment_shader.get();
@@ -789,6 +916,12 @@ bool RuntimeFoliageRenderer::initialize(
         .memory = render::MemoryLocation::cpu_to_gpu,
         .debug_name = "VICE frame-local foliage vertices",
     };
+    const render::BufferDesc instance_desc{
+        .size = static_cast<std::uint64_t>(impl_->settings.maximum_instances) * sizeof(FoliageGpuInstance),
+        .usage = render::BufferUsage::vertex,
+        .memory = render::MemoryLocation::cpu_to_gpu,
+        .debug_name = "VICE frame-local foliage instance data",
+    };
     const render::BufferDesc motion_desc{
         .size = static_cast<std::uint64_t>(impl_->settings.maximum_vertices) * sizeof(FoliageMotionGpuVertex),
         .usage = render::BufferUsage::vertex,
@@ -801,16 +934,18 @@ bool RuntimeFoliageRenderer::initialize(
         .memory = render::MemoryLocation::cpu_to_gpu,
         .debug_name = "VICE frame-local foliage indices",
     };
-    if (!render::is_valid(visible_desc) || !render::is_valid(motion_desc) ||
-        !render::is_valid(index_desc)) {
+    if (!render::is_valid(visible_desc) || !render::is_valid(instance_desc) ||
+        !render::is_valid(motion_desc) || !render::is_valid(index_desc)) {
         return fail("Foliage dynamic buffer descriptors are invalid.");
     }
 
     for (std::size_t slot = 0U; slot < render::max_frames_in_flight; ++slot) {
         impl_->visible_vertices[slot] = device.create_buffer(visible_desc);
+        impl_->instance_data[slot] = device.create_buffer(instance_desc);
         impl_->motion_vertices[slot] = device.create_buffer(motion_desc);
         impl_->indices[slot] = device.create_buffer(index_desc);
         if (impl_->visible_vertices[slot] == nullptr ||
+            impl_->instance_data[slot] == nullptr ||
             impl_->motion_vertices[slot] == nullptr || impl_->indices[slot] == nullptr) {
             return fail("Could not allocate frame-local foliage geometry buffers.");
         }
@@ -838,6 +973,107 @@ bool RuntimeFoliageRenderer::initialize(
     return true;
 }
 
+namespace {
+
+struct BuiltFoliageInstancedBatch {
+    std::vector<FoliageGpuVertex> vertices;
+    std::vector<FoliageGpuInstance> instances;
+    std::vector<std::uint32_t> indices;
+    std::string diagnostics;
+
+    [[nodiscard]] explicit operator bool() const noexcept {
+        return diagnostics.empty();
+    }
+};
+
+[[nodiscard]] BuiltFoliageInstancedBatch build_instanced_batch(
+    const RuntimeRealityMatrixFrame& reality,
+    const RuntimeFoliageRenderDesc& desc,
+    const RuntimeFoliageRendererSettings& settings
+) {
+    BuiltFoliageInstancedBatch result;
+    const auto fail = [&](const std::string_view message) {
+        result.diagnostics = message;
+        return result;
+    };
+    if (!reality.valid || !std::isfinite(reality.unix_seconds) ||
+        !finite_matrix(desc.clip_from_world) || !finite_vec3(desc.camera_position_world) ||
+        !valid_material(desc.material)) {
+        return fail("Invalid Reality Matrix frame or foliage render constants.");
+    }
+    if (desc.vertices.empty() || desc.indices.empty() || desc.plants.empty() ||
+        desc.indices.size() % 3U != 0U) {
+        return fail("Instanced foliage requires vertices, triangle indices and plant instances.");
+    }
+    if (desc.vertices.size() > settings.maximum_vertices ||
+        desc.indices.size() > settings.maximum_indices ||
+        desc.plants.size() > settings.maximum_instances ||
+        desc.vertices.size() > std::numeric_limits<std::uint32_t>::max() ||
+        desc.indices.size() > std::numeric_limits<std::uint32_t>::max()) {
+        return fail("Instanced foliage exceeds its configured mesh or instance budget.");
+    }
+    for (const auto index : desc.indices) {
+        if (index >= desc.vertices.size()) {
+            return fail("Foliage index references a vertex outside the source mesh.");
+        }
+    }
+    result.vertices.reserve(desc.vertices.size());
+    for (const auto& vertex : desc.vertices) {
+        if (!finite_vec3(vertex.position) || !finite_vec3(vertex.normal) ||
+            !std::isfinite(vertex.uv[0]) || !std::isfinite(vertex.uv[1]) ||
+            !std::isfinite(vertex.optical_thickness) ||
+            math::dot(vertex.normal, vertex.normal) <= 1.0e-8F ||
+            vertex.optical_thickness < 0.0F || vertex.optical_thickness > 1.0F) {
+            return fail("Foliage mesh contains a non-finite vertex or invalid optical thickness.");
+        }
+        result.vertices.push_back(FoliageGpuVertex{
+            .position = {vertex.position.x, vertex.position.y, vertex.position.z},
+            .normal = {vertex.normal.x, vertex.normal.y, vertex.normal.z},
+            .uv = {vertex.uv[0], vertex.uv[1]},
+            .surface_state = {vertex.optical_thickness, 0.0F, 0.0F, 0.0F},
+            .response_state = {},
+        });
+    }
+    result.indices.assign(desc.indices.begin(), desc.indices.end());
+    result.instances.reserve(desc.plants.size());
+    for (const auto& plant : desc.plants) {
+        if (!finite_vec3(plant.root_world) || !std::isfinite(plant.heading_radians) ||
+            !std::isfinite(plant.scale) || plant.scale < 0.01F || plant.scale > 100.0F ||
+            !std::isfinite(plant.plant_height_m) || plant.plant_height_m < 0.05F ||
+            plant.plant_height_m > 1000.0F ||
+            !runtime_vegetation_species_settings_valid(plant.species)) {
+            return fail("Foliage instance contains an invalid transform or species profile.");
+        }
+        const RuntimeVegetationResponse response =
+            evaluate_runtime_vegetation_response(reality, plant.species);
+        const float cosine = std::cos(plant.heading_radians);
+        const float sine = std::sin(plant.heading_radians);
+        result.instances.push_back(FoliageGpuInstance{
+            .root_scale = {plant.root_world.x, plant.root_world.y, plant.root_world.z, plant.scale},
+            .heading_height_bend = {
+                cosine, sine, plant.plant_height_m * plant.scale, response.bend_angle_radians
+            },
+            .wind_snow = {
+                response.wind_direction_world.x, response.wind_direction_world.y,
+                response.wind_direction_world.z, response.snow_droop_fraction
+            },
+            .surface_state = {
+                std::clamp(response.canopy_wetness, 0.0F, 1.0F),
+                std::clamp(response.frost_coverage, 0.0F, 1.0F),
+                std::clamp(response.snow_droop_fraction, 0.0F, 1.0F), 0.0F
+            },
+            .response_state = {
+                std::clamp(response.leaf_sheen, 0.0F, 1.0F),
+                std::clamp(response.leaf_darkening, 0.0F, 1.0F),
+                std::clamp(response.growth_factor, 0.0F, 1.0F), 0.0F
+            },
+        });
+    }
+    return result;
+}
+
+} // namespace
+
 RuntimeFoliageRenderResult RuntimeFoliageRenderer::draw(
     render::CommandList& commands,
     const RuntimeRealityMatrixFrame& reality,
@@ -852,13 +1088,12 @@ RuntimeFoliageRenderResult RuntimeFoliageRenderer::draw(
         impl_->frame_constants == nullptr) {
         return fail("Foliage renderer is not initialized.");
     }
-    auto batch = build_batch(reality, reality, desc, false, impl_->settings);
+    auto batch = build_instanced_batch(reality, desc, impl_->settings);
     if (!batch) return fail(batch.diagnostics);
-    if (batch.indices.empty()) return result;
 
     const std::uint32_t slot = render::frame_upload_slot();
     if (slot >= render::max_frames_in_flight || impl_->visible_vertices[slot] == nullptr ||
-        impl_->indices[slot] == nullptr) {
+        impl_->instance_data[slot] == nullptr || impl_->indices[slot] == nullptr) {
         return fail("Foliage upload slot is outside the frame-buffered resource ring.");
     }
     FoliageFrameConstants constants{};
@@ -886,7 +1121,10 @@ RuntimeFoliageRenderResult RuntimeFoliageRenderer::draw(
     constants.camera_position[3] = 1.0F;
 
     if (!impl_->visible_vertices[slot]->write(
-            0U, std::as_bytes(std::span<const FoliageGpuVertex>{batch.visible_vertices})
+            0U, std::as_bytes(std::span<const FoliageGpuVertex>{batch.vertices})
+        ) ||
+        !impl_->instance_data[slot]->write(
+            0U, std::as_bytes(std::span<const FoliageGpuInstance>{batch.instances})
         ) ||
         !impl_->indices[slot]->write(
             0U, std::as_bytes(std::span<const std::uint32_t>{batch.indices})
@@ -899,14 +1137,20 @@ RuntimeFoliageRenderResult RuntimeFoliageRenderer::draw(
             foliage_frame_binding, *impl_->frame_constants, 0U, sizeof(FoliageFrameConstants)
         ) ||
         !commands.set_vertex_buffer_resolved(0U, *impl_->visible_vertices[slot]) ||
+        !commands.set_vertex_buffer_resolved(1U, *impl_->instance_data[slot]) ||
         !commands.set_index_buffer_resolved(*impl_->indices[slot], render::IndexFormat::uint32) ||
-        !commands.draw_indexed(static_cast<std::uint32_t>(batch.indices.size()))) {
-        return fail("Could not upload foliage geometry/constants or encode the HDR draw.");
+        !commands.draw_indexed(
+            static_cast<std::uint32_t>(batch.indices.size()),
+            static_cast<std::uint32_t>(batch.instances.size())
+        )) {
+        return fail("Could not upload foliage mesh/instances/constants or encode the instanced HDR draw.");
     }
 
-    result.plants = batch.plant_count;
-    result.vertices = static_cast<std::uint32_t>(batch.visible_vertices.size());
-    result.triangles = static_cast<std::uint32_t>(batch.indices.size() / 3U);
+    result.plants = static_cast<std::uint32_t>(batch.instances.size());
+    result.vertices = static_cast<std::uint32_t>(batch.vertices.size() * batch.instances.size());
+    result.triangles = static_cast<std::uint32_t>(
+        (batch.indices.size() / 3U) * batch.instances.size()
+    );
     return result;
 }
 
