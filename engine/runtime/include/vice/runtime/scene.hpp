@@ -8,6 +8,7 @@
 #include <vice/render/rhi.hpp>
 #include <vice/render/upscaler.hpp>
 #include <vice/runtime/astronomy.hpp>
+#include <vice/runtime/reality_matrix.hpp>
 #include <vice/runtime/environment_debug.hpp>
 #include <vice/runtime/color_grade.hpp>
 #include <vice/runtime/directional_shadow.hpp>
@@ -179,6 +180,14 @@ struct RuntimeAtmosphereFrame {
     math::Vec3 moon_color{0.76F, 0.84F, 1.0F};
     float moon_direct_intensity = 0.0F;
     float moon_ambient_intensity = 0.0F;
+    // Additive artificial skyglow, separate from astronomical starlight and Moon.
+    math::Vec3 artificial_skyglow_color{1.0F, 0.82F, 0.62F};
+    float artificial_skyglow_zenith_nits = 0.0F;
+    float artificial_ground_illuminance_lux = 0.0F;
+    math::Vec3 lightning_flash_direction{0.0F, 1.0F, 0.0F};
+    float lightning_flash_intensity = 0.0F;
+    float polarizer_angle_radians = 0.0F;
+    float polarizer_strength = 0.0F;
     RuntimeAtmosphereSettings settings{};
 };
 
@@ -481,6 +490,7 @@ public:
     // pass nullptr to restore normal simulation-driven astronomy and weather.
     void set_environment_debug(const RuntimeEnvironmentDebugController* controller) noexcept;
     [[nodiscard]] RuntimeMoonlightFrame last_moonlight_frame() const noexcept;
+    [[nodiscard]] RuntimeRealityMatrixFrame last_reality_matrix_frame() const noexcept;
     [[nodiscard]] RuntimeEnvironmentDebugSnapshot last_environment_snapshot() const noexcept;
     void set_adaptive_exposure(bool enabled) noexcept;
     [[nodiscard]] bool set_exposure(
@@ -531,6 +541,16 @@ public:
     [[nodiscard]] RuntimeWeatherSimSettings weather_sim_settings() const noexcept;
     [[nodiscard]] RuntimeWeatherSimState last_weather_sim_state() const noexcept;
     [[nodiscard]] RuntimeWeatherSource last_weather_source() const noexcept;
+    [[nodiscard]] bool set_artificial_light_sources(
+        std::span<const RuntimeArtificialLightSource> sources,
+        std::string* diagnostics = nullptr
+    );
+    [[nodiscard]] bool set_sky_polarizer(
+        float angle_radians,
+        float strength,
+        std::string* diagnostics = nullptr
+    );
+    void set_far_field_moon_visible(bool visible) noexcept;
 
     [[nodiscard]] bool set_vignette(
         float intensity,

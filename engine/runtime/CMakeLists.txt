@@ -47,6 +47,11 @@ add_library(
     src/visual_quality.cpp
     src/weather.cpp
     src/weather_sim.cpp
+    src/weather_events.cpp
+    src/water_surface.cpp
+    src/celestial_lod.cpp
+    src/atmospheric_polarization.cpp
+    src/lunar_terrain.cpp
     src/volumetric_clouds.cpp
     src/ray_diffuse_gi.cpp
     src/ray_diffuse_gi_bridge.cpp

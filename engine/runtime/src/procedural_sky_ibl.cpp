@@ -493,6 +493,16 @@ std::uint64_t procedural_sky_ibl_fingerprint(const RuntimeAtmosphereFrame& atmos
     hash = mix_fingerprint(hash, atmosphere.moon_color.z);
     hash = mix_fingerprint(hash, std::round(atmosphere.moon_direct_intensity * 256.0F) / 256.0F);
     hash = mix_fingerprint(hash, std::round(atmosphere.moon_ambient_intensity * 256.0F) / 256.0F);
+    hash = mix_fingerprint(hash,
+        std::round(atmosphere.artificial_skyglow_zenith_nits * 32.0F) / 32.0F);
+    hash = mix_fingerprint(hash,
+        std::round(atmosphere.artificial_ground_illuminance_lux));
+    hash = mix_fingerprint(hash,
+        std::round(atmosphere.artificial_skyglow_color.x * 16.0F) / 16.0F);
+    hash = mix_fingerprint(hash,
+        std::round(atmosphere.artificial_skyglow_color.y * 16.0F) / 16.0F);
+    hash = mix_fingerprint(hash,
+        std::round(atmosphere.artificial_skyglow_color.z * 16.0F) / 16.0F);
     hash = mix_fingerprint(hash, atmosphere.settings.rayleigh_strength);
     hash = mix_fingerprint(hash, atmosphere.settings.mie_strength);
     hash = mix_fingerprint(hash, atmosphere.settings.mie_anisotropy);

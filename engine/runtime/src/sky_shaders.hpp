@@ -28,18 +28,22 @@ struct SkyConstants {
     float cloud_planet_center[4]{};
     // x: 1 when a planet body exists, otherwise flat-world global +Y up.
     float cloud_planet_parameters[4]{};
-    // Physical lunar disc (ADR 0064): xyz selenographic basis vectors in the
-    // local tangent frame; moon_selenographic_x.w is the earthshine factor.
+    // Physical lunar disc (ADR 0064).
     float moon_selenographic_x[4]{};
     float moon_selenographic_y[4]{};
     float moon_selenographic_z[4]{};
-    // Moon distance/radius and Sun distance/radius, in 1000 km.
     float celestial_body_geometry[4]{};
     // x: rain-droplet potential, y: ice-crystal column, z: aerosol, w: direct Sun visibility.
     float optical_phenomena[4]{};
+    // x: zenith skyglow nits, yzw: normalized artificial-light chromaticity.
+    float night_environment[4]{};
+    // xyz: geodesic lightning direction, w: transient flash intensity.
+    float storm_flash[4]{};
+    // x: polarizer axis angle in camera plane, y: filter strength [0,1].
+    float polarization_parameters[4]{};
 };
 
-static_assert(sizeof(SkyConstants) == 352U);
+static_assert(sizeof(SkyConstants) == 400U);
 static_assert(offsetof(SkyConstants, camera_forward_tan_half_fov) == 0U);
 static_assert(offsetof(SkyConstants, camera_right_aspect) == 16U);
 static_assert(offsetof(SkyConstants, camera_up_rayleigh) == 32U);
@@ -62,6 +66,9 @@ static_assert(offsetof(SkyConstants, moon_selenographic_y) == 288U);
 static_assert(offsetof(SkyConstants, moon_selenographic_z) == 304U);
 static_assert(offsetof(SkyConstants, celestial_body_geometry) == 320U);
 static_assert(offsetof(SkyConstants, optical_phenomena) == 336U);
+static_assert(offsetof(SkyConstants, night_environment) == 352U);
+static_assert(offsetof(SkyConstants, storm_flash) == 368U);
+static_assert(offsetof(SkyConstants, polarization_parameters) == 384U);
 
 inline constexpr render::ShaderBindingKey sky_constants_binding{
     .register_class = render::ShaderRegisterClass::constant_buffer,
@@ -152,13 +159,17 @@ cbuffer SkyFrame : register(b0, space0) {
     float4 cloud_planet_center;
     // x: 1 when a planet body exists, otherwise flat-world global +Y up.
     float4 cloud_planet_parameters;
-    // Physical lunar disc (ADR 0064).
     float4 moon_selenographic_x;
     float4 moon_selenographic_y;
     float4 moon_selenographic_z;
-    // x/y: Moon observer range/radius; z/w: Sun observer range/radius (1000 km).
     float4 celestial_body_geometry;
     float4 optical_phenomena;
+    // x: zenith skyglow nits, yzw: normalized artificial-light chromaticity.
+    float4 night_environment;
+    // xyz: geodesic lightning direction, w: transient flash intensity.
+    float4 storm_flash;
+    // x: polarizer axis angle in camera plane, y: filter strength [0,1].
+    float4 polarization_parameters;
 };
 Texture2D<float4> sky_panorama : register(t0, space0);
 Texture2D<float4> cloud_volume_texture : register(t1, space0);
@@ -225,11 +236,6 @@ float3 vice_procedural_stars(float3 view_direction) {
     return float3(0.72, 0.82, 1.0) * star_disc * selected * magnitude;
 }
 
-// Physical lunar disc (ADR 0064).
-// Selenographic albedo relative to the disc mean: highlands near 1.15, maria
-// near 0.62. Maria sit at their real selenographic positions with approximate
-// elliptical outlines, modelled after NASA LRO/Clementine albedo imagery
-// (public domain). No texture is embedded.
 float vice_moon_ellipse(float2 selenographic, float2 centre, float2 radii) {
     float dlon = selenographic.x - centre.x;
     dlon = dlon - 360.0 * floor((dlon + 180.0) / 360.0);
@@ -484,7 +490,8 @@ float3 vice_milky_way_airglow(float3 view_direction) {
 
     // Milky Way: galactic frame fixed on the celestial sphere.
     const float lunar = max(celestial_parameters.z - 0.0012, 0.0);
-    const float mw_factor = night * night / (1.0 + lunar * 3600.0);
+    const float mw_factor = night * night /
+        ((1.0 + lunar * 3600.0) * (1.0 + max(night_environment.x, 0.0) * 60.0));
     float3 milky_way = float3(0.0, 0.0, 0.0);
     if (mw_factor > 0.0005) {
         const float3 eq = vice_night_equatorial_direction(view_direction);
@@ -704,8 +711,21 @@ float3 vice_sky_radiance(float3 view_direction) {
     const float3 beta_rayleigh = float3(0.0058, 0.0135, 0.0331) * rayleigh_strength;
     const float3 beta_mie = float3(0.021, 0.021, 0.021) * mie_strength;
     const float3 extinction = exp(-(beta_rayleigh + beta_mie) * air_mass * 1.35);
+    const float polarizer_strength = saturate(polarization_parameters.y);
+    const float polarization_fraction = (1.0 - mu * mu) /
+        max(1.0 + mu * mu, 1.0e-5);
+    const float3 polarization_axis = normalize(cross(sun_direction, view_direction) +
+        float3(1.0e-6, 0.0, 0.0));
+    const float polarization_angle = atan2(
+        dot(polarization_axis, camera_up_rayleigh.xyz),
+        dot(polarization_axis, camera_right_aspect.xyz)
+    );
+    const float polarization_delta = polarization_angle - polarization_parameters.x;
+    const float polarization_transmission = 1.0 - polarizer_strength *
+        polarization_fraction * pow(sin(polarization_delta), 2.0);
     const float3 phase_scatter =
-        beta_rayleigh * rayleigh_phase + beta_mie * mie_phase;
+        beta_rayleigh * rayleigh_phase * polarization_transmission +
+        beta_mie * mie_phase;
     const float atmosphere_density = saturate(background_parameters.z);
     const float horizon_dip_sine = max(background_parameters.w, 0.0);
     const float solar_horizon_visibility = smoothstep(
@@ -758,8 +778,10 @@ float3 vice_sky_radiance(float3 view_direction) {
                 2.0 * mie_g_lut * mu_lut, 0.0001);
             const float mie_phase_lut = ((1.0 - mie_g_lut * mie_g_lut) / (4.0 * VICE_PI)) /
                 pow(mie_denominator_lut, 1.5);
-            const float3 single_scattering = (beta_rayleigh * rayleigh_phase_lut +
-                beta_mie * mie_phase_lut) / max(extinction, float3(1.0e-8, 1.0e-8, 1.0e-8));
+            const float3 single_scattering = (
+                beta_rayleigh * rayleigh_phase_lut * polarization_transmission +
+                beta_mie * mie_phase_lut
+            ) / max(extinction, float3(1.0e-8, 1.0e-8, 1.0e-8));
             const float solar_visibility = smoothstep(-0.06, 0.025, dot(sun_direction, local_up));
             const float3 multiple = vice_sky_atmosphere_lut_sample(
                 atmosphere_multiscatter_lut, camera_altitude, dot(sun_direction, camera_up));
@@ -776,37 +798,9 @@ float3 vice_sky_radiance(float3 view_direction) {
             atmosphere_density * solar_horizon_visibility;
     }
 
-    // The visible Sun is the near-side surface of a distant luminous sphere.
-    // Its normalized radius is one; the centre distance preserves the real
-    // apparent angular radius supplied by the atmospheric profile.
-    const float sun_angular_radius = sun_radius;
-    // Unit photosphere radius is a numerical scale; preserve the actual
-    // topocentric Sun distance/physical radius ratio from the ephemeris.
-    const float sun_sphere_distance = sun_body_distance / sun_body_radius;
-    const float3 sun_sphere_center = sun_direction * sun_sphere_distance;
-    const float sun_alignment = dot(view_direction, sun_direction);
-    const float sun_pixel_width = max(fwidth(sun_alignment), 1.0e-7);
-    const float sun_limb_cosine = cos(sun_angular_radius);
-    float sun_disk = 0.0;
-    if (sun_alignment >= sun_limb_cosine - sun_pixel_width) {
-        const float sun_projection = dot(view_direction, sun_sphere_center);
-        const float sun_discriminant = sun_projection * sun_projection -
-            (dot(sun_sphere_center, sun_sphere_center) - 1.0);
-        if (sun_projection > 0.0) {
-            const float sun_hit_distance = sun_projection - sqrt(max(sun_discriminant, 0.0));
-            const float3 sun_surface_normal = normalize(
-                view_direction * sun_hit_distance - sun_sphere_center
-            );
-            const float solar_limb_mu = saturate(dot(sun_surface_normal, -view_direction));
-            const float coverage = smoothstep(
-                sun_limb_cosine - sun_pixel_width,
-                sun_limb_cosine + sun_pixel_width,
-                sun_alignment
-            );
-            // Linear limb darkening: the solar photosphere is brighter at centre.
-            sun_disk = coverage * (0.4 + 0.6 * solar_limb_mu);
-        }
-    }
+    const float disk_inner = cos(sun_radius * 0.55);
+    const float disk_outer = cos(sun_radius * 2.2);
+    const float sun_disk = smoothstep(disk_outer, disk_inner, mu);
     sky += sun_color * sun_intensity * sun_disk * 7.5;
 
     const float sun_height = saturate(sun_direction.y * 0.5 + 0.5);
@@ -842,8 +836,25 @@ float3 vice_sky_radiance(float3 view_direction) {
     // Catalog stars are rendered by the dedicated additive star-field pass (ADR 0059).
     // Milky Way band and airglow (ADR 0062), occluded by clouds below.
     radiance += vice_milky_way_airglow(view_direction) * sky_weight;
+    // Geographically anchored artificial skyglow is an additive atmospheric
+    // component; it never replaces stars, airglow or the physical Moon.
+    const float city_skyglow = max(night_environment.x, 0.0) * 0.02;
+    const float city_horizon_profile = 0.18 + 0.82 *
+        pow(1.0 - saturate(view_direction.y), 1.5);
+    radiance += max(night_environment.yzw, 0.0) * city_skyglow *
+        city_horizon_profile * sky_weight;
     // Catalog stars are rendered by the dedicated additive star-field pass (ADR 0059).
     radiance = vice_apply_cloud_layer(radiance, view_direction);
+    const float flash_intensity = max(storm_flash.w, 0.0);
+    if (flash_intensity > 0.001) {
+        const float flash_alignment = clamp(dot(view_direction,
+            normalize(storm_flash.xyz)), -1.0, 1.0);
+        const float flash_chord_squared = max(2.0 - 2.0 * flash_alignment, 0.0);
+        const float flash_profile = exp(-flash_chord_squared / (2.0 * 0.72 * 0.72));
+        const float cloud_flash_gain = 1.0 + 0.65 * saturate(cloud_layer_parameters.x);
+        radiance += float3(0.78, 0.86, 1.0) * flash_intensity *
+            flash_profile * cloud_flash_gain;
+    }
     return max(radiance, 0.0);
 }
 
@@ -905,12 +916,14 @@ struct SkyFrame {
     float4 cloud_planet_center;
     // x: 1 when a planet body exists, otherwise flat-world global +Y up.
     float4 cloud_planet_parameters;
-    // Physical lunar disc (ADR 0064).
     float4 moon_selenographic_x;
     float4 moon_selenographic_y;
     float4 moon_selenographic_z;
     float4 celestial_body_geometry;
     float4 optical_phenomena;
+    float4 night_environment;
+    float4 storm_flash;
+    float4 polarization_parameters;
 };
 
 struct SkyVertexOut {
@@ -972,11 +985,6 @@ float3 vice_procedural_stars(float3 view_direction, constant SkyFrame& frame) {
     return float3(0.72f, 0.82f, 1.0f) * star_disc * selected * magnitude;
 }
 
-// Physical lunar disc (ADR 0064).
-// Selenographic albedo relative to the disc mean: highlands near 1.15, maria
-// near 0.62. Maria sit at their real selenographic positions with approximate
-// elliptical outlines, modelled after NASA LRO/Clementine albedo imagery
-// (public domain). No texture is embedded.
 float vice_moon_ellipse(float2 selenographic, float2 centre, float2 radii) {
     float dlon = selenographic.x - centre.x;
     dlon = dlon - 360.0 * floor((dlon + 180.0) / 360.0);
@@ -1230,7 +1238,8 @@ float3 vice_milky_way_airglow(float3 view_direction, constant SkyFrame& frame) {
 
     // Milky Way: galactic frame fixed on the celestial sphere.
     const float lunar = max(frame.celestial_parameters.z - 0.0012f, 0.0f);
-    const float mw_factor = night * night / (1.0f + lunar * 3600.0f);
+    const float mw_factor = night * night /
+        ((1.0f + lunar * 3600.0f) * (1.0f + max(frame.night_environment.x, 0.0f) * 60.0f));
     float3 milky_way = float3(0.0f, 0.0f, 0.0f);
     if (mw_factor > 0.0005f) {
         const float3 eq = vice_night_equatorial_direction(view_direction, frame);
@@ -1431,7 +1440,21 @@ float3 vice_sky_radiance(float3 view_direction, constant SkyFrame& frame,
     const float3 beta_rayleigh = float3(0.0058f, 0.0135f, 0.0331f) * rayleigh_strength;
     const float3 beta_mie = float3(0.021f) * mie_strength;
     const float3 extinction = exp(-(beta_rayleigh + beta_mie) * air_mass * 1.35f);
-    const float3 phase_scatter = beta_rayleigh * rayleigh_phase + beta_mie * mie_phase;
+    const float polarizer_strength = clamp(frame.polarization_parameters.y, 0.0f, 1.0f);
+    const float polarization_fraction = (1.0f - mu * mu) /
+        max(1.0f + mu * mu, 1.0e-5f);
+    const float3 polarization_axis = normalize(cross(sun_direction, view_direction) +
+        float3(1.0e-6f, 0.0f, 0.0f));
+    const float polarization_angle = atan2(
+        dot(polarization_axis, frame.camera_up_rayleigh.xyz),
+        dot(polarization_axis, frame.camera_right_aspect.xyz)
+    );
+    const float polarization_delta = polarization_angle - frame.polarization_parameters.x;
+    const float polarization_transmission = 1.0f - polarizer_strength *
+        polarization_fraction * pow(sin(polarization_delta), 2.0f);
+    const float3 phase_scatter =
+        beta_rayleigh * rayleigh_phase * polarization_transmission +
+        beta_mie * mie_phase;
     const float atmosphere_density = clamp(frame.background_parameters.z, 0.0f, 1.0f);
     const float horizon_dip_sine = max(frame.background_parameters.w, 0.0f);
     const float solar_horizon_visibility = smoothstep(
@@ -1484,8 +1507,10 @@ float3 vice_sky_radiance(float3 view_direction, constant SkyFrame& frame,
                 2.0f * mie_g_lut * mu_lut, 0.0001f);
             const float mie_phase_lut = ((1.0f - mie_g_lut * mie_g_lut) / (4.0f * VICE_PI)) /
                 pow(mie_denominator_lut, 1.5f);
-            const float3 single_scattering = (beta_rayleigh * rayleigh_phase_lut +
-                beta_mie * mie_phase_lut) / max(extinction, float3(1.0e-8f));
+            const float3 single_scattering = (
+                beta_rayleigh * rayleigh_phase_lut * polarization_transmission +
+                beta_mie * mie_phase_lut
+            ) / max(extinction, float3(1.0e-8f));
             const float solar_visibility = smoothstep(-0.06f, 0.025f, dot(sun_direction, local_up));
             const float3 multiple = vice_sky_atmosphere_lut_sample(
                 atmosphere_multiscatter_lut, camera_altitude, dot(sun_direction, camera_up));
@@ -1502,32 +1527,9 @@ float3 vice_sky_radiance(float3 view_direction, constant SkyFrame& frame,
             atmosphere_density * solar_horizon_visibility;
     }
 
-    // The visible Sun is the near-side surface of a distant luminous sphere.
-    const float sun_angular_radius = sun_radius;
-    const float sun_sphere_distance = sun_body_distance / sun_body_radius;
-    const float3 sun_sphere_center = sun_direction * sun_sphere_distance;
-    const float sun_alignment = dot(view_direction, sun_direction);
-    const float sun_pixel_width = max(fwidth(sun_alignment), 1.0e-7f);
-    const float sun_limb_cosine = cos(sun_angular_radius);
-    float sun_disk = 0.0f;
-    if (sun_alignment >= sun_limb_cosine - sun_pixel_width) {
-        const float sun_projection = dot(view_direction, sun_sphere_center);
-        const float sun_discriminant = sun_projection * sun_projection -
-            (dot(sun_sphere_center, sun_sphere_center) - 1.0f);
-        if (sun_projection > 0.0f) {
-            const float sun_hit_distance = sun_projection - sqrt(max(sun_discriminant, 0.0f));
-            const float3 sun_surface_normal = normalize(
-                view_direction * sun_hit_distance - sun_sphere_center
-            );
-            const float solar_limb_mu = clamp(dot(sun_surface_normal, -view_direction), 0.0f, 1.0f);
-            const float coverage = smoothstep(
-                sun_limb_cosine - sun_pixel_width,
-                sun_limb_cosine + sun_pixel_width,
-                sun_alignment
-            );
-            sun_disk = coverage * (0.4f + 0.6f * solar_limb_mu);
-        }
-    }
+    const float disk_inner = cos(sun_radius * 0.55f);
+    const float disk_outer = cos(sun_radius * 2.2f);
+    const float sun_disk = smoothstep(disk_outer, disk_inner, mu);
     sky += sun_color * sun_intensity * sun_disk * 7.5f;
 
     const float sun_height = clamp(sun_direction.y * 0.5f + 0.5f, 0.0f, 1.0f);
@@ -1559,8 +1561,23 @@ float3 vice_sky_radiance(float3 view_direction, constant SkyFrame& frame,
     // Catalog stars are rendered by the dedicated additive star-field pass (ADR 0059).
     // Milky Way band and airglow (ADR 0062), occluded by clouds below.
     radiance += vice_milky_way_airglow(view_direction, frame) * sky_weight;
+    const float city_skyglow = max(frame.night_environment.x, 0.0f) * 0.02f;
+    const float city_horizon_profile = 0.18f + 0.82f *
+        pow(1.0f - clamp(view_direction.y, 0.0f, 1.0f), 1.5f);
+    radiance += max(frame.night_environment.yzw, float3(0.0f)) *
+        city_skyglow * city_horizon_profile * sky_weight;
     // Catalog stars are rendered by the dedicated additive star-field pass (ADR 0059).
     radiance = vice_apply_cloud_layer(radiance, view_direction, frame);
+    const float flash_intensity = max(frame.storm_flash.w, 0.0f);
+    if (flash_intensity > 0.001f) {
+        const float flash_alignment = clamp(dot(view_direction,
+            normalize(frame.storm_flash.xyz)), -1.0f, 1.0f);
+        const float flash_chord_squared = max(2.0f - 2.0f * flash_alignment, 0.0f);
+        const float flash_profile = exp(-flash_chord_squared / (2.0f * 0.72f * 0.72f));
+        const float cloud_flash_gain = 1.0f + 0.65f * clamp(frame.cloud_layer_parameters.x, 0.0f, 1.0f);
+        radiance += float3(0.78f, 0.86f, 1.0f) * flash_intensity *
+            flash_profile * cloud_flash_gain;
+    }
     return max(radiance, float3(0.0f));
 }
 

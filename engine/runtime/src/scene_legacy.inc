@@ -1,6 +1,7 @@
 #include <vice/runtime/scene.hpp>
 #include <vice/runtime/weather.hpp>
 #include <vice/runtime/planetary_terrain_renderer.hpp>
+#include <vice/runtime/reality_matrix.hpp>
 #include <vice/runtime/sun_shadow.hpp>
 #include "tone_map_frame_constants.hpp"
 #include <vice/render/constant_ring.hpp>
@@ -57,6 +58,7 @@
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
+#include <vector>
 
 namespace vice::runtime {
 namespace {
@@ -1840,6 +1842,17 @@ math::Vec3 evaluate_runtime_sky_radiance(
         std::max(atmosphere.sun_color.y, 0.0F),
         std::max(atmosphere.sun_color.z, 0.0F),
     };
+    const float artificial_skyglow_color[3]{
+        std::max(atmosphere.artificial_skyglow_color.x, 0.0F),
+        std::max(atmosphere.artificial_skyglow_color.y, 0.0F),
+        std::max(atmosphere.artificial_skyglow_color.z, 0.0F),
+    };
+    const float artificial_skyglow = std::max(
+        atmosphere.artificial_skyglow_zenith_nits, 0.0F
+    ) * 0.02F;
+    const float artificial_ground_radiance = std::max(
+        atmosphere.artificial_ground_illuminance_lux, 0.0F
+    ) * 0.000318309886F;
     const float ground[3]{
         std::max(settings.ground_albedo.x, 0.0F),
         std::max(settings.ground_albedo.y, 0.0F),
@@ -1867,6 +1880,9 @@ math::Vec3 evaluate_runtime_sky_radiance(
         if (include_sun_disk) {
             sky += sun_color[channel] * sun_intensity * sun_disk * 7.5F;
         }
+        const float artificial_horizon_profile = 0.18F + 0.82F * horizon;
+        sky += artificial_skyglow_color[channel] * artificial_skyglow *
+            artificial_horizon_profile;
         if (atmosphere.moon_ambient_intensity > 0.0F) {
             const math::Vec3 moon_dir = math::normalize(atmosphere.moon_direction);
             const float moon_mu = std::clamp(math::dot(view_direction, moon_dir), -1.0F, 1.0F);
@@ -1885,7 +1901,8 @@ math::Vec3 evaluate_runtime_sky_radiance(
         );
         const float ground_radiance = ground[channel] * (
             sun_color[channel] * (0.12F * std::clamp(sun_intensity / 4.2F, 0.0F, 1.0F) + sun_intensity * 0.07F * sun_height) * solar_visibility_smooth +
-            moon_ground_c * atmosphere.moon_ambient_intensity * 0.35F
+            moon_ground_c * atmosphere.moon_ambient_intensity * 0.35F +
+            artificial_ground_radiance
         );
         output[channel] = std::max(
             ground_radiance + (sky - ground_radiance) * sky_weight,
@@ -2589,6 +2606,12 @@ struct RuntimeSceneRenderer::State {
     RuntimeAstronomySettings astronomy_settings{};
     const RuntimeEnvironmentDebugController* environment_debug = nullptr;
     RuntimeMoonlightFrame last_moonlight{};
+    RuntimeRealityMatrixFrame last_reality_matrix{};
+    std::map<std::uint64_t, RuntimeSurfaceStateIntegrator> surface_states_by_region{};
+    std::vector<RuntimeArtificialLightSource> artificial_light_sources{};
+    float sky_polarizer_angle_radians = 0.0F;
+    float sky_polarizer_strength = 0.0F;
+    bool far_field_moon_visible = true;
     RuntimeEnvironmentDebugSnapshot last_environment_snapshot{};
     struct MeshGpu {
         std::unique_ptr<render::Buffer> vertices;
@@ -3847,8 +3870,55 @@ RuntimeMoonlightFrame RuntimeSceneRenderer::last_moonlight_frame() const noexcep
     return state_ == nullptr ? RuntimeMoonlightFrame{} : state_->last_moonlight;
 }
 
+RuntimeRealityMatrixFrame RuntimeSceneRenderer::last_reality_matrix_frame() const noexcept {
+    return state_ == nullptr ? RuntimeRealityMatrixFrame{} : state_->last_reality_matrix;
+}
+
 RuntimeEnvironmentDebugSnapshot RuntimeSceneRenderer::last_environment_snapshot() const noexcept {
     return state_ == nullptr ? RuntimeEnvironmentDebugSnapshot{} : state_->last_environment_snapshot;
+}
+
+bool RuntimeSceneRenderer::set_artificial_light_sources(
+    const std::span<const RuntimeArtificialLightSource> sources,
+    std::string* const diagnostics
+) {
+    if (state_ == nullptr || !state_->initialized) {
+        set_diagnostics(diagnostics, "Runtime scene renderer is not initialized.");
+        return false;
+    }
+    if (!runtime_artificial_light_sources_valid(sources)) {
+        set_diagnostics(diagnostics, "Artificial-light atlas sources are invalid or exceed the 4096-source frame budget.");
+        return false;
+    }
+    state_->artificial_light_sources.assign(sources.begin(), sources.end());
+    if (diagnostics != nullptr) diagnostics->clear();
+    return true;
+}
+
+bool RuntimeSceneRenderer::set_sky_polarizer(
+    const float angle_radians,
+    const float strength,
+    std::string* const diagnostics
+) {
+    if (state_ == nullptr || !state_->initialized) {
+        set_diagnostics(diagnostics, "Runtime scene renderer is not initialized.");
+        return false;
+    }
+    if (!std::isfinite(angle_radians) || !std::isfinite(strength) ||
+        strength < 0.0F || strength > 1.0F) {
+        set_diagnostics(diagnostics, "Sky polarizer angle must be finite and strength must be in [0, 1].");
+        return false;
+    }
+    state_->sky_polarizer_angle_radians = std::remainder(
+        angle_radians, 6.2831853071795864769F
+    );
+    state_->sky_polarizer_strength = strength;
+    if (diagnostics != nullptr) diagnostics->clear();
+    return true;
+}
+
+void RuntimeSceneRenderer::set_far_field_moon_visible(const bool visible) noexcept {
+    if (state_ != nullptr) state_->far_field_moon_visible = visible;
 }
 
 void RuntimeSceneRenderer::set_background_blur_pixels(float pixels) noexcept {
@@ -4830,6 +4900,76 @@ bool RuntimeSceneRenderer::render_legacy(
             .surface_wetness = state_->cached_weather_sim.surface_wetness,
         };
     }
+
+    // Publish one shared Reality Matrix frame after the existing weather-source
+    // and debug-override precedence has been resolved. All downstream render
+    // consumers now receive the same celestial/weather/lighting snapshot.
+    RuntimeWeatherSimState resolved_meteorology = state_->cached_weather_sim;
+    resolved_meteorology.weather = weather_frame.state;
+    RuntimeRealityMatrixInput reality_input{};
+    reality_input.clock = world.world_clock();
+    reality_input.astronomy = state_->astronomy_settings;
+    reality_input.weather = state_->weather_sim_settings;
+    reality_input.quality = state_->visual_quality.tier;
+    reality_input.atmosphere.planet_radius_m = static_cast<float>(
+        state_->astronomy_settings.planetary_radius_m
+    );
+    reality_input.atmosphere.rayleigh_scale_height_m = static_cast<float>(
+        state_->astronomy_settings.atmospheric_scale_height_m
+    );
+    reality_input.observer_altitude_m = camera_world_height_m;
+    reality_input.artificial_light_sources =
+        std::span<const RuntimeArtificialLightSource>(state_->artificial_light_sources);
+    reality_input.celestial_override = celestial;
+    reality_input.meteorology_override = resolved_meteorology;
+    reality_input.weather_state_override = weather_frame.state;
+    RuntimeRealityMatrixFrame reality_matrix =
+        evaluate_runtime_reality_matrix(reality_input);
+    if (reality_matrix.valid) {
+        const auto latitude_cell = static_cast<std::uint32_t>(std::clamp(
+            static_cast<int>(std::floor(
+                (state_->astronomy_settings.observer_latitude_degrees + 90.0) * 2.0
+            )), 0, 359
+        ));
+        const auto longitude_cell = static_cast<std::uint32_t>(std::clamp(
+            static_cast<int>(std::floor(
+                (state_->astronomy_settings.observer_longitude_degrees + 180.0) * 2.0
+            )), 0, 719
+        ));
+        const std::uint64_t surface_region_key =
+            (static_cast<std::uint64_t>(latitude_cell) << 32U) |
+            static_cast<std::uint64_t>(longitude_cell);
+        auto& regional_surface_state =
+            state_->surface_states_by_region[surface_region_key];
+        advance_runtime_surface_state(
+            regional_surface_state,
+            world.world_clock().ticks,
+            reality_matrix.meteorology,
+            reality_matrix.surface
+        );
+        // Bound persistent regional state. Evict the least recently advanced
+        // cell deterministically, using the packed geocell key as tie-breaker.
+        if (state_->surface_states_by_region.size() > 4'096U) {
+            auto eviction = state_->surface_states_by_region.end();
+            for (auto it = state_->surface_states_by_region.begin();
+                it != state_->surface_states_by_region.end(); ++it) {
+                if (it->first == surface_region_key) continue;
+                if (eviction == state_->surface_states_by_region.end() ||
+                    it->second.last_world_ticks < eviction->second.last_world_ticks ||
+                    (it->second.last_world_ticks == eviction->second.last_world_ticks &&
+                     it->first < eviction->first)) {
+                    eviction = it;
+                }
+            }
+            if (eviction != state_->surface_states_by_region.end()) {
+                state_->surface_states_by_region.erase(eviction);
+            }
+        }
+        state_->last_reality_matrix = reality_matrix;
+        celestial = reality_matrix.celestial;
+        weather_frame = reality_matrix.weather;
+        moonlight = reality_matrix.moonlight;
+    }
     state_->last_moonlight = moonlight;
 
     // Clouds follow the effective weather only. An authored sky panorama never
@@ -4950,6 +5090,8 @@ bool RuntimeSceneRenderer::render_legacy(
         detail::runtime_screen_space_diffuse_gi_needed_for(*this);
 
     auto atmosphere = runtime_atmosphere_frame(authored_lights);
+    atmosphere.polarizer_angle_radians = state_->sky_polarizer_angle_radians;
+    atmosphere.polarizer_strength = state_->sky_polarizer_strength;
     const RuntimeCloudWeatherSettings weather_cloud_settings =
         runtime_cloud_settings_from_weather_state(weather_frame.state);
     // Integrate wind over WorldClock deltas so wind changes never teleport
@@ -4988,14 +5130,46 @@ bool RuntimeSceneRenderer::render_legacy(
     atmosphere.moon_color = moonlight.color;
     atmosphere.moon_direct_intensity = moonlight.direct_intensity;
     atmosphere.moon_ambient_intensity = moonlight.ambient_intensity;
+    const auto& artificial_night = state_->last_reality_matrix.night_environment;
+    atmosphere.artificial_skyglow_color = {
+        artificial_night.skyglow_color_r,
+        artificial_night.skyglow_color_g,
+        artificial_night.skyglow_color_b
+    };
+    atmosphere.artificial_skyglow_zenith_nits =
+        artificial_night.artificial_skyglow_zenith_nits;
+    atmosphere.artificial_ground_illuminance_lux =
+        artificial_night.artificial_ground_illuminance_lux;
     // The camera's resolved global environment profile may still specify aerial density.
     if (environment_profile.aerial_density_per_meter)
         atmosphere.settings.aerial_density = *environment_profile.aerial_density_per_meter;
-    atmosphere.settings.mie_strength *= 1.0F + weather_frame.haze * 0.85F;
-    atmosphere.settings.aerial_density *= 1.0F + weather_frame.haze * 2.5F;
+    const float shared_aerosol_scale = std::clamp(
+        state_->last_reality_matrix.atmosphere.turbidity / 2.0F,
+        0.25F, 4.0F
+    );
+    atmosphere.settings.mie_strength *= shared_aerosol_scale;
+    atmosphere.settings.aerial_density *= shared_aerosol_scale;
     const float camera_altitude_m = static_cast<float>(std::max(
         camera_global_position.y - static_cast<double>(atmosphere.settings.fog_base_height), 0.0
     ));
+    const auto& storm_flash = state_->last_reality_matrix.storm;
+    if (storm_flash.flash_active && storm_flash.flash_intensity > 0.001F) {
+        constexpr float assumed_lightning_cloud_base_m = 7'000.0F;
+        const float flash_elevation = std::atan2(
+            assumed_lightning_cloud_base_m - camera_altitude_m,
+            std::max(storm_flash.strike_distance_m, 50.0F)
+        );
+        const float horizontal = std::cos(flash_elevation);
+        atmosphere.lightning_flash_direction = {
+            std::sin(storm_flash.strike_bearing_radians) * horizontal,
+            std::sin(flash_elevation),
+            -std::cos(storm_flash.strike_bearing_radians) * horizontal
+        };
+        atmosphere.lightning_flash_intensity = storm_flash.flash_intensity /
+            (1.0F + storm_flash.strike_distance_m / 15'000.0F);
+    } else {
+        atmosphere.lightning_flash_intensity = 0.0F;
+    }
     if (!state_->environment.sync_procedural_sky(atmosphere, diagnostics)) {
         return false;
     }
@@ -6772,40 +6946,6 @@ bool RuntimeSceneRenderer::render_legacy(
     sky_constants.background_parameters[3] = std::sin(
         runtime_atmosphere_horizon_dip(camera_altitude_m, atmosphere.settings)
     );
-    sky_constants.celestial_moon_direction_illumination[0] = celestial.moon_direction.x;
-    sky_constants.celestial_moon_direction_illumination[1] = celestial.moon_direction.y;
-    sky_constants.celestial_moon_direction_illumination[2] = celestial.moon_direction.z;
-    sky_constants.celestial_moon_direction_illumination[3] = celestial.moon_illumination;
-    sky_constants.celestial_star_transform[0] = celestial.sin_latitude;
-    sky_constants.celestial_star_transform[1] = celestial.cos_latitude;
-    sky_constants.celestial_star_transform[2] = celestial.sin_local_sidereal;
-    sky_constants.celestial_star_transform[3] = celestial.cos_local_sidereal;
-    sky_constants.celestial_parameters[0] = celestial.moon_angular_radius_radians;
-    sky_constants.celestial_parameters[1] = celestial.star_visibility;
-    sky_constants.celestial_parameters[2] = std::max(moonlight.ambient_intensity, 0.0F);
-    sky_constants.cloud_layer_parameters[0] = cloud_shadow_frame.coverage;
-    sky_constants.cloud_layer_parameters[1] = cloud_shadow_frame.fade;
-    sky_constants.cloud_layer_parameters[2] = cloud_shadow_frame.cloud_height_m;
-    sky_constants.cloud_layer_parameters[3] = cloud_shadow_frame.noise_scale_per_metre;
-    sky_constants.cloud_animation[0] = cloud_shadow_frame.wind_offset_x_m;
-    sky_constants.cloud_animation[1] = cloud_shadow_frame.wind_offset_z_m;
-    sky_constants.cloud_animation[2] = static_cast<float>(camera_global_position.x);
-    sky_constants.cloud_animation[3] = static_cast<float>(camera_global_position.z);
-    sky_constants.cloud_camera_height[0] = static_cast<float>(camera_global_position.y);
-    sky_constants.cloud_volume_parameters[0] =
-        scene_cloud_composite_active ? 1.0F : 0.0F;
-    sky_constants.cloud_volume_parameters[1] = static_cast<float>(metrics.drawable_width);
-    sky_constants.cloud_volume_parameters[2] = static_cast<float>(metrics.drawable_height);
-    sky_constants.cloud_planet_center[0] =
-        static_cast<float>(state_->weather_planet.center_from_camera_x);
-    sky_constants.cloud_planet_center[1] =
-        static_cast<float>(state_->weather_planet.center_from_camera_y);
-    sky_constants.cloud_planet_center[2] =
-        static_cast<float>(state_->weather_planet.center_from_camera_z);
-    sky_constants.cloud_planet_center[3] = state_->weather_planet.radius_m;
-    sky_constants.cloud_planet_parameters[0] = state_->weather_planet.spherical ? 1.0F : 0.0F;
-    sky_constants.cloud_planet_parameters[1] = weather_frame.state.turbidity;
-    sky_constants.cloud_planet_parameters[2] = atmosphere_gpu.lut_enabled ? 1.0F : 0.0F;
     {
         // Physical lunar disc basis and earthshine (ADR 0064).
         const RuntimeMoonDiscFrame moon_disc = evaluate_runtime_moon_disc(celestial);
@@ -6836,6 +6976,53 @@ bool RuntimeSceneRenderer::render_legacy(
     sky_constants.optical_phenomena[1] = optical_frame.ice_crystal_coverage;
     sky_constants.optical_phenomena[2] = optical_frame.aerosol_turbidity;
     sky_constants.optical_phenomena[3] = optical_frame.solar_visibility;
+
+
+    sky_constants.night_environment[0] = atmosphere.artificial_skyglow_zenith_nits;
+    sky_constants.night_environment[1] = atmosphere.artificial_skyglow_color.x;
+    sky_constants.night_environment[2] = atmosphere.artificial_skyglow_color.y;
+    sky_constants.night_environment[3] = atmosphere.artificial_skyglow_color.z;
+    sky_constants.storm_flash[0] = atmosphere.lightning_flash_direction.x;
+    sky_constants.storm_flash[1] = atmosphere.lightning_flash_direction.y;
+    sky_constants.storm_flash[2] = atmosphere.lightning_flash_direction.z;
+    sky_constants.storm_flash[3] = atmosphere.lightning_flash_intensity;
+    sky_constants.polarization_parameters[0] = atmosphere.polarizer_angle_radians;
+    sky_constants.polarization_parameters[1] = atmosphere.polarizer_strength;
+    sky_constants.celestial_moon_direction_illumination[0] = celestial.moon_direction.x;
+    sky_constants.celestial_moon_direction_illumination[1] = celestial.moon_direction.y;
+    sky_constants.celestial_moon_direction_illumination[2] = celestial.moon_direction.z;
+    sky_constants.celestial_moon_direction_illumination[3] = celestial.moon_illumination;
+    sky_constants.celestial_star_transform[0] = celestial.sin_latitude;
+    sky_constants.celestial_star_transform[1] = celestial.cos_latitude;
+    sky_constants.celestial_star_transform[2] = celestial.sin_local_sidereal;
+    sky_constants.celestial_star_transform[3] = celestial.cos_local_sidereal;
+    sky_constants.celestial_parameters[0] =
+        state_->far_field_moon_visible ? celestial.moon_angular_radius_radians : 0.0F;
+    sky_constants.celestial_parameters[1] = celestial.star_visibility;
+    sky_constants.celestial_parameters[2] = std::max(moonlight.ambient_intensity, 0.0F);
+    sky_constants.cloud_layer_parameters[0] = cloud_shadow_frame.coverage;
+    sky_constants.cloud_layer_parameters[1] = cloud_shadow_frame.fade;
+    sky_constants.cloud_layer_parameters[2] = cloud_shadow_frame.cloud_height_m;
+    sky_constants.cloud_layer_parameters[3] = cloud_shadow_frame.noise_scale_per_metre;
+    sky_constants.cloud_animation[0] = cloud_shadow_frame.wind_offset_x_m;
+    sky_constants.cloud_animation[1] = cloud_shadow_frame.wind_offset_z_m;
+    sky_constants.cloud_animation[2] = static_cast<float>(camera_global_position.x);
+    sky_constants.cloud_animation[3] = static_cast<float>(camera_global_position.z);
+    sky_constants.cloud_camera_height[0] = static_cast<float>(camera_global_position.y);
+    sky_constants.cloud_volume_parameters[0] =
+        scene_cloud_composite_active ? 1.0F : 0.0F;
+    sky_constants.cloud_volume_parameters[1] = static_cast<float>(metrics.drawable_width);
+    sky_constants.cloud_volume_parameters[2] = static_cast<float>(metrics.drawable_height);
+    sky_constants.cloud_planet_center[0] =
+        static_cast<float>(state_->weather_planet.center_from_camera_x);
+    sky_constants.cloud_planet_center[1] =
+        static_cast<float>(state_->weather_planet.center_from_camera_y);
+    sky_constants.cloud_planet_center[2] =
+        static_cast<float>(state_->weather_planet.center_from_camera_z);
+    sky_constants.cloud_planet_center[3] = state_->weather_planet.radius_m;
+    sky_constants.cloud_planet_parameters[0] = state_->weather_planet.spherical ? 1.0F : 0.0F;
+    sky_constants.cloud_planet_parameters[1] = weather_frame.state.turbidity;
+    sky_constants.cloud_planet_parameters[2] = atmosphere_gpu.lut_enabled ? 1.0F : 0.0F;
     if (!state_->sky_constants->write(0U, std::as_bytes(std::span{&sky_constants, 1}))) {
         set_diagnostics(diagnostics, "VICE Runtime could not update sky/atmosphere constants.");
         return false;
@@ -6895,7 +7082,7 @@ bool RuntimeSceneRenderer::render_legacy(
         const float limiting_mag = star_limiting_magnitude(
             celestial.star_visibility,
             moonlight.ambient_intensity,
-            1.0F,
+            state_->last_reality_matrix.night_environment.estimated_bortle_class,
             low_tier
         );
         const std::uint32_t visible_stars = static_cast<std::uint32_t>(
@@ -6913,6 +7100,9 @@ bool RuntimeSceneRenderer::render_legacy(
                 )
             );
             const float lunar_dim = 1.0F / (1.0F + std::max(moonlight.ambient_intensity, 0.0F) * 280.0F);
+            const float lightning_star_wash = storm_flash.flash_active
+                ? std::clamp(1.0F - 0.90F * storm_flash.flash_intensity, 0.05F, 1.0F)
+                : 1.0F;
             detail::StarFieldConstants star_constants{};
             star_constants.camera_forward_tan_half_fov[0] = runtime_camera.forward.x;
             star_constants.camera_forward_tan_half_fov[1] = runtime_camera.forward.y;
@@ -6937,7 +7127,7 @@ bool RuntimeSceneRenderer::render_legacy(
             star_constants.viewport_and_limits[3] = celestial.star_visibility;
             star_constants.scintillation_and_scale[0] = sim_seconds;
             star_constants.scintillation_and_scale[1] = low_tier ? 0.0F : 1.0F;
-            star_constants.scintillation_and_scale[2] = lunar_dim;
+            star_constants.scintillation_and_scale[2] = lunar_dim * lightning_star_wash;
             star_constants.scintillation_and_scale[3] = 0.045F;
             star_constants.cloud_layer_parameters[0] = sky_constants.cloud_layer_parameters[0];
             star_constants.cloud_layer_parameters[1] = sky_constants.cloud_layer_parameters[1];
