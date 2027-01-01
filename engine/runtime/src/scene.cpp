@@ -231,7 +231,7 @@ void runtime_screen_space_reflections_begin_frame(RuntimeSceneRenderer& renderer
             state_->gpu_pbr_frame.get(), \
             state_->shadow_maps[0].get(), \
             runtime_camera, \
-            std::span<const RuntimeLight>{authored_lights}, \
+            std::span<const RuntimeLight>{runtime_lights}, \
             jitter.x_ndc, \
             jitter.y_ndc, \
             metrics, \

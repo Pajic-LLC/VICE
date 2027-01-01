@@ -564,7 +564,7 @@ if(VICE_BUILD_TOOLS)
   add_test(NAME vice_runtime_zero_environment_night_sky_tests COMMAND vice_runtime_zero_environment_night_sky_tests)
 
   add_executable(vice_runtime_celestial_shadow_tests runtime_celestial_shadow_tests.cpp)
-  target_link_libraries(vice_runtime_celestial_shadow_tests PRIVATE VICE::Runtime)
+  target_link_libraries(vice_runtime_celestial_shadow_tests PRIVATE VICE::Runtime VICE::MeshCooker)
   target_compile_features(vice_runtime_celestial_shadow_tests PRIVATE cxx_std_23)
   vice_enable_warnings(vice_runtime_celestial_shadow_tests)
   add_test(NAME vice_runtime_celestial_shadow_tests COMMAND vice_runtime_celestial_shadow_tests)
