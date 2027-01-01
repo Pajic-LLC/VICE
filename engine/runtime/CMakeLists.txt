@@ -52,6 +52,7 @@ add_library(
     src/water_surface_renderer.cpp
     src/water_buoyancy.cpp
     src/vegetation_response.cpp
+    src/foliage_renderer.cpp
     src/celestial_lod.cpp
     src/atmospheric_polarization.cpp
     src/lunar_terrain.cpp
