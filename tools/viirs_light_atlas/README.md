@@ -9,7 +9,7 @@ Recommended input: Earth Observation Group (EOG), Payne Institute, Annual VIIRS 
 - https://eogdata.mines.edu/products/vnl/
 - https://eogdata.mines.edu/nighttime_light/annual/v20
 
-Use the annual `average-masked` or `median-masked` layer where available to suppress non-light background. Keep the source product's attribution and version with the generated content.
+Use the annual `average-masked` or `median-masked` layer where available to suppress non-light background. The VNL V2 product provides average/median masked and unmasked radiance, cloud-free coverage and coverage bands. Keep the source product's year/version and EOG attribution with the generated content.
 
 ## Build
 
@@ -23,7 +23,7 @@ python3 tools/viirs_light_atlas/build_atlas.py input_global_vnl.tif generated/vi
 
 Dependencies: Python 3, NumPy and Rasterio.
 
-The tool downsamples the selected GeoTIFF band to a 0.25-degree analysis grid, selects spatially separated high-radiance cells, and emits at most 4096 C++ aggregate initializers compatible with `RuntimeArtificialLightSource`. Set `--band` to the band containing the chosen masked radiance variable (verify the band order with `gdalinfo`). It converts VIIRS broadband radiance to approximate photopic luminance/illuminance using a documented 555-nm efficacy assumption and assigns a warm-white default spectrum. These are rendering inputs, not a scientific skyglow inversion.
+The tool downsamples the selected GeoTIFF band to a 0.25-degree analysis grid, selects spatially separated high-radiance cells, and emits at most 4096 C++ aggregate initializers compatible with `RuntimeArtificialLightSource`. EOG's documented VNL V2 coverage is 180W–180E and 75N–65S; regions beyond that coverage receive no generated light sources. Set `--band` to the band containing the chosen masked radiance variable (verify the band order with `gdalinfo`). It converts VIIRS broadband radiance to approximate photopic luminance/illuminance using a documented 555-nm efficacy assumption and assigns a warm-white default spectrum. These are rendering inputs, not a scientific skyglow inversion.
 
 ## Integration
 
