@@ -111,6 +111,112 @@ bool runtime_reality_matrix_input_valid(
         true;
 }
 
+void advance_runtime_surface_state(
+    RuntimeSurfaceStateIntegrator& integrator,
+    const std::uint64_t world_ticks,
+    const RuntimeWeatherSimState& meteorology,
+    RuntimeSurfaceEnvironmentFrame& surface
+) noexcept {
+    if (!runtime_weather_state_valid(meteorology.weather) ||
+        !std::isfinite(meteorology.temperature_c) ||
+        !std::isfinite(meteorology.relative_humidity) ||
+        !std::isfinite(meteorology.surface_wetness)) {
+        return;
+    }
+
+    if (!integrator.initialized || world_ticks < integrator.last_world_ticks) {
+        integrator.reset();
+        integrator.initialized = true;
+        integrator.last_world_ticks = world_ticks;
+    } else {
+        const std::uint64_t delta_ticks = world_ticks - integrator.last_world_ticks;
+        const double delta_seconds = static_cast<double>(delta_ticks) /
+            static_cast<double>(world::world_ticks_per_second);
+        if (delta_seconds > 0.0) {
+            const double hours = delta_seconds / 3'600.0;
+            const double precipitation = std::max(
+                static_cast<double>(meteorology.weather.precipitation_mm_h), 0.0
+            );
+            const double humidity = std::clamp(
+                static_cast<double>(meteorology.relative_humidity), 0.0, 1.0
+            );
+            const double wetness = std::clamp(
+                static_cast<double>(meteorology.surface_wetness), 0.0, 1.0
+            );
+            const double soil_target = std::clamp(
+                0.12 + 0.62 * wetness + 0.18 * humidity, 0.05, 0.98
+            );
+            const double soil_time_constant_seconds =
+                precipitation > 0.1 ? 5'400.0 : 64'800.0;
+            const double soil_blend = 1.0 - std::exp(
+                -delta_seconds / soil_time_constant_seconds
+            );
+            integrator.soil_moisture = static_cast<float>(std::clamp(
+                std::lerp(static_cast<double>(integrator.soil_moisture),
+                    soil_target, soil_blend), 0.0, 1.0
+            ));
+
+            const double canopy_target = std::clamp(
+                static_cast<double>(surface.canopy_wetness), 0.0, 1.0
+            );
+            const double canopy_time_constant_seconds =
+                canopy_target > integrator.canopy_wetness ? 180.0 : 2'400.0;
+            const double canopy_blend = 1.0 - std::exp(
+                -delta_seconds / canopy_time_constant_seconds
+            );
+            integrator.canopy_wetness = static_cast<float>(std::clamp(
+                std::lerp(static_cast<double>(integrator.canopy_wetness),
+                    canopy_target, canopy_blend), 0.0, 1.0
+            ));
+
+            const double temperature = static_cast<double>(meteorology.temperature_c);
+            const double snowfall = std::max(
+                static_cast<double>(surface.snowfall_mm_h), 0.0
+            );
+            const double melt_rate = std::max(temperature, 0.0) * 0.12;
+            const double snow_delta = (snowfall - melt_rate) * hours;
+            integrator.snow_water_equivalent_mm = static_cast<float>(std::clamp(
+                static_cast<double>(integrator.snow_water_equivalent_mm) + snow_delta,
+                0.0, 2'000.0
+            ));
+
+            const double runoff = std::max(
+                static_cast<double>(surface.runoff_mm_h), 0.0
+            );
+            const double inflow = runoff * hours;
+            const double drainage = static_cast<double>(integrator.standing_water_mm) *
+                (1.0 - std::exp(-delta_seconds / 10'800.0));
+            integrator.standing_water_mm = static_cast<float>(std::clamp(
+                static_cast<double>(integrator.standing_water_mm) + inflow - drainage,
+                0.0, 10'000.0
+            ));
+            integrator.last_world_ticks = world_ticks;
+        }
+    }
+
+    const float humidity = std::clamp(meteorology.relative_humidity, 0.0F, 1.0F);
+    const float heat_stress = smoothstep(29.0F, 43.0F, meteorology.temperature_c) *
+        (1.0F - humidity) * (1.0F - integrator.soil_moisture);
+    surface.soil_moisture = integrator.soil_moisture;
+    surface.canopy_wetness = integrator.canopy_wetness;
+    surface.snow_water_equivalent_mm = integrator.snow_water_equivalent_mm;
+    surface.snow_cover_potential = smoothstep(
+        2.0F, 50.0F, integrator.snow_water_equivalent_mm
+    );
+    surface.standing_water_mm = integrator.standing_water_mm;
+    surface.vegetation_heat_stress = heat_stress;
+    surface.vegetation_moisture = std::clamp(
+        0.18F + 0.62F * integrator.soil_moisture +
+        0.12F * humidity - 0.22F * heat_stress,
+        0.0F, 1.0F
+    );
+    surface.flood_potential = std::clamp(
+        integrator.standing_water_mm / 100.0F +
+            0.25F * surface.flood_potential,
+        0.0F, 1.0F
+    );
+}
+
 RuntimeRealityMatrixFrame evaluate_runtime_reality_matrix(
     const RuntimeRealityMatrixInput& input
 ) noexcept {
