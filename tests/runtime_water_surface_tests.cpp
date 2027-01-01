@@ -1,4 +1,7 @@
 #include <vice/runtime/water_surface.hpp>
+#include <vice/runtime/water_buoyancy.hpp>
+#include <vice/runtime/vegetation_response.hpp>
+#include <vice/runtime/water_surface_renderer.hpp>
 
 #include <cmath>
 #include <iostream>
@@ -31,6 +34,80 @@ int main() {
     sea.significant_wave_height_m = 2.4F;
     sea.dominant_wave_period_s = 8.5F;
     sea.wave_direction_degrees = 34.0F;
+
+    // Water buoyancy consumes the published frame and produces bounded, repeatable impulses.
+    RuntimeRealityMatrixFrame calm_frame{};
+    calm_frame.valid = true;
+    calm_frame.unix_seconds = 1'000.0;
+    RuntimeWaterBuoyancyBodyDesc hull;
+    hull.displaced_volume_m3 = 1.2F;
+    hull.half_height_m = 0.5F;
+    hull.drag_area_m2 = 2.0F;
+    RuntimeWaterBuoyancyBodySnapshot hull_state;
+    hull_state.world_position = {100.0, -0.25, 200.0};
+    hull_state.mass_kg = 450.0F;
+    hull_state.linear_velocity_m_s = {3.0F, 0.0F, 0.0F};
+    RuntimeWaterBuoyancySettings buoyancy_settings;
+    const auto buoyant = evaluate_runtime_water_buoyancy(
+        hull_state, hull, buoyancy_settings, calm_frame, 0.0, 1.0F / 60.0F
+    );
+    CHECK(buoyant.valid);
+    CHECK(buoyant.submerged_fraction > 0.0F && buoyant.submerged_fraction < 1.0F);
+    CHECK(buoyant.buoyancy_force_newtons > 0.0F);
+    CHECK(buoyant.impulse_newton_seconds.y > 0.0F);
+    CHECK(buoyant.impulse_newton_seconds.x < 0.0F);
+    hull_state.world_position.y = 3.0;
+    const auto above_water = evaluate_runtime_water_buoyancy(
+        hull_state, hull, buoyancy_settings, calm_frame, 0.0, 1.0F / 60.0F
+    );
+    CHECK(above_water.valid);
+    CHECK(above_water.submerged_fraction == 0.0F);
+    CHECK(above_water.buoyancy_force_newtons == 0.0F);
+    CHECK(above_water.impulse_newton_seconds.y == 0.0F);
+    hull_state.world_position.y = -0.5;
+    hull_state.linear_velocity_m_s = {};
+    const auto fully_submerged = evaluate_runtime_water_buoyancy(
+        hull_state, hull, buoyancy_settings, calm_frame, 0.0, 1.0F / 60.0F
+    );
+    CHECK(fully_submerged.valid);
+    CHECK(fully_submerged.submerged_fraction == 1.0F);
+
+    // Vegetation response uses the same meteorology/surface state as terrain and water.
+    RuntimeRealityMatrixFrame foliage_frame{};
+    foliage_frame.valid = true;
+    foliage_frame.meteorology.temperature_c = -3.0F;
+    foliage_frame.meteorology.weather.layers[0].coverage = 1.0F;
+    foliage_frame.meteorology.weather.layers[0].density = 1.0F;
+    foliage_frame.meteorology.weather.layers[0].wind_x_m_s = 12.0F;
+    foliage_frame.meteorology.weather.layers[0].wind_z_m_s = 5.0F;
+    foliage_frame.surface.vegetation_moisture = 0.72F;
+    foliage_frame.surface.vegetation_heat_stress = 0.15F;
+    foliage_frame.surface.canopy_wetness = 0.8F;
+    foliage_frame.surface.snow_water_equivalent_mm = 14.0F;
+    foliage_frame.storm.convective_intensity = 0.6F;
+    const auto foliage = evaluate_runtime_vegetation_response(
+        foliage_frame, RuntimeVegetationSpeciesSettings{}
+    );
+    CHECK(foliage.wind_speed_m_s > 10.0F);
+    CHECK(foliage.bend_angle_radians > 0.0F);
+    CHECK(foliage.canopy_wetness > 0.0F);
+    CHECK(foliage.snow_load_kg_m2 > 0.0F);
+    CHECK(foliage.frost_coverage > 0.0F);
+    const auto foliage_tip = deform_runtime_vegetation_vertex(
+        {0.0F, 2.0F, 0.0F}, {0.0F, 0.0F, 1.0F}, 2.0F, foliage
+    );
+    CHECK(std::isfinite(foliage_tip.position.x));
+    CHECK(std::isfinite(foliage_tip.position.y));
+    CHECK(std::isfinite(foliage_tip.normal.z));
+    CHECK(std::abs(foliage_tip.position.x) + std::abs(foliage_tip.position.z) > 1.0e-4F);
+
+    // Water renderer exposes a valid vertex layout and bounded tessellation settings.
+    CHECK(render::is_valid(runtime_water_surface_vertex_layout()));
+    RuntimeWaterSurfaceRenderer water_renderer{16U};
+    CHECK(water_renderer.valid());
+    CHECK(water_renderer.grid_resolution() == 16U);
+    RuntimeWaterSurfaceRenderer invalid_water_renderer{4U};
+    CHECK(!invalid_water_renderer.valid());
     const auto a = evaluate_runtime_water_surface(sea, settings, 1'250.0, -820.0, 12'345.0);
     const auto repeat = evaluate_runtime_water_surface(sea, settings, 1'250.0, -820.0, 12'345.0);
     RuntimeRealityMatrixFrame published_frame{};
