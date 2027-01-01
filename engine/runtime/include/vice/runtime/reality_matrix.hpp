@@ -77,6 +77,7 @@ struct RuntimeSurfaceEnvironmentFrame {
     float runoff_mm_h = 0.0F;
     float standing_water_mm = 0.0F;
     float flood_potential = 0.0F;
+    float astronomical_tide_height_m = 0.0F;
     float significant_wave_height_m = 0.0F;
     float dominant_wave_period_s = 0.0F;
     float wave_direction_degrees = 0.0F;
