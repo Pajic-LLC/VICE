@@ -14,6 +14,7 @@
 #include <vice/runtime/directional_shadow.hpp>
 #include <vice/runtime/material_cache_telemetry.hpp>
 #include <vice/runtime/planetary_terrain_renderer.hpp>
+#include <vice/runtime/water_surface_renderer.hpp>
 #include <vice/runtime/render_resolution.hpp>
 #include <vice/runtime/sun_shadow.hpp>
 #include <vice/runtime/ray_diffuse_gi_settings.hpp>
@@ -571,6 +572,15 @@ public:
         std::string* diagnostics = nullptr
     );
     void clear_planetary_terrain() noexcept;
+
+    // Draw a Reality Matrix-driven water patch after opaque forward geometry in
+    // the HDR pass. Refresh camera position/orientation each frame; patch and
+    // wave settings may remain unchanged. clear_water_surface() disables it.
+    [[nodiscard]] bool set_water_surface(
+        RuntimeWaterSurfaceRenderDesc desc,
+        std::string* diagnostics = nullptr
+    );
+    void clear_water_surface() noexcept;
 
     [[nodiscard]] bool set_resource_budgets(
         RuntimeRenderResourceBudgets budgets,
