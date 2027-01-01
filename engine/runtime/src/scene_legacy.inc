@@ -2591,6 +2591,7 @@ struct RuntimeSceneRenderer::State {
     const RuntimeEnvironmentDebugController* environment_debug = nullptr;
     RuntimeMoonlightFrame last_moonlight{};
     RuntimeRealityMatrixFrame last_reality_matrix{};
+    RuntimeSurfaceStateIntegrator surface_state{};
     std::vector<RuntimeArtificialLightSource> artificial_light_sources{};
     RuntimeEnvironmentDebugSnapshot last_environment_snapshot{};
     struct MeshGpu {
@@ -4875,9 +4876,15 @@ bool RuntimeSceneRenderer::render_legacy(
     reality_input.celestial_override = celestial;
     reality_input.meteorology_override = resolved_meteorology;
     reality_input.weather_state_override = weather_frame.state;
-    const RuntimeRealityMatrixFrame reality_matrix =
+    RuntimeRealityMatrixFrame reality_matrix =
         evaluate_runtime_reality_matrix(reality_input);
     if (reality_matrix.valid) {
+        advance_runtime_surface_state(
+            state_->surface_state,
+            world.world_clock().ticks,
+            reality_matrix.meteorology,
+            reality_matrix.surface
+        );
         state_->last_reality_matrix = reality_matrix;
         celestial = reality_matrix.celestial;
         weather_frame = reality_matrix.weather;
