@@ -60,6 +60,24 @@ bool runtime_reality_matrix_input_valid(
         input.observer_altitude_m >= -1'000.0F &&
         input.observer_altitude_m <= 1.0e7F &&
         input.quality <= RenderQualityTier::ultra &&
+        (!input.weather_state_override ||
+            runtime_weather_state_valid(*input.weather_state_override)) &&
+        (!input.meteorology_override ||
+            (runtime_weather_state_valid(input.meteorology_override->weather) &&
+             std::isfinite(input.meteorology_override->temperature_c) &&
+             std::isfinite(input.meteorology_override->relative_humidity) &&
+             std::isfinite(input.meteorology_override->pressure_hpa) &&
+             std::isfinite(input.meteorology_override->wind_speed_m_s) &&
+             std::isfinite(input.meteorology_override->wind_direction_deg) &&
+             std::isfinite(input.meteorology_override->visibility_m) &&
+             std::isfinite(input.meteorology_override->surface_wetness))) &&
+        (!input.celestial_override ||
+            (std::isfinite(input.celestial_override->sun_direction.x) &&
+             std::isfinite(input.celestial_override->sun_direction.y) &&
+             std::isfinite(input.celestial_override->sun_direction.z) &&
+             std::isfinite(input.celestial_override->moon_direction.x) &&
+             std::isfinite(input.celestial_override->moon_direction.y) &&
+             std::isfinite(input.celestial_override->moon_direction.z))) &&
         input.artificial_light_sources.size() <= 4'096U &&
         std::all_of(input.artificial_light_sources.begin(),
             input.artificial_light_sources.end(), [](const RuntimeArtificialLightSource& source) {
@@ -112,17 +130,19 @@ RuntimeRealityMatrixFrame evaluate_runtime_reality_matrix(
 
     // Astronomy, meteorology and all downstream derived quantities share the
     // exact same clock tick and observer settings.
-    frame.celestial = evaluate_runtime_celestial_frame(
-        input.clock.ticks, astronomy, observer_altitude
-    );
-    frame.meteorology = evaluate_runtime_weather_sim(
-        input.clock.ticks, astronomy, weather_settings
-    );
+    frame.celestial = input.celestial_override
+        ? *input.celestial_override
+        : evaluate_runtime_celestial_frame(input.clock.ticks, astronomy, observer_altitude);
+    frame.meteorology = input.meteorology_override
+        ? *input.meteorology_override
+        : evaluate_runtime_weather_sim(input.clock.ticks, astronomy, weather_settings);
     frame.planets = evaluate_runtime_planets(frame.celestial);
 
+    const RuntimeWeatherState& resolved_weather = input.weather_state_override
+        ? *input.weather_state_override : frame.meteorology.weather;
     const RuntimeWeatherTransition steady_weather{
-        .from = frame.meteorology.weather,
-        .to = frame.meteorology.weather,
+        .from = resolved_weather,
+        .to = resolved_weather,
         .start_ticks = input.clock.ticks,
         .duration_ticks = 0U,
         .enabled = false,
