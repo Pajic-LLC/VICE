@@ -118,6 +118,7 @@ struct RuntimeFoliageRenderDesc {
 struct RuntimeFoliageRendererSettings {
     std::uint32_t maximum_vertices = 131072U;
     std::uint32_t maximum_indices = 393216U;
+    std::uint32_t maximum_instances = 65536U;
 };
 
 struct RuntimeFoliageRenderResult {
@@ -132,11 +133,13 @@ struct RuntimeFoliageRenderResult {
 };
 
 [[nodiscard]] render::VertexBufferLayoutDesc runtime_foliage_vertex_layout() noexcept;
+[[nodiscard]] render::VertexBufferLayoutDesc runtime_foliage_instance_layout() noexcept;
 [[nodiscard]] render::VertexBufferLayoutDesc runtime_foliage_motion_vertex_layout() noexcept;
 
-// Indexed opaque, two-sided geometric foliage. Input meshes are expanded into a
-// frame-local stream so Reality Matrix wind, canopy wetness, frost and snow all
-// deform the visible vertices. No alpha-card fallback is used.
+// Indexed opaque, two-sided geometric foliage. The HDR path uploads one shared
+// mesh plus a per-instance transform/weather stream and deforms instances in the
+// vertex shader. Motion vectors retain the CPU reference expansion path so
+// current/previous Reality Matrix deformation stays deterministic.
 class RuntimeFoliageRenderer final {
 public:
     explicit RuntimeFoliageRenderer(RuntimeFoliageRendererSettings settings = {});
