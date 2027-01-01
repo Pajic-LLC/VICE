@@ -6238,10 +6238,16 @@ bool RuntimeSceneRenderer::render_legacy(
         }
     }
 
-    // If no directional cascades are active this frame, point-shadow faces
-    // still performed the one-time refresh needed to remove previously submitted
-    // foliage. Release the cache-dirty latch after that refresh.
-    if (!shadow_view.has_value() && !state_->foliage_submission.has_value()) {
+    // If directional shadows are inactive, invalidate their cached snapshot
+    // before releasing the foliage latch. Point faces that were present have
+    // already been redrawn above; invalidate absent slots for a future light.
+    if (!shadow_view.has_value() && !state_->foliage_submission.has_value() &&
+        state_->foliage_shadow_cache_active) {
+        state_->directional_shadow_snapshot.valid.fill(false);
+        for (std::size_t light_slot = 0U; light_slot < point_shadow_views.size(); ++light_slot) {
+            if (point_shadow_views[light_slot].has_value()) continue;
+            for (auto& face : state_->point_history[light_slot]) face.valid = false;
+        }
         state_->foliage_shadow_cache_active = false;
     }
 
