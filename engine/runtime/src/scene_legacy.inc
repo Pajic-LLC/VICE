@@ -6495,6 +6495,12 @@ bool RuntimeSceneRenderer::render_legacy(
             .clip_from_world = submission.clip_from_world,
             .previous_clip_from_world = submission.previous_clip_from_world,
             .camera_position_world = submission.camera_position_world,
+            .camera_forward_world = runtime_camera.forward,
+            .camera_up_world = runtime_camera.up,
+            .camera_vertical_fov_radians = runtime_camera.camera.vertical_fov_radians,
+            .camera_aspect_ratio = runtime_camera.aspect_ratio,
+            .camera_near_plane_m = runtime_camera.camera.near_plane,
+            .camera_far_plane_m = runtime_camera.camera.far_plane,
             .material = submission.material,
         };
     };
