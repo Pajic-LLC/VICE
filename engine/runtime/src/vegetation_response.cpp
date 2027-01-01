@@ -77,32 +77,23 @@ RuntimeVegetationResponse evaluate_runtime_vegetation_response(
         !std::isfinite(reality.surface.vegetation_moisture) ||
         !std::isfinite(reality.surface.vegetation_heat_stress) ||
         !std::isfinite(reality.surface.canopy_wetness) ||
-        !std::isfinite(reality.surface.snow_water_equivalent_mm)) {
+        !std::isfinite(reality.surface.snow_water_equivalent_mm) ||
+        !std::isfinite(reality.meteorology.wind_speed_m_s) ||
+        !std::isfinite(reality.meteorology.wind_direction_deg) ||
+        !std::isfinite(reality.storm.convective_intensity)) {
         return result;
     }
 
-    math::Vec3 weighted_wind{};
-    float total_weight = 0.0F;
-    for (const auto& layer : reality.meteorology.weather.layers) {
-        const float weight = clamp01(layer.coverage) * clamp01(layer.density);
-        if (!std::isfinite(layer.wind_x_m_s) || !std::isfinite(layer.wind_y_m_s) ||
-            !std::isfinite(layer.wind_z_m_s)) continue;
-        weighted_wind.x += layer.wind_x_m_s * weight;
-        weighted_wind.y += layer.wind_y_m_s * weight;
-        weighted_wind.z += layer.wind_z_m_s * weight;
-        total_weight += weight;
-    }
-    if (total_weight > 1.0e-4F) {
-        weighted_wind.x /= total_weight;
-        weighted_wind.y /= total_weight;
-        weighted_wind.z /= total_weight;
-    } else if (!reality.meteorology.weather.layers.empty()) {
-        const auto& fallback = reality.meteorology.weather.layers.front();
-        weighted_wind = {fallback.wind_x_m_s, fallback.wind_y_m_s, fallback.wind_z_m_s};
-    }
-    const math::Vec3 horizontal_wind{weighted_wind.x, 0.0F, weighted_wind.z};
-    const float wind_speed = std::sqrt(std::max(math::dot(horizontal_wind, horizontal_wind), 0.0F));
-    if (!std::isfinite(wind_speed)) return result;
+    // RuntimeWeatherSimState wind is the surface wind, unlike cloud-layer
+    // vectors which intentionally include altitude-dependent shear aloft.
+    constexpr float degrees_to_radians = 0.017453292519943295F;
+    const float wind_speed = std::clamp(reality.meteorology.wind_speed_m_s, 0.0F, 60.0F);
+    const float wind_direction = reality.meteorology.wind_direction_deg * degrees_to_radians;
+    const math::Vec3 horizontal_wind{
+        std::cos(wind_direction) * wind_speed,
+        0.0F,
+        std::sin(wind_direction) * wind_speed,
+    };
     result.wind_speed_m_s = wind_speed;
     result.wind_direction_world = normalize_or_x(horizontal_wind);
 
