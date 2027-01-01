@@ -1,6 +1,7 @@
 #pragma once
 
 #include <vice/runtime/astronomy.hpp>
+#include <vice/runtime/night_sky.hpp>
 #include <vice/runtime/planets.hpp>
 #include <vice/runtime/weather.hpp>
 #include <vice/runtime/weather_sim.hpp>
@@ -155,6 +156,15 @@ struct RuntimeEnvironmentDebugSnapshot {
 
     // Naked-eye planets (Mercury..Saturn) from the JPL approximate ephemeris (ADR 0061).
     std::array<RuntimeEnvironmentDebugPlanet, solar_system_planet_count> planets{};
+
+    // Milky Way and airglow (ADR 0062).
+    float galactic_center_altitude_degrees = 0.0F;
+    float galactic_center_azimuth_degrees = 0.0F;
+    float milky_way_factor = 0.0F;
+    float milky_way_core_radiance = 0.0F;
+    float airglow_zenith_mag = 22.0F;
+    float airglow_zenith_radiance = 0.0F;
+    float zenith_sky_mag = 22.0F;
 };
 
 struct RuntimeEnvironmentDebugEvaluation {

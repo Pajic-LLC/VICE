@@ -808,6 +808,19 @@ RuntimeEnvironmentDebugEvaluation RuntimeEnvironmentDebugController::evaluate(
             };
         }
     }
+    {
+        const RuntimeGalacticHorizontal gc = evaluate_galactic_center(eval.celestial);
+        eval.snapshot.galactic_center_altitude_degrees = gc.altitude_degrees;
+        eval.snapshot.galactic_center_azimuth_degrees = gc.azimuth_degrees;
+        const RuntimeNightSkyBrightness night_sky = evaluate_night_sky_brightness(
+            eval.celestial, eval.moonlight.ambient_intensity
+        );
+        eval.snapshot.milky_way_factor = night_sky.milky_way_factor;
+        eval.snapshot.milky_way_core_radiance = night_sky.milky_way_core_radiance;
+        eval.snapshot.airglow_zenith_mag = night_sky.airglow_zenith_mag;
+        eval.snapshot.airglow_zenith_radiance = night_sky.airglow_zenith_radiance;
+        eval.snapshot.zenith_sky_mag = night_sky.zenith_sky_mag;
+    }
     return eval;
 }
 
@@ -1317,7 +1330,16 @@ std::string serialize_environment_debug_snapshot_json(
                 << ",\"dec_deg\":" << planet.dec_degrees << "}";
         }
     }
-    out << "]}";
+    out << "]";
+    out << ",\"milky_way\":{\"galactic_center_alt_deg\":" << std::setprecision(2) << s.galactic_center_altitude_degrees
+        << ",\"galactic_center_az_deg\":" << s.galactic_center_azimuth_degrees
+        << ",\"core_surface_brightness_mag_arcsec2\":" << std::setprecision(2) << milky_way_core_surface_brightness
+        << ",\"visibility\":" << std::setprecision(4) << s.milky_way_factor
+        << ",\"core_radiance\":" << std::setprecision(8) << s.milky_way_core_radiance << "}";
+    out << ",\"airglow\":{\"zenith_mag_arcsec2\":" << std::setprecision(3) << s.airglow_zenith_mag
+        << ",\"zenith_radiance\":" << std::setprecision(8) << s.airglow_zenith_radiance
+        << ",\"zenith_sky_brightness_mag_arcsec2\":" << std::setprecision(3) << s.zenith_sky_mag << "}";
+    out << "}";
     return out.str();
 }
 
