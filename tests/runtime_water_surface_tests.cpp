@@ -18,6 +18,14 @@ int main() {
     CHECK(std::abs(tidal.height_m - 0.4F) < 1.0e-6F);
     calm.astronomical_tide_height_m = 0.0F;
     CHECK(flat.normal_x == 0.0F && flat.normal_y == 1.0F && flat.normal_z == 0.0F);
+    RuntimeWaterSurfaceSettings calm_current = settings;
+    calm_current.current_x_m_s = 0.75F;
+    calm_current.current_z_m_s = -0.25F;
+    const auto still_current = evaluate_runtime_water_surface(
+        calm, calm_current, 120.0, -80.0, 42.0
+    );
+    CHECK(still_current.velocity_x_m_s == 0.75F);
+    CHECK(still_current.velocity_z_m_s == -0.25F);
 
     RuntimeSurfaceEnvironmentFrame sea{};
     sea.significant_wave_height_m = 2.4F;
