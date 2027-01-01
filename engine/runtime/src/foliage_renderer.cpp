@@ -2175,6 +2175,13 @@ RuntimeFoliageRenderResult RuntimeFoliageRenderer::draw_shadow(
     }
     RuntimeFoliageRenderDesc shadow_desc = desc;
     shadow_desc.clip_from_world = clip_from_world;
+    // Directional and point-light views can contain relevant casters far beyond
+    // the camera's foliage draw distance. Preserve the high/medium/low mesh
+    // transition, but do not camera-distance-cull shadow casters. The dedicated
+    // camera-depth slot keeps its normal camera LOD cutoff.
+    if (shadow_view_index != runtime_foliage_camera_depth_view_index) {
+        shadow_desc.lod_settings.low_detail_distance_m = std::numeric_limits<float>::max();
+    }
     auto batch = build_instanced_batch(reality, shadow_desc, impl_->settings);
     if (!batch) return fail(batch.diagnostics);
 
