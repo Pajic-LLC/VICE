@@ -450,7 +450,7 @@ RuntimeLunarTerrainController::RuntimeLunarTerrainController(
         settings_.terrain.gpu.maximum_resident_bytes, std::uint64_t{128ULL * 1024ULL * 1024ULL}
     );
     settings_.terrain.gpu.maximum_single_tile_bytes = std::min(
-        settings_.terrain.gpu.maximum_single_tile_bytes, 16ULL * 1024ULL * 1024ULL
+        settings_.terrain.gpu.maximum_single_tile_bytes, std::uint64_t{16ULL * 1024ULL * 1024ULL}
     );
     terrain_world_ = std::make_unique<PlanetaryTerrainWorld>(
         scheduler, device, body_, settings_.terrain
