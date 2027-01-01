@@ -1238,6 +1238,7 @@ public:
     // later CPU writes in the same command list must not mutate earlier draws.
     std::array<std::unique_ptr<render::Buffer>, render::max_frames_in_flight> visible_vertices{};
     std::array<std::unique_ptr<render::Buffer>, render::max_frames_in_flight> instance_data{};
+    std::array<std::unique_ptr<render::Buffer>, render::max_frames_in_flight> instance_data_upload{};
     std::array<std::unique_ptr<render::Buffer>, render::max_frames_in_flight> motion_vertices{};
     std::array<std::unique_ptr<render::Buffer>, render::max_frames_in_flight> motion_indices{};
     std::array<std::unique_ptr<render::Buffer>, render::max_frames_in_flight> indices{};
@@ -1249,6 +1250,7 @@ public:
     std::array<std::unique_ptr<render::Buffer>, render::max_frames_in_flight> shadow_indices{};
     std::array<std::unique_ptr<render::Buffer>, render::max_frames_in_flight> culled_instances{};
     std::array<std::unique_ptr<render::Buffer>, render::max_frames_in_flight> lod_counts{};
+    std::array<std::unique_ptr<render::Buffer>, render::max_frames_in_flight> lod_counts_upload{};
     std::array<std::unique_ptr<render::Buffer>, render::max_frames_in_flight> indirect_arguments{};
     std::array<std::uint32_t, render::max_frames_in_flight> prepared_instance_counts{};
     std::array<std::array<std::uint32_t, 3U>, render::max_frames_in_flight> prepared_index_counts{};
@@ -1432,9 +1434,15 @@ bool RuntimeFoliageRenderer::initialize(
     };
     const render::BufferDesc instance_desc{
         .size = static_cast<std::uint64_t>(impl_->settings.maximum_instances) * sizeof(FoliageGpuInstance),
-        .usage = render::BufferUsage::vertex | render::BufferUsage::storage,
+        .usage = render::BufferUsage::storage | render::BufferUsage::copy_destination,
+        .memory = render::MemoryLocation::gpu_only,
+        .debug_name = "VICE GPU foliage source instance data",
+    };
+    const render::BufferDesc instance_upload_desc{
+        .size = static_cast<std::uint64_t>(impl_->settings.maximum_instances) * sizeof(FoliageGpuInstance),
+        .usage = render::BufferUsage::copy_source,
         .memory = render::MemoryLocation::cpu_to_gpu,
-        .debug_name = "VICE frame-local foliage source instance data",
+        .debug_name = "VICE CPU foliage source instance staging",
     };
     const render::BufferDesc shadow_visible_desc{
         .size = static_cast<std::uint64_t>(impl_->settings.maximum_vertices) * sizeof(FoliageGpuVertex),
@@ -1463,8 +1471,14 @@ bool RuntimeFoliageRenderer::initialize(
     const render::BufferDesc lod_count_desc{
         .size = 3U * sizeof(std::uint32_t),
         .usage = render::BufferUsage::storage | render::BufferUsage::copy_destination,
-        .memory = render::MemoryLocation::cpu_to_gpu,
+        .memory = render::MemoryLocation::gpu_only,
         .debug_name = "VICE foliage GPU LOD counts",
+    };
+    const render::BufferDesc lod_count_upload_desc{
+        .size = 3U * sizeof(std::uint32_t),
+        .usage = render::BufferUsage::copy_source,
+        .memory = render::MemoryLocation::cpu_to_gpu,
+        .debug_name = "VICE foliage CPU LOD count zero staging",
     };
     const render::BufferDesc indirect_argument_desc{
         .size = 3U * sizeof(render::IndexedIndirectDrawArguments),
@@ -1511,7 +1525,8 @@ bool RuntimeFoliageRenderer::initialize(
     if (!render::is_valid(visible_desc) || !render::is_valid(instance_desc) ||
         !render::is_valid(shadow_visible_desc) || !render::is_valid(shadow_instance_desc) ||
         !render::is_valid(shadow_index_desc) || !render::is_valid(culled_instance_desc) ||
-        !render::is_valid(lod_count_desc) || !render::is_valid(indirect_argument_desc) ||
+        !render::is_valid(lod_count_desc) || !render::is_valid(lod_count_upload_desc) ||
+        !render::is_valid(instance_upload_desc) || !render::is_valid(indirect_argument_desc) ||
         !render::is_valid(motion_desc) || !render::is_valid(motion_index_desc) ||
         !render::is_valid(guide_visible_desc) || !render::is_valid(guide_instance_desc) ||
         !render::is_valid(guide_index_desc) || !render::is_valid(index_desc)) {
@@ -1521,6 +1536,7 @@ bool RuntimeFoliageRenderer::initialize(
     for (std::size_t slot = 0U; slot < render::max_frames_in_flight; ++slot) {
         impl_->visible_vertices[slot] = device.create_buffer(visible_desc);
         impl_->instance_data[slot] = device.create_buffer(instance_desc);
+        impl_->instance_data_upload[slot] = device.create_buffer(instance_upload_desc);
         impl_->motion_vertices[slot] = device.create_buffer(motion_desc);
         impl_->motion_indices[slot] = device.create_buffer(motion_index_desc);
         impl_->indices[slot] = device.create_buffer(index_desc);
@@ -1532,9 +1548,11 @@ bool RuntimeFoliageRenderer::initialize(
         impl_->shadow_indices[slot] = device.create_buffer(shadow_index_desc);
         impl_->culled_instances[slot] = device.create_buffer(culled_instance_desc);
         impl_->lod_counts[slot] = device.create_buffer(lod_count_desc);
+        impl_->lod_counts_upload[slot] = device.create_buffer(lod_count_upload_desc);
         impl_->indirect_arguments[slot] = device.create_buffer(indirect_argument_desc);
         if (impl_->visible_vertices[slot] == nullptr ||
             impl_->instance_data[slot] == nullptr ||
+            impl_->instance_data_upload[slot] == nullptr ||
             impl_->motion_vertices[slot] == nullptr || impl_->motion_indices[slot] == nullptr ||
             impl_->indices[slot] == nullptr ||
             impl_->guide_visible_vertices[slot] == nullptr ||
@@ -1544,6 +1562,7 @@ bool RuntimeFoliageRenderer::initialize(
             impl_->shadow_indices[slot] == nullptr ||
             impl_->culled_instances[slot] == nullptr ||
             impl_->lod_counts[slot] == nullptr ||
+            impl_->lod_counts_upload[slot] == nullptr ||
             impl_->indirect_arguments[slot] == nullptr) {
             return fail("Could not allocate frame-local foliage geometry buffers.");
         }
@@ -1821,8 +1840,9 @@ RuntimeFoliageRenderResult RuntimeFoliageRenderer::prepare_draw(
     }
     const std::uint32_t slot = render::frame_upload_slot();
     if (slot >= render::max_frames_in_flight || impl_->visible_vertices[slot] == nullptr ||
-        impl_->instance_data[slot] == nullptr || impl_->indices[slot] == nullptr ||
-        impl_->culled_instances[slot] == nullptr || impl_->lod_counts[slot] == nullptr ||
+        impl_->instance_data[slot] == nullptr || impl_->instance_data_upload[slot] == nullptr ||
+        impl_->indices[slot] == nullptr || impl_->culled_instances[slot] == nullptr ||
+        impl_->lod_counts[slot] == nullptr || impl_->lod_counts_upload[slot] == nullptr ||
         impl_->indirect_arguments[slot] == nullptr) {
         return fail("Foliage GPU preparation slot is outside the frame-buffered resource ring.");
     }
@@ -1896,25 +1916,32 @@ RuntimeFoliageRenderResult RuntimeFoliageRenderer::prepare_draw(
         .size = 3U * sizeof(render::IndexedIndirectDrawArguments),
         .structure_stride = sizeof(std::uint32_t),
     };
+    const auto instance_bytes =
+        std::as_bytes(std::span<const FoliageGpuInstance>{batch.instances});
+    const auto zero_count_bytes = std::as_bytes(std::span<const std::uint32_t>{zero_counts});
     if (!impl_->visible_vertices[slot]->write(
             0U, std::as_bytes(std::span<const FoliageGpuVertex>{batch.vertices})
         ) ||
-        !impl_->instance_data[slot]->write(
-            0U, std::as_bytes(std::span<const FoliageGpuInstance>{batch.instances})
-        ) ||
+        !impl_->instance_data_upload[slot]->write(0U, instance_bytes) ||
         !impl_->indices[slot]->write(
             0U, std::as_bytes(std::span<const std::uint32_t>{batch.indices})
         ) ||
-        !impl_->lod_counts[slot]->write(
-            0U, std::as_bytes(std::span<const std::uint32_t>{zero_counts})
-        ) ||
+        !impl_->lod_counts_upload[slot]->write(0U, zero_count_bytes) ||
         !impl_->cull_constants->write(
             0U, std::as_bytes(std::span<const FoliageCullConstants>{&cull, 1U})
         ) ||
         !impl_->finalize_constants->write(
             0U, std::as_bytes(std::span<const FoliageFinalizeConstants>{&finalize, 1U})
+        ) ||
+        !commands.copy_buffer(
+            *impl_->instance_data_upload[slot], 0U,
+            *impl_->instance_data[slot], 0U, instance_bytes.size()
+        ) ||
+        !commands.copy_buffer(
+            *impl_->lod_counts_upload[slot], 0U,
+            *impl_->lod_counts[slot], 0U, zero_count_bytes.size()
         )) {
-        return fail("Could not upload foliage source mesh, instances or GPU LOD constants.");
+        return fail("Could not stage foliage instances/counts or upload GPU LOD constants.");
     }
 
     const std::uint32_t cull_groups = (
