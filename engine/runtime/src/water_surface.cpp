@@ -49,12 +49,17 @@ RuntimeWaterSurfaceSample evaluate_runtime_water_surface(
     if (!runtime_water_surface_settings_valid(settings) ||
         !std::isfinite(world_x_m) || !std::isfinite(world_z_m) ||
         !std::isfinite(world_seconds) ||
+        !std::isfinite(environment.astronomical_tide_height_m) ||
         !std::isfinite(environment.significant_wave_height_m) ||
         !std::isfinite(environment.dominant_wave_period_s) ||
         !std::isfinite(environment.wave_direction_degrees)) {
         return sample;
     }
 
+    const double tide_height = std::clamp(
+        static_cast<double>(environment.astronomical_tide_height_m), -1.0, 1.0
+    );
+    sample.height_m = static_cast<float>(tide_height);
     const double significant_height = std::clamp(
         static_cast<double>(environment.significant_wave_height_m), 0.0, 12.0
     );
@@ -121,7 +126,7 @@ RuntimeWaterSurfaceSample evaluate_runtime_water_surface(
     const double normal_length = std::sqrt(
         dh_dx * dh_dx + 1.0 + dh_dz * dh_dz
     );
-    sample.height_m = static_cast<float>(height);
+    sample.height_m = static_cast<float>(height + tide_height);
     sample.normal_x = safe_normalize_component(-dh_dx, normal_length);
     sample.normal_y = safe_normalize_component(1.0, normal_length);
     sample.normal_z = safe_normalize_component(-dh_dz, normal_length);
