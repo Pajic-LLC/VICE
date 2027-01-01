@@ -533,6 +533,10 @@ public:
     [[nodiscard]] RuntimeWeatherSimSettings weather_sim_settings() const noexcept;
     [[nodiscard]] RuntimeWeatherSimState last_weather_sim_state() const noexcept;
     [[nodiscard]] RuntimeWeatherSource last_weather_source() const noexcept;
+    [[nodiscard]] bool set_artificial_light_sources(
+        std::span<const RuntimeArtificialLightSource> sources,
+        std::string* diagnostics = nullptr
+    );
 
     [[nodiscard]] bool set_vignette(
         float intensity,
