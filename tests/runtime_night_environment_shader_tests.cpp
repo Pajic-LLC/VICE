@@ -1,0 +1,36 @@
+#include <fstream>
+#include <iterator>
+#include <string>
+
+#ifndef VICE_SOURCE_DIR
+#error VICE_SOURCE_DIR must be defined for night-environment shader tests
+#endif
+
+int main() {
+    const std::string path = std::string(VICE_SOURCE_DIR) +
+        "/engine/runtime/src/sky_shaders.hpp";
+    std::ifstream stream(path, std::ios::binary);
+    if (!stream) return 1;
+    const std::string source{
+        std::istreambuf_iterator<char>(stream), std::istreambuf_iterator<char>()
+    };
+    if (source.find("sizeof(SkyConstants) == 288U") == std::string::npos) return 2;
+    if (source.find("offsetof(SkyConstants, night_environment) == 272U") == std::string::npos) return 3;
+    if (source.find("float4 night_environment;") == std::string::npos) return 4;
+
+    const auto hlsl_start = source.find("float3 vice_sky_radiance(float3 view_direction) {");
+    const auto hlsl_end = source.find("float3 vice_sky_view_direction", hlsl_start);
+    const auto metal_start = source.find(
+        "float3 vice_sky_radiance(float3 view_direction, constant SkyFrame& frame,"
+    );
+    const auto metal_end = source.find("float3 vice_sky_view_direction", metal_start);
+    if (hlsl_start == std::string::npos || hlsl_end == std::string::npos ||
+        metal_start == std::string::npos || metal_end == std::string::npos) return 5;
+    const std::string hlsl = source.substr(hlsl_start, hlsl_end - hlsl_start);
+    const std::string metal = source.substr(metal_start, metal_end - metal_start);
+    for (const char* token : {"night_environment.x", "night_environment.yzw", "city_horizon_profile"}) {
+        if (hlsl.find(token) == std::string::npos) return 6;
+        if (metal.find(token) == std::string::npos) return 7;
+    }
+    return 0;
+}
