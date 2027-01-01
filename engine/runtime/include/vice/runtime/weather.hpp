@@ -76,6 +76,17 @@ struct RuntimeWeatherFrame {
     float haze = 0.0F;
 };
 
+struct RuntimeAtmosphericOpticsFrame {
+    // [0, 1] rain-droplet availability for primary rainbow scattering.
+    float liquid_precipitation = 0.0F;
+    // [0, 1] estimated high-altitude ice-crystal optical column.
+    float ice_crystal_coverage = 0.0F;
+    // [0, 1] aerosol/turbidity proxy from the same weather frame.
+    float aerosol_turbidity = 0.0F;
+    // [0, 1] direct solar visibility after weather-layer extinction.
+    float solar_visibility = 1.0F;
+};
+
 struct RuntimeVolumetricCloudQualitySettings {
     bool raymarch = false;
     std::uint32_t resolution_scale = 1U;
@@ -113,6 +124,9 @@ struct RuntimeWeatherHistorySignature {
 [[nodiscard]] RuntimeWeatherFrame make_runtime_weather_frame(
     const RuntimeWeatherTransition& transition,
     const world::WorldClock& clock
+) noexcept;
+[[nodiscard]] RuntimeAtmosphericOpticsFrame evaluate_runtime_atmospheric_optics(
+    const RuntimeWeatherFrame& weather
 ) noexcept;
 [[nodiscard]] RuntimeVolumetricCloudQualitySettings runtime_volumetric_cloud_quality_settings(
     RenderQualityTier tier
