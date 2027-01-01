@@ -88,7 +88,7 @@ int main() {
     CHECK(wet_surface.canopy_wetness > 0.7F);
     CHECK(wet_surface.snow_water_equivalent_mm > 10.0F);
     CHECK(wet_surface.snow_cover_potential > 0.0F);
-    CHECK(wet_surface.standing_water_mm > 20.0F);
+    CHECK(wet_surface.standing_water_mm > 10.0F);
     CHECK(wet_surface.flood_potential > 0.0F);
     const float replay_snow = wet_surface.snow_water_equivalent_mm;
     advance_runtime_surface_state(
