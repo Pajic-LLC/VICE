@@ -119,6 +119,7 @@ RuntimeStormFrame evaluate_runtime_storm_frame(
 ) noexcept {
     RuntimeStormFrame frame{};
     const bool valid_input = std::isfinite(unix_seconds) &&
+        std::abs(unix_seconds) <= 1.0e13 &&
         std::isfinite(observer_latitude_degrees) &&
         std::isfinite(observer_longitude_degrees) &&
         observer_latitude_degrees >= -90.0 && observer_latitude_degrees <= 90.0 &&
