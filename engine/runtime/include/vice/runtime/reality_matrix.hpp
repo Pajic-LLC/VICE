@@ -10,6 +10,7 @@
 #include <vice/world/clock.hpp>
 
 #include <cstdint>
+#include <optional>
 #include <span>
 
 namespace vice::runtime {
@@ -47,6 +48,11 @@ struct RuntimeRealityMatrixInput {
     PlanetaryAtmosphereProfile atmosphere{};
     RenderQualityTier quality = RenderQualityTier::medium;
     std::span<const RuntimeArtificialLightSource> artificial_light_sources{};
+    // Optional already-resolved inputs allow renderer/debug weather precedence
+    // to feed the same shared frame without recomputing an independent state.
+    std::optional<RuntimeCelestialFrame> celestial_override{};
+    std::optional<RuntimeWeatherSimState> meteorology_override{};
+    std::optional<RuntimeWeatherState> weather_state_override{};
     // Observer altitude above the active planetary reference surface.
     float observer_altitude_m = 0.0F;
 };
