@@ -505,7 +505,82 @@ float3 vice_optical_phenomena(float3 view_direction) {
         radiance += sun_color_intensity.rgb * dog_profile * ice *
             solar_visibility * sun_above_horizon * low_sun * 0.018;
     }
-    return radiance;
+
+    // Secondary rainbow: weaker and with reversed spectral order. It is
+    // gated by the same illuminated rain volume and sits outside the primary.
+    if (rain > 0.01 && solar_visibility > 0.01 && sun_above_horizon > 0.01) {
+        const float secondary_angle = degrees(acos(clamp(
+            dot(view_direction, -sun_direction), -1.0, 1.0
+        )));
+        const float secondary_t = saturate((secondary_angle - 50.0) / 1.8);
+        float3 secondary_color = lerp(float3(0.76, 0.12, 0.06),
+            float3(0.88, 0.62, 0.10), saturate(secondary_t / 0.20));
+        secondary_color = lerp(secondary_color, float3(0.18, 0.62, 0.22),
+            saturate((secondary_t - 0.20) / 0.22));
+        secondary_color = lerp(secondary_color, float3(0.10, 0.62, 0.76),
+            saturate((secondary_t - 0.42) / 0.20));
+        secondary_color = lerp(secondary_color, float3(0.12, 0.28, 0.82),
+            saturate((secondary_t - 0.62) / 0.18));
+        secondary_color = lerp(secondary_color, float3(0.34, 0.08, 0.72),
+            saturate((secondary_t - 0.80) / 0.20));
+        const float secondary_profile = exp(-0.5 * pow((secondary_angle - 50.8) / 1.05, 2.0));
+        const float rain_gate = smoothstep(0.08, 0.42, rain);
+        radiance += secondary_color * secondary_profile * rain_gate *
+            smoothstep(0.025, 0.35, solar_visibility) * sun_above_horizon *
+            (0.009 * (1.0 - 0.45 * aerosol));
+    }
+
+    // Alexander's dark band is the lower-scattering gap between the primary
+    // and secondary bows. Keep it subtle and only present when both bows form.
+    const float anti_solar_angle = degrees(acos(clamp(
+        dot(view_direction, -sun_direction), -1.0, 1.0
+    )));
+    const float bow_overlap = smoothstep(0.08, 0.42, rain) *
+        smoothstep(0.025, 0.35, solar_visibility) * sun_above_horizon;
+    const float alexander_band = exp(-0.5 * pow((anti_solar_angle - 46.2) / 1.25, 2.0));
+    radiance -= float3(0.0012, 0.0015, 0.0018) * alexander_band * bow_overlap;
+
+    // Fogbows are broad, low-saturation diffraction bows from much smaller
+    // droplets. They are only visible in dense fog/high aerosol with weak rain.
+    const float fogbow_profile = exp(-0.5 * pow((anti_solar_angle - 38.8) / 2.2, 2.0));
+    const float fogbow_gate = smoothstep(0.42, 0.78, aerosol) *
+        smoothstep(0.015, 0.22, rain) * (1.0 - smoothstep(0.55, 0.9, rain));
+    radiance += float3(0.72, 0.76, 0.82) * fogbow_profile * fogbow_gate *
+        solar_visibility * sun_above_horizon * 0.006;
+
+    // Circumhorizontal arc: horizontally oriented plate crystals require a
+    // high Sun (>58 degrees). This is a bounded angular approximation, not a
+    // full geometric-optics integration over a crystal population.
+    const float sun_elevation_degrees = degrees(asin(clamp(sun_direction.y, -1.0, 1.0)));
+    const float view_elevation_degrees = degrees(asin(clamp(view_direction.y, -1.0, 1.0)));
+    const float arc_target_elevation = sun_elevation_degrees - 46.0;
+    const float arc_elevation_profile = exp(-0.5 *
+        pow((view_elevation_degrees - arc_target_elevation) / 1.65, 2.0));
+    const float2 view_horizontal = normalize(view_direction.xz + float2(1.0e-6, 0.0));
+    const float2 sun_horizontal = normalize(sun_direction.xz + float2(1.0e-6, 0.0));
+    const float arc_azimuth_gate = smoothstep(0.15, 0.85,
+        abs(dot(view_horizontal, sun_horizontal)));
+    const float high_sun_gate = smoothstep(58.0, 64.0, sun_elevation_degrees);
+    const float arc_spectrum = saturate((arc_target_elevation - view_elevation_degrees + 1.5) / 3.0);
+    const float3 arc_color = lerp(float3(0.75, 0.12, 0.08),
+        float3(0.15, 0.55, 0.82), arc_spectrum);
+    radiance += arc_color * arc_elevation_profile * arc_azimuth_gate *
+        high_sun_gate * ice * solar_visibility * 0.012;
+
+    // Forward scattering through rain/fog adds a broad solar aureole. The
+    // Henyey-Greenstein lobe is deliberately low amplitude and energy bounded.
+    const float solar_cosine = clamp(dot(view_direction, sun_direction), -1.0, 1.0);
+    const float scatter_g = 0.78;
+    const float scatter_denominator = max(1.0 + scatter_g * scatter_g -
+        2.0 * scatter_g * solar_cosine, 0.02);
+    const float forward_phase = (1.0 - scatter_g * scatter_g) /
+        pow(scatter_denominator, 1.5);
+    const float precipitation_scatter = rain * (0.35 + 0.65 * aerosol) *
+        solar_visibility * sun_above_horizon;
+    radiance += sun_color_intensity.rgb * min(forward_phase, 8.0) *
+        precipitation_scatter * 0.00065;
+
+    return max(radiance, float3(0.0, 0.0, 0.0));
 }
 
 float3 vice_sky_radiance(float3 view_direction) {
@@ -1056,7 +1131,72 @@ float3 vice_optical_phenomena(float3 view_direction, constant SkyFrame& frame) {
         radiance += frame.sun_color_intensity.rgb * dog_profile * ice *
             solar_visibility * sun_above_horizon * low_sun * 0.018f;
     }
-    return radiance;
+
+    // Secondary rainbow with reversed spectral order.
+    if (rain > 0.01f && solar_visibility > 0.01f && sun_above_horizon > 0.01f) {
+        const float secondary_angle = degrees(acos(clamp(
+            dot(view_direction, -sun_direction), -1.0f, 1.0f
+        )));
+        const float secondary_t = clamp((secondary_angle - 50.0f) / 1.8f, 0.0f, 1.0f);
+        float3 secondary_color = mix(float3(0.76f, 0.12f, 0.06f),
+            float3(0.88f, 0.62f, 0.10f), clamp(secondary_t / 0.20f, 0.0f, 1.0f));
+        secondary_color = mix(secondary_color, float3(0.18f, 0.62f, 0.22f),
+            clamp((secondary_t - 0.20f) / 0.22f, 0.0f, 1.0f));
+        secondary_color = mix(secondary_color, float3(0.10f, 0.62f, 0.76f),
+            clamp((secondary_t - 0.42f) / 0.20f, 0.0f, 1.0f));
+        secondary_color = mix(secondary_color, float3(0.12f, 0.28f, 0.82f),
+            clamp((secondary_t - 0.62f) / 0.18f, 0.0f, 1.0f));
+        secondary_color = mix(secondary_color, float3(0.34f, 0.08f, 0.72f),
+            clamp((secondary_t - 0.80f) / 0.20f, 0.0f, 1.0f));
+        const float secondary_profile = exp(-0.5f * pow((secondary_angle - 50.8f) / 1.05f, 2.0f));
+        const float rain_gate = smoothstep(0.08f, 0.42f, rain);
+        radiance += secondary_color * secondary_profile * rain_gate *
+            smoothstep(0.025f, 0.35f, solar_visibility) * sun_above_horizon *
+            (0.009f * (1.0f - 0.45f * aerosol));
+    }
+
+    const float anti_solar_angle = degrees(acos(clamp(
+        dot(view_direction, -sun_direction), -1.0f, 1.0f
+    )));
+    const float bow_overlap = smoothstep(0.08f, 0.42f, rain) *
+        smoothstep(0.025f, 0.35f, solar_visibility) * sun_above_horizon;
+    const float alexander_band = exp(-0.5f * pow((anti_solar_angle - 46.2f) / 1.25f, 2.0f));
+    radiance -= float3(0.0012f, 0.0015f, 0.0018f) * alexander_band * bow_overlap;
+
+    const float fogbow_profile = exp(-0.5f * pow((anti_solar_angle - 38.8f) / 2.2f, 2.0f));
+    const float fogbow_gate = smoothstep(0.42f, 0.78f, aerosol) *
+        smoothstep(0.015f, 0.22f, rain) * (1.0f - smoothstep(0.55f, 0.9f, rain));
+    radiance += float3(0.72f, 0.76f, 0.82f) * fogbow_profile * fogbow_gate *
+        solar_visibility * sun_above_horizon * 0.006f;
+
+    const float sun_elevation_degrees = degrees(asin(clamp(sun_direction.y, -1.0f, 1.0f)));
+    const float view_elevation_degrees = degrees(asin(clamp(view_direction.y, -1.0f, 1.0f)));
+    const float arc_target_elevation = sun_elevation_degrees - 46.0f;
+    const float arc_elevation_profile = exp(-0.5f *
+        pow((view_elevation_degrees - arc_target_elevation) / 1.65f, 2.0f));
+    const float2 view_horizontal = normalize(view_direction.xz + float2(1.0e-6f, 0.0f));
+    const float2 sun_horizontal = normalize(sun_direction.xz + float2(1.0e-6f, 0.0f));
+    const float arc_azimuth_gate = smoothstep(0.15f, 0.85f,
+        abs(dot(view_horizontal, sun_horizontal)));
+    const float high_sun_gate = smoothstep(58.0f, 64.0f, sun_elevation_degrees);
+    const float arc_spectrum = clamp((arc_target_elevation - view_elevation_degrees + 1.5f) / 3.0f, 0.0f, 1.0f);
+    const float3 arc_color = mix(float3(0.75f, 0.12f, 0.08f),
+        float3(0.15f, 0.55f, 0.82f), arc_spectrum);
+    radiance += arc_color * arc_elevation_profile * arc_azimuth_gate *
+        high_sun_gate * ice * solar_visibility * 0.012f;
+
+    const float solar_cosine = clamp(dot(view_direction, sun_direction), -1.0f, 1.0f);
+    const float scatter_g = 0.78f;
+    const float scatter_denominator = max(1.0f + scatter_g * scatter_g -
+        2.0f * scatter_g * solar_cosine, 0.02f);
+    const float forward_phase = (1.0f - scatter_g * scatter_g) /
+        pow(scatter_denominator, 1.5f);
+    const float precipitation_scatter = rain * (0.35f + 0.65f * aerosol) *
+        solar_visibility * sun_above_horizon;
+    radiance += frame.sun_color_intensity.rgb * min(forward_phase, 8.0f) *
+        precipitation_scatter * 0.00065f;
+
+    return max(radiance, float3(0.0f));
 }
 
 float3 vice_sky_radiance(float3 view_direction, constant SkyFrame& frame,
