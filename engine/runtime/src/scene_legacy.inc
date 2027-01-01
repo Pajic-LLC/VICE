@@ -4872,7 +4872,8 @@ bool RuntimeSceneRenderer::render_legacy(
         state_->astronomy_settings.atmospheric_scale_height_m
     );
     reality_input.observer_altitude_m = camera_world_height_m;
-    reality_input.artificial_light_sources = state_->artificial_light_sources;
+    reality_input.artificial_light_sources =
+        std::span<const RuntimeArtificialLightSource>(state_->artificial_light_sources);
     reality_input.celestial_override = celestial;
     reality_input.meteorology_override = resolved_meteorology;
     reality_input.weather_state_override = weather_frame.state;
