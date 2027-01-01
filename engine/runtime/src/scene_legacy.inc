@@ -7753,6 +7753,32 @@ bool RuntimeSceneRenderer::render_legacy(
         return false;
     }
 
+    // Compute compaction must run outside a graphics render pass. It assigns
+    // each plant to a real geometry LOD, removes plants beyond the low-detail
+    // range and writes the three indexed-indirect draw records consumed below.
+    if (state_->foliage_submission.has_value()) {
+        if (state_->foliage_renderer == nullptr) {
+            auto foliage_renderer = std::make_unique<RuntimeFoliageRenderer>();
+            if (!foliage_renderer->initialize(
+                    *state_->device, scene_color->format(), diagnostics
+                )) {
+                return false;
+            }
+            state_->foliage_renderer = std::move(foliage_renderer);
+        }
+        const auto foliage_prepare = state_->foliage_renderer->prepare_draw(
+            *commands, state_->last_reality_matrix, make_foliage_render_desc()
+        );
+        if (!foliage_prepare) {
+            set_diagnostics(
+                diagnostics,
+                "VICE Runtime could not prepare GPU-driven foliage visibility/LOD: " +
+                    foliage_prepare.diagnostics
+            );
+            return false;
+        }
+    }
+
     render::RenderPassDesc pass;
     pass.debug_name = "VICE Runtime forward lighting";
     pass.clear_color = clear_color;
