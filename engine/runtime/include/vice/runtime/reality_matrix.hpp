@@ -30,6 +30,7 @@ struct RuntimeRealityMatrixFrame {
     std::uint64_t world_ticks = 0U;
     double unix_seconds = 0.0;
     float observer_altitude_m = 0.0F;
+    float horizon_dip_radians = 0.0F;
 
     RuntimeCelestialFrame celestial{};
     RuntimePlanetsFrame planets{};
