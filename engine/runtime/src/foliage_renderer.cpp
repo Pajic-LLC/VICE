@@ -1774,10 +1774,6 @@ RuntimeFoliageRenderResult RuntimeFoliageRenderer::prepare_draw(
         impl_->finalize_constants == nullptr) {
         return fail("Foliage GPU cull/indirect pipeline is not initialized.");
     }
-    auto batch = build_instanced_batch(reality, desc, impl_->settings, false);
-    if (!batch) return fail(batch.diagnostics);
-    if (batch.instances.empty()) return fail("Foliage GPU preparation has no plant instances.");
-
     const std::uint32_t slot = render::frame_upload_slot();
     if (slot >= render::max_frames_in_flight || impl_->visible_vertices[slot] == nullptr ||
         impl_->instance_data[slot] == nullptr || impl_->indices[slot] == nullptr ||
@@ -1785,14 +1781,22 @@ RuntimeFoliageRenderResult RuntimeFoliageRenderer::prepare_draw(
         impl_->indirect_arguments[slot] == nullptr) {
         return fail("Foliage GPU preparation slot is outside the frame-buffered resource ring.");
     }
+    // Never let an unsuccessful second preparation consume previous frame data.
+    impl_->prepared[slot] = false;
+    auto batch = build_instanced_batch(reality, desc, impl_->settings, false);
+    if (!batch) return fail(batch.diagnostics);
+    if (batch.instances.empty()) return fail("Foliage GPU preparation has no plant instances.");
 
     FoliageCullConstants cull{};
     const math::Vec3 camera_forward = math::normalize(desc.camera_forward_world);
-    const math::Vec3 camera_up = math::normalize(desc.camera_up_world);
-    const math::Vec3 camera_right = math::normalize(math::cross(camera_forward, camera_up));
+    const math::Vec3 authored_camera_up = math::normalize(desc.camera_up_world);
+    const math::Vec3 camera_right = math::normalize(
+        math::cross(camera_forward, authored_camera_up)
+    );
     if (math::dot(camera_right, camera_right) <= 1.0e-8F) {
         return fail("Foliage GPU culling requires a non-degenerate camera basis.");
     }
+    const math::Vec3 camera_up = math::normalize(math::cross(camera_right, camera_forward));
     const float tan_half_fov = std::tan(desc.camera_vertical_fov_radians * 0.5F);
     cull.camera_position[0] = desc.camera_position_world.x;
     cull.camera_position[1] = desc.camera_position_world.y;
