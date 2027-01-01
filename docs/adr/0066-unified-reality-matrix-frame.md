@@ -31,6 +31,7 @@ The deterministic weather driver gains an advected two-dimensional, C2-continuou
 ## Consequences
 
 - Scene systems can share one frame and avoid divergent per-consumer time/weather calculations.
+- The renderer now publishes its resolved celestial/weather state through the shared frame and exposes `last_reality_matrix_frame()` for downstream systems. It accepts a bounded geographic artificial-light source atlas through `set_artificial_light_sources()`.
 - The frame is a stable extension point for surface water, vegetation, precipitation, lightning and artificial-light coupling.
 - Existing render consumers are not silently migrated by this API addition; integration must be completed subsystem by subsystem.
 - The current regional weather field is a deterministic meteorological approximation, not numerical weather prediction or a fluid solver.
