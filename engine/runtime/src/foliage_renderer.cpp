@@ -1228,10 +1228,16 @@ public:
     std::unique_ptr<render::GraphicsPipeline> motion_pipeline;
     std::unique_ptr<render::ComputePipeline> cull_compute_pipeline;
     std::unique_ptr<render::ComputePipeline> finalize_compute_pipeline;
+    // HDR source data, surface-guide data and motion data are separate rings:
+    // later CPU writes in the same command list must not mutate earlier draws.
     std::array<std::unique_ptr<render::Buffer>, render::max_frames_in_flight> visible_vertices{};
     std::array<std::unique_ptr<render::Buffer>, render::max_frames_in_flight> instance_data{};
     std::array<std::unique_ptr<render::Buffer>, render::max_frames_in_flight> motion_vertices{};
+    std::array<std::unique_ptr<render::Buffer>, render::max_frames_in_flight> motion_indices{};
     std::array<std::unique_ptr<render::Buffer>, render::max_frames_in_flight> indices{};
+    std::array<std::unique_ptr<render::Buffer>, render::max_frames_in_flight> guide_visible_vertices{};
+    std::array<std::unique_ptr<render::Buffer>, render::max_frames_in_flight> guide_instance_data{};
+    std::array<std::unique_ptr<render::Buffer>, render::max_frames_in_flight> guide_indices{};
     std::array<std::unique_ptr<render::Buffer>, render::max_frames_in_flight> shadow_visible_vertices{};
     std::array<std::unique_ptr<render::Buffer>, render::max_frames_in_flight> shadow_instance_data{};
     std::array<std::unique_ptr<render::Buffer>, render::max_frames_in_flight> shadow_indices{};
@@ -1466,6 +1472,30 @@ bool RuntimeFoliageRenderer::initialize(
         .memory = render::MemoryLocation::cpu_to_gpu,
         .debug_name = "VICE frame-local foliage motion vertices",
     };
+    const render::BufferDesc motion_index_desc{
+        .size = static_cast<std::uint64_t>(impl_->settings.maximum_indices) * sizeof(std::uint32_t),
+        .usage = render::BufferUsage::index,
+        .memory = render::MemoryLocation::cpu_to_gpu,
+        .debug_name = "VICE frame-local foliage motion indices",
+    };
+    const render::BufferDesc guide_visible_desc{
+        .size = static_cast<std::uint64_t>(impl_->settings.maximum_vertices) * sizeof(FoliageGpuVertex),
+        .usage = render::BufferUsage::vertex,
+        .memory = render::MemoryLocation::cpu_to_gpu,
+        .debug_name = "VICE frame-local foliage GI guide vertices",
+    };
+    const render::BufferDesc guide_instance_desc{
+        .size = static_cast<std::uint64_t>(impl_->settings.maximum_instances) * sizeof(FoliageGpuInstance),
+        .usage = render::BufferUsage::vertex,
+        .memory = render::MemoryLocation::cpu_to_gpu,
+        .debug_name = "VICE frame-local foliage GI guide instances",
+    };
+    const render::BufferDesc guide_index_desc{
+        .size = static_cast<std::uint64_t>(impl_->settings.maximum_indices) * sizeof(std::uint32_t),
+        .usage = render::BufferUsage::index,
+        .memory = render::MemoryLocation::cpu_to_gpu,
+        .debug_name = "VICE frame-local foliage GI guide indices",
+    };
     const render::BufferDesc index_desc{
         .size = static_cast<std::uint64_t>(impl_->settings.maximum_indices) * sizeof(std::uint32_t),
         .usage = render::BufferUsage::index,
@@ -1476,7 +1506,9 @@ bool RuntimeFoliageRenderer::initialize(
         !render::is_valid(shadow_visible_desc) || !render::is_valid(shadow_instance_desc) ||
         !render::is_valid(shadow_index_desc) || !render::is_valid(culled_instance_desc) ||
         !render::is_valid(lod_count_desc) || !render::is_valid(indirect_argument_desc) ||
-        !render::is_valid(motion_desc) || !render::is_valid(index_desc)) {
+        !render::is_valid(motion_desc) || !render::is_valid(motion_index_desc) ||
+        !render::is_valid(guide_visible_desc) || !render::is_valid(guide_instance_desc) ||
+        !render::is_valid(guide_index_desc) || !render::is_valid(index_desc)) {
         return fail("Foliage dynamic buffer descriptors are invalid.");
     }
 
@@ -1484,7 +1516,11 @@ bool RuntimeFoliageRenderer::initialize(
         impl_->visible_vertices[slot] = device.create_buffer(visible_desc);
         impl_->instance_data[slot] = device.create_buffer(instance_desc);
         impl_->motion_vertices[slot] = device.create_buffer(motion_desc);
+        impl_->motion_indices[slot] = device.create_buffer(motion_index_desc);
         impl_->indices[slot] = device.create_buffer(index_desc);
+        impl_->guide_visible_vertices[slot] = device.create_buffer(guide_visible_desc);
+        impl_->guide_instance_data[slot] = device.create_buffer(guide_instance_desc);
+        impl_->guide_indices[slot] = device.create_buffer(guide_index_desc);
         impl_->shadow_visible_vertices[slot] = device.create_buffer(shadow_visible_desc);
         impl_->shadow_instance_data[slot] = device.create_buffer(shadow_instance_desc);
         impl_->shadow_indices[slot] = device.create_buffer(shadow_index_desc);
@@ -1493,7 +1529,10 @@ bool RuntimeFoliageRenderer::initialize(
         impl_->indirect_arguments[slot] = device.create_buffer(indirect_argument_desc);
         if (impl_->visible_vertices[slot] == nullptr ||
             impl_->instance_data[slot] == nullptr ||
-            impl_->motion_vertices[slot] == nullptr || impl_->indices[slot] == nullptr ||
+            impl_->motion_vertices[slot] == nullptr || impl_->motion_indices[slot] == nullptr ||
+            impl_->indices[slot] == nullptr ||
+            impl_->guide_visible_vertices[slot] == nullptr ||
+            impl_->guide_instance_data[slot] == nullptr || impl_->guide_indices[slot] == nullptr ||
             impl_->shadow_visible_vertices[slot] == nullptr ||
             impl_->shadow_instance_data[slot] == nullptr ||
             impl_->shadow_indices[slot] == nullptr ||
@@ -2027,19 +2066,20 @@ RuntimeFoliageRenderResult RuntimeFoliageRenderer::draw_surface_guide(
     if (!batch) return fail(batch.diagnostics);
     const std::uint32_t slot = render::frame_upload_slot();
     if (slot >= render::max_frames_in_flight ||
-        impl_->visible_vertices[slot] == nullptr || impl_->instance_data[slot] == nullptr ||
-        impl_->indices[slot] == nullptr) {
+        impl_->guide_visible_vertices[slot] == nullptr ||
+        impl_->guide_instance_data[slot] == nullptr ||
+        impl_->guide_indices[slot] == nullptr) {
         return fail("Foliage guide upload slot is outside the frame-buffered resource ring.");
     }
     FoliageFrameConstants constants{};
     constants.clip_from_world = clip_from_world;
-    if (!impl_->visible_vertices[slot]->write(
+    if (!impl_->guide_visible_vertices[slot]->write(
             0U, std::as_bytes(std::span<const FoliageGpuVertex>{batch.vertices})
         ) ||
-        !impl_->instance_data[slot]->write(
+        !impl_->guide_instance_data[slot]->write(
             0U, std::as_bytes(std::span<const FoliageGpuInstance>{batch.instances})
         ) ||
-        !impl_->indices[slot]->write(
+        !impl_->guide_indices[slot]->write(
             0U, std::as_bytes(std::span<const std::uint32_t>{batch.indices})
         ) ||
         !impl_->guide_frame_constants->write(
@@ -2050,9 +2090,9 @@ RuntimeFoliageRenderResult RuntimeFoliageRenderer::draw_surface_guide(
             foliage_frame_binding, *impl_->guide_frame_constants, 0U,
             sizeof(FoliageFrameConstants)
         ) ||
-        !commands.set_vertex_buffer_resolved(0U, *impl_->visible_vertices[slot]) ||
-        !commands.set_vertex_buffer_resolved(1U, *impl_->instance_data[slot]) ||
-        !commands.set_index_buffer_resolved(*impl_->indices[slot], render::IndexFormat::uint32)) {
+        !commands.set_vertex_buffer_resolved(0U, *impl_->guide_visible_vertices[slot]) ||
+        !commands.set_vertex_buffer_resolved(1U, *impl_->guide_instance_data[slot]) ||
+        !commands.set_index_buffer_resolved(*impl_->guide_indices[slot], render::IndexFormat::uint32)) {
         return fail("Could not upload foliage guide data or bind the normal-guide pipeline.");
     }
     for (const auto& draw : batch.draws) {
@@ -2164,7 +2204,7 @@ RuntimeFoliageRenderResult RuntimeFoliageRenderer::draw_motion_vectors(
 
     const std::uint32_t slot = render::frame_upload_slot();
     if (slot >= render::max_frames_in_flight || impl_->motion_vertices[slot] == nullptr ||
-        impl_->indices[slot] == nullptr) {
+        impl_->motion_indices[slot] == nullptr) {
         return fail("Foliage motion upload slot is outside the frame-buffered resource ring.");
     }
     const FoliageMotionConstants constants{
@@ -2175,7 +2215,7 @@ RuntimeFoliageRenderResult RuntimeFoliageRenderer::draw_motion_vectors(
     if (!impl_->motion_vertices[slot]->write(
             0U, std::as_bytes(std::span<const FoliageMotionGpuVertex>{batch.motion_vertices})
         ) ||
-        !impl_->indices[slot]->write(
+        !impl_->motion_indices[slot]->write(
             0U, std::as_bytes(std::span<const std::uint32_t>{batch.indices})
         ) ||
         !impl_->motion_constants->write(
@@ -2186,7 +2226,7 @@ RuntimeFoliageRenderResult RuntimeFoliageRenderer::draw_motion_vectors(
             foliage_motion_frame_binding, *impl_->motion_constants, 0U, sizeof(FoliageMotionConstants)
         ) ||
         !commands.set_vertex_buffer_resolved(0U, *impl_->motion_vertices[slot]) ||
-        !commands.set_index_buffer_resolved(*impl_->indices[slot], render::IndexFormat::uint32) ||
+        !commands.set_index_buffer_resolved(*impl_->motion_indices[slot], render::IndexFormat::uint32) ||
         !commands.draw_indexed(static_cast<std::uint32_t>(batch.indices.size()))) {
         return fail("Could not upload foliage motion geometry/constants or encode the motion draw.");
     }
