@@ -589,6 +589,15 @@ public:
         const RuntimeFoliageRenderDesc& desc,
         std::string* diagnostics = nullptr
     );
+    // Update per-frame transforms and view data without recopying static mesh geometry.
+    [[nodiscard]] bool update_foliage_instances(
+        std::span<const RuntimeFoliagePlantInstance> plants,
+        math::Mat4 clip_from_world,
+        math::Mat4 previous_clip_from_world,
+        math::Vec3 camera_position_world,
+        RuntimeFoliageMaterial material = {},
+        std::string* diagnostics = nullptr
+    );
     void clear_foliage() noexcept;
 
     [[nodiscard]] bool set_resource_budgets(
