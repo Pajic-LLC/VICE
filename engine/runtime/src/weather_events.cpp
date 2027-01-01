@@ -220,6 +220,7 @@ RuntimeStormFrame evaluate_runtime_storm_frame(
     frame.strike_longitude_degrees = latest.longitude;
     frame.strike_distance_m = static_cast<float>(distance);
     frame.strike_bearing_radians = static_cast<float>(bearing);
+    frame.event_age_seconds = static_cast<float>(event_age);
     frame.flash_active = event_age <= 0.22;
     frame.flash_intensity = frame.flash_active
         ? static_cast<float>(latest.intensity * (0.72 + 0.28 *
