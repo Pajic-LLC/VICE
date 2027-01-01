@@ -9,6 +9,10 @@
 int main() {
     using namespace vice::runtime;
 
+    const auto lunar_material = runtime_lunar_terrain_material();
+    CHECK(lunar_material.roughness > 0.9F);
+    CHECK(lunar_material.base_color.x > 0.35F && lunar_material.base_color.x < 0.5F);
+
     const double serenitatis = runtime_lunar_terrain_elevation_m(28.0, 17.0);
     const double highlands = runtime_lunar_terrain_elevation_m(-45.0, 130.0);
     CHECK(std::isfinite(serenitatis));
