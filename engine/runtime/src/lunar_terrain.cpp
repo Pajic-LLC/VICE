@@ -237,7 +237,7 @@ math::Vec3 runtime_local_eus_direction_to_global(
     };
 }
 
-world::PlanetaryQuaternion runtime_lunar_body_orientation_to_global(
+std::optional<world::PlanetaryQuaternion> runtime_lunar_body_orientation_to_global(
     const math::Vec3 selenographic_x_local_eus,
     const math::Vec3 selenographic_y_local_eus,
     const math::Vec3 selenographic_z_local_eus,
@@ -255,7 +255,7 @@ world::PlanetaryQuaternion runtime_lunar_body_orientation_to_global(
         !std::isfinite(observer_latitude_degrees) ||
         observer_latitude_degrees < -90.0 || observer_latitude_degrees > 90.0 ||
         !std::isfinite(observer_longitude_degrees)) {
-        return {};
+        return std::nullopt;
     }
     const Vector3d x = normalized(local_eus_to_global_double(
         selenographic_x_local_eus, observer_latitude_degrees,
@@ -270,14 +270,14 @@ world::PlanetaryQuaternion runtime_lunar_body_orientation_to_global(
         observer_longitude_degrees, observer_body_to_global
     ));
     if (dot(x, x) < 0.9 || dot(y, y) < 0.9 || dot(z_reference, z_reference) < 0.9) {
-        return {};
+        return std::nullopt;
     }
     y = normalized({
         y.x - dot(y, x) * x.x,
         y.y - dot(y, x) * x.y,
         y.z - dot(y, x) * x.z
     });
-    if (dot(y, y) < 0.9) return {};
+    if (dot(y, y) < 0.9) return std::nullopt;
     Vector3d z = normalized(cross(x, y));
     if (dot(z, z_reference) < 0.0) {
         y = {-y.x, -y.y, -y.z};
