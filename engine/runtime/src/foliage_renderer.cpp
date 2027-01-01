@@ -1253,6 +1253,8 @@ public:
     std::array<std::unique_ptr<render::Buffer>, render::max_frames_in_flight> lod_counts_upload{};
     std::array<std::unique_ptr<render::Buffer>, render::max_frames_in_flight> indirect_arguments{};
     std::array<std::uint32_t, render::max_frames_in_flight> prepared_instance_counts{};
+    std::array<std::uint32_t, render::max_frames_in_flight> prepared_geometry_vertices{};
+    std::array<std::uint32_t, render::max_frames_in_flight> prepared_geometry_triangles{};
     std::array<std::array<std::uint32_t, 3U>, render::max_frames_in_flight> prepared_index_counts{};
     std::array<std::array<std::uint32_t, 3U>, render::max_frames_in_flight> prepared_first_indices{};
     std::array<std::array<std::int32_t, 3U>, render::max_frames_in_flight> prepared_vertex_offsets{};
@@ -1988,10 +1990,12 @@ RuntimeFoliageRenderResult RuntimeFoliageRenderer::prepare_draw(
         impl_->prepared_vertex_counts[slot][lod] = batch.draws[lod].vertex_count;
     }
     impl_->prepared_instance_counts[slot] = static_cast<std::uint32_t>(batch.instances.size());
+    impl_->prepared_geometry_vertices[slot] = static_cast<std::uint32_t>(batch.vertices.size());
+    impl_->prepared_geometry_triangles[slot] = static_cast<std::uint32_t>(batch.indices.size() / 3U);
     impl_->prepared[slot] = true;
     result.plants = impl_->prepared_instance_counts[slot];
-    result.vertices = static_cast<std::uint32_t>(batch.vertices.size());
-    result.triangles = static_cast<std::uint32_t>(batch.indices.size() / 3U);
+    result.vertices = impl_->prepared_geometry_vertices[slot];
+    result.triangles = impl_->prepared_geometry_triangles[slot];
     return result;
 }
 
@@ -2068,12 +2072,10 @@ RuntimeFoliageRenderResult RuntimeFoliageRenderer::draw(
             impl_->prepared[slot] = false;
             return fail("Could not encode a GPU-generated foliage LOD indirect draw.");
         }
-        result.vertices += impl_->prepared_vertex_counts[slot][lod] *
-            impl_->settings.maximum_instances;
-        result.triangles +=
-            (impl_->prepared_index_counts[slot][lod] / 3U) * impl_->settings.maximum_instances;
     }
     result.plants = impl_->prepared_instance_counts[slot];
+    result.vertices = impl_->prepared_geometry_vertices[slot];
+    result.triangles = impl_->prepared_geometry_triangles[slot];
     impl_->prepared[slot] = false;
     return result;
 }
