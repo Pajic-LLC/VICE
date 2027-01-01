@@ -624,6 +624,9 @@ struct BuiltFoliageBatch {
     };
     std::array<std::vector<RuntimeFoliagePlantInstance>, 3U> grouped_plants;
     for (const auto& plant : desc.plants) {
+        if (!finite_vec3(plant.root_world)) {
+            return fail("Foliage motion LOD selection received a non-finite plant position.");
+        }
         const float dx = plant.root_world.x - desc.camera_position_world.x;
         const float dy = plant.root_world.y - desc.camera_position_world.y;
         const float dz = plant.root_world.z - desc.camera_position_world.z;
