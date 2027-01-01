@@ -6370,6 +6370,9 @@ bool RuntimeSceneRenderer::render_legacy(
                 set_diagnostics(diagnostics, "VICE Runtime could not finish a point-light shadow face.");
                 return false;
             }
+            if (state_->foliage_submission.has_value()) {
+                state_->foliage_shadow_cache_active = true;
+            }
         }
     }
 
