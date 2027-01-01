@@ -1283,6 +1283,7 @@ public:
     std::array<std::array<std::uint32_t, 3U>, render::max_frames_in_flight> prepared_index_counts{};
     std::array<bool, render::max_frames_in_flight> prepared{};
     std::unique_ptr<render::Buffer> frame_constants;
+    std::array<std::unique_ptr<render::Buffer>, runtime_foliage_shadow_view_count> shadow_frame_constants{};
     std::unique_ptr<render::Buffer> guide_frame_constants;
     std::unique_ptr<render::Buffer> motion_constants;
     std::unique_ptr<render::Buffer> cull_constants;
@@ -1782,6 +1783,17 @@ struct BuiltFoliageInstancedBatch {
             .vertex_count = static_cast<std::uint32_t>(mesh_vertices[lod].size()),
         };
     }
+
+    float maximum_local_radius_squared = 0.0F;
+    for (const auto& vertex : result.vertices) {
+        const math::Vec3 position{
+            vertex.position[0], vertex.position[1], vertex.position[2]
+        };
+        maximum_local_radius_squared = std::max(
+            maximum_local_radius_squared, math::dot(position, position)
+        );
+    }
+    const float maximum_local_radius = std::sqrt(maximum_local_radius_squared);
 
     for (const auto& plant : desc.plants) {
         if (!finite_vec3(plant.root_world) || !std::isfinite(plant.heading_radians) ||
