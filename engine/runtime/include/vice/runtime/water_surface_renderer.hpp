@@ -76,6 +76,17 @@ public:
         const RuntimeWaterSurfaceRenderDesc& desc
     );
 
+    // Reprojects the displaced grid from current and previous Reality Matrix
+    // times/camera frames. Call inside the scene motion-vector pass.
+    [[nodiscard]] RuntimeWaterSurfaceRenderResult draw_motion_vectors(
+        render::CommandList& commands,
+        const RuntimeRealityMatrixFrame& current_reality,
+        const RuntimeRealityMatrixFrame& previous_reality,
+        const RuntimeWaterSurfaceRenderDesc& current_desc,
+        const RuntimeWaterSurfaceRenderDesc& previous_desc,
+        bool history_valid
+    );
+
     [[nodiscard]] std::uint32_t grid_resolution() const noexcept;
 
 private:
@@ -83,6 +94,6 @@ private:
     std::unique_ptr<Impl> impl_;
 };
 
-[[nodiscard]] render::VertexBufferLayoutDesc runtime_water_surface_vertex_layout() noexcept;
+[[nodiscard]] render::VertexBufferLayoutDesc runtime_water_surface_vertex_layout() noexcept;\n[[nodiscard]] render::VertexBufferLayoutDesc runtime_water_surface_motion_vertex_layout() noexcept;
 
 } // namespace vice::runtime
