@@ -592,6 +592,12 @@ bool RuntimeWaterSurfaceRenderer::initialize(
     if (constants == nullptr) {
         return fail("Could not allocate water surface frame constants.");
     }
+    auto motion_constants = render::create_frame_buffered_uniform(
+        device, sizeof(WaterMotionFrameConstants), "VICE water motion frame constants"
+    );
+    if (motion_constants == nullptr) {
+        return fail("Could not allocate water motion frame constants.");
+    }
 
     impl_->device = &device;
     impl_->vertex_shader = std::move(vertex_shader);
@@ -604,12 +610,7 @@ bool RuntimeWaterSurfaceRenderer::initialize(
     impl_->motion_fragment_shader = std::move(motion_fragment_shader);
     impl_->motion_pipeline = std::move(motion_pipeline);
     impl_->motion_vertex_buffers = std::move(motion_vertex_buffers);
-    impl_->motion_frame_constants = render::create_frame_buffered_uniform(
-        device, sizeof(WaterMotionFrameConstants), "VICE water motion frame constants"
-    );
-    if (impl_->motion_frame_constants == nullptr) {
-        return fail("Could not allocate water motion frame constants.");
-    }
+    impl_->motion_frame_constants = std::move(motion_constants);
     if (diagnostics != nullptr) diagnostics->clear();
     return true;
 }
