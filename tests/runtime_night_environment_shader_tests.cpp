@@ -14,11 +14,13 @@ int main() {
     const std::string source{
         std::istreambuf_iterator<char>(stream), std::istreambuf_iterator<char>()
     };
-    if (source.find("sizeof(SkyConstants) == 304U") == std::string::npos) return 2;
+    if (source.find("sizeof(SkyConstants) == 320U") == std::string::npos) return 2;
     if (source.find("offsetof(SkyConstants, night_environment) == 272U") == std::string::npos) return 3;
     if (source.find("float4 night_environment;") == std::string::npos) return 4;
     if (source.find("offsetof(SkyConstants, storm_flash) == 288U") == std::string::npos) return 8;
     if (source.find("float4 storm_flash;") == std::string::npos) return 9;
+    if (source.find("offsetof(SkyConstants, polarization_parameters) == 304U") == std::string::npos) return 12;
+    if (source.find("float4 polarization_parameters;") == std::string::npos) return 13;
 
     const auto hlsl_start = source.find("float3 vice_sky_radiance(float3 view_direction) {");
     const auto hlsl_end = source.find("float3 vice_sky_view_direction", hlsl_start);
@@ -39,5 +41,9 @@ int main() {
     if (hlsl_flash == std::string::npos || metal_flash == std::string::npos) return 10;
     if (hlsl.find("flash_profile") == std::string::npos ||
         metal.find("flash_profile") == std::string::npos) return 11;
+    for (const char* token : {"polarization_fraction", "polarization_transmission"}) {
+        if (hlsl.find(token) == std::string::npos) return 14;
+        if (metal.find(token) == std::string::npos) return 15;
+    }
     return 0;
 }
