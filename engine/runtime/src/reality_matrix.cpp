@@ -68,12 +68,14 @@ RuntimeRealityMatrixFrame evaluate_runtime_reality_matrix(
     );
     frame.planets = evaluate_runtime_planets(frame.celestial);
 
-    frame.weather.state = frame.meteorology.weather;
-    frame.weather.direct_sun_transmittance =
-        runtime_weather_sun_transmittance(frame.weather.state);
-    frame.weather.sky_ambient_factor =
-        runtime_weather_sky_ambient_factor(frame.weather.state);
-    frame.weather.haze = std::clamp(frame.meteorology.weather.turbidity, 0.0F, 1.0F);
+    const RuntimeWeatherTransition steady_weather{
+        .from = frame.meteorology.weather,
+        .to = frame.meteorology.weather,
+        .start_ticks = input.clock.ticks,
+        .duration_ticks = 0U,
+        .enabled = false,
+    };
+    frame.weather = make_runtime_weather_frame(steady_weather, input.clock);
 
     // The atmospheric profile keeps its authored molecular composition while
     // aerosol extinction responds to the same meteorological turbidity.
@@ -84,9 +86,17 @@ RuntimeRealityMatrixFrame evaluate_runtime_reality_matrix(
         16.0F
     );
 
+    const double planet_radius_m = std::max(astronomy.planetary_radius_m, 1'000.0);
+    const double observer_radius_m = planet_radius_m + std::max(
+        static_cast<double>(observer_altitude), 0.0
+    );
+    const float horizon_dip = static_cast<float>(std::acos(std::clamp(
+        planet_radius_m / observer_radius_m, 0.0, 1.0
+    )));
+    frame.horizon_dip_radians = horizon_dip;
     frame.moonlight = evaluate_runtime_moonlight(
         frame.celestial,
-        0.0F,
+        horizon_dip,
         frame.weather.direct_sun_transmittance,
         frame.weather.sky_ambient_factor
     );
