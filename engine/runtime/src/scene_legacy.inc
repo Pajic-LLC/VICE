@@ -7313,6 +7313,18 @@ bool RuntimeSceneRenderer::render_legacy(
             atmosphere.sun_color.z * weather_frame.sky_ambient_factor,
             atmosphere_tier_plan.analytic_only ? 1.0F : 0.0F,
         };
+        if (state_->last_reality_matrix.valid) {
+            const auto& surface = state_->last_reality_matrix.surface;
+            const auto unit_interval = [](const float value) {
+                return std::isfinite(value) ? std::clamp(value, 0.0F, 1.0F) : 0.0F;
+            };
+            terrain_weather.surface_state_parameters = {
+                unit_interval(surface.soil_moisture),
+                unit_interval(surface.canopy_wetness),
+                unit_interval(surface.snow_cover_potential),
+                unit_interval(surface.surface_ice_potential),
+            };
+        }
         terrain_weather.sun_shadow_metadata = {
             shadow_view.has_value() ? 1.0F : 0.0F,
             atmosphere.settings.sun_angular_radius,
