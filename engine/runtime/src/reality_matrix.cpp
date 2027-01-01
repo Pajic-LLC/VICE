@@ -123,7 +123,27 @@ void advance_runtime_surface_state(
         return;
     }
 
-    if (!integrator.initialized || world_ticks < integrator.last_world_ticks) {
+    if (!integrator.initialized) {
+        // Seed the integrator from the first published surface sample. Resetting
+        // unconditionally here would erase authored/initial wetness before it
+        // can participate in the first deterministic integration step.
+        const float initial_soil_moisture = std::isfinite(surface.soil_moisture)
+            ? std::clamp(surface.soil_moisture, 0.0F, 1.0F) : 0.25F;
+        const float initial_canopy_wetness = std::isfinite(surface.canopy_wetness)
+            ? std::clamp(surface.canopy_wetness, 0.0F, 1.0F) : 0.0F;
+        const float initial_snow_water_equivalent = std::isfinite(surface.snow_water_equivalent_mm)
+            ? std::clamp(surface.snow_water_equivalent_mm, 0.0F, 2'000.0F) : 0.0F;
+        const float initial_standing_water = std::isfinite(surface.standing_water_mm)
+            ? std::clamp(surface.standing_water_mm, 0.0F, 10'000.0F) : 0.0F;
+        integrator.reset();
+        integrator.initialized = true;
+        integrator.last_world_ticks = world_ticks;
+        integrator.soil_moisture = initial_soil_moisture;
+        integrator.canopy_wetness = initial_canopy_wetness;
+        integrator.snow_water_equivalent_mm = initial_snow_water_equivalent;
+        integrator.standing_water_mm = initial_standing_water;
+    } else if (world_ticks < integrator.last_world_ticks) {
+        // A backward seek starts a deterministic replay from clean state.
         integrator.reset();
         integrator.initialized = true;
         integrator.last_world_ticks = world_ticks;

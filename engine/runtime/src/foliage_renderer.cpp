@@ -377,30 +377,6 @@ float2 vice_foliage_oct_encode(float3 normal) {
     }
     return encoded * 0.5 + 0.5;
 }
-float4 vice_foliage_guide_fs(
-    FoliageVertexOut input,
-    bool front_face : SV_IsFrontFace
-) : SV_Target0 {
-    float3 normal = vice_foliage_safe_normalize(
-        front_face ? input.world_normal : -input.world_normal,
-        float3(0.0, 1.0, 0.0)
-    );
-    return float4(vice_foliage_oct_encode(normal), 0.0, 1.0);
-}
-
-
-float vice_foliage_sign_not_zero(float value) {
-    return value >= 0.0f ? 1.0f : -1.0f;
-}
-float2 vice_foliage_oct_encode(float3 normal) {
-    normal /= max(abs(normal.x) + abs(normal.y) + abs(normal.z), 1.0e-6f);
-    float2 encoded = normal.xy;
-    if (normal.z < 0.0f) {
-        encoded = (1.0f - abs(encoded.yx)) *
-            float2(vice_foliage_sign_not_zero(encoded.x), vice_foliage_sign_not_zero(encoded.y));
-    }
-    return encoded * 0.5f + 0.5f;
-}
 fragment float4 vice_foliage_guide_fs(
     FoliageVertexOut input [[stage_in]],
     bool front_facing [[front_facing]]

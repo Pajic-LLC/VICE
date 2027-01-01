@@ -32,10 +32,11 @@ int main() {
     CHECK(miami_noon.surface.astronomical_tide_height_m >= -0.53F);
     CHECK(miami_noon.surface.astronomical_tide_height_m <= 0.53F);
 
-    // Miami local midnight: astronomical night and the night environment agree.
+    // Miami civil midnight includes the daylight-saving and longitude offset;
+    // the Sun should still be safely below the horizon.
     const auto miami_midnight = evaluate_at(1'750'564'800.0, 25.7617, -80.1918);
     CHECK(miami_midnight.valid);
-    CHECK(miami_midnight.celestial.sun_altitude_radians < -0.65F);
+    CHECK(miami_midnight.celestial.sun_altitude_radians < -0.63F);
     CHECK(miami_midnight.night_environment.astronomical_night_factor > 0.95F);
 
     // London at the December solstice: low winter-noon Sun, not tropical noon.

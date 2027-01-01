@@ -351,16 +351,10 @@ int main() {
     const auto weather_index = static_cast<std::size_t>(
         std::distance(cached_commands.constant_sizes.begin(), weather_size)
     );
-    const auto* uploaded_weather = dynamic_cast<const TestBuffer*>(
-        cached_commands.constant_buffers[weather_index]
-    );
-    assert(uploaded_weather != nullptr);
     std::array<float, 4> uploaded_surface_state{};
-    std::memcpy(
-        uploaded_surface_state.data(),
-        uploaded_weather->bytes.data() + 688U,
-        sizeof(uploaded_surface_state)
-    );
+    assert(cached_commands.constant_buffers[weather_index]->read(
+        688U, std::as_writable_bytes(std::span{uploaded_surface_state})
+    ));
     assert(std::abs(uploaded_surface_state[0] - 0.71F) < 1.0e-6F);
     assert(std::abs(uploaded_surface_state[1] - 0.42F) < 1.0e-6F);
     assert(std::abs(uploaded_surface_state[2] - 0.63F) < 1.0e-6F);
