@@ -494,7 +494,12 @@ constexpr render::ShaderBindingKey foliage_cull_counts_binding{
     .space = 0U,
     .array_element = 0U,
 };
-constexpr render::ShaderBindingKey foliage_finalize_constants_binding = foliage_cull_constants_binding;
+constexpr render::ShaderBindingKey foliage_finalize_constants_binding{
+    .register_class = render::ShaderRegisterClass::constant_buffer,
+    .binding = 1U,
+    .space = 0U,
+    .array_element = 0U,
+};
 constexpr render::ShaderBindingKey foliage_finalize_counts_binding{
     .register_class = render::ShaderRegisterClass::unordered_access,
     .binding = 4U,
@@ -529,7 +534,7 @@ inline constexpr std::array foliage_cull_shader_resources{
 inline constexpr std::array foliage_finalize_shader_resources{
     render::ShaderResourceBindingDesc{
         .register_class = render::ShaderRegisterClass::constant_buffer,
-        .binding = 0U, .space = 0U, .count = 1U, .unbounded = false,
+        .binding = 1U, .space = 0U, .count = 1U, .unbounded = false,
     },
     render::ShaderResourceBindingDesc{
         .register_class = render::ShaderRegisterClass::unordered_access,
@@ -595,7 +600,7 @@ void vice_foliage_cull_cs(uint3 dispatch_id : SV_DispatchThreadID) {
     }
 }
 
-cbuffer FoliageFinalizeFrame : register(b0, space0) {
+cbuffer FoliageFinalizeFrame : register(b1, space0) {
     uint finalize_maximum_instances;
     uint3 finalize_padding;
     uint4 batch_metadata[3];
@@ -683,7 +688,7 @@ kernel void vice_foliage_cull_cs(
 }
 
 kernel void vice_foliage_finalize_cs(
-    constant FoliageFinalizeFrame& frame [[buffer(0)]],
+    constant FoliageFinalizeFrame& frame [[buffer(1)]],
     device uint* lod_counts [[buffer(4)]],
     device uint* indirect_words [[buffer(5)]],
     uint lod [[thread_position_in_grid]]
