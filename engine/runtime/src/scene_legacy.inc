@@ -6805,6 +6805,14 @@ bool RuntimeSceneRenderer::render_legacy(
     sky_constants.cloud_planet_parameters[0] = state_->weather_planet.spherical ? 1.0F : 0.0F;
     sky_constants.cloud_planet_parameters[1] = weather_frame.state.turbidity;
     sky_constants.cloud_planet_parameters[2] = atmosphere_gpu.lut_enabled ? 1.0F : 0.0F;
+    // Optical phenomena consume the exact weather frame already used by the
+    // cloud, lighting and atmosphere systems. No independent effect toggles.
+    const RuntimeAtmosphericOpticsFrame optical_frame =
+        evaluate_runtime_atmospheric_optics(weather_frame);
+    sky_constants.optical_phenomena[0] = optical_frame.liquid_precipitation;
+    sky_constants.optical_phenomena[1] = optical_frame.ice_crystal_coverage;
+    sky_constants.optical_phenomena[2] = optical_frame.aerosol_turbidity;
+    sky_constants.optical_phenomena[3] = optical_frame.solar_visibility;
     if (!state_->sky_constants->write(0U, std::as_bytes(std::span{&sky_constants, 1}))) {
         set_diagnostics(diagnostics, "VICE Runtime could not update sky/atmosphere constants.");
         return false;
