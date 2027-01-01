@@ -885,6 +885,11 @@ using namespace metal;
 
 constant float VICE_PI = 3.14159265358979323846;
 
+// Metal has no HLSL-style degrees() intrinsic. Keep angle conversion explicit.
+float vice_degrees(float radians) {
+    return radians * 57.2957795f;
+}
+
 struct SkyFrame {
     float4 camera_forward_tan_half_fov;
     float4 camera_right_aspect;
