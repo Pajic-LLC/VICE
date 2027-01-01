@@ -183,6 +183,7 @@ struct RuntimeAtmosphereFrame {
     // Additive artificial skyglow, separate from astronomical starlight and Moon.
     math::Vec3 artificial_skyglow_color{1.0F, 0.82F, 0.62F};
     float artificial_skyglow_zenith_nits = 0.0F;
+    float artificial_ground_illuminance_lux = 0.0F;
     math::Vec3 lightning_flash_direction{0.0F, 1.0F, 0.0F};
     float lightning_flash_intensity = 0.0F;
     float polarizer_angle_radians = 0.0F;
