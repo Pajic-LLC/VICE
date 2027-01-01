@@ -49,6 +49,20 @@ int main() {
     CHECK(a.horizon_dip_radians > 0.0F);
     CHECK(a.horizon_dip_radians < 0.01F);
     CHECK(a.moonlight.direction.x == a.celestial.moon_direction.x);
+    CHECK(a.surface.soil_moisture >= 0.0F && a.surface.soil_moisture <= 1.0F);
+    CHECK(a.surface.canopy_wetness >= 0.0F && a.surface.canopy_wetness <= 1.0F);
+    CHECK(a.surface.vegetation_moisture >= 0.0F && a.surface.vegetation_moisture <= 1.0F);
+    CHECK(a.surface.vegetation_heat_stress >= 0.0F && a.surface.vegetation_heat_stress <= 1.0F);
+    CHECK(a.surface.snowfall_mm_h >= 0.0F);
+    CHECK(a.surface.snow_cover_potential >= 0.0F && a.surface.snow_cover_potential <= 1.0F);
+    CHECK(a.surface.surface_ice_potential >= 0.0F && a.surface.surface_ice_potential <= 1.0F);
+    CHECK(a.surface.runoff_mm_h >= 0.0F);
+    CHECK(a.surface.flood_potential >= 0.0F && a.surface.flood_potential <= 1.0F);
+    CHECK(a.surface.significant_wave_height_m >= 0.0F &&
+        a.surface.significant_wave_height_m <= 12.0F);
+    CHECK(a.surface.dominant_wave_period_s >= 2.0F &&
+        a.surface.dominant_wave_period_s <= 18.0F);
+    CHECK(a.surface.wave_direction_degrees == a.meteorology.wind_direction_deg);
 
     // The weather and aerosol state are coupled from the same meteorological sample.
     const float expected_turbidity = std::clamp(
