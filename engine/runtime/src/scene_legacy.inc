@@ -6238,6 +6238,13 @@ bool RuntimeSceneRenderer::render_legacy(
         }
     }
 
+    // If no directional cascades are active this frame, point-shadow faces
+    // still performed the one-time refresh needed to remove previously submitted
+    // foliage. Release the cache-dirty latch after that refresh.
+    if (!shadow_view.has_value() && !state_->foliage_submission.has_value()) {
+        state_->foliage_shadow_cache_active = false;
+    }
+
     struct SkinReceiverDraw {
         detail::RuntimeMaterialBinding material{};
         render::Buffer* constants = nullptr;
