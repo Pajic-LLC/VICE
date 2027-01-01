@@ -32,6 +32,23 @@ inline constexpr std::array foliage_shader_resources{
     },
 };
 
+constexpr render::ShaderBindingKey foliage_motion_frame_binding{
+    .register_class = render::ShaderRegisterClass::constant_buffer,
+    .binding = 1U,
+    .space = 0U,
+    .array_element = 0U,
+};
+
+inline constexpr std::array foliage_motion_shader_resources{
+    render::ShaderResourceBindingDesc{
+        .register_class = render::ShaderRegisterClass::constant_buffer,
+        .binding = 1U,
+        .space = 0U,
+        .count = 1U,
+        .unbounded = false,
+    },
+};
+
 struct FoliageGpuVertex {
     float position[3]{};
     float normal[3]{};
