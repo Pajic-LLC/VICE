@@ -94,6 +94,17 @@ constexpr double lunar_rotation_seconds = 27.321661 * 86'400.0;
 
 } // namespace
 
+PlanetaryTerrainMaterial runtime_lunar_terrain_material() noexcept {
+    PlanetaryTerrainMaterial material{};
+    material.base_color = {0.43F, 0.42F, 0.40F};
+    material.roughness = 0.94F;
+    material.sun_direction_camera = {0.0F, 1.0F, 0.0F};
+    material.sun_intensity = 1.0F;
+    material.sun_color = {1.0F, 0.985F, 0.96F};
+    material.ambient_intensity = 0.075F;
+    return material;
+}
+
 double runtime_lunar_terrain_elevation_m(
     const double latitude_degrees,
     const double longitude_degrees
