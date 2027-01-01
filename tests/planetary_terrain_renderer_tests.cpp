@@ -1,4 +1,5 @@
 #include <vice/runtime/planetary_terrain_renderer.hpp>
+#include <vice/runtime/water_surface_renderer.hpp>
 #include <vice/render/constant_ring.hpp>
 
 #include <algorithm>
@@ -457,6 +458,39 @@ int main() {
     );
     assert(!foreign_result);
     assert(foreign_commands.pipeline_binds == 0U);
+
+    // The Reality Matrix water renderer uses the shared wave evaluator and emits an HDR indexed draw.
+    runtime::RuntimeWaterSurfaceRenderer water_renderer{16U};
+    assert(water_renderer.valid());
+    assert(water_renderer.initialize(device, render::TextureFormat::rgba16_float, &diagnostics));
+    assert(diagnostics.empty());
+    runtime::RuntimeRealityMatrixFrame water_reality{};
+    water_reality.valid = true;
+    water_reality.unix_seconds = 1234.0;
+    water_reality.surface.significant_wave_height_m = 1.8F;
+    water_reality.surface.dominant_wave_period_s = 7.2F;
+    water_reality.surface.wave_direction_degrees = 42.0F;
+    runtime::RuntimeWaterSurfaceRenderDesc water_desc;
+    water_desc.camera_position = {0.0, 1.0, 0.0};
+    water_desc.patch_origin = {0.0, 0.0, -5.0};
+    water_desc.width_m = 24.0F;
+    water_desc.depth_m = 24.0F;
+    water_desc.clip_from_camera = math::identity();
+    water_desc.world_to_camera_rotation = math::identity();
+    render::set_frame_upload_slot(0U);
+    TestCommandList water_commands;
+    const auto water_draw = water_renderer.draw(water_commands, water_reality, water_desc);
+    assert(water_draw);
+    assert(water_draw.drawn);
+    assert(water_draw.vertices == 17U * 17U);
+    assert(water_draw.triangles == 16U * 16U * 2U);
+    assert(water_commands.pipeline_binds == 1U);
+    assert(water_commands.vertex_binds == 1U);
+    assert(water_commands.index_binds == 1U);
+    assert(water_commands.indexed_draws == 1U);
+    assert(water_commands.last_index_count == 16U * 16U * 6U);
+    assert(water_commands.constant_binds == 1U);
+    assert(water_commands.constant_size == 160U);
 
     std::cout << "planetary terrain HDR pipeline, camera-relative transforms and indexed draws passed\n";
     return 0;
