@@ -92,7 +92,184 @@ constexpr double lunar_rotation_seconds = 27.321661 * 86'400.0;
     };
 }
 
+struct Vector3d {
+    double x = 0.0;
+    double y = 0.0;
+    double z = 0.0;
+};
+
+[[nodiscard]] Vector3d cross(const Vector3d a, const Vector3d b) noexcept {
+    return {
+        a.y * b.z - a.z * b.y,
+        a.z * b.x - a.x * b.z,
+        a.x * b.y - a.y * b.x
+    };
+}
+
+[[nodiscard]] double dot(const Vector3d a, const Vector3d b) noexcept {
+    return a.x * b.x + a.y * b.y + a.z * b.z;
+}
+
+[[nodiscard]] Vector3d normalized(const Vector3d value) noexcept {
+    const double length = std::sqrt(dot(value, value));
+    if (!(length > 1.0e-12) || !std::isfinite(length)) return {};
+    return {value.x / length, value.y / length, value.z / length};
+}
+
+[[nodiscard]] Vector3d rotate(
+    const world::PlanetaryQuaternion quaternion,
+    const Vector3d value
+) noexcept {
+    const Vector3d q{quaternion.x, quaternion.y, quaternion.z};
+    const Vector3d t{
+        2.0 * (q.y * value.z - q.z * value.y),
+        2.0 * (q.z * value.x - q.x * value.z),
+        2.0 * (q.x * value.y - q.y * value.x)
+    };
+    const Vector3d q_cross_t{
+        q.y * t.z - q.z * t.y,
+        q.z * t.x - q.x * t.z,
+        q.x * t.y - q.y * t.x
+    };
+    return {
+        value.x + quaternion.w * t.x + q_cross_t.x,
+        value.y + quaternion.w * t.y + q_cross_t.y,
+        value.z + quaternion.w * t.z + q_cross_t.z
+    };
+}
+
+[[nodiscard]] Vector3d local_eus_to_global_double(
+    const math::Vec3 local,
+    const double latitude_degrees,
+    const double longitude_degrees,
+    const world::PlanetaryQuaternion observer_body_to_global
+) noexcept {
+    const double latitude = latitude_degrees * pi / 180.0;
+    const double longitude = longitude_degrees * pi / 180.0;
+    const double sin_latitude = std::sin(latitude);
+    const double cos_latitude = std::cos(latitude);
+    const double sin_longitude = std::sin(longitude);
+    const double cos_longitude = std::cos(longitude);
+    const Vector3d east{-sin_longitude, 0.0, -cos_longitude};
+    const Vector3d up{
+        cos_latitude * cos_longitude,
+        sin_latitude,
+        -cos_latitude * sin_longitude
+    };
+    const Vector3d south{
+        sin_latitude * cos_longitude,
+        -cos_latitude,
+        -sin_latitude * sin_longitude
+    };
+    const Vector3d body_direction{
+        east.x * local.x + up.x * local.y + south.x * local.z,
+        east.y * local.x + up.y * local.y + south.y * local.z,
+        east.z * local.x + up.z * local.y + south.z * local.z
+    };
+    return normalized(rotate(
+        normalized_quaternion(observer_body_to_global), body_direction
+    ));
+}
+
+[[nodiscard]] world::PlanetaryQuaternion quaternion_from_basis(
+    const Vector3d x_axis,
+    const Vector3d y_axis,
+    const Vector3d z_axis
+) noexcept {
+    const double m00 = x_axis.x, m01 = y_axis.x, m02 = z_axis.x;
+    const double m10 = x_axis.y, m11 = y_axis.y, m12 = z_axis.y;
+    const double m20 = x_axis.z, m21 = y_axis.z, m22 = z_axis.z;
+    const double trace = m00 + m11 + m22;
+    world::PlanetaryQuaternion q{};
+    if (trace > 0.0) {
+        const double scale = std::sqrt(trace + 1.0) * 2.0;
+        q.w = 0.25 * scale;
+        q.x = (m21 - m12) / scale;
+        q.y = (m02 - m20) / scale;
+        q.z = (m10 - m01) / scale;
+    } else if (m00 > m11 && m00 > m22) {
+        const double scale = std::sqrt(1.0 + m00 - m11 - m22) * 2.0;
+        q.w = (m21 - m12) / scale;
+        q.x = 0.25 * scale;
+        q.y = (m01 + m10) / scale;
+        q.z = (m02 + m20) / scale;
+    } else if (m11 > m22) {
+        const double scale = std::sqrt(1.0 + m11 - m00 - m22) * 2.0;
+        q.w = (m02 - m20) / scale;
+        q.x = (m01 + m10) / scale;
+        q.y = 0.25 * scale;
+        q.z = (m12 + m21) / scale;
+    } else {
+        const double scale = std::sqrt(1.0 + m22 - m00 - m11) * 2.0;
+        q.w = (m10 - m01) / scale;
+        q.x = (m02 + m20) / scale;
+        q.y = (m12 + m21) / scale;
+        q.z = 0.25 * scale;
+    }
+    return normalized_quaternion(q);
+}
+
 } // namespace
+
+math::Vec3 runtime_local_eus_direction_to_global(
+    const math::Vec3 local_eus_direction,
+    const double observer_latitude_degrees,
+    const double observer_longitude_degrees,
+    const world::PlanetaryQuaternion observer_body_to_global
+) noexcept {
+    if (!std::isfinite(local_eus_direction.x) ||
+        !std::isfinite(local_eus_direction.y) ||
+        !std::isfinite(local_eus_direction.z) ||
+        !std::isfinite(observer_latitude_degrees) ||
+        observer_latitude_degrees < -90.0 || observer_latitude_degrees > 90.0 ||
+        !std::isfinite(observer_longitude_degrees) ||
+        !finite_quaternion(observer_body_to_global)) {
+        return {};
+    }
+    const Vector3d direction = local_eus_to_global_double(
+        local_eus_direction, observer_latitude_degrees,
+        observer_longitude_degrees, observer_body_to_global
+    );
+    return {
+        static_cast<float>(direction.x),
+        static_cast<float>(direction.y),
+        static_cast<float>(direction.z)
+    };
+}
+
+world::PlanetaryQuaternion runtime_lunar_body_orientation_to_global(
+    const math::Vec3 selenographic_x_local_eus,
+    const math::Vec3 selenographic_y_local_eus,
+    const math::Vec3 selenographic_z_local_eus,
+    const double observer_latitude_degrees,
+    const double observer_longitude_degrees,
+    const world::PlanetaryQuaternion observer_body_to_global
+) noexcept {
+    if (!finite_quaternion(observer_body_to_global)) return {};
+    const Vector3d x = normalized(local_eus_to_global_double(
+        selenographic_x_local_eus, observer_latitude_degrees,
+        observer_longitude_degrees, observer_body_to_global
+    ));
+    Vector3d y = normalized(local_eus_to_global_double(
+        selenographic_y_local_eus, observer_latitude_degrees,
+        observer_longitude_degrees, observer_body_to_global
+    ));
+    const Vector3d z_reference = normalized(local_eus_to_global_double(
+        selenographic_z_local_eus, observer_latitude_degrees,
+        observer_longitude_degrees, observer_body_to_global
+    ));
+    y = normalized({
+        y.x - dot(y, x) * x.x,
+        y.y - dot(y, x) * x.y,
+        y.z - dot(y, x) * x.z
+    });
+    Vector3d z = normalized(cross(x, y));
+    if (dot(z, z_reference) < 0.0) {
+        y = {-y.x, -y.y, -y.z};
+        z = {-z.x, -z.y, -z.z};
+    }
+    return quaternion_from_basis(x, y, z);
+}
 
 PlanetaryTerrainMaterial runtime_lunar_terrain_material() noexcept {
     PlanetaryTerrainMaterial material{};
