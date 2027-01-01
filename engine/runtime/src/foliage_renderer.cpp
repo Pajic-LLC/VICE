@@ -1185,12 +1185,16 @@ public:
     std::unique_ptr<render::ShaderModule> vertex_shader;
     std::unique_ptr<render::ShaderModule> fragment_shader;
     std::unique_ptr<render::ShaderModule> guide_fragment_shader;
+    std::unique_ptr<render::ShaderModule> cull_compute_shader;
+    std::unique_ptr<render::ShaderModule> finalize_compute_shader;
     std::unique_ptr<render::ShaderModule> motion_vertex_shader;
     std::unique_ptr<render::ShaderModule> motion_fragment_shader;
     std::unique_ptr<render::GraphicsPipeline> pipeline;
     std::unique_ptr<render::GraphicsPipeline> shadow_pipeline;
     std::unique_ptr<render::GraphicsPipeline> guide_pipeline;
     std::unique_ptr<render::GraphicsPipeline> motion_pipeline;
+    std::unique_ptr<render::ComputePipeline> cull_compute_pipeline;
+    std::unique_ptr<render::ComputePipeline> finalize_compute_pipeline;
     std::array<std::unique_ptr<render::Buffer>, render::max_frames_in_flight> visible_vertices{};
     std::array<std::unique_ptr<render::Buffer>, render::max_frames_in_flight> instance_data{};
     std::array<std::unique_ptr<render::Buffer>, render::max_frames_in_flight> motion_vertices{};
@@ -1198,10 +1202,20 @@ public:
     std::array<std::unique_ptr<render::Buffer>, render::max_frames_in_flight> shadow_visible_vertices{};
     std::array<std::unique_ptr<render::Buffer>, render::max_frames_in_flight> shadow_instance_data{};
     std::array<std::unique_ptr<render::Buffer>, render::max_frames_in_flight> shadow_indices{};
-    std::array<std::unique_ptr<render::Buffer>, runtime_foliage_shadow_view_count> shadow_frame_constants{};
+    std::array<std::unique_ptr<render::Buffer>, render::max_frames_in_flight> culled_instances{};
+    std::array<std::unique_ptr<render::Buffer>, render::max_frames_in_flight> lod_counts{};
+    std::array<std::unique_ptr<render::Buffer>, render::max_frames_in_flight> indirect_arguments{};
+    std::array<std::uint32_t, render::max_frames_in_flight> prepared_instance_counts{};
+    std::array<std::array<std::uint32_t, 3U>, render::max_frames_in_flight> prepared_index_counts{};
+    std::array<std::array<std::uint32_t, 3U>, render::max_frames_in_flight> prepared_first_indices{};
+    std::array<std::array<std::int32_t, 3U>, render::max_frames_in_flight> prepared_vertex_offsets{};
+    std::array<std::array<std::uint32_t, 3U>, render::max_frames_in_flight> prepared_vertex_counts{};
+    std::array<bool, render::max_frames_in_flight> prepared{};
     std::unique_ptr<render::Buffer> frame_constants;
     std::unique_ptr<render::Buffer> guide_frame_constants;
     std::unique_ptr<render::Buffer> motion_constants;
+    std::unique_ptr<render::Buffer> cull_constants;
+    std::unique_ptr<render::Buffer> finalize_constants;
 };
 
 RuntimeFoliageRenderer::RuntimeFoliageRenderer(const RuntimeFoliageRendererSettings settings)
@@ -1257,6 +1271,18 @@ bool RuntimeFoliageRenderer::initialize(
     guide_fragment_desc.resources = {};
     guide_fragment_desc.entry_point = "vice_foliage_guide_fs";
     guide_fragment_desc.debug_name = "VICE foliage diffuse GI normal guide";
+    render::ShaderModuleDesc cull_compute_desc;
+    cull_compute_desc.stage = render::ShaderStage::compute;
+    cull_compute_desc.language = language;
+    cull_compute_desc.source = metal ? foliage_compute_metal_source : foliage_compute_hlsl_source;
+    cull_compute_desc.resources = foliage_cull_shader_resources;
+    cull_compute_desc.entry_point = "vice_foliage_cull_cs";
+    cull_compute_desc.debug_name = "VICE foliage GPU distance and LOD compaction";
+    render::ShaderModuleDesc finalize_compute_desc = cull_compute_desc;
+    finalize_compute_desc.resources = foliage_finalize_shader_resources;
+    finalize_compute_desc.entry_point = "vice_foliage_finalize_cs";
+    finalize_compute_desc.debug_name = "VICE foliage indexed-indirect argument generation";
+
     render::ShaderModuleDesc motion_vertex_desc = vertex_desc;
     motion_vertex_desc.resources = foliage_motion_shader_resources;
     motion_vertex_desc.entry_point = "vice_foliage_motion_vs";
@@ -1270,10 +1296,13 @@ bool RuntimeFoliageRenderer::initialize(
     auto vertex_shader = device.create_shader_module(vertex_desc);
     auto fragment_shader = device.create_shader_module(fragment_desc);
     auto guide_fragment_shader = device.create_shader_module(guide_fragment_desc);
+    auto cull_compute_shader = device.create_shader_module(cull_compute_desc);
+    auto finalize_compute_shader = device.create_shader_module(finalize_compute_desc);
     auto motion_vertex_shader = device.create_shader_module(motion_vertex_desc);
     auto motion_fragment_shader = device.create_shader_module(motion_fragment_desc);
     if (vertex_shader == nullptr || fragment_shader == nullptr ||
-        guide_fragment_shader == nullptr ||
+        guide_fragment_shader == nullptr || cull_compute_shader == nullptr ||
+        finalize_compute_shader == nullptr ||
         motion_vertex_shader == nullptr || motion_fragment_shader == nullptr ||
         vertex_shader->stage() != render::ShaderStage::vertex ||
         fragment_shader->stage() != render::ShaderStage::fragment ||
@@ -1336,6 +1365,20 @@ bool RuntimeFoliageRenderer::initialize(
     auto motion_pipeline = device.create_graphics_pipeline(motion_pipeline_desc);
     if (motion_pipeline == nullptr) return fail("Could not create the foliage motion-vector pipeline.");
 
+    render::ComputePipelineDesc cull_compute_pipeline_desc;
+    cull_compute_pipeline_desc.compute_shader = cull_compute_shader.get();
+    cull_compute_pipeline_desc.thread_group_size = {64U, 1U, 1U};
+    cull_compute_pipeline_desc.debug_name = "VICE foliage GPU LOD cull pipeline";
+    auto cull_compute_pipeline = device.create_compute_pipeline(cull_compute_pipeline_desc);
+    render::ComputePipelineDesc finalize_compute_pipeline_desc;
+    finalize_compute_pipeline_desc.compute_shader = finalize_compute_shader.get();
+    finalize_compute_pipeline_desc.thread_group_size = {64U, 1U, 1U};
+    finalize_compute_pipeline_desc.debug_name = "VICE foliage GPU indirect finalize pipeline";
+    auto finalize_compute_pipeline = device.create_compute_pipeline(finalize_compute_pipeline_desc);
+    if (cull_compute_pipeline == nullptr || finalize_compute_pipeline == nullptr) {
+        return fail("Could not create foliage GPU cull/finalize compute pipelines.");
+    }
+
     const render::BufferDesc visible_desc{
         .size = static_cast<std::uint64_t>(impl_->settings.maximum_vertices) * sizeof(FoliageGpuVertex),
         .usage = render::BufferUsage::vertex,
@@ -1344,9 +1387,9 @@ bool RuntimeFoliageRenderer::initialize(
     };
     const render::BufferDesc instance_desc{
         .size = static_cast<std::uint64_t>(impl_->settings.maximum_instances) * sizeof(FoliageGpuInstance),
-        .usage = render::BufferUsage::vertex,
+        .usage = render::BufferUsage::vertex | render::BufferUsage::storage,
         .memory = render::MemoryLocation::cpu_to_gpu,
-        .debug_name = "VICE frame-local foliage instance data",
+        .debug_name = "VICE frame-local foliage source instance data",
     };
     const render::BufferDesc shadow_visible_desc{
         .size = static_cast<std::uint64_t>(impl_->settings.maximum_vertices) * sizeof(FoliageGpuVertex),
@@ -1366,6 +1409,24 @@ bool RuntimeFoliageRenderer::initialize(
         .memory = render::MemoryLocation::cpu_to_gpu,
         .debug_name = "VICE frame-local foliage shadow indices",
     };
+    const render::BufferDesc culled_instance_desc{
+        .size = static_cast<std::uint64_t>(impl_->settings.maximum_instances) * 3U * sizeof(FoliageGpuInstance),
+        .usage = render::BufferUsage::vertex | render::BufferUsage::storage,
+        .memory = render::MemoryLocation::gpu_only,
+        .debug_name = "VICE GPU-compacted foliage per-instance streams",
+    };
+    const render::BufferDesc lod_count_desc{
+        .size = 3U * sizeof(std::uint32_t),
+        .usage = render::BufferUsage::storage | render::BufferUsage::copy_destination,
+        .memory = render::MemoryLocation::cpu_to_gpu,
+        .debug_name = "VICE foliage GPU LOD counts",
+    };
+    const render::BufferDesc indirect_argument_desc{
+        .size = 3U * sizeof(render::IndexedIndirectDrawArguments),
+        .usage = render::BufferUsage::storage | render::BufferUsage::indirect,
+        .memory = render::MemoryLocation::gpu_only,
+        .debug_name = "VICE foliage GPU indexed-indirect arguments",
+    };
     const render::BufferDesc motion_desc{
         .size = static_cast<std::uint64_t>(impl_->settings.maximum_vertices) * sizeof(FoliageMotionGpuVertex),
         .usage = render::BufferUsage::vertex,
@@ -1380,7 +1441,8 @@ bool RuntimeFoliageRenderer::initialize(
     };
     if (!render::is_valid(visible_desc) || !render::is_valid(instance_desc) ||
         !render::is_valid(shadow_visible_desc) || !render::is_valid(shadow_instance_desc) ||
-        !render::is_valid(shadow_index_desc) ||
+        !render::is_valid(shadow_index_desc) || !render::is_valid(culled_instance_desc) ||
+        !render::is_valid(lod_count_desc) || !render::is_valid(indirect_argument_desc) ||
         !render::is_valid(motion_desc) || !render::is_valid(index_desc)) {
         return fail("Foliage dynamic buffer descriptors are invalid.");
     }
@@ -1393,12 +1455,18 @@ bool RuntimeFoliageRenderer::initialize(
         impl_->shadow_visible_vertices[slot] = device.create_buffer(shadow_visible_desc);
         impl_->shadow_instance_data[slot] = device.create_buffer(shadow_instance_desc);
         impl_->shadow_indices[slot] = device.create_buffer(shadow_index_desc);
+        impl_->culled_instances[slot] = device.create_buffer(culled_instance_desc);
+        impl_->lod_counts[slot] = device.create_buffer(lod_count_desc);
+        impl_->indirect_arguments[slot] = device.create_buffer(indirect_argument_desc);
         if (impl_->visible_vertices[slot] == nullptr ||
             impl_->instance_data[slot] == nullptr ||
             impl_->motion_vertices[slot] == nullptr || impl_->indices[slot] == nullptr ||
             impl_->shadow_visible_vertices[slot] == nullptr ||
             impl_->shadow_instance_data[slot] == nullptr ||
-            impl_->shadow_indices[slot] == nullptr) {
+            impl_->shadow_indices[slot] == nullptr ||
+            impl_->culled_instances[slot] == nullptr ||
+            impl_->lod_counts[slot] == nullptr ||
+            impl_->indirect_arguments[slot] == nullptr) {
             return fail("Could not allocate frame-local foliage geometry buffers.");
         }
     }
@@ -1411,6 +1479,12 @@ bool RuntimeFoliageRenderer::initialize(
     auto motion_constants = render::create_frame_buffered_uniform(
         device, sizeof(FoliageMotionConstants), "VICE foliage motion constants"
     );
+    auto cull_constants = render::create_frame_buffered_uniform(
+        device, sizeof(FoliageCullConstants), "VICE foliage GPU LOD cull constants"
+    );
+    auto finalize_constants = render::create_frame_buffered_uniform(
+        device, sizeof(FoliageFinalizeConstants), "VICE foliage GPU indirect constants"
+    );
     std::array<std::unique_ptr<render::Buffer>, runtime_foliage_shadow_view_count>
         shadow_frame_constants{};
     for (auto& constants : shadow_frame_constants) {
@@ -1422,7 +1496,8 @@ bool RuntimeFoliageRenderer::initialize(
         }
     }
     if (frame_constants == nullptr || guide_frame_constants == nullptr ||
-        motion_constants == nullptr) {
+        motion_constants == nullptr || cull_constants == nullptr ||
+        finalize_constants == nullptr) {
         return fail("Could not allocate frame-buffered foliage constants.");
     }
 
@@ -1430,16 +1505,22 @@ bool RuntimeFoliageRenderer::initialize(
     impl_->vertex_shader = std::move(vertex_shader);
     impl_->fragment_shader = std::move(fragment_shader);
     impl_->guide_fragment_shader = std::move(guide_fragment_shader);
+    impl_->cull_compute_shader = std::move(cull_compute_shader);
+    impl_->finalize_compute_shader = std::move(finalize_compute_shader);
     impl_->motion_vertex_shader = std::move(motion_vertex_shader);
     impl_->motion_fragment_shader = std::move(motion_fragment_shader);
     impl_->pipeline = std::move(pipeline);
     impl_->shadow_pipeline = std::move(shadow_pipeline);
     impl_->guide_pipeline = std::move(guide_pipeline);
     impl_->motion_pipeline = std::move(motion_pipeline);
+    impl_->cull_compute_pipeline = std::move(cull_compute_pipeline);
+    impl_->finalize_compute_pipeline = std::move(finalize_compute_pipeline);
     impl_->shadow_frame_constants = std::move(shadow_frame_constants);
     impl_->frame_constants = std::move(frame_constants);
     impl_->guide_frame_constants = std::move(guide_frame_constants);
     impl_->motion_constants = std::move(motion_constants);
+    impl_->cull_constants = std::move(cull_constants);
+    impl_->finalize_constants = std::move(finalize_constants);
     if (diagnostics != nullptr) diagnostics->clear();
     return true;
 }
