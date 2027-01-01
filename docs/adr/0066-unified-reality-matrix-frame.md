@@ -18,7 +18,7 @@ The frame is evaluated from one `WorldClock` snapshot and explicit astronomy, we
 - the meteorological sample and render-ready weather state;
 - direct-solar transmittance, sky ambient attenuation and haze from that exact weather state;
 - an atmosphere profile whose aerosol turbidity responds to that same meteorological sample;
-- a derived surface response for soil/canopy moisture, vegetation moisture and heat stress, snowfall/ice potential, runoff/flood potential and wind-wave height/period/direction;
+- a derived surface response for soil/canopy moisture, vegetation moisture and heat stress, snowfall/ice potential, runoff/flood potential and wind-wave height/period/direction, plus a WorldClock-driven persistent integrator for soil moisture, canopy wetness, snow water equivalent and standing water;
 - a storm frame with developing/mature/dissipating classification, convective updrafts, downdrafts, outflow, deterministic lightning strike positions/timing, flash intensity and distance-delayed thunder;
 - a night-environment frame that samples geographically anchored artificial-light source inputs, computes distance falloff, local illuminance, skyglow tint and cloud-amplified night skyglow while keeping astronomical sky and moonlight separate;
 - observer geometric horizon dip and moonlight attenuated by the shared weather state;
@@ -35,11 +35,11 @@ The deterministic weather driver gains an advected two-dimensional, C2-continuou
 - The frame is a stable extension point for surface water, vegetation, precipitation, lightning and artificial-light coupling.
 - Existing render consumers are not silently migrated by this API addition; integration must be completed subsystem by subsystem.
 - The current regional weather field is a deterministic meteorological approximation, not numerical weather prediction or a fluid solver.
-- Surface values are bounded forcing estimates. They do not replace persistent soil hydrology, ocean circulation, spectral wave simulation, snowpack accumulation/melt state or a vegetation growth model.
+- Surface forcing estimates do not replace ocean circulation, spectral wave simulation or a vegetation growth model. The scene-owned surface integrator now persists bounded soil moisture, canopy wetness, snow water equivalent and standing water from WorldClock deltas; it remains a simplified bucket hydrology/snow model rather than a spatial runoff solver.
 - Storm stage and lightning are deterministic analytic approximations driven by the regional weather sample. They are not a cloud-resolving convection solver; lightning event cells are seeded local regions rather than a global charge/separation simulation.
 - Artificial-light sources are supplied by content/world data. The frame provides geographic falloff and atmospheric cloud amplification, but a production VIIRS-derived global light-pollution atlas and renderer integration remain to be delivered.
 - Native performance and cross-backend visual parity must be measured before assigning final tier budgets.
 
 ## Validation
 
-The Reality Matrix tests check input validation, deterministic repeatability, shared weather/atmosphere coupling, horizon dip, moonlight direction, and quality-tier separation from simulation truth. Regional weather tests check repeatability, nearby spatial continuity, regional pressure variation, temporal continuity and reversible time scrubbing. Storm tests check lifecycle classification, deterministic strike timing/location, flash timing and distance-delayed thunder. Night-environment tests check geographic source contribution, night gating, cloud amplification bounds, chromaticity and invalid atlas input handling.
+The Reality Matrix tests check input validation, deterministic repeatability, shared weather/atmosphere coupling, horizon dip, moonlight direction, and quality-tier separation from simulation truth. Regional weather tests check repeatability, nearby spatial continuity, regional pressure variation, temporal continuity and reversible time scrubbing. Storm tests check lifecycle classification, deterministic strike timing/location, flash timing and distance-delayed thunder. Night-environment tests check geographic source contribution, night gating, cloud amplification bounds, chromaticity and invalid atlas input handling. Surface-state tests check persistent wetness, snow accumulation, standing-water response, idempotent same-tick evaluation and rewind reset.
