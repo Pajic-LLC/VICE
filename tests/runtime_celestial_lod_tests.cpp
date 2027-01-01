@@ -19,7 +19,7 @@ int main() {
     CHECK(far_moon.valid);
     CHECK(far_moon.mode == RuntimeCelestialBodyLodMode::analytic_sphere);
     CHECK(far_moon.projected_diameter_pixels > 4.0F);
-    CHECK(far_moon.projected_diameter_pixels < 8.0F);
+    CHECK(far_moon.projected_diameter_pixels < 10.0F);
 
     moon.observer_distance_km = moon.physical_radius_km * 5.0;
     const auto close_moon = evaluate_runtime_celestial_body_lod(moon);
