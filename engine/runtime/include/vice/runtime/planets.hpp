@@ -35,6 +35,8 @@ struct RuntimePlanetState {
     float illuminated_fraction = 1.0F;
     // Apparent visual magnitude V and unit-luminance linear Rec.709 color.
     float apparent_magnitude = 0.0F;
+    // Saturn only: Saturnicentric latitude of Earth (ring opening), radians.
+    float saturn_ring_tilt_radians = 0.0F;
     math::Vec3 linear_rgb{1.0F, 1.0F, 1.0F};
 };
 

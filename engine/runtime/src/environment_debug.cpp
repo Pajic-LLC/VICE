@@ -794,6 +794,20 @@ RuntimeEnvironmentDebugEvaluation RuntimeEnvironmentDebugController::evaluate(
         .fog_density = eval.weather_sim.fog_density,
         .surface_wetness = eval.weather_sim.surface_wetness,
     };
+    {
+        const RuntimePlanetsFrame planets = evaluate_runtime_planets(eval.celestial);
+        for (std::size_t i = 0; i < solar_system_planet_count; ++i) {
+            const RuntimePlanetState& planet = planets.planets[i];
+            const auto [elev, azim] = elevation_azimuth_from_direction(planet.local_direction);
+            eval.snapshot.planets[i] = RuntimeEnvironmentDebugPlanet{
+                .altitude_degrees = elev,
+                .azimuth_degrees = azim,
+                .apparent_magnitude = planet.apparent_magnitude,
+                .ra_degrees = planet.ra_radians * static_cast<float>(rad_to_deg),
+                .dec_degrees = planet.dec_radians * static_cast<float>(rad_to_deg),
+            };
+        }
+    }
     return eval;
 }
 
@@ -1288,7 +1302,22 @@ std::string serialize_environment_debug_snapshot_json(
         << ",\"wind_deg\":" << std::setprecision(1) << s.wind_direction_deg
         << ",\"vis_m\":" << std::setprecision(0) << s.visibility_m
         << ",\"fog\":" << std::setprecision(3) << s.fog_density
-        << ",\"wetness\":" << std::setprecision(3) << s.surface_wetness << "}}}";
+        << ",\"wetness\":" << std::setprecision(3) << s.surface_wetness << "}}";
+    out << ",\"planets\":[";
+    {
+        static constexpr std::array<std::string_view, solar_system_planet_count> names{
+            "mercury", "venus", "mars", "jupiter", "saturn"};
+        for (std::size_t k = 0; k < solar_system_planet_count; ++k) {
+            const RuntimeEnvironmentDebugPlanet& planet = s.planets[k];
+            out << (k == 0U ? "" : ",") << "{\"name\":\"" << names[k] << "\""
+                << ",\"alt_deg\":" << std::setprecision(2) << planet.altitude_degrees
+                << ",\"az_deg\":" << planet.azimuth_degrees
+                << ",\"mag\":" << planet.apparent_magnitude
+                << ",\"ra_deg\":" << planet.ra_degrees
+                << ",\"dec_deg\":" << planet.dec_degrees << "}";
+        }
+    }
+    out << "]}";
     return out.str();
 }
 

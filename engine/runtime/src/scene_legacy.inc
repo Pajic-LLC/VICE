@@ -6881,9 +6881,8 @@ bool RuntimeSceneRenderer::render_legacy(
 
     if (lighting_view_ == RuntimeLightingView::beauty &&
         state_->planet_pipeline && state_->planet_constants) {
-        // Bright planets (Venus, Jupiter) remain visible in twilight even when star_visibility is low.
-        const float twilight_visibility = std::clamp((0.12F - celestial.sun_altitude_radians) / 0.20F, 0.0F, 1.0F);
-        const float planet_visibility = std::max(celestial.star_visibility, twilight_visibility * 0.65F);
+        // Same daytime/twilight visibility rule as the star field (ADR 0059).
+        const float planet_visibility = celestial.star_visibility;
         if (planet_visibility > 0.001F) {
             const bool low_tier = state_->visual_quality.tier == RenderQualityTier::low;
             const RuntimePlanetsFrame planets_frame = evaluate_runtime_planets(celestial);
@@ -6893,7 +6892,7 @@ bool RuntimeSceneRenderer::render_legacy(
                 1.0F,
                 low_tier
             );
-            const float lunar_dim = 1.0F / (1.0F + std::max(moonlight.ambient_intensity, 0.0F) * 200.0F);
+            const float lunar_dim = 1.0F / (1.0F + std::max(moonlight.ambient_intensity, 0.0F) * 280.0F);
             detail::PlanetFieldConstants planet_constants{};
             planet_constants.camera_forward_tan_half_fov[0] = runtime_camera.forward.x;
             planet_constants.camera_forward_tan_half_fov[1] = runtime_camera.forward.y;

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <vice/runtime/astronomy.hpp>
+#include <vice/runtime/planets.hpp>
 #include <vice/runtime/weather.hpp>
 #include <vice/runtime/weather_sim.hpp>
 
@@ -99,6 +100,14 @@ struct RuntimeEnvironmentDebugState {
 };
 
 // Compact, token-efficient telemetry snapshot for HUD, CLI, MCP, and captures.
+struct RuntimeEnvironmentDebugPlanet {
+    float altitude_degrees = 0.0F;
+    float azimuth_degrees = 0.0F;
+    float apparent_magnitude = 0.0F;
+    float ra_degrees = 0.0F;
+    float dec_degrees = 0.0F;
+};
+
 struct RuntimeEnvironmentDebugSnapshot {
     bool active = false;
     bool paused = false;
@@ -143,6 +152,9 @@ struct RuntimeEnvironmentDebugSnapshot {
     float visibility_m = 20'000.0F;
     float fog_density = 0.0F;
     float surface_wetness = 0.0F;
+
+    // Naked-eye planets (Mercury..Saturn) from the JPL approximate ephemeris (ADR 0061).
+    std::array<RuntimeEnvironmentDebugPlanet, solar_system_planet_count> planets{};
 };
 
 struct RuntimeEnvironmentDebugEvaluation {

@@ -119,7 +119,8 @@ struct Vec3d {
     const SolarSystemPlanet planet,
     const double r_au,
     const double delta_au,
-    const double phase_deg
+    const double phase_deg,
+    const double saturn_ring_sin_beta
 ) noexcept {
     const double dist_term = 5.0 * std::log10(std::max(r_au * delta_au, 1.0e-6));
     const double i = std::clamp(phase_deg, 0.0, 180.0);
@@ -140,7 +141,15 @@ struct Vec3d {
         v = -9.40 + dist_term + 0.005 * i;
         break;
     case SolarSystemPlanet::saturn:
-        v = -8.88 + dist_term + 0.044 * i;
+        // Mallama & Hilton (2018) Eq. 10: Saturn plus rings, valid for
+        // geocentric phase angles below 6.5 deg (always true from Earth).
+        // beta is the effective ring-plane inclination; 0 when the Sun and
+        // Earth are on opposite sides of the ring plane (backlit rings).
+        {
+            const double sin_beta = std::clamp(saturn_ring_sin_beta, 0.0, 1.0);
+            v = -8.914 + dist_term - 1.825 * sin_beta + 0.026 * i -
+                0.378 * sin_beta * std::exp(-2.25 * i);
+        }
         break;
     }
     return static_cast<float>(v);
@@ -199,7 +208,36 @@ RuntimePlanetsFrame evaluate_runtime_planets(const RuntimeCelestialFrame& celest
         state.geocentric_distance_au = static_cast<float>(delta);
         state.phase_angle_radians = static_cast<float>(phase_rad);
         state.illuminated_fraction = static_cast<float>(0.5 * (1.0 + cos_phase));
-        state.apparent_magnitude = planet_apparent_magnitude(planet, r, delta, phase_deg);
+        double ring_sin_beta = 0.0;
+        if (planet == SolarSystemPlanet::saturn) {
+            // Saturn's north pole (IAU): RA 40.589 deg, Dec 83.537 deg, J2000.
+            constexpr double pole_ra = 40.589 * deg_to_rad;
+            constexpr double pole_dec = 83.537 * deg_to_rad;
+            const double pole[3] = {
+                std::cos(pole_dec) * std::cos(pole_ra),
+                std::cos(pole_dec) * std::sin(pole_ra),
+                std::sin(pole_dec),
+            };
+            // Ecliptic -> equatorial for the heliocentric Saturn vector.
+            const double sun_eq[3] = {
+                -p.x,
+                -(p.y * cos_eps - p.z * sin_eps),
+                -(p.y * sin_eps + p.z * cos_eps),
+            };
+            const double earth_eq[3] = {-gx, -eq_y * delta, -eq_z * delta};
+            const double sun_len = std::max(r, 1.0e-9);
+            const double sin_beta_sun =
+                (sun_eq[0] * pole[0] + sun_eq[1] * pole[1] + sun_eq[2] * pole[2]) / sun_len;
+            const double sin_beta_earth =
+                (earth_eq[0] * pole[0] + earth_eq[1] * pole[1] + earth_eq[2] * pole[2]) / delta;
+            if (sin_beta_sun * sin_beta_earth > 0.0) {
+                ring_sin_beta = std::sqrt(std::abs(sin_beta_sun * sin_beta_earth));
+            }
+            state.saturn_ring_tilt_radians =
+                static_cast<float>(std::asin(std::clamp(sin_beta_earth, -1.0, 1.0)));
+        }
+        state.apparent_magnitude =
+            planet_apparent_magnitude(planet, r, delta, phase_deg, ring_sin_beta);
         state.linear_rgb = planet_linear_rgb(planet);
         frame.planets[idx] = state;
     }

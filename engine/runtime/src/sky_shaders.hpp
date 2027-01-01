@@ -1429,8 +1429,7 @@ PlanetVertexOut vice_runtime_planets_vs(uint vertex_id : SV_VertexID, uint insta
     ) * horizon_fade;
 
     const float mag_fade = smoothstep(limiting_mag, limiting_mag - 0.75, vmag);
-    // Clamp extreme Venus flux slightly so peak HDR stays physically bright without NaN/fireflies.
-    const float relative_flux = min(pow(10.0, -0.4 * vmag), 45.0);
+    const float relative_flux = pow(10.0, -0.4 * vmag);
     const float flux_scale = max(scale_and_count.x, 0.0);
     const float half_size_px = max(planet_color_radius[instance_id].w, 2.5);
 
@@ -1586,7 +1585,7 @@ vertex PlanetVertexOut vice_runtime_planets_vs(
     ) * horizon_fade;
 
     const float mag_fade = smoothstep(limiting_mag, limiting_mag - 0.75f, vmag);
-    const float relative_flux = min(pow(10.0f, -0.4f * vmag), 45.0f);
+    const float relative_flux = pow(10.0f, -0.4f * vmag);
     const float flux_scale = max(frame.scale_and_count.x, 0.0f);
     const float half_size_px = max(frame.planet_color_radius[instance_id].w, 2.5f);
 
