@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cmath>
 #include <cstddef>
 #include <limits>
@@ -821,6 +822,54 @@ RuntimeFoliageLod select_runtime_foliage_lod(
     if (camera_distance_m <= settings.medium_detail_distance_m) return RuntimeFoliageLod::medium_detail;
     if (camera_distance_m <= settings.low_detail_distance_m) return RuntimeFoliageLod::low_detail;
     return RuntimeFoliageLod::culled;
+}
+
+RuntimeFoliageRayTracingGeometry build_runtime_foliage_ray_tracing_geometry(
+    const RuntimeRealityMatrixFrame& reality,
+    const RuntimeFoliageRenderDesc& desc,
+    const RuntimeFoliageRendererSettings settings
+) {
+    RuntimeFoliageRayTracingGeometry result;
+    if (settings.maximum_vertices < 3U || settings.maximum_indices < 3U ||
+        settings.maximum_instances == 0U || !finite_vec3(desc.camera_position_world)) {
+        result.diagnostics = "Foliage ray geometry received invalid budgets or camera position.";
+        return result;
+    }
+    auto batch = build_lod_motion_batch(reality, reality, desc, false, settings);
+    if (!batch) {
+        result.diagnostics = batch.diagnostics;
+        return result;
+    }
+    result.positions.reserve(batch.visible_vertices.size());
+    constexpr std::uint64_t fnv_offset = 14695981039346656037ULL;
+    constexpr std::uint64_t fnv_prime = 1099511628211ULL;
+    std::uint64_t fingerprint = fnv_offset;
+    const auto hash_u32 = [&](const std::uint32_t value) {
+        for (std::uint32_t byte = 0U; byte < 4U; ++byte) {
+            fingerprint ^= static_cast<std::uint8_t>(value >> (byte * 8U));
+            fingerprint *= fnv_prime;
+        }
+    };
+    for (const auto& vertex : batch.visible_vertices) {
+        const math::Vec3 camera_relative{
+            vertex.position[0] - desc.camera_position_world.x,
+            vertex.position[1] - desc.camera_position_world.y,
+            vertex.position[2] - desc.camera_position_world.z,
+        };
+        if (!finite_vec3(camera_relative)) {
+            result.diagnostics = "Foliage ray deformation produced a non-finite camera-relative vertex.";
+            result.positions.clear();
+            return result;
+        }
+        result.positions.push_back(camera_relative);
+        hash_u32(std::bit_cast<std::uint32_t>(camera_relative.x));
+        hash_u32(std::bit_cast<std::uint32_t>(camera_relative.y));
+        hash_u32(std::bit_cast<std::uint32_t>(camera_relative.z));
+    }
+    result.indices = std::move(batch.indices);
+    for (const auto index : result.indices) hash_u32(index);
+    result.source_fingerprint = fingerprint == 0U ? 1U : fingerprint;
+    return result;
 }
 
 render::VertexBufferLayoutDesc runtime_foliage_vertex_layout() noexcept {
