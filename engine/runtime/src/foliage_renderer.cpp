@@ -894,8 +894,9 @@ struct BuiltFoliageBatch {
         combined.diagnostics = message;
         return combined;
     };
-    if (!runtime_foliage_lod_settings_valid(desc.lod_settings)) {
-        return fail("Foliage motion pass received invalid LOD thresholds.");
+    if (!runtime_foliage_lod_settings_valid(desc.lod_settings) ||
+        !finite_vec3(desc.camera_position_world)) {
+        return fail("Foliage motion pass received invalid camera position or LOD thresholds.");
     }
     const bool medium_vertices_present = !desc.medium_detail_vertices.empty();
     const bool medium_indices_present = !desc.medium_detail_indices.empty();
