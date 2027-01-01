@@ -70,7 +70,11 @@ bool runtime_reality_matrix_input_valid(
              std::isfinite(input.meteorology_override->wind_speed_m_s) &&
              std::isfinite(input.meteorology_override->wind_direction_deg) &&
              std::isfinite(input.meteorology_override->visibility_m) &&
-             std::isfinite(input.meteorology_override->surface_wetness))) &&
+             std::isfinite(input.meteorology_override->fog_density) &&
+             std::isfinite(input.meteorology_override->surface_wetness) &&
+             std::isfinite(input.meteorology_override->convective_instability) &&
+             std::isfinite(input.meteorology_override->frontal_index) &&
+             std::isfinite(input.meteorology_override->effective_coastal_factor))) &&
         (!input.celestial_override ||
             (std::isfinite(input.celestial_override->sun_direction.x) &&
              std::isfinite(input.celestial_override->sun_direction.y) &&
