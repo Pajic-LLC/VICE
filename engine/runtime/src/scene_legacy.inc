@@ -6358,6 +6358,39 @@ bool RuntimeSceneRenderer::render_legacy(
                 return false;
             }
         }
+        if (state_->water_surface_desc.has_value()) {
+            if (state_->water_surface_renderer == nullptr) {
+                auto water_renderer = std::make_unique<RuntimeWaterSurfaceRenderer>();
+                if (!water_renderer->initialize(
+                        *state_->device, scene_color->format(), diagnostics
+                    )) {
+                    return false;
+                }
+                state_->water_surface_renderer = std::move(water_renderer);
+            }
+            const RuntimeWaterSurfaceRenderDesc& previous_water_desc =
+                state_->previous_water_surface_desc.has_value()
+                    ? *state_->previous_water_surface_desc : *state_->water_surface_desc;
+            const bool water_history_valid = temporal_frame.history_valid &&
+                state_->previous_reality_matrix.valid &&
+                state_->previous_water_surface_desc.has_value();
+            const auto water_motion = state_->water_surface_renderer->draw_motion_vectors(
+                *commands,
+                state_->last_reality_matrix,
+                state_->previous_reality_matrix,
+                *state_->water_surface_desc,
+                previous_water_desc,
+                water_history_valid
+            );
+            if (!water_motion) {
+                set_diagnostics(
+                    diagnostics,
+                    "VICE Runtime could not encode water motion vectors: " +
+                        water_motion.diagnostics
+                );
+                return false;
+            }
+        }
         if (!commands->end_render_pass()) {
             set_diagnostics(diagnostics, "VICE Runtime could not finish the motion-vector render pass.");
             return false;
@@ -8373,6 +8406,9 @@ bool RuntimeSceneRenderer::render_legacy(
     // Frames without a camera depth prepass preserve the legacy post-HDR motion timing.
     if (!motion_vectors_encoded && !encode_motion_vectors()) {
         return false;
+    }
+    if (state_->water_surface_desc.has_value()) {
+        state_->previous_water_surface_desc = state_->water_surface_desc;
     }
 
     const RuntimePostProcessFrame post_process_frame{
