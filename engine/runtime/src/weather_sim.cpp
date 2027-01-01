@@ -73,6 +73,46 @@ constexpr double tropical_year_days = 365.2422;
     return v0 + (v1 - v0) * u;
 }
 
+[[nodiscard]] double lattice_value_2d(
+    const std::int64_t x,
+    const std::int64_t y,
+    const std::uint64_t seed,
+    const std::uint64_t channel
+) noexcept {
+    const std::uint64_t ux = static_cast<std::uint64_t>(x);
+    const std::uint64_t uy = static_cast<std::uint64_t>(y);
+    const std::uint64_t h = splitmix64(
+        ux ^ splitmix64(uy + 0x9E3779B97F4A7C15ULL) ^
+        splitmix64(seed ^ (channel * 0x517CC1B727220A95ULL))
+    );
+    const double u = static_cast<double>(h >> 11U) * (1.0 / 9007199254740992.0);
+    return u * 2.0 - 1.0;
+}
+
+// C2-continuous, seeded 2D value noise. Advecting its coordinates over time
+// creates coherent regional pressure/front fields rather than unrelated
+// pointwise weather sequences at each latitude/longitude.
+[[nodiscard]] double smooth_noise_2d(
+    const double x,
+    const double y,
+    const std::uint64_t seed,
+    const std::uint64_t channel
+) noexcept {
+    const double fx = std::floor(x);
+    const double fy = std::floor(y);
+    const auto x0 = static_cast<std::int64_t>(fx);
+    const auto y0 = static_cast<std::int64_t>(fy);
+    const double tx = quintic(x - fx);
+    const double ty = quintic(y - fy);
+    const double a = lattice_value_2d(x0, y0, seed, channel);
+    const double b = lattice_value_2d(x0 + 1, y0, seed, channel);
+    const double c = lattice_value_2d(x0, y0 + 1, seed, channel);
+    const double d = lattice_value_2d(x0 + 1, y0 + 1, seed, channel);
+    const double lower = a + (b - a) * tx;
+    const double upper = c + (d - c) * tx;
+    return lower + (upper - lower) * ty;
+}
+
 [[nodiscard]] double wrap_positive(double value, const double period) noexcept {
     value = std::fmod(value, period);
     return value < 0.0 ? value + period : value;
@@ -114,6 +154,23 @@ struct InstantMetrics {
     const double spatial_phase_days = (lon / 360.0) * 2.5 + (lat / 90.0) * 1.8;
     const double t_days = days_since_j2000 + spatial_phase_days;
 
+    // A deterministic, advected regional field adds true two-dimensional
+    // spatial coherence to the synoptic driver. Longitude is compressed by
+    // cos(latitude), approximating local east-west distance while remaining
+    // stable near the poles. Two scales represent broad pressure systems and
+    // mesoscale frontal structure.
+    const double east_west_degrees = lon * std::max(std::cos(lat * degrees_to_radians), 0.08);
+    const double regional_pressure = smooth_noise_2d(
+        east_west_degrees / 7.5 + t_days * 0.085,
+        lat / 5.5 + t_days * 0.055,
+        seed, 6U
+    );
+    const double regional_front = smooth_noise_2d(
+        east_west_degrees / 2.4 + t_days * 0.31,
+        lat / 1.9 + t_days * 0.22,
+        seed, 7U
+    );
+
     // Multi-scale synoptic waves (all C2 continuous):
     // 1) Primary synoptic pressure system (~4.2 day period)
     const double synoptic_primary = smooth_noise_1d(t_days / 4.2, seed, 1U);
@@ -131,9 +188,11 @@ struct InstantMetrics {
     // Combined frontal index in [-1, +1]:
     // negative = high pressure ridge / fair skies, positive = low pressure trough / front.
     const double raw_frontal =
-        0.58 * synoptic_primary +
-        0.30 * synoptic_front +
-        0.12 * mesoscale +
+        0.48 * synoptic_primary +
+        0.25 * synoptic_front +
+        0.10 * mesoscale +
+        0.12 * regional_pressure +
+        0.10 * regional_front +
         0.18 * std::max(0.0, deep_envelope) * std::max(0.0, synoptic_primary);
     const double frontal_index = std::clamp(raw_frontal * 1.45, -1.0, 1.0);
 
@@ -220,11 +279,13 @@ struct InstantMetrics {
     const double base_wind_u = (midlat_band * 2.0 - 1.0); // +1 east (+X), -1 west (-X)
     const double coriolis_v = (lat >= 0.0 ? 0.22 : -0.22) * (1.0 - midlat_band * 0.5);
     const double base_dir_rad = std::atan2(coriolis_v, base_wind_u);
-    const double wind_dir_rad = base_dir_rad + wind_angle_wave * 0.75 + frontal_index * 0.45;
+    const double wind_dir_rad = base_dir_rad + wind_angle_wave * 0.62 +
+        frontal_index * 0.40 + regional_front * 0.18;
 
     const double base_wind_speed =
         3.2 + 3.8 * coastal + 4.5 * midlat_band +
         11.5 * smoothstep(-0.15, 0.90, frontal_index) +
+        2.8 * std::max(0.0, regional_pressure) +
         9.0 * convective_instability * smoothstep(0.45, 0.90, convective_instability) +
         14.0 * severe_alignment;
     const double wind_speed_m_s = std::clamp(base_wind_speed, 0.6, 48.0);

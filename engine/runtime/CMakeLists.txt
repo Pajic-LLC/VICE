@@ -2,6 +2,7 @@ add_library(
   vice_runtime
   STATIC
     src/astronomy.cpp
+    src/reality_matrix.cpp
     src/star_catalog.cpp
     src/planets.cpp
     src/night_sky.cpp
