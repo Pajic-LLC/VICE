@@ -119,6 +119,12 @@ struct RuntimeFoliageRenderDesc {
     math::Mat4 clip_from_world = math::identity();
     math::Mat4 previous_clip_from_world = math::identity();
     math::Vec3 camera_position_world{};
+    math::Vec3 camera_forward_world{0.0F, 0.0F, -1.0F};
+    math::Vec3 camera_up_world{0.0F, 1.0F, 0.0F};
+    float camera_vertical_fov_radians = 1.0471975512F;
+    float camera_aspect_ratio = 1.0F;
+    float camera_near_plane_m = 0.05F;
+    float camera_far_plane_m = 10000.0F;
     RuntimeFoliageMaterial material{};
 };
 
