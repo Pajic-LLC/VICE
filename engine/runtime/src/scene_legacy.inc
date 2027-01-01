@@ -5460,7 +5460,7 @@ bool RuntimeSceneRenderer::render_legacy(
                 .lod_settings = foliage.lod_settings,
                 .clip_from_world = foliage.clip_from_world,
                 .previous_clip_from_world = foliage.previous_clip_from_world,
-                .camera_position_world = foliage.camera_position_world,
+                .camera_position_world = runtime_camera.position,
                 .material = foliage.material,
             };
             const auto foliage_geometry = build_runtime_foliage_ray_tracing_geometry(
@@ -6344,7 +6344,7 @@ bool RuntimeSceneRenderer::render_legacy(
                     .lod_settings = foliage.lod_settings,
                     .clip_from_world = point_view.face_view_projections[face_index],
                     .previous_clip_from_world = foliage.previous_clip_from_world,
-                    .camera_position_world = foliage.camera_position_world,
+                    .camera_position_world = runtime_camera.position,
                     .material = foliage.material,
                 };
                 const auto foliage_shadow = state_->foliage_renderer->draw_shadow(
@@ -6461,7 +6461,7 @@ bool RuntimeSceneRenderer::render_legacy(
                     .lod_settings = foliage.lod_settings,
                     .clip_from_world = view_projection,
                     .previous_clip_from_world = foliage.previous_clip_from_world,
-                    .camera_position_world = foliage.camera_position_world,
+                    .camera_position_world = runtime_camera.position,
                     .material = foliage.material,
                 };
                 const auto foliage_guide = state_->foliage_renderer->draw_surface_guide(
@@ -6498,7 +6498,7 @@ bool RuntimeSceneRenderer::render_legacy(
             .lod_settings = submission.lod_settings,
             .clip_from_world = submission.clip_from_world,
             .previous_clip_from_world = submission.previous_clip_from_world,
-            .camera_position_world = submission.camera_position_world,
+            .camera_position_world = runtime_camera.position,
             .camera_forward_world = runtime_camera.forward,
             .camera_up_world = runtime_camera.up,
             .camera_vertical_fov_radians = runtime_camera.camera.vertical_fov_radians,
