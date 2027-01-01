@@ -107,7 +107,8 @@ struct RuntimeFoliageMaterial {
 
 struct RuntimeFoliageRenderDesc {
     // High-detail mesh is required. Medium/low meshes are optional; an omitted
-    // level reuses the nearest supplied higher-detail geometry.
+    // level reuses the nearest supplied higher-detail geometry. Camera basis/FOV
+    // drive conservative GPU frustum culling and distance-based LOD selection.
     std::span<const RuntimeFoliageVertex> vertices;
     std::span<const std::uint32_t> indices;
     std::span<const RuntimeFoliageVertex> medium_detail_vertices;
@@ -153,7 +154,10 @@ struct RuntimeFoliageRayTracingGeometry {
 );
 
 struct RuntimeFoliageRenderResult {
+    // Number of CPU-supplied plant instances processed (before GPU visibility culling).
     std::uint32_t plants = 0U;
+    // Geometry uploaded for the pass; for the GPU-driven HDR path these are
+    // source mesh totals, not a GPU readback of visible instance totals.
     std::uint32_t vertices = 0U;
     std::uint32_t triangles = 0U;
     std::string diagnostics;
@@ -170,8 +174,9 @@ inline constexpr std::uint32_t runtime_foliage_shadow_view_count = 17U;
 inline constexpr std::uint32_t runtime_foliage_camera_depth_view_index = 16U;
 
 // Indexed opaque, two-sided geometric foliage. The HDR path uploads shared
-// high/medium/low mesh variants plus per-instance transform/weather streams;
-// vertex shaders deform instances and choose actual mesh geometry by distance.
+// high/medium/low meshes and per-plant transform/weather data, then GPU compute
+// culls against the camera frustum, compacts three LOD partitions and generates
+// indexed-indirect arguments. Vertex shaders apply Reality Matrix deformation.
 // Motion vectors retain CPU reference expansion for temporal consistency.
 class RuntimeFoliageRenderer final {
 public:
