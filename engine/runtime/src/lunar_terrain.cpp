@@ -1,0 +1,323 @@
+#include <vice/runtime/lunar_terrain.hpp>
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstdint>
+#include <limits>
+
+namespace vice::runtime {
+namespace {
+
+constexpr double pi = 3.14159265358979323846;
+constexpr double lunar_radius_km = 1'737.4;
+constexpr double lunar_rotation_seconds = 27.321661 * 86'400.0;
+
+[[nodiscard]] std::uint64_t splitmix64(std::uint64_t value) noexcept {
+    value += 0x9E3779B97F4A7C15ULL;
+    value = (value ^ (value >> 30U)) * 0xBF58476D1CE4E5B9ULL;
+    value = (value ^ (value >> 27U)) * 0x94D049BB133111EBULL;
+    return value ^ (value >> 31U);
+}
+
+[[nodiscard]] double unit_hash(const std::uint64_t value) noexcept {
+    return static_cast<double>(splitmix64(value) >> 11U) /
+        9'007'199'254'740'992.0;
+}
+
+[[nodiscard]] double wrap_degrees(const double degrees) noexcept {
+    double wrapped = std::fmod(degrees + 180.0, 360.0);
+    if (wrapped < 0.0) wrapped += 360.0;
+    return wrapped - 180.0;
+}
+
+[[nodiscard]] double angular_distance_radians(
+    const double latitude_a,
+    const double longitude_a,
+    const double latitude_b,
+    const double longitude_b
+) noexcept {
+    const double lat_a = latitude_a * pi / 180.0;
+    const double lat_b = latitude_b * pi / 180.0;
+    const double delta_lon = wrap_degrees(longitude_b - longitude_a) * pi / 180.0;
+    const double cosine = std::sin(lat_a) * std::sin(lat_b) +
+        std::cos(lat_a) * std::cos(lat_b) * std::cos(delta_lon);
+    return std::acos(std::clamp(cosine, -1.0, 1.0));
+}
+
+[[nodiscard]] world::PlanetaryBodyDesc make_lunar_body(
+    const RuntimeLunarTerrainControllerSettings& settings
+) {
+    world::PlanetaryBodyDesc body{};
+    body.id = world::PersistentId{world::PersistentId::Bytes{
+        0x56U, 0x49U, 0x43U, 0x45U, 0x2DU, 0x4DU, 0x4FU, 0x4FU,
+        0x4EU, 0x2DU, 0x54U, 0x45U, 0x52U, 0x52U, 0x41U, 0x49U
+    }};
+    body.equatorial_radius_m = 1'737'400.0;
+    body.polar_radius_m = 1'735'970.0;
+    body.gravitational_parameter_m3_s2 = 4.9048695e12;
+    body.rotation_period_seconds = lunar_rotation_seconds;
+    body.rotation_epoch_unix_seconds = settings.terrain.simulation_epoch_unix_seconds;
+    body.equatorial_to_global_at_epoch = {};
+    return body;
+}
+
+[[nodiscard]] bool finite_global(const world::GlobalPosition& position) noexcept {
+    return std::isfinite(position.x) && std::isfinite(position.y) &&
+        std::isfinite(position.z);
+}
+
+[[nodiscard]] bool finite_quaternion(
+    const world::PlanetaryQuaternion& quaternion
+) noexcept {
+    const double length_squared = quaternion.x * quaternion.x +
+        quaternion.y * quaternion.y + quaternion.z * quaternion.z +
+        quaternion.w * quaternion.w;
+    return std::isfinite(length_squared) && length_squared > 1.0e-12;
+}
+
+[[nodiscard]] world::PlanetaryQuaternion normalized_quaternion(
+    const world::PlanetaryQuaternion& quaternion
+) noexcept {
+    const double length = std::sqrt(
+        quaternion.x * quaternion.x + quaternion.y * quaternion.y +
+        quaternion.z * quaternion.z + quaternion.w * quaternion.w
+    );
+    if (!(length > 1.0e-9) || !std::isfinite(length)) return {};
+    return {
+        quaternion.x / length,
+        quaternion.y / length,
+        quaternion.z / length,
+        quaternion.w / length
+    };
+}
+
+} // namespace
+
+double runtime_lunar_terrain_elevation_m(
+    const double latitude_degrees,
+    const double longitude_degrees
+) noexcept {
+    if (!std::isfinite(latitude_degrees) || !std::isfinite(longitude_degrees) ||
+        latitude_degrees < -90.0 || latitude_degrees > 90.0) {
+        return 0.0;
+    }
+
+    struct Mare {
+        double latitude;
+        double longitude;
+        double radius_degrees;
+    };
+    constexpr std::array<Mare, 10> maria{{
+        {-18.0, -57.0, 24.0}, // Oceanus Procellarum
+        {32.0, -15.0, 15.0},  // Mare Imbrium
+        {28.0, 17.0, 10.0},   // Mare Serenitatis
+        {8.0, 31.0, 12.0},    // Mare Tranquillitatis
+        {17.0, 59.0, 10.0},   // Mare Crisium
+        {-7.0, 51.0, 13.0},   // Mare Fecunditatis
+        {-21.0, -16.0, 11.0}, // Mare Nubium
+        {-24.0, -39.0, 9.0},  // Mare Humorum
+        {56.0, 0.0, 12.0},    // Mare Frigoris
+        {13.0, 3.0, 6.0},     // Mare Vaporum
+    }};
+
+    double mare_coverage = 0.0;
+    for (const auto& mare : maria) {
+        const double distance = angular_distance_radians(
+            latitude_degrees, longitude_degrees, mare.latitude, mare.longitude
+        ) * 180.0 / pi;
+        const double normalized = distance / mare.radius_degrees;
+        const double weight = std::exp(-0.5 * normalized * normalized * normalized * normalized);
+        mare_coverage = std::max(mare_coverage, weight);
+    }
+
+    const double lat = latitude_degrees * pi / 180.0;
+    const double lon = longitude_degrees * pi / 180.0;
+    const double highland_noise =
+        260.0 * std::sin(lat * 13.0 + std::cos(lon * 5.0)) *
+            std::cos(lon * 9.0 - lat * 3.0) +
+        115.0 * std::sin(lat * 37.0 + lon * 21.0) +
+        42.0 * std::cos(lat * 91.0 - lon * 57.0);
+    double elevation = 1'650.0 - mare_coverage * 4'700.0 + highland_noise;
+
+    constexpr std::array<double, 5> crater_cell_degrees{30.0, 10.0, 3.0, 1.0, 0.3};
+    constexpr std::array<double, 5> crater_density{0.42, 0.55, 0.66, 0.74, 0.82};
+    const double latitude_cell_base = std::floor((latitude_degrees + 90.0) / 30.0);
+    const double longitude_wrapped = wrap_degrees(longitude_degrees);
+
+    for (std::size_t level = 0; level < crater_cell_degrees.size(); ++level) {
+        const double cell_degrees = crater_cell_degrees[level];
+        const auto latitude_cell = static_cast<std::int64_t>(
+            std::floor((latitude_degrees + 90.0) / cell_degrees)
+        );
+        const auto longitude_cell = static_cast<std::int64_t>(
+            std::floor((longitude_wrapped + 180.0) / cell_degrees)
+        );
+        const std::int64_t longitude_cells = static_cast<std::int64_t>(
+            std::ceil(360.0 / cell_degrees)
+        );
+        for (std::int64_t dy = -1; dy <= 1; ++dy) {
+            for (std::int64_t dx = -1; dx <= 1; ++dx) {
+                const std::int64_t y = latitude_cell + dy;
+                std::int64_t x = (longitude_cell + dx) % longitude_cells;
+                if (x < 0) x += longitude_cells;
+                const std::uint64_t key =
+                    splitmix64(static_cast<std::uint64_t>(level + 1U) * 0x9E3779B9ULL) ^
+                    splitmix64(static_cast<std::uint64_t>(y) + 0xD1B54A32D192ED03ULL) ^
+                    splitmix64(static_cast<std::uint64_t>(x) + 0x94D049BB133111EBULL);
+                if (unit_hash(key) > crater_density[level]) continue;
+
+                const double center_latitude = std::clamp(
+                    -90.0 + (static_cast<double>(y) + unit_hash(key ^ 0xA0761D6478BD642FULL)) *
+                        cell_degrees,
+                    -89.95, 89.95
+                );
+                const double center_longitude = -180.0 +
+                    (static_cast<double>(x) + unit_hash(key ^ 0xE7037ED1A0B428DBULL)) *
+                        cell_degrees;
+                const double radius_degrees = cell_degrees *
+                    (0.012 + 0.055 * unit_hash(key ^ 0x8EBC6AF09C88C6E3ULL));
+                const double radius_km = std::max(
+                    radius_degrees * pi / 180.0 * lunar_radius_km, 0.05
+                );
+                const double distance_km = angular_distance_radians(
+                    latitude_degrees, longitude_degrees,
+                    center_latitude, center_longitude
+                ) * lunar_radius_km;
+                const double normalized_radius = distance_km / radius_km;
+                if (normalized_radius > 1.25) continue;
+
+                const double depth_m = radius_km * 1'000.0 * 0.035;
+                if (normalized_radius < 1.0) {
+                    const double bowl = 1.0 - normalized_radius * normalized_radius;
+                    elevation -= depth_m * bowl * bowl;
+                }
+                const double rim_distance = (normalized_radius - 1.0) / 0.075;
+                elevation += depth_m * 0.16 * std::exp(-0.5 * rim_distance * rim_distance);
+            }
+        }
+    }
+
+    return std::clamp(elevation, -9'000.0, 12'000.0);
+}
+
+RuntimeLunarTerrainController::RuntimeLunarTerrainController(
+    jobs::Scheduler& scheduler,
+    render::Device& device,
+    RuntimeLunarTerrainControllerSettings settings
+)
+    : settings_(std::move(settings)),
+      body_(make_lunar_body(settings_)) {
+    if (!settings_.terrain.build.elevation_m) {
+        settings_.terrain.build.elevation_m = runtime_lunar_terrain_elevation_m;
+    }
+    settings_.terrain.lod.maximum_level = std::clamp(
+        settings_.terrain.lod.maximum_level, 8U, 16U
+    );
+    settings_.terrain.lod.maximum_selected_tiles = std::clamp(
+        settings_.terrain.lod.maximum_selected_tiles, 256U, 4'096U
+    );
+    terrain_world_ = std::make_unique<PlanetaryTerrainWorld>(
+        scheduler, device, body_, settings_.terrain
+    );
+}
+
+RuntimeLunarTerrainController::~RuntimeLunarTerrainController() = default;
+
+bool RuntimeLunarTerrainController::valid() const noexcept {
+    return terrain_world_ != nullptr && terrain_world_->valid();
+}
+
+RuntimeLunarTerrainFrameResult RuntimeLunarTerrainController::update_and_submit(
+    RuntimeSceneRenderer& scene,
+    const RuntimeLunarTerrainFrameInput& input,
+    const PlanetaryTerrainMaterial material
+) {
+    RuntimeLunarTerrainFrameResult result{};
+    if (!valid()) {
+        result.diagnostics = "Lunar terrain controller is not initialized.";
+        return result;
+    }
+
+    const double direction_length = std::sqrt(
+        static_cast<double>(input.moon_direction_global.x) * input.moon_direction_global.x +
+        static_cast<double>(input.moon_direction_global.y) * input.moon_direction_global.y +
+        static_cast<double>(input.moon_direction_global.z) * input.moon_direction_global.z
+    );
+    if (!world::valid(input.clock) || !finite_global(input.observer_global) ||
+        !std::isfinite(input.moon_distance_km) ||
+        input.moon_distance_km <= lunar_radius_km ||
+        !std::isfinite(direction_length) || direction_length < 0.9 || direction_length > 1.1 ||
+        !finite_quaternion(input.moon_orientation_global) ||
+        input.viewport_height_pixels == 0U ||
+        !std::isfinite(input.vertical_fov_radians) ||
+        input.vertical_fov_radians <= 0.01F || input.vertical_fov_radians >= 3.0F) {
+        result.diagnostics = "Lunar terrain frame input is invalid.";
+        return result;
+    }
+
+    RuntimeCelestialBodyLodInput lod_input{};
+    lod_input.kind = RuntimeCelestialBodyKind::moon;
+    lod_input.physical_radius_km = lunar_radius_km;
+    lod_input.observer_distance_km = input.moon_distance_km;
+    lod_input.vertical_fov_radians = input.vertical_fov_radians;
+    lod_input.viewport_height_pixels = input.viewport_height_pixels;
+    result.lod = evaluate_runtime_celestial_body_lod(lod_input, settings_.lod);
+    if (!result.lod.valid) {
+        result.diagnostics = "Lunar celestial LOD evaluation failed.";
+        return result;
+    }
+
+    if (result.lod.mode == RuntimeCelestialBodyLodMode::point ||
+        result.lod.mode == RuntimeCelestialBodyLodMode::analytic_sphere) {
+        terrain_world_->clear_scene(scene);
+        scene.set_far_field_moon_visible(true);
+        result.valid = true;
+        return result;
+    }
+
+    const double inverse_direction_length = 1.0 / direction_length;
+    const double direction_x = input.moon_direction_global.x * inverse_direction_length;
+    const double direction_y = input.moon_direction_global.y * inverse_direction_length;
+    const double direction_z = input.moon_direction_global.z * inverse_direction_length;
+    const double distance_m = input.moon_distance_km * 1'000.0;
+    world::PlanetaryBodyDesc body_override = body_;
+    body_override.center = {
+        input.observer_global.x + direction_x * distance_m,
+        input.observer_global.y + direction_y * distance_m,
+        input.observer_global.z + direction_z * distance_m
+    };
+    body_override.equatorial_to_global_at_epoch =
+        normalized_quaternion(input.moon_orientation_global);
+    body_override.rotation_epoch_unix_seconds =
+        settings_.terrain.simulation_epoch_unix_seconds +
+        static_cast<double>(input.clock.ticks) /
+            static_cast<double>(world::world_ticks_per_second);
+
+    PlanetaryTerrainWorldFrameInput terrain_input{};
+    terrain_input.clock = input.clock;
+    terrain_input.body_override = body_override;
+    terrain_input.camera_global = input.observer_global;
+    terrain_input.viewport_height_pixels = input.viewport_height_pixels;
+    terrain_input.vertical_fov_radians = input.vertical_fov_radians;
+    terrain_input.frame_index = input.frame_index;
+
+    result.terrain = terrain_world_->update(terrain_input);
+    if (!terrain_world_->submit(scene, result.terrain, material, &result.diagnostics)) {
+        terrain_world_->clear_scene(scene);
+        scene.set_far_field_moon_visible(true);
+        return result;
+    }
+
+    scene.set_far_field_moon_visible(false);
+    result.valid = true;
+    result.terrain_active = true;
+    return result;
+}
+
+void RuntimeLunarTerrainController::clear_scene(RuntimeSceneRenderer& scene) noexcept {
+    if (terrain_world_ != nullptr) terrain_world_->clear_scene(scene);
+    scene.set_far_field_moon_visible(true);
+}
+
+} // namespace vice::runtime
