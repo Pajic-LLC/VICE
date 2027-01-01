@@ -6250,10 +6250,25 @@ bool RuntimeSceneRenderer::render_legacy(
                 }
             }
             if (encoded) {
+                const auto& foliage = *state_->foliage_submission;
+                const RuntimeFoliageRenderDesc foliage_desc{
+                    .vertices = foliage.vertices,
+                    .indices = foliage.indices,
+                    .medium_detail_vertices = foliage.medium_detail_vertices,
+                    .medium_detail_indices = foliage.medium_detail_indices,
+                    .low_detail_vertices = foliage.low_detail_vertices,
+                    .low_detail_indices = foliage.low_detail_indices,
+                    .plants = foliage.plants,
+                    .lod_settings = foliage.lod_settings,
+                    .clip_from_world = view_projection,
+                    .previous_clip_from_world = foliage.previous_clip_from_world,
+                    .camera_position_world = foliage.camera_position_world,
+                    .material = foliage.material,
+                };
                 const auto foliage_guide = state_->foliage_renderer->draw_surface_guide(
                     *commands,
                     state_->last_reality_matrix,
-                    make_foliage_render_desc(),
+                    foliage_desc,
                     view_projection
                 );
                 if (!foliage_guide) {
