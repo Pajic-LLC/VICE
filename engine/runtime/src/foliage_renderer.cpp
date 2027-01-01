@@ -1272,9 +1272,6 @@ public:
     std::array<std::uint32_t, render::max_frames_in_flight> prepared_geometry_vertices{};
     std::array<std::uint32_t, render::max_frames_in_flight> prepared_geometry_triangles{};
     std::array<std::array<std::uint32_t, 3U>, render::max_frames_in_flight> prepared_index_counts{};
-    std::array<std::array<std::uint32_t, 3U>, render::max_frames_in_flight> prepared_first_indices{};
-    std::array<std::array<std::int32_t, 3U>, render::max_frames_in_flight> prepared_vertex_offsets{};
-    std::array<std::array<std::uint32_t, 3U>, render::max_frames_in_flight> prepared_vertex_counts{};
     std::array<bool, render::max_frames_in_flight> prepared{};
     std::unique_ptr<render::Buffer> frame_constants;
     std::unique_ptr<render::Buffer> guide_frame_constants;
@@ -2003,9 +2000,6 @@ RuntimeFoliageRenderResult RuntimeFoliageRenderer::prepare_draw(
 
     for (std::size_t lod = 0U; lod < 3U; ++lod) {
         impl_->prepared_index_counts[slot][lod] = batch.draws[lod].index_count;
-        impl_->prepared_first_indices[slot][lod] = batch.draws[lod].first_index;
-        impl_->prepared_vertex_offsets[slot][lod] = batch.draws[lod].vertex_offset;
-        impl_->prepared_vertex_counts[slot][lod] = batch.draws[lod].vertex_count;
     }
     impl_->prepared_instance_counts[slot] = static_cast<std::uint32_t>(batch.instances.size());
     impl_->prepared_geometry_vertices[slot] = static_cast<std::uint32_t>(batch.vertices.size());
