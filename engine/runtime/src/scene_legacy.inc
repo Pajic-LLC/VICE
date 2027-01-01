@@ -2610,6 +2610,7 @@ struct RuntimeSceneRenderer::State {
     std::vector<RuntimeArtificialLightSource> artificial_light_sources{};
     float sky_polarizer_angle_radians = 0.0F;
     float sky_polarizer_strength = 0.0F;
+    bool far_field_moon_visible = true;
     RuntimeEnvironmentDebugSnapshot last_environment_snapshot{};
     struct MeshGpu {
         std::unique_ptr<render::Buffer> vertices;
@@ -3913,6 +3914,10 @@ bool RuntimeSceneRenderer::set_sky_polarizer(
     state_->sky_polarizer_strength = strength;
     if (diagnostics != nullptr) diagnostics->clear();
     return true;
+}
+
+void RuntimeSceneRenderer::set_far_field_moon_visible(const bool visible) noexcept {
+    if (state_ != nullptr) state_->far_field_moon_visible = visible;
 }
 
 void RuntimeSceneRenderer::set_background_blur_pixels(float pixels) noexcept {
@@ -6958,7 +6963,8 @@ bool RuntimeSceneRenderer::render_legacy(
     sky_constants.celestial_star_transform[1] = celestial.cos_latitude;
     sky_constants.celestial_star_transform[2] = celestial.sin_local_sidereal;
     sky_constants.celestial_star_transform[3] = celestial.cos_local_sidereal;
-    sky_constants.celestial_parameters[0] = celestial.moon_angular_radius_radians;
+    sky_constants.celestial_parameters[0] =
+        state_->far_field_moon_visible ? celestial.moon_angular_radius_radians : 0.0F;
     sky_constants.celestial_parameters[1] = celestial.star_visibility;
     sky_constants.celestial_parameters[2] = std::max(moonlight.ambient_intensity, 0.0F);
     sky_constants.cloud_layer_parameters[0] = cloud_shadow_frame.coverage;
