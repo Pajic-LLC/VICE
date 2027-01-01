@@ -102,7 +102,7 @@ int main() {
     CHECK(std::abs(foliage_tip.position.x) + std::abs(foliage_tip.position.z) > 1.0e-4F);
 
     // Water renderer exposes a valid vertex layout and bounded tessellation settings.
-    CHECK(render::is_valid(runtime_water_surface_vertex_layout()));
+    CHECK(vice::render::is_valid(runtime_water_surface_vertex_layout()));
     RuntimeWaterSurfaceRenderer water_renderer{16U};
     CHECK(water_renderer.valid());
     CHECK(water_renderer.grid_resolution() == 16U);
