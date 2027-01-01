@@ -293,15 +293,15 @@ float3 vice_moon_radiance(float3 view_direction) {
     const float surge = (1.0 + 0.30 * exp(-phase_angle / 0.105)) / 1.30;
     const float illumination = saturate(celestial_moon_direction_illumination.w);
     const float phase_scale = 0.35 + 0.65 * illumination;
-    const float direct = 0.075 * lommel_seeliger * lit * surge;
+    // Calibrated so the integrated full-moon radiance matches the previous disc.
+    const float direct = 0.0514 * lommel_seeliger * lit * surge;
 
     // Earthshine: sunlight reflected from Earth, strongest near new moon.
-    // About 1/2500 of the full-moon surface brightness at full Earth.
+    // About 1/1000 of the full-moon surface brightness at full Earth.
     const float earthshine_factor = saturate(moon_selenographic_x.w);
-    const float earth_mu = 0.5 + 0.5 * mu;
-    const float earthshine = 0.075 * (1.0 / 2500.0) * earthshine_factor * earth_mu * 1.6;
+    const float earthshine = 0.0000514 * earthshine_factor * (0.8 + 0.3 * mu);
 
-    const float radiance = moon_mask * albedo * (direct + earthshine) * phase_scale;
+    const float radiance = moon_mask * albedo * (direct * phase_scale + earthshine);
     return float3(0.72, 0.75, 0.79) * radiance;
 }
 
@@ -823,15 +823,15 @@ float3 vice_moon_radiance(float3 view_direction, constant SkyFrame& frame) {
     const float surge = (1.0 + 0.30 * exp(-phase_angle / 0.105)) / 1.30;
     const float illumination = clamp(frame.celestial_moon_direction_illumination.w, 0.0f, 1.0f);
     const float phase_scale = 0.35 + 0.65 * illumination;
-    const float direct = 0.075 * lommel_seeliger * lit * surge;
+    // Calibrated so the integrated full-moon radiance matches the previous disc.
+    const float direct = 0.0514 * lommel_seeliger * lit * surge;
 
     // Earthshine: sunlight reflected from Earth, strongest near new moon.
-    // About 1/2500 of the full-moon surface brightness at full Earth.
+    // About 1/1000 of the full-moon surface brightness at full Earth.
     const float earthshine_factor = clamp(frame.moon_selenographic_x.w, 0.0f, 1.0f);
-    const float earth_mu = 0.5 + 0.5 * mu;
-    const float earthshine = 0.075 * (1.0 / 2500.0) * earthshine_factor * earth_mu * 1.6;
+    const float earthshine = 0.0000514 * earthshine_factor * (0.8 + 0.3 * mu);
 
-    const float radiance = moon_mask * albedo * (direct + earthshine) * phase_scale;
+    const float radiance = moon_mask * albedo * (direct * phase_scale + earthshine);
     return float3(0.72, 0.75, 0.79) * radiance;
 }
 

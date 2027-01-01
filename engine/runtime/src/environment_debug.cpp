@@ -795,6 +795,14 @@ RuntimeEnvironmentDebugEvaluation RuntimeEnvironmentDebugController::evaluate(
         .surface_wetness = eval.weather_sim.surface_wetness,
     };
     {
+        const RuntimeMoonDiscFrame disc = evaluate_runtime_moon_disc(eval.celestial);
+        eval.snapshot.moon_libration_longitude_degrees = disc.libration_longitude_degrees;
+        eval.snapshot.moon_libration_latitude_degrees = disc.libration_latitude_degrees;
+        eval.snapshot.moon_bright_limb_position_angle_degrees = disc.bright_limb_position_angle_degrees;
+        eval.snapshot.moon_axis_position_angle_degrees = disc.axis_position_angle_degrees;
+        eval.snapshot.moon_earthshine_factor = disc.earthshine_factor;
+    }
+    {
         const RuntimePlanetsFrame planets = evaluate_runtime_planets(eval.celestial);
         for (std::size_t i = 0; i < solar_system_planet_count; ++i) {
             const RuntimePlanetState& planet = planets.planets[i];
@@ -1296,7 +1304,12 @@ std::string serialize_environment_debug_snapshot_json(
         << ",\"azim_deg\":" << s.moon_azimuth_degrees
         << ",\"direct\":" << std::setprecision(5) << s.moon_direct_intensity
         << ",\"ambient\":" << s.moon_ambient_intensity
-        << ",\"dir\":[" << std::setprecision(4) << s.moon_direction.x << "," << s.moon_direction.y << "," << s.moon_direction.z << "]}"
+        << ",\"dir\":[" << std::setprecision(4) << s.moon_direction.x << "," << s.moon_direction.y << "," << s.moon_direction.z << "]"
+        << ",\"libration_lon_deg\":" << std::setprecision(3) << s.moon_libration_longitude_degrees
+        << ",\"libration_lat_deg\":" << s.moon_libration_latitude_degrees
+        << ",\"bright_limb_pa_deg\":" << s.moon_bright_limb_position_angle_degrees
+        << ",\"axis_pa_deg\":" << s.moon_axis_position_angle_degrees
+        << ",\"earthshine_factor\":" << std::setprecision(4) << s.moon_earthshine_factor << "}"
         << ",\"weather\":{\"override\":" << (s.weather_override ? "true" : "false")
         << ",\"cycle\":" << (s.weather_cycle ? "true" : "false")
         << ",\"cycle_s\":" << std::setprecision(2) << s.weather_cycle_period_seconds

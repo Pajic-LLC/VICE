@@ -154,6 +154,12 @@ struct RuntimeEnvironmentDebugSnapshot {
     float fog_density = 0.0F;
     float surface_wetness = 0.0F;
 
+    float moon_libration_longitude_degrees = 0.0F;
+    float moon_libration_latitude_degrees = 0.0F;
+    float moon_bright_limb_position_angle_degrees = 0.0F;
+    float moon_axis_position_angle_degrees = 0.0F;
+    float moon_earthshine_factor = 0.0F;
+
     // Naked-eye planets (Mercury..Saturn) from the JPL approximate ephemeris (ADR 0061).
     std::array<RuntimeEnvironmentDebugPlanet, solar_system_planet_count> planets{};
 
