@@ -25,6 +25,18 @@ struct WaterGpuVertex {
 };
 static_assert(sizeof(WaterGpuVertex) == 8U * sizeof(float));
 
+struct WaterMotionGpuVertex {
+    float current_camera_position[3]{};
+    float previous_camera_position[3]{};
+};
+static_assert(sizeof(WaterMotionGpuVertex) == 6U * sizeof(float));
+
+struct WaterMotionFrameConstants {
+    math::Mat4 current_clip_from_camera{};
+    math::Mat4 previous_clip_from_camera{};
+};
+static_assert(sizeof(WaterMotionFrameConstants) == 128U);
+
 struct WaterFrameConstants {
     math::Mat4 clip_from_camera{};
     float shallow_color[4]{};
@@ -50,6 +62,17 @@ constexpr std::array water_shader_resources{
     render::ShaderResourceBindingDesc{
         .register_class = render::ShaderRegisterClass::constant_buffer,
         .binding = 0U, .space = 0U, .count = 1U, .unbounded = false,
+    },
+};
+
+constexpr render::ShaderBindingKey water_motion_frame_binding{
+    .register_class = render::ShaderRegisterClass::constant_buffer,
+    .binding = 1U, .space = 0U, .array_element = 0U,
+};
+constexpr std::array water_motion_shader_resources{
+    render::ShaderResourceBindingDesc{
+        .register_class = render::ShaderRegisterClass::constant_buffer,
+        .binding = 1U, .space = 0U, .count = 1U, .unbounded = false,
     },
 };
 
@@ -181,6 +204,79 @@ fragment float4 vice_water_fs(
 }
 )";
 
+constexpr std::string_view water_motion_hlsl_source = R"(
+cbuffer WaterMotionFrame : register(b1, space0) {
+    float4x4 current_clip_from_camera;
+    float4x4 previous_clip_from_camera;
+};
+struct WaterMotionVertexIn {
+    float3 current_camera_position : POSITION0;
+    float3 previous_camera_position : NORMAL0;
+};
+struct WaterMotionVertexOut {
+    float4 position : SV_Position;
+    float4 current_clip : TEXCOORD0;
+    float4 previous_clip : TEXCOORD1;
+};
+WaterMotionVertexOut vice_water_motion_vs(WaterMotionVertexIn input) {
+    WaterMotionVertexOut output;
+    output.current_clip = mul(current_clip_from_camera, float4(input.current_camera_position, 1.0));
+    output.previous_clip = mul(previous_clip_from_camera, float4(input.previous_camera_position, 1.0));
+    output.position = output.current_clip;
+    output.position.z -= 1.1920928955e-7 * output.position.w;
+    return output;
+}
+float4 vice_water_motion_fs(WaterMotionVertexOut input) : SV_Target0 {
+    float current_w = abs(input.current_clip.w) > 0.000001
+        ? input.current_clip.w : (input.current_clip.w < 0.0 ? -0.000001 : 0.000001);
+    float previous_w = abs(input.previous_clip.w) > 0.000001
+        ? input.previous_clip.w : (input.previous_clip.w < 0.0 ? -0.000001 : 0.000001);
+    float2 current_ndc = input.current_clip.xy / current_w;
+    float2 previous_ndc = input.previous_clip.xy / previous_w;
+    float2 velocity = (current_ndc - previous_ndc) * float2(0.5, -0.5);
+    return float4(velocity, input.previous_clip.w, 1.0);
+}
+)";
+
+constexpr std::string_view water_motion_metal_source = R"(
+#include <metal_stdlib>
+using namespace metal;
+struct WaterMotionFrame {
+    float4x4 current_clip_from_camera;
+    float4x4 previous_clip_from_camera;
+};
+struct WaterMotionVertexIn {
+    float3 current_camera_position [[attribute(11)]];
+    float3 previous_camera_position [[attribute(12)]];
+};
+struct WaterMotionVertexOut {
+    float4 position [[position]];
+    float4 current_clip;
+    float4 previous_clip;
+};
+vertex WaterMotionVertexOut vice_water_motion_vs(
+    WaterMotionVertexIn input [[stage_in]],
+    constant WaterMotionFrame& frame [[buffer(1)]]
+) {
+    WaterMotionVertexOut output;
+    output.current_clip = frame.current_clip_from_camera * float4(input.current_camera_position, 1.0f);
+    output.previous_clip = frame.previous_clip_from_camera * float4(input.previous_camera_position, 1.0f);
+    output.position = output.current_clip;
+    output.position.z -= 1.1920928955e-7f * output.position.w;
+    return output;
+}
+fragment float4 vice_water_motion_fs(WaterMotionVertexOut input [[stage_in]]) {
+    const float current_w = abs(input.current_clip.w) > 0.000001f
+        ? input.current_clip.w : (input.current_clip.w < 0.0f ? -0.000001f : 0.000001f);
+    const float previous_w = abs(input.previous_clip.w) > 0.000001f
+        ? input.previous_clip.w : (input.previous_clip.w < 0.0f ? -0.000001f : 0.000001f);
+    const float2 current_ndc = input.current_clip.xy / current_w;
+    const float2 previous_ndc = input.previous_clip.xy / previous_w;
+    const float2 velocity = (current_ndc - previous_ndc) * float2(0.5f, -0.5f);
+    return float4(velocity, input.previous_clip.w, 1.0f);
+}
+)";
+
 [[nodiscard]] bool finite_vec3(const math::Vec3 value) noexcept {
     return std::isfinite(value.x) && std::isfinite(value.y) && std::isfinite(value.z);
 }
@@ -264,6 +360,25 @@ render::VertexBufferLayoutDesc runtime_water_surface_vertex_layout() noexcept {
     };
 }
 
+render::VertexBufferLayoutDesc runtime_water_surface_motion_vertex_layout() noexcept {
+    static constexpr std::array attributes{
+        render::VertexAttributeDesc{
+            .semantic = "POSITION", .semantic_index = 0U, .shader_location = 0U,
+            .format = render::VertexFormat::float32x3, .offset = 0U,
+        },
+        render::VertexAttributeDesc{
+            .semantic = "NORMAL", .semantic_index = 0U, .shader_location = 1U,
+            .format = render::VertexFormat::float32x3, .offset = 12U,
+        },
+    };
+    return render::VertexBufferLayoutDesc{
+        .stride = static_cast<std::uint32_t>(sizeof(WaterMotionGpuVertex)),
+        .step_mode = render::VertexStepMode::per_vertex,
+        .step_rate = 1U,
+        .attributes = attributes,
+    };
+}
+
 class RuntimeWaterSurfaceRenderer::Impl final {
 public:
     explicit Impl(const std::uint32_t requested_resolution) : resolution{requested_resolution} {
@@ -293,6 +408,11 @@ public:
     std::unique_ptr<render::Buffer> index_buffer;
     std::array<std::unique_ptr<render::Buffer>, render::max_frames_in_flight> vertex_buffers{};
     std::unique_ptr<render::Buffer> frame_constants;
+    std::unique_ptr<render::ShaderModule> motion_vertex_shader;
+    std::unique_ptr<render::ShaderModule> motion_fragment_shader;
+    std::unique_ptr<render::GraphicsPipeline> motion_pipeline;
+    std::array<std::unique_ptr<render::Buffer>, render::max_frames_in_flight> motion_vertex_buffers{};
+    std::unique_ptr<render::Buffer> motion_frame_constants;
 };
 
 RuntimeWaterSurfaceRenderer::RuntimeWaterSurfaceRenderer(const std::uint32_t grid_resolution)
@@ -376,6 +496,40 @@ bool RuntimeWaterSurfaceRenderer::initialize(
         return fail("Could not create the water surface HDR pipeline.");
     }
 
+    render::ShaderModuleDesc motion_vertex_desc;
+    motion_vertex_desc.stage = render::ShaderStage::vertex;
+    motion_vertex_desc.language = language;
+    motion_vertex_desc.source = metal ? water_motion_metal_source : water_motion_hlsl_source;
+    motion_vertex_desc.resources = water_motion_shader_resources;
+    motion_vertex_desc.entry_point = "vice_water_motion_vs";
+    motion_vertex_desc.debug_name = "VICE water motion vertex";
+    render::ShaderModuleDesc motion_fragment_desc = motion_vertex_desc;
+    motion_fragment_desc.stage = render::ShaderStage::fragment;
+    motion_fragment_desc.entry_point = "vice_water_motion_fs";
+    motion_fragment_desc.debug_name = "VICE water motion fragment";
+    auto motion_vertex_shader = device.create_shader_module(motion_vertex_desc);
+    auto motion_fragment_shader = device.create_shader_module(motion_fragment_desc);
+    if (motion_vertex_shader == nullptr || motion_fragment_shader == nullptr ||
+        motion_vertex_shader->stage() != render::ShaderStage::vertex ||
+        motion_fragment_shader->stage() != render::ShaderStage::fragment) {
+        return fail("Could not create the water motion shader pair.");
+    }
+
+    const auto motion_layout = runtime_water_surface_motion_vertex_layout();
+    const std::array motion_layouts{motion_layout};
+    render::GraphicsPipelineDesc motion_pipeline_desc = pipeline_desc;
+    motion_pipeline_desc.vertex_shader = motion_vertex_shader.get();
+    motion_pipeline_desc.fragment_shader = motion_fragment_shader.get();
+    motion_pipeline_desc.color_format = render::TextureFormat::rgba16_float;
+    motion_pipeline_desc.blend = render::BlendMode::opaque;
+    motion_pipeline_desc.depth.write_enabled = false;
+    motion_pipeline_desc.vertex_buffers = motion_layouts;
+    motion_pipeline_desc.debug_name = "VICE water motion-vector pipeline";
+    auto motion_pipeline = device.create_graphics_pipeline(motion_pipeline_desc);
+    if (motion_pipeline == nullptr) {
+        return fail("Could not create the water motion-vector pipeline.");
+    }
+
     const render::BufferDesc vertex_desc_buffer{
         .size = static_cast<std::uint64_t>(impl_->maximum_vertices) * sizeof(WaterGpuVertex),
         .usage = render::BufferUsage::vertex,
@@ -391,6 +545,21 @@ bool RuntimeWaterSurfaceRenderer::initialize(
         if (buffer == nullptr) {
             return fail("Could not allocate a frame-local water surface vertex buffer.");
         }
+    }
+
+    const render::BufferDesc motion_vertex_desc_buffer{
+        .size = static_cast<std::uint64_t>(impl_->maximum_vertices) * sizeof(WaterMotionGpuVertex),
+        .usage = render::BufferUsage::vertex,
+        .memory = render::MemoryLocation::cpu_to_gpu,
+        .debug_name = "VICE water temporal motion vertices",
+    };
+    if (!render::is_valid(motion_vertex_desc_buffer)) {
+        return fail("Water surface motion vertex buffer descriptor is invalid.");
+    }
+    std::array<std::unique_ptr<render::Buffer>, render::max_frames_in_flight> motion_vertex_buffers{};
+    for (auto& buffer : motion_vertex_buffers) {
+        buffer = device.create_buffer(motion_vertex_desc_buffer);
+        if (buffer == nullptr) return fail("Could not allocate a frame-local water motion vertex buffer.");
     }
 
     std::vector<std::uint32_t> indices;
@@ -431,6 +600,16 @@ bool RuntimeWaterSurfaceRenderer::initialize(
     impl_->index_buffer = std::move(index_buffer);
     impl_->vertex_buffers = std::move(vertex_buffers);
     impl_->frame_constants = std::move(constants);
+    impl_->motion_vertex_shader = std::move(motion_vertex_shader);
+    impl_->motion_fragment_shader = std::move(motion_fragment_shader);
+    impl_->motion_pipeline = std::move(motion_pipeline);
+    impl_->motion_vertex_buffers = std::move(motion_vertex_buffers);
+    impl_->motion_frame_constants = render::create_frame_buffered_uniform(
+        device, sizeof(WaterMotionFrameConstants), "VICE water motion frame constants"
+    );
+    if (impl_->motion_frame_constants == nullptr) {
+        return fail("Could not allocate water motion frame constants.");
+    }
     if (diagnostics != nullptr) diagnostics->clear();
     return true;
 }
@@ -533,6 +712,125 @@ RuntimeWaterSurfaceRenderResult RuntimeWaterSurfaceRenderer::draw(
         !commands.set_index_buffer_resolved(*impl_->index_buffer, render::IndexFormat::uint32) ||
         !commands.draw_indexed(impl_->maximum_indices)) {
         return fail("Could not upload water vertices/constants or encode the water surface draw.");
+    }
+
+    result.drawn = true;
+    result.vertices = impl_->maximum_vertices;
+    result.triangles = impl_->maximum_indices / 3U;
+    return result;
+}
+
+ 
+RuntimeWaterSurfaceRenderResult RuntimeWaterSurfaceRenderer::draw_motion_vectors(
+    render::CommandList& commands,
+    const RuntimeRealityMatrixFrame& current_reality,
+    const RuntimeRealityMatrixFrame& previous_reality,
+    const RuntimeWaterSurfaceRenderDesc& current_desc,
+    const RuntimeWaterSurfaceRenderDesc& previous_desc,
+    const bool history_valid
+) {
+    RuntimeWaterSurfaceRenderResult result;
+    const auto fail = [&](const std::string_view message) {
+        result.diagnostics = message;
+        return result;
+    };
+    if (!valid() || impl_->device == nullptr || impl_->motion_pipeline == nullptr ||
+        impl_->index_buffer == nullptr || impl_->motion_frame_constants == nullptr) {
+        return fail("Water motion renderer is not initialized.");
+    }
+    if (!current_reality.valid || !std::isfinite(current_reality.unix_seconds) ||
+        !valid_render_desc(current_desc) ||
+        (history_valid && (!previous_reality.valid ||
+            !std::isfinite(previous_reality.unix_seconds) || !valid_render_desc(previous_desc)))) {
+        return fail("Invalid current/previous Reality Matrix frame or water motion description.");
+    }
+    const RuntimeRealityMatrixFrame& prior_reality = history_valid
+        ? previous_reality : current_reality;
+    const RuntimeWaterSurfaceRenderDesc& prior_desc = history_valid
+        ? previous_desc : current_desc;
+
+    const std::uint32_t slot = render::frame_upload_slot();
+    if (slot >= render::max_frames_in_flight || impl_->motion_vertex_buffers[slot] == nullptr) {
+        return fail("Water motion upload slot is outside the frame-buffered resource ring.");
+    }
+    const std::uint32_t side = impl_->resolution + 1U;
+    std::vector<WaterMotionGpuVertex> vertices;
+    vertices.reserve(impl_->maximum_vertices);
+    for (std::uint32_t z = 0U; z < side; ++z) {
+        const double v = static_cast<double>(z) /
+            static_cast<double>(impl_->resolution) - 0.5;
+        for (std::uint32_t x = 0U; x < side; ++x) {
+            const double u = static_cast<double>(x) /
+                static_cast<double>(impl_->resolution) - 0.5;
+            const double current_world_x =
+                current_desc.patch_origin.x + u * static_cast<double>(current_desc.width_m);
+            const double current_world_z =
+                current_desc.patch_origin.z + v * static_cast<double>(current_desc.depth_m);
+            const double prior_world_x =
+                prior_desc.patch_origin.x + u * static_cast<double>(prior_desc.width_m);
+            const double prior_world_z =
+                prior_desc.patch_origin.z + v * static_cast<double>(prior_desc.depth_m);
+            const auto current_surface = evaluate_runtime_water_surface(
+                current_reality, current_desc.waves, current_world_x, current_world_z
+            );
+            const auto prior_surface = evaluate_runtime_water_surface(
+                prior_reality, prior_desc.waves, prior_world_x, prior_world_z
+            );
+            const math::Vec3 current_relative_world{
+                static_cast<float>(current_world_x - current_desc.camera_position.x),
+                static_cast<float>(
+                    current_desc.patch_origin.y + static_cast<double>(current_surface.height_m) -
+                    current_desc.camera_position.y
+                ),
+                static_cast<float>(current_world_z - current_desc.camera_position.z),
+            };
+            const math::Vec3 prior_relative_world{
+                static_cast<float>(prior_world_x - prior_desc.camera_position.x),
+                static_cast<float>(
+                    prior_desc.patch_origin.y + static_cast<double>(prior_surface.height_m) -
+                    prior_desc.camera_position.y
+                ),
+                static_cast<float>(prior_world_z - prior_desc.camera_position.z),
+            };
+            const math::Vec3 current_camera = rotate_vector(
+                current_desc.world_to_camera_rotation, current_relative_world
+            );
+            const math::Vec3 prior_camera = rotate_vector(
+                prior_desc.world_to_camera_rotation, prior_relative_world
+            );
+            if (!finite_vec3(current_camera) || !finite_vec3(prior_camera)) {
+                return fail("Water motion evaluation produced a non-finite vertex.");
+            }
+            vertices.push_back(WaterMotionGpuVertex{
+                .current_camera_position = {
+                    current_camera.x, current_camera.y, current_camera.z
+                },
+                .previous_camera_position = {
+                    prior_camera.x, prior_camera.y, prior_camera.z
+                },
+            });
+        }
+    }
+
+    const WaterMotionFrameConstants constants{
+        .current_clip_from_camera = current_desc.clip_from_camera,
+        .previous_clip_from_camera = prior_desc.clip_from_camera,
+    };
+    if (!impl_->motion_vertex_buffers[slot]->write(
+            0U, std::as_bytes(std::span<const WaterMotionGpuVertex>{vertices})
+        ) ||
+        !impl_->motion_frame_constants->write(
+            0U, std::as_bytes(std::span<const WaterMotionFrameConstants>{&constants, 1U})
+        ) ||
+        !commands.set_graphics_pipeline(*impl_->motion_pipeline) ||
+        !commands.set_graphics_constant_buffer(
+            water_motion_frame_binding, *impl_->motion_frame_constants,
+            0U, sizeof(WaterMotionFrameConstants)
+        ) ||
+        !commands.set_vertex_buffer_resolved(0U, *impl_->motion_vertex_buffers[slot]) ||
+        !commands.set_index_buffer_resolved(*impl_->index_buffer, render::IndexFormat::uint32) ||
+        !commands.draw_indexed(impl_->maximum_indices)) {
+        return fail("Could not upload water motion geometry/constants or encode the motion draw.");
     }
 
     result.drawn = true;
