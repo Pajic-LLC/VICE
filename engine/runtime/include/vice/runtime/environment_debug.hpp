@@ -122,6 +122,8 @@ struct RuntimeEnvironmentDebugSnapshot {
     float sun_elevation_degrees = 0.0F;
     float sun_azimuth_degrees = 0.0F;
     math::Vec3 sun_direction{0.0F, 1.0F, 0.0F};
+    double sun_distance_km = 149'597'870.7;
+    float sun_angular_radius_degrees = 0.2666F;
 
     bool moon_phase_override = false;
     bool moon_direction_override = false;
@@ -132,6 +134,9 @@ struct RuntimeEnvironmentDebugSnapshot {
     float moon_direct_intensity = 0.0F;
     float moon_ambient_intensity = 0.0F;
     math::Vec3 moon_direction{0.0F, 1.0F, 0.0F};
+    double moon_distance_km = 384'400.0;
+    double geocentric_moon_distance_km = 384'400.0;
+    float moon_angular_radius_degrees = 0.257F;
 
     bool weather_override = false;
     bool weather_cycle = false;
