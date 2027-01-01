@@ -203,6 +203,15 @@ RuntimeStormFrame evaluate_runtime_storm_frame(
         observer_latitude_degrees, observer_longitude_degrees,
         latest.latitude, latest.longitude
     );
+    const double latitude_a = observer_latitude_degrees * degrees_to_radians;
+    const double latitude_b = latest.latitude * degrees_to_radians;
+    const double longitude_delta = wrap_longitude(
+        latest.longitude - observer_longitude_degrees
+    ) * degrees_to_radians;
+    const double bearing_y = std::sin(longitude_delta) * std::cos(latitude_b);
+    const double bearing_x = std::cos(latitude_a) * std::sin(latitude_b) -
+        std::sin(latitude_a) * std::cos(latitude_b) * std::cos(longitude_delta);
+    const double bearing = std::atan2(bearing_y, bearing_x);
     const double event_age = safe_time - latest.time_seconds;
     const double thunder_delay = distance / 343.0;
     const double thunder_age = event_age - thunder_delay;
@@ -210,6 +219,7 @@ RuntimeStormFrame evaluate_runtime_storm_frame(
     frame.strike_latitude_degrees = latest.latitude;
     frame.strike_longitude_degrees = latest.longitude;
     frame.strike_distance_m = static_cast<float>(distance);
+    frame.strike_bearing_radians = static_cast<float>(bearing);
     frame.flash_active = event_age <= 0.22;
     frame.flash_intensity = frame.flash_active
         ? static_cast<float>(latest.intensity * (0.72 + 0.28 *
