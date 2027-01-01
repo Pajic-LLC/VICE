@@ -605,10 +605,12 @@ bool RuntimeFoliageRenderer::initialize(
     fragment_desc.debug_name = "VICE Reality Matrix foliage fragment";
 
     render::ShaderModuleDesc motion_vertex_desc = vertex_desc;
-    motion_vertex_desc.resources = foliage_motion_shader_resources;\n    motion_vertex_desc.entry_point = "vice_foliage_motion_vs";
+    motion_vertex_desc.resources = foliage_motion_shader_resources;
+    motion_vertex_desc.entry_point = "vice_foliage_motion_vs";
     motion_vertex_desc.debug_name = "VICE foliage motion vertex";
     render::ShaderModuleDesc motion_fragment_desc = motion_vertex_desc;
-    motion_fragment_desc.stage = render::ShaderStage::fragment;\n    motion_fragment_desc.resources = foliage_motion_shader_resources;
+    motion_fragment_desc.stage = render::ShaderStage::fragment;
+    motion_fragment_desc.resources = foliage_motion_shader_resources;
     motion_fragment_desc.entry_point = "vice_foliage_motion_fs";
     motion_fragment_desc.debug_name = "VICE foliage motion fragment";
 
