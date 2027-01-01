@@ -64,3 +64,5 @@ The extract pass now binds the previous frame's adapted exposure, `exposure_hist
 At night the displayed threshold is lowered linearly: the default 1.35 falls to 0.25 as adapted exposure goes from 1.72 to 8, scaled proportionally for authored thresholds. The measured clear full-moon exposure is about 8.6, where the moon disc is only about 0.43 after exposure, so a threshold of 0.8 still extracts no moonlight. Night blur also mixes in a wider normalized lobe. Daylight extraction and blur are unchanged. All bloom passes declare and bind the same exposure texture slot, because the passes share the shader source.
 
 The night sky also adds a subtle clear-air aureole from aerosol scattering around the moon. It follows lunar illumination and fades out in daylight. The witness reads the bloom texture directly and compares daytime bloom with a CPU evaluation of the original extraction and blur.
+
+Amended by [ADR 0063](0063-night-exposure-and-color-for-lit-urban-scenes.md): night exposure, scotopic color and highlight mapping for lit urban scenes.

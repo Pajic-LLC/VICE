@@ -82,6 +82,10 @@ struct RuntimeEnvironmentDebugState {
     float camera_yaw_degrees = 0.0F;
     float camera_pitch_degrees = 0.0F;
 
+    // Render isolation switches for captures (ADR 0063). Independent of `active`.
+    bool bloom_enabled = true;
+    float ibl_scale = 1.0F;
+
     // Weather control
     bool weather_override_enabled = false;
     RuntimeWeatherPreset weather_preset = RuntimeWeatherPreset::partly_cloudy;
@@ -219,6 +223,18 @@ public:
     }
     [[nodiscard]] float camera_yaw_degrees() const noexcept { return state_.camera_yaw_degrees; }
     [[nodiscard]] float camera_pitch_degrees() const noexcept { return state_.camera_pitch_degrees; }
+
+    // Bloom switch: false skips adding bloom to the HDR scene.
+    void set_bloom_enabled(bool enabled) noexcept;
+    [[nodiscard]] bool bloom_enabled() const noexcept {
+        return !runtime_environment_debug_compiled || state_.bloom_enabled;
+    }
+    // Sky IBL / sky specular scale, 0 disables environment lighting.
+    bool set_ibl_scale(float scale) noexcept;
+    void clear_ibl_scale() noexcept;
+    [[nodiscard]] float ibl_scale() const noexcept {
+        return runtime_environment_debug_compiled ? state_.ibl_scale : 1.0F;
+    }
 
     // Weather controls
     bool set_weather_preset(RuntimeWeatherPreset preset, double blend_seconds = 0.0) noexcept;

@@ -563,6 +563,13 @@ if(VICE_BUILD_TOOLS)
   vice_enable_warnings(vice_runtime_zero_environment_night_sky_tests)
   add_test(NAME vice_runtime_zero_environment_night_sky_tests COMMAND vice_runtime_zero_environment_night_sky_tests)
 
+  add_executable(vice_runtime_night_tonemap_gpu_tests runtime_night_tonemap_gpu_tests.cpp)
+  target_link_libraries(vice_runtime_night_tonemap_gpu_tests PRIVATE VICE::Runtime)
+  target_compile_features(vice_runtime_night_tonemap_gpu_tests PRIVATE cxx_std_23)
+  target_compile_definitions(vice_runtime_night_tonemap_gpu_tests PRIVATE VICE_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
+  vice_enable_warnings(vice_runtime_night_tonemap_gpu_tests)
+  add_test(NAME vice_runtime_night_tonemap_gpu_tests COMMAND vice_runtime_night_tonemap_gpu_tests)
+
   add_executable(vice_runtime_celestial_shadow_tests runtime_celestial_shadow_tests.cpp)
   target_link_libraries(vice_runtime_celestial_shadow_tests PRIVATE VICE::Runtime VICE::MeshCooker)
   target_compile_features(vice_runtime_celestial_shadow_tests PRIVATE cxx_std_23)

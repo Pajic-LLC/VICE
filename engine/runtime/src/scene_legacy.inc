@@ -787,12 +787,31 @@ float3 vice_apply_color_grade(float3 color) {
     color = luma + (color - luma) * max(grade_control.y, 0.0);
     return max(color, 0.0);
 }
-float3 vice_filmic_tonemap(float3 color) {
+float3 vice_filmic_tonemap_night(float3 color, float night) {
     float3 mapped = vice_aces_fitted(color);
     const float luma = dot(mapped, float3(0.2126, 0.7152, 0.0722));
     const float highlight = saturate((luma - 0.65) / 0.35);
-    const float desaturate = highlight * highlight * (3.0 - 2.0 * highlight) * 0.42;
-    return saturate(luma + (mapped - luma) * (1.0 - desaturate));
+    // The filmic highlight desaturation imitates film stock bleaching. At night
+    // it bleached lit windows and signs to flat white, so it fades out with the
+    // night factor (ADR 0063). Daylight (night = 0) keeps the original amount.
+    const float desaturate = highlight * highlight * (3.0 - 2.0 * highlight) * 0.42 * (1.0 - night);
+    float3 result = saturate(luma + (mapped - luma) * (1.0 - desaturate));
+    if (night > 0.0) {
+        // Per-channel ACES washes bright colors toward white. At night map the
+        // brightest channel and scale all channels by the same ratio, and keep
+        // the brightest channel below 0.92 linear (ADR 0063).
+        const float peak = max(color.r, max(color.g, color.b));
+        if (peak > 0.1) {
+            float mapped_peak = vice_aces_fitted(float3(peak, peak, peak)).r;
+            if (mapped_peak > 0.8) {
+                const float excess = mapped_peak - 0.8;
+                mapped_peak = 0.8 + 0.12 * excess / (excess + 0.12);
+            }
+            const float3 preserved = max(color, float3(0.0, 0.0, 0.0)) * (mapped_peak / peak);
+            result = lerp(result, saturate(preserved), night * smoothstep(0.1, 0.5, peak));
+        }
+    }
+    return result;
 }
 float vice_linear_to_srgb_channel(float value) {
     value = saturate(value);
@@ -803,18 +822,21 @@ float vice_linear_to_srgb_channel(float value) {
 // Runs on a single pixel before tone mapping. Center weighting avoids sky
 // and fixture fringes steering the view, while log luminance preserves the
 // influence of dark shopfronts and closes up smoothly on bright streets.
-// Night-only highlight shoulder (ADR 0060). Compresses exposed luminance
-// above the knee with a soft curve that approaches knee + range, and scales
-// RGB by the luminance ratio so hue and saturation survive. The strength
-// follows night, so daylight (night = 0) returns the input unchanged.
+// Night-only highlight shoulder (ADR 0060, revised by ADR 0063). The first
+// version approached knee + 0.25, so every source above the knee landed near
+// exposed 1.1 and ACES mapped all of them to the same flat ~235 sRGB. This
+// logarithmic shoulder has slope 1 at the knee and keeps growing with the
+// logarithm of the excess, so sources that differ by stops stay distinct.
+// RGB is scaled by the luminance ratio so hue and saturation survive. The
+// strength follows night, so daylight (night = 0) returns the input unchanged.
 float3 vice_night_highlight_shoulder(float3 hdr, float night) {
     if (night <= 0.0) return hdr;
-    const float knee = 0.85;
-    const float range = 0.25;
+    const float knee = 0.6;
+    const float scale = 0.9;
     const float luma = dot(hdr, float3(0.2126, 0.7152, 0.0722));
     if (luma <= knee) return hdr;
     const float over = luma - knee;
-    const float compressed = knee + over / (1.0 + over / range);
+    const float compressed = knee + scale * log(1.0 + over / scale);
     const float target = lerp(luma, compressed, night);
     return hdr * (target / max(luma, 1.0e-6));
 }
@@ -860,6 +882,8 @@ float4 vice_runtime_meter_fs(ToneMapVertexOut input) : SV_Target0 {
         log_samples[j + 1] = value;
     }
     const float log_percentile = log_samples[32];
+    // 92nd percentile: bright emissive windows, signs and lamps in view.
+    const float highlight = exp2(log_samples[44]);
     const float average = exp2(log_average);
     const float key_ratio = 0.19 / average;
     // Daylight keeps the previous narrow response and the log average.
@@ -869,12 +893,23 @@ float4 vice_runtime_meter_fs(ToneMapVertexOut input) : SV_Target0 {
     // (2^7). At the 1e-5 meter floor the gain is about 86, so night stays
     // low-key and emissive windows do not blow out.
     float target = clamp(key_ratio, 0.62, 1.72);
+    float night_target = 0.0;
     if (key_ratio > 1.72) {
         const float night_average = exp2(max(log_average, log_percentile));
         const float night_ratio = 0.19 / night_average;
         target = min(1.72 * pow(max(night_ratio, 1.72) / 1.72, 0.42), 128.0);
+        // Keep night tonemapping active even when the highlight guard lowers the gain.
+        night_target = smoothstep(2.0, 8.0, target);
+        // Highlight guard (ADR 0063): the log average and 65th percentile ignore
+        // a bright skyline that covers a minority of the meter samples, so a lit
+        // city street adapted like a moonless field. Limit the gain so the 92nd
+        // percentile lands near exposed 0.75, where ACES still separates window
+        // brightness and keeps its color. Never raises the gain, and never pushes
+        // it below 1.0.
+        const float highlight_limit = max(0.75 / max(highlight, 1.0e-5), 1.0);
+        target = min(target, highlight_limit);
     }
-    if (tone_map_data.y < 0.5) return float4(target, average, 0.0, 1.0);
+    if (tone_map_data.y < 0.5) return float4(target, average, night_target, 1.0);
     const float previous = exposure_history.Load(int3(0,0,0)).x;
     const float speed = max(tone_map_data.w, 0.25);
     const float rate = (target < previous ? 3.2 : 1.2) * speed;
@@ -883,7 +918,8 @@ float4 vice_runtime_meter_fs(ToneMapVertexOut input) : SV_Target0 {
     const float adapted_luma = previous_luma > 0.0
         ? lerp(previous_luma, average, 1.0 - exp(-rate * tone_map_data.x))
         : average;
-    return float4(adapted, adapted_luma, 0.0, 1.0);
+    const float adapted_night = lerp(exposure_history.Load(int3(0,0,0)).z, night_target, 1.0 - exp(-rate * tone_map_data.x));
+    return float4(adapted, adapted_luma, adapted_night, 1.0);
 }
 float4 vice_runtime_tonemap_fs(ToneMapVertexOut input) : SV_Target0 {
     float3 color = scene_color.Sample(scene_sampler, input.uv).rgb;
@@ -912,7 +948,12 @@ float4 vice_runtime_tonemap_fs(ToneMapVertexOut input) : SV_Target0 {
     const float hdr_luma = dot(hdr, float3(0.2126, 0.7152, 0.0722));
     // Night factor from the adapted exposure. Daylight exposure never exceeds
     // 1.72, so night is exactly 0 and the daylight path is unchanged.
-    const float night = smoothstep(2.0, 8.0, exposure_state.x);
+    const float night = max(smoothstep(2.0, 8.0, exposure_state.x), saturate(exposure_state.z));
+    // Mesopic scaling (ADR 0063): a lit street or skyline at night is seen with
+    // cones and keeps its color. The eye's adaptation tells how dark the view
+    // is: full rod vision only when the adapted gain is high (dark field), fading
+    // to a small rod contribution when city lights hold the gain down.
+    if (night > 0.0) scotopic *= lerp(1.0, lerp(0.15, 1.0, smoothstep(3.0, 24.0, exposure_state.x)), night);
     if (night > 0.0) {
         // Cone recovery: bright pixels are seen by cones, so the rod shift
         // fades out between exposed luminance 0.08 and 0.8.
@@ -924,7 +965,7 @@ float4 vice_runtime_tonemap_fs(ToneMapVertexOut input) : SV_Target0 {
     const float rod_luma = dot(hdr, float3(0.2126, 0.7152, 0.0722));
     hdr = lerp(float3(rod_luma, rod_luma, rod_luma), hdr, 1.0 - 0.55 * scotopic);
     hdr = vice_night_highlight_shoulder(hdr, night);
-    const float3 mapped = vice_filmic_tonemap(vice_apply_color_grade(hdr));
+    const float3 mapped = vice_filmic_tonemap_night(vice_apply_color_grade(hdr), night);
     return float4(
         vice_linear_to_srgb_channel(mapped.r),
         vice_linear_to_srgb_channel(mapped.g),
@@ -988,12 +1029,29 @@ float3 vice_apply_color_grade(float3 color, constant ToneMapFrame& frame) {
     color = luma + (color - luma) * max(frame.grade_control.y, 0.0f);
     return max(color, float3(0.0f));
 }
-float3 vice_filmic_tonemap(float3 color) {
+float3 vice_filmic_tonemap_night(float3 color, float night) {
     float3 mapped = vice_aces_fitted(color);
     const float luma = dot(mapped, float3(0.2126f, 0.7152f, 0.0722f));
     const float highlight = clamp((luma - 0.65f) / 0.35f, 0.0f, 1.0f);
-    const float desaturate = highlight * highlight * (3.0f - 2.0f * highlight) * 0.42f;
-    return clamp(luma + (mapped - luma) * (1.0f - desaturate), 0.0f, 1.0f);
+    // See the HLSL version (ADR 0063).
+    const float desaturate = highlight * highlight * (3.0f - 2.0f * highlight) * 0.42f * (1.0f - night);
+    float3 result = clamp(luma + (mapped - luma) * (1.0f - desaturate), 0.0f, 1.0f);
+    if (night > 0.0f) {
+        // Per-channel ACES washes bright colors toward white. At night map the
+        // brightest channel and scale all channels by the same ratio, and keep
+        // the brightest channel below 0.92 linear (ADR 0063).
+        const float peak = max(color.r, max(color.g, color.b));
+        if (peak > 0.1f) {
+            float mapped_peak = vice_aces_fitted(float3(peak, peak, peak)).r;
+            if (mapped_peak > 0.8f) {
+                const float excess = mapped_peak - 0.8f;
+                mapped_peak = 0.8f + 0.12f * excess / (excess + 0.12f);
+            }
+            const float3 preserved = max(color, float3(0.0f, 0.0f, 0.0f)) * (mapped_peak / peak);
+            result = mix(result, clamp(preserved, 0.0f, 1.0f), night * smoothstep(0.1f, 0.5f, peak));
+        }
+    }
+    return result;
 }
 float vice_linear_to_srgb_channel(float value) {
     value = clamp(value, 0.0, 1.0);
@@ -1001,15 +1059,15 @@ float vice_linear_to_srgb_channel(float value) {
         ? value * 12.92
         : 1.055 * pow(value, 1.0 / 2.4) - 0.055;
 }
-// Night-only highlight shoulder (ADR 0060). See the HLSL version.
+// Night-only highlight shoulder (ADR 0060, revised by ADR 0063). See the HLSL version.
 float3 vice_night_highlight_shoulder(float3 hdr, float night) {
     if (night <= 0.0f) return hdr;
-    constexpr float knee = 0.85f;
-    constexpr float range = 0.25f;
+    constexpr float knee = 0.6f;
+    constexpr float scale = 0.9f;
     const float luma = dot(hdr, float3(0.2126f, 0.7152f, 0.0722f));
     if (luma <= knee) return hdr;
     const float over = luma - knee;
-    const float compressed = knee + over / (1.0f + over / range);
+    const float compressed = knee + scale * log(1.0f + over / scale);
     const float target = mix(luma, compressed, night);
     return hdr * (target / max(luma, 1.0e-6f));
 }
@@ -1060,6 +1118,8 @@ fragment float4 vice_runtime_meter_fs(
         log_samples[j + 1] = value;
     }
     const float log_percentile = log_samples[32];
+    // 92nd percentile: bright emissive windows, signs and lamps in view.
+    const float highlight = exp2(log_samples[44]);
     const float average = exp2(log_average);
     const float key_ratio = 0.19f / average;
     // Daylight keeps the previous narrow response and the log average.
@@ -1069,12 +1129,17 @@ fragment float4 vice_runtime_meter_fs(
     // (2^7). At the 1e-5 meter floor the gain is about 86, so night stays
     // low-key and emissive windows do not blow out.
     float target = clamp(key_ratio, 0.62f, 1.72f);
+    float night_target = 0.0f;
     if (key_ratio > 1.72f) {
         const float night_average = exp2(max(log_average, log_percentile));
         const float night_ratio = 0.19f / night_average;
         target = min(1.72f * pow(max(night_ratio, 1.72f) / 1.72f, 0.42f), 128.0f);
+        night_target = smoothstep(2.0f, 8.0f, target);
+        // Highlight guard (ADR 0063). See the HLSL version.
+        const float highlight_limit = max(0.75f / max(highlight, 1.0e-5f), 1.0f);
+        target = min(target, highlight_limit);
     }
-    if (frame.tone_map_data.y < 0.5f) return float4(target, average, 0.0f, 1.0f);
+    if (frame.tone_map_data.y < 0.5f) return float4(target, average, night_target, 1.0f);
     const float previous = exposure_history.read(uint2(0)).x;
     const float speed = max(frame.tone_map_data.w, 0.25f);
     const float rate = (target < previous ? 3.2f : 1.2f) * speed;
@@ -1083,7 +1148,8 @@ fragment float4 vice_runtime_meter_fs(
     const float adapted_luma = previous_luma > 0.0f
         ? mix(previous_luma, average, 1.0f - exp(-rate * frame.tone_map_data.x))
         : average;
-    return float4(adapted, adapted_luma, 0.0f, 1.0f);
+    const float adapted_night = mix(exposure_history.read(uint2(0)).z, night_target, 1.0f - exp(-rate * frame.tone_map_data.x));
+    return float4(adapted, adapted_luma, adapted_night, 1.0f);
 }
 fragment float4 vice_runtime_tonemap_fs(
     ToneMapVertexOut input [[stage_in]],
@@ -1113,7 +1179,9 @@ fragment float4 vice_runtime_tonemap_fs(
     const float hdr_luma = dot(hdr, float3(0.2126f, 0.7152f, 0.0722f));
     // Night factor from the adapted exposure. Daylight exposure never exceeds
     // 1.72, so night is exactly 0 and the daylight path is unchanged.
-    const float night = smoothstep(2.0f, 8.0f, exposure_state.x);
+    const float night = max(smoothstep(2.0f, 8.0f, exposure_state.x), clamp(exposure_state.z, 0.0f, 1.0f));
+    // Mesopic scaling (ADR 0063). See the HLSL version.
+    if (night > 0.0f) scotopic *= mix(1.0f, mix(0.15f, 1.0f, smoothstep(3.0f, 24.0f, exposure_state.x)), night);
     if (night > 0.0f) {
         // Cone recovery: bright pixels are seen by cones, so the rod shift
         // fades out between exposed luminance 0.08 and 0.8.
@@ -1125,7 +1193,7 @@ fragment float4 vice_runtime_tonemap_fs(
     const float rod_luma = dot(hdr, float3(0.2126f, 0.7152f, 0.0722f));
     hdr = mix(float3(rod_luma, rod_luma, rod_luma), hdr, 1.0f - 0.55f * scotopic);
     hdr = vice_night_highlight_shoulder(hdr, night);
-    const float3 mapped = vice_filmic_tonemap(vice_apply_color_grade(hdr, frame));
+    const float3 mapped = vice_filmic_tonemap_night(vice_apply_color_grade(hdr, frame), night);
     return float4(
         vice_linear_to_srgb_channel(mapped.r),
         vice_linear_to_srgb_channel(mapped.g),
@@ -4202,6 +4270,9 @@ bool RuntimeSceneRenderer::render_legacy(
     const render::Color clear_color,
     std::string* const diagnostics
 ) {
+    // Debug isolation switch (ADR 0063): VICE_DEBUG_IBL_SCALE or `ibl-scale`.
+    const float debug_ibl_scale =
+        state_ != nullptr && state_->environment_debug != nullptr ? state_->environment_debug->ibl_scale() : 1.0F;
     if (state_ == nullptr || !state_->initialized || state_->device == nullptr ||
         !state_->pipeline || !state_->sky_pipeline || !state_->sky_constants ||
         !state_->motion_pipeline || !state_->taa_pipeline ||
@@ -4247,14 +4318,18 @@ bool RuntimeSceneRenderer::render_legacy(
     state_->uploaded_blur_pixels = state_->background_blur_pixels;
     const std::uint32_t bloom_width = std::max(1U, state_->bloom_width);
     const std::uint32_t bloom_height = std::max(1U, state_->bloom_height);
+    // Debug isolation switch (ADR 0063): VICE_DEBUG_BLOOM=0 or `bloom off`.
+    const float frame_bloom_strength =
+        state_->environment_debug != nullptr && !state_->environment_debug->bloom_enabled()
+        ? 0.0F : state_->bloom_strength;
     if (!write_bloom_constants(*state_->bloom_constants[0], bloom_width, bloom_height,
-            state_->bloom_threshold, state_->bloom_soft_knee, state_->bloom_strength, 0.0F, 0.0F) ||
+            state_->bloom_threshold, state_->bloom_soft_knee, frame_bloom_strength, 0.0F, 0.0F) ||
         !write_bloom_constants(*state_->bloom_constants[1], bloom_width, bloom_height,
-            state_->bloom_threshold, state_->bloom_soft_knee, state_->bloom_strength, 1.0F, 0.0F) ||
+            state_->bloom_threshold, state_->bloom_soft_knee, frame_bloom_strength, 1.0F, 0.0F) ||
         !write_bloom_constants(*state_->bloom_constants[2], bloom_width, bloom_height,
-            state_->bloom_threshold, state_->bloom_soft_knee, state_->bloom_strength, 0.0F, 1.0F) ||
+            state_->bloom_threshold, state_->bloom_soft_knee, frame_bloom_strength, 0.0F, 1.0F) ||
         !write_bloom_constants(*state_->bloom_constants[3], bloom_width, bloom_height,
-            state_->bloom_threshold, state_->bloom_soft_knee, state_->bloom_strength, 0.0F, 0.0F)) {
+            state_->bloom_threshold, state_->bloom_soft_knee, frame_bloom_strength, 0.0F, 0.0F)) {
         set_diagnostics(diagnostics, "VICE Runtime could not update frame bloom constants.");
         return false;
     }
@@ -5573,6 +5648,7 @@ bool RuntimeSceneRenderer::render_legacy(
             atmosphere,
             global_environment
         );
+        gpu_pbr_constants.environment_metadata[0] *= debug_ibl_scale;
         const std::array local_metadata{
             gpu_pbr_constants.environment_secondary_metadata,
             gpu_pbr_constants.environment_tertiary_metadata,
@@ -5582,7 +5658,7 @@ bool RuntimeSceneRenderer::render_legacy(
             if (!probe) continue;
             const auto& binding = indexed_environments[index];
             float* metadata = local_metadata[index];
-            metadata[0] = binding.intensity;
+            metadata[0] = binding.intensity * debug_ibl_scale;
             metadata[1] = binding.rotation_radians;
             metadata[2] = binding.max_specular_lod;
             metadata[3] = probe->probe.blend_distance;
@@ -6647,7 +6723,7 @@ bool RuntimeSceneRenderer::render_legacy(
     // x remains light count. Use existing spare lanes to keep the frame ABI stable.
     fallback_frame.light_metadata[3] = static_cast<float>(lighting_view_);
     fallback_frame.environment_metadata[0] =
-        global_environment.intensity * weather_frame.sky_ambient_factor;
+        global_environment.intensity * weather_frame.sky_ambient_factor * debug_ibl_scale;
     fallback_frame.environment_metadata[1] = global_environment.rotation_radians;
     fallback_frame.environment_metadata[2] = global_environment.max_specular_lod;
     fallback_frame.environment_metadata[3] = global_environment.available ? 1.0F : 0.0F;
@@ -7735,10 +7811,10 @@ bool RuntimeSceneRenderer::render_legacy(
             ? detail::runtime_reflection_surface_guide_texture(this) : nullptr;
         constants.ambient_occlusion_metadata[2] = skin_radiance && skin_guide ? 1.0F : 0.0F;
         constants.model = gpu_instance_models[index];
-        const auto write_environment_metadata = [](float (&metadata)[4],
+        const auto write_environment_metadata = [debug_ibl_scale](float (&metadata)[4],
             const detail::RuntimeEnvironmentBinding& environment, const float weight) {
             if (!environment.available) return;
-            metadata[0] = environment.intensity;
+            metadata[0] = environment.intensity * debug_ibl_scale;
             metadata[1] = environment.rotation_radians;
             metadata[2] = environment.max_specular_lod;
             metadata[3] = weight;

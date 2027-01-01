@@ -31,3 +31,5 @@ There was also no physical definition of emissive values, so games could not tel
 - Existing legacy emissive values keep rendering as before in scene-linear terms; the scale only gives them a physical interpretation.
 - Very bright sources (streetlamp lenses, taillights) compress to a bright colored core rather than clipping.
 - Open: what lights the cockpit headliner at night (interior spot spill, sky IBL or bloom) is not yet traced. The shoulder keeps it from clipping, but its lighting source still needs checking.
+
+Amended by [ADR 0063](0063-night-exposure-and-color-for-lit-urban-scenes.md): night exposure, scotopic color and highlight mapping for lit urban scenes.

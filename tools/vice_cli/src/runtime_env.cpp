@@ -8,6 +8,7 @@
 #include <chrono>
 #include <cstdlib>
 #include <filesystem>
+#include <locale>
 #include <optional>
 #include <sstream>
 #include <string>
@@ -88,7 +89,7 @@ void append_json_string(std::string& output, const std::string_view value) {
     std::string& error
 ) {
     if (args.empty()) {
-        error = "Missing environment subcommand (status|pause|resume|reset|scale|cycle-24h|set-time|step|sun|moon|weather|weather-params|weather-cycle|camera).";
+        error = "Missing environment subcommand (status|pause|resume|reset|scale|cycle-24h|set-time|step|sun|moon|weather|weather-params|weather-cycle|camera|bloom|ibl-scale).";
         return std::nullopt;
     }
     const std::string_view sub = args[0];
@@ -165,6 +166,31 @@ void append_json_string(std::string& output, const std::string_view value) {
                    ",\"pitch\":" + std::string{args[2]} + "}";
         }
         error = "Usage: camera <yaw_deg> <pitch_deg> | camera auto";
+        return std::nullopt;
+    }
+    if (sub == "bloom") {
+        if (args.size() == 2U && (args[1] == "on" || args[1] == "off")) {
+            return args[1] == "on" ? std::string{"{\"action\":\"bloom\",\"enabled\":true}"}
+                                   : std::string{"{\"action\":\"bloom\",\"enabled\":false}"};
+        }
+        error = "Usage: bloom on|off";
+        return std::nullopt;
+    }
+    if (sub == "ibl-scale") {
+        if (args.size() == 2U && args[1] == "auto") {
+            return std::string{"{\"action\":\"ibl_scale\",\"auto\":true}"};
+        }
+        if (args.size() == 2U) {
+            const auto scale = parse_number(args[1]);
+            if (scale && *scale >= 0.0 && *scale <= 16.0) {
+                std::ostringstream value;
+                value.imbue(std::locale::classic());
+                value.precision(9);
+                value << *scale;
+                return "{\"action\":\"ibl_scale\",\"scale\":" + value.str() + "}";
+            }
+        }
+        error = "Usage: ibl-scale <0..16> | ibl-scale auto";
         return std::nullopt;
     }
     if (sub == "weather") {
