@@ -63,6 +63,12 @@ int main() {
     CHECK(a.surface.dominant_wave_period_s >= 2.0F &&
         a.surface.dominant_wave_period_s <= 18.0F);
     CHECK(a.surface.wave_direction_degrees == a.meteorology.wind_direction_deg);
+    CHECK(a.storm.valid);
+    CHECK(a.storm.convective_intensity >= 0.0F && a.storm.convective_intensity <= 1.0F);
+    CHECK(a.storm.updraft_speed_m_s >= 0.0F);
+    CHECK(a.storm.downdraft_speed_m_s >= 0.0F);
+    CHECK(a.storm.outflow_speed_m_s >= 0.0F);
+    CHECK(a.storm.lightning_rate_per_minute >= 0.0F);
 
     // The weather and aerosol state are coupled from the same meteorological sample.
     const float expected_turbidity = std::clamp(
