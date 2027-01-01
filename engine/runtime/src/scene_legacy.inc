@@ -5060,8 +5060,12 @@ bool RuntimeSceneRenderer::render_legacy(
     // The camera's resolved global environment profile may still specify aerial density.
     if (environment_profile.aerial_density_per_meter)
         atmosphere.settings.aerial_density = *environment_profile.aerial_density_per_meter;
-    atmosphere.settings.mie_strength *= 1.0F + weather_frame.haze * 0.85F;
-    atmosphere.settings.aerial_density *= 1.0F + weather_frame.haze * 2.5F;
+    const float shared_aerosol_scale = std::clamp(
+        state_->last_reality_matrix.atmosphere.turbidity / 2.0F,
+        0.25F, 4.0F
+    );
+    atmosphere.settings.mie_strength *= shared_aerosol_scale;
+    atmosphere.settings.aerial_density *= shared_aerosol_scale;
     const float camera_altitude_m = static_cast<float>(std::max(
         camera_global_position.y - static_cast<double>(atmosphere.settings.fog_base_height), 0.0
     ));
