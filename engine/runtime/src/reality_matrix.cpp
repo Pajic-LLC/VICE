@@ -137,6 +137,14 @@ RuntimeRealityMatrixFrame evaluate_runtime_reality_matrix(
     );
     frame.surface.wave_direction_degrees = frame.meteorology.wind_direction_deg;
 
+    frame.storm = evaluate_runtime_storm_frame(
+        frame.unix_seconds,
+        astronomy.observer_latitude_degrees,
+        astronomy.observer_longitude_degrees,
+        frame.meteorology,
+        weather_settings.seed
+    );
+
     // The atmospheric profile keeps its authored molecular composition while
     // aerosol extinction responds to the same meteorological turbidity.
     frame.atmosphere = atmosphere;
