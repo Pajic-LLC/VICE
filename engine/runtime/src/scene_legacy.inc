@@ -5117,6 +5117,8 @@ bool RuntimeSceneRenderer::render_legacy(
     };
     atmosphere.artificial_skyglow_zenith_nits =
         artificial_night.artificial_skyglow_zenith_nits;
+    atmosphere.artificial_ground_illuminance_lux =
+        artificial_night.local_artificial_illuminance_lux;
     // The camera's resolved global environment profile may still specify aerial density.
     if (environment_profile.aerial_density_per_meter)
         atmosphere.settings.aerial_density = *environment_profile.aerial_density_per_meter;
