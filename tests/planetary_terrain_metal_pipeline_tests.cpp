@@ -8,6 +8,7 @@
 #include <vice/render/rhi.hpp>
 #include <vice/runtime/planetary_terrain_renderer.hpp>
 #include <vice/runtime/water_surface_renderer.hpp>
+#include <vice/runtime/foliage_renderer.hpp>
 
 #include <iostream>
 #include <string>
@@ -44,6 +45,17 @@ int main() {
         std::cerr << "Water surface renderer is not valid after Metal initialization\n";
         return 1;
     }
-    std::cout << "Planetary terrain Metal shaders compiled and HDR, depth, motion and water pipelines created\n";
+    vice::runtime::RuntimeFoliageRenderer foliage_renderer;
+    if (!foliage_renderer.initialize(
+            *device, vice::render::TextureFormat::rgba16_float, &diagnostics
+        )) {
+        std::cerr << "Foliage Metal shader/pipeline initialization failed: " << diagnostics << '\\n';
+        return 1;
+    }
+    if (!foliage_renderer.valid()) {
+        std::cerr << "Foliage renderer is not valid after Metal initialization\\n";
+        return 1;
+    }
+    std::cout << "Planetary terrain, water and foliage Metal shaders compiled; HDR, depth and motion pipelines created\\n";
     return 0;
 }
