@@ -1,4 +1,5 @@
 #include <vice/runtime/scene.hpp>
+#include <vice/runtime/weather.hpp>
 #include <vice/runtime/planetary_terrain_renderer.hpp>
 #include <vice/runtime/sun_shadow.hpp>
 #include "tone_map_frame_constants.hpp"
@@ -6827,6 +6828,14 @@ bool RuntimeSceneRenderer::render_legacy(
     sky_constants.celestial_body_geometry[2] =
         static_cast<float>(celestial.sun_distance_km / 1'000.0);
     sky_constants.celestial_body_geometry[3] = 695.7F;
+    // Optical phenomena consume the exact weather frame already used by the
+    // cloud, lighting and atmosphere systems. No independent effect toggles.
+    const RuntimeAtmosphericOpticsFrame optical_frame =
+        evaluate_runtime_atmospheric_optics(weather_frame);
+    sky_constants.optical_phenomena[0] = optical_frame.liquid_precipitation;
+    sky_constants.optical_phenomena[1] = optical_frame.ice_crystal_coverage;
+    sky_constants.optical_phenomena[2] = optical_frame.aerosol_turbidity;
+    sky_constants.optical_phenomena[3] = optical_frame.solar_visibility;
     if (!state_->sky_constants->write(0U, std::as_bytes(std::span{&sky_constants, 1}))) {
         set_diagnostics(diagnostics, "VICE Runtime could not update sky/atmosphere constants.");
         return false;

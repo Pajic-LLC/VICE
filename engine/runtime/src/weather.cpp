@@ -258,6 +258,59 @@ RuntimeWeatherFrame make_runtime_weather_frame(
     return frame;
 }
 
+RuntimeAtmosphericOpticsFrame evaluate_runtime_atmospheric_optics(
+    const RuntimeWeatherFrame& input
+) noexcept {
+    // Use the sanitized state used by the weather renderer so authored API
+    // inputs and simulated weather produce the same optical response.
+    const RuntimeWeatherState state = sanitize_state(input.state);
+    RuntimeAtmosphericOpticsFrame result;
+    const float rain_mm_h = std::max(state.precipitation_mm_h, 0.0F);
+    result.liquid_precipitation = std::clamp(
+        std::log1p(rain_mm_h) / std::log1p(25.0F), 0.0F, 1.0F
+    );
+
+    // Thin cirrus is the primary halo source. Tall cumulonimbus anvils can
+    // contribute too, but ordinary low/mid-level water clouds cannot create
+    // a 22-degree ice-crystal halo in this approximation.
+    float ice_optical_depth = 0.0F;
+    for (const RuntimeWeatherLayer& layer : state.layers) {
+        if (layer.coverage <= 0.0F || layer.density <= 0.0F) continue;
+        const float thickness = std::max(layer.top_altitude_m - layer.base_altitude_m, 1.0F);
+        float crystal_fraction = 0.0F;
+        if (layer.type == RuntimeCloudType::cirrus) {
+            const float high_base = smoothstep01(
+                (layer.base_altitude_m - 4'500.0F) / 3'000.0F
+            );
+            const float high_top = smoothstep01(
+                (layer.top_altitude_m - 6'500.0F) / 2'500.0F
+            );
+            const float vertical_presence = smoothstep01(thickness / 1'500.0F);
+            crystal_fraction = high_base * high_top * vertical_presence;
+        } else if (layer.type == RuntimeCloudType::cumulonimbus) {
+            const float above_tropopause = std::max(
+                layer.top_altitude_m - std::max(layer.base_altitude_m, 7'000.0F), 0.0F
+            );
+            const float high_fraction = std::clamp(above_tropopause / thickness, 0.0F, 1.0F);
+            const float anvil_presence = smoothstep01(
+                (layer.top_altitude_m - 7'500.0F) / 4'000.0F
+            );
+            crystal_fraction = 0.55F * high_fraction * anvil_presence;
+        }
+        ice_optical_depth += layer.coverage * layer.density * crystal_fraction * 1.6F;
+    }
+    result.ice_crystal_coverage = std::clamp(
+        1.0F - std::exp(-ice_optical_depth), 0.0F, 1.0F
+    );
+    result.aerosol_turbidity = std::clamp(state.turbidity, 0.0F, 1.0F);
+    result.solar_visibility = std::clamp(
+        std::isfinite(input.direct_sun_transmittance)
+            ? input.direct_sun_transmittance : 0.0F,
+        0.0F, 1.0F
+    );
+    return result;
+}
+
 RuntimeVolumetricCloudQualitySettings runtime_volumetric_cloud_quality_settings(
     const RenderQualityTier tier
 ) noexcept {
