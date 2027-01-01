@@ -1311,4 +1311,373 @@ fragment float4 vice_runtime_stars_fs(
 }
 )";
 
+
+struct PlanetFieldConstants {
+    float camera_forward_tan_half_fov[4]{};
+    float camera_right_aspect[4]{};
+    float camera_up_horizon_sin[4]{};
+    float viewport_and_limits[4]{};      // width, height, limiting_mag, sky_dimming
+    float scale_and_count[4]{};          // flux_scale, planet_count, 0, 0
+    float cloud_layer_parameters[4]{};
+    float cloud_animation[4]{};
+    float cloud_volume_parameters[4]{};
+    float planet_dir_vmag[5][4]{};       // xyz: local world dir, w: apparent magnitude
+    float planet_color_radius[5][4]{};   // rgb: linear color, w: half_size_px
+};
+
+static_assert(sizeof(PlanetFieldConstants) == 288U);
+
+inline constexpr render::ShaderBindingKey planet_field_constants_binding{
+    .register_class = render::ShaderRegisterClass::constant_buffer,
+    .binding = 0,
+    .space = 0,
+    .array_element = 0,
+};
+
+inline constexpr render::ShaderBindingKey planet_field_cloud_volume_binding{
+    .register_class = render::ShaderRegisterClass::shader_resource,
+    .binding = 1,
+    .space = 0,
+    .array_element = 0,
+};
+
+inline constexpr std::array planet_field_vertex_resources{
+    render::ShaderResourceBindingDesc{
+        .register_class = render::ShaderRegisterClass::constant_buffer,
+        .binding = 0,
+        .space = 0,
+        .count = 1,
+        .unbounded = false,
+    },
+};
+
+inline constexpr std::array planet_field_fragment_resources{
+    render::ShaderResourceBindingDesc{
+        .register_class = render::ShaderRegisterClass::constant_buffer,
+        .binding = 0,
+        .space = 0,
+        .count = 1,
+        .unbounded = false,
+    },
+    render::ShaderResourceBindingDesc{
+        .register_class = render::ShaderRegisterClass::shader_resource,
+        .binding = 1,
+        .space = 0,
+        .count = 1,
+        .unbounded = false,
+    },
+};
+
+inline constexpr std::string_view planet_field_hlsl_source = R"(
+cbuffer PlanetFieldFrame : register(b0) {
+    float4 camera_forward_tan_half_fov;
+    float4 camera_right_aspect;
+    float4 camera_up_horizon_sin;
+    float4 viewport_and_limits;
+    float4 scale_and_count;
+    float4 cloud_layer_parameters;
+    float4 cloud_animation;
+    float4 cloud_volume_parameters;
+    float4 planet_dir_vmag[5];
+    float4 planet_color_radius[5];
+};
+
+Texture2D<float4> cloud_volume_texture : register(t1);
+
+struct PlanetVertexOut {
+    float4 position : SV_Position;
+    float2 local_px : TEXCOORD0;
+    float3 radiance : TEXCOORD1;
+    float3 world_dir : TEXCOORD2;
+};
+
+float vice_planet_airmass(float altitude_rad) {
+    const float alt_deg = clamp(altitude_rad * 57.2957795, 0.0, 90.0);
+    const float sin_alt = sin(max(altitude_rad, 0.0));
+    const float denom = sin_alt + 0.50572 * pow(alt_deg + 6.07995, -1.6364);
+    return clamp(1.0 / max(denom, 0.001), 1.0, 38.0);
+}
+
+PlanetVertexOut vice_runtime_planets_vs(uint vertex_id : SV_VertexID, uint instance_id : SV_InstanceID) {
+    PlanetVertexOut output;
+    output.position = float4(0.0, 0.0, 0.0, 0.0);
+    output.local_px = float2(0.0, 0.0);
+    output.radiance = float3(0.0, 0.0, 0.0);
+    output.world_dir = float3(0.0, 1.0, 0.0);
+
+    if (instance_id >= 5U || instance_id >= uint(scale_and_count.y + 0.5)) {
+        return output;
+    }
+
+    const float3 world_dir = normalize(planet_dir_vmag[instance_id].xyz);
+    const float vmag = planet_dir_vmag[instance_id].w;
+    const float limiting_mag = viewport_and_limits.z;
+    const float sky_dimming = saturate(viewport_and_limits.w);
+    const float horizon_sin = camera_up_horizon_sin.w;
+    if (sky_dimming <= 0.001 || vmag > limiting_mag || world_dir.y < horizon_sin - 0.02) {
+        return output;
+    }
+
+    const float3 cam_fwd = camera_forward_tan_half_fov.xyz;
+    const float tan_half_fov = max(camera_forward_tan_half_fov.w, 0.001);
+    const float3 cam_right = camera_right_aspect.xyz;
+    const float aspect = max(camera_right_aspect.w, 0.001);
+    const float3 cam_up = camera_up_horizon_sin.xyz;
+
+    const float fwd_dot = dot(world_dir, cam_fwd);
+    if (fwd_dot <= 0.001) {
+        return output;
+    }
+
+    const float ndc_x = dot(world_dir, cam_right) / (fwd_dot * aspect * tan_half_fov);
+    const float ndc_y = dot(world_dir, cam_up) / (fwd_dot * tan_half_fov);
+    if (abs(ndc_x) > 1.05 || abs(ndc_y) > 1.05) {
+        return output;
+    }
+
+    const float altitude_rad = asin(clamp(world_dir.y, -1.0, 1.0));
+    const float airmass = vice_planet_airmass(max(altitude_rad, 0.0));
+    const float horizon_fade = smoothstep(horizon_sin - 0.015, horizon_sin + 0.035, world_dir.y);
+    const float3 extinction = float3(
+        exp(-0.14 * airmass),
+        exp(-0.20 * airmass),
+        exp(-0.31 * airmass)
+    ) * horizon_fade;
+
+    const float mag_fade = smoothstep(limiting_mag, limiting_mag - 0.75, vmag);
+    const float relative_flux = pow(10.0, -0.4 * vmag);
+    const float flux_scale = max(scale_and_count.x, 0.0);
+    const float half_size_px = max(planet_color_radius[instance_id].w, 2.5);
+
+    static const float2 kQuadCorners[6] = {
+        float2(-1.0, -1.0),
+        float2( 1.0, -1.0),
+        float2( 1.0,  1.0),
+        float2(-1.0, -1.0),
+        float2( 1.0,  1.0),
+        float2(-1.0,  1.0)
+    };
+    const float2 corner = kQuadCorners[vertex_id % 6U] * half_size_px;
+    const float2 pixel_to_ndc = float2(
+        2.0 / max(viewport_and_limits.x, 1.0),
+        2.0 / max(viewport_and_limits.y, 1.0)
+    );
+
+    output.position = float4(float2(ndc_x, ndc_y) + corner * pixel_to_ndc, 0.0, 1.0);
+    output.local_px = corner;
+    output.radiance = planet_color_radius[instance_id].rgb * (relative_flux * flux_scale * sky_dimming * mag_fade) * extinction;
+    output.world_dir = world_dir;
+    return output;
+}
+
+float vice_planet_cloud_hash(float2 p) {
+    p = p - floor(p / 32.0) * 32.0;
+    return frac(sin(dot(p, float2(127.1, 311.7))) * 43758.5453);
+}
+
+float vice_planet_cloud_noise(float2 p) {
+    const float2 cell = floor(p);
+    float2 f = frac(p);
+    f = f * f * (3.0 - 2.0 * f);
+    return lerp(
+        lerp(vice_planet_cloud_hash(cell), vice_planet_cloud_hash(cell + float2(1.0, 0.0)), f.x),
+        lerp(vice_planet_cloud_hash(cell + float2(0.0, 1.0)), vice_planet_cloud_hash(cell + float2(1.0, 1.0)), f.x),
+        f.y
+    );
+}
+
+float vice_planet_analytic_cloud_transmittance(float3 view_dir) {
+    const float coverage = saturate(cloud_layer_parameters.x);
+    if (coverage <= 0.001 || view_dir.y <= 0.02) {
+        return 1.0;
+    }
+    const float height_above = max(cloud_layer_parameters.z - cloud_volume_parameters.w, 60.0);
+    const float dist = min(height_above / max(view_dir.y, 0.04), 32000.0);
+    const float2 world_xz = cloud_animation.zw + view_dir.xz * dist + cloud_animation.xy;
+    const float2 uv = world_xz * max(cloud_layer_parameters.w, 0.00001);
+    const float fbm = 0.62 * vice_planet_cloud_noise(uv) + 0.38 * vice_planet_cloud_noise(uv * 2.07 + 7.3);
+    const float cloud_alpha = smoothstep(1.0 - coverage, 1.0 - coverage * 0.25, fbm) *
+        saturate(cloud_layer_parameters.y) * smoothstep(0.02, 0.16, view_dir.y);
+    return 1.0 - saturate(cloud_alpha);
+}
+
+float4 vice_runtime_planets_fs(PlanetVertexOut input) : SV_Target0 {
+    const float sigma = 0.72;
+    const float r2 = dot(input.local_px, input.local_px);
+    const float psf = exp(-0.5 * r2 / (sigma * sigma));
+    if (psf <= 0.001) {
+        discard;
+    }
+    float cloud_transmittance = 1.0;
+    if (cloud_volume_parameters.x >= 0.5) {
+        const float4 cloud = cloud_volume_texture.Load(int3(int2(input.position.xy), 0));
+        cloud_transmittance = 1.0 - saturate(cloud.a);
+    } else {
+        cloud_transmittance = vice_planet_analytic_cloud_transmittance(normalize(input.world_dir));
+    }
+    return float4(max(input.radiance * psf * cloud_transmittance, 0.0), 0.0);
+}
+)";
+
+inline constexpr std::string_view planet_field_metal_source = R"(
+#include <metal_stdlib>
+using namespace metal;
+
+struct PlanetFieldFrame {
+    float4 camera_forward_tan_half_fov;
+    float4 camera_right_aspect;
+    float4 camera_up_horizon_sin;
+    float4 viewport_and_limits;
+    float4 scale_and_count;
+    float4 cloud_layer_parameters;
+    float4 cloud_animation;
+    float4 cloud_volume_parameters;
+    float4 planet_dir_vmag[5];
+    float4 planet_color_radius[5];
+};
+
+struct PlanetVertexOut {
+    float4 position [[position]];
+    float2 local_px;
+    float3 radiance;
+    float3 world_dir;
+};
+
+float vice_planet_airmass(float altitude_rad) {
+    const float alt_deg = clamp(altitude_rad * 57.2957795f, 0.0f, 90.0f);
+    const float sin_alt = sin(max(altitude_rad, 0.0f));
+    const float denom = sin_alt + 0.50572f * pow(alt_deg + 6.07995f, -1.6364f);
+    return clamp(1.0f / max(denom, 0.001f), 1.0f, 38.0f);
+}
+
+vertex PlanetVertexOut vice_runtime_planets_vs(
+    uint vertex_id [[vertex_id]],
+    uint instance_id [[instance_id]],
+    constant PlanetFieldFrame& frame [[buffer(0)]]
+) {
+    PlanetVertexOut output;
+    output.position = float4(0.0f, 0.0f, 0.0f, 0.0f);
+    output.local_px = float2(0.0f, 0.0f);
+    output.radiance = float3(0.0f, 0.0f, 0.0f);
+    output.world_dir = float3(0.0f, 1.0f, 0.0f);
+
+    if (instance_id >= 5U || instance_id >= uint(frame.scale_and_count.y + 0.5f)) {
+        return output;
+    }
+
+    const float3 world_dir = normalize(frame.planet_dir_vmag[instance_id].xyz);
+    const float vmag = frame.planet_dir_vmag[instance_id].w;
+    const float limiting_mag = frame.viewport_and_limits.z;
+    const float sky_dimming = clamp(frame.viewport_and_limits.w, 0.0f, 1.0f);
+    const float horizon_sin = frame.camera_up_horizon_sin.w;
+    if (sky_dimming <= 0.001f || vmag > limiting_mag || world_dir.y < horizon_sin - 0.02f) {
+        return output;
+    }
+
+    const float3 cam_fwd = frame.camera_forward_tan_half_fov.xyz;
+    const float tan_half_fov = max(frame.camera_forward_tan_half_fov.w, 0.001f);
+    const float3 cam_right = frame.camera_right_aspect.xyz;
+    const float aspect = max(frame.camera_right_aspect.w, 0.001f);
+    const float3 cam_up = frame.camera_up_horizon_sin.xyz;
+
+    const float fwd_dot = dot(world_dir, cam_fwd);
+    if (fwd_dot <= 0.001f) {
+        return output;
+    }
+
+    const float ndc_x = dot(world_dir, cam_right) / (fwd_dot * aspect * tan_half_fov);
+    const float ndc_y = dot(world_dir, cam_up) / (fwd_dot * tan_half_fov);
+    if (abs(ndc_x) > 1.05f || abs(ndc_y) > 1.05f) {
+        return output;
+    }
+
+    const float altitude_rad = asin(clamp(world_dir.y, -1.0f, 1.0f));
+    const float airmass = vice_planet_airmass(max(altitude_rad, 0.0f));
+    const float horizon_fade = smoothstep(horizon_sin - 0.015f, horizon_sin + 0.035f, world_dir.y);
+    const float3 extinction = float3(
+        exp(-0.14f * airmass),
+        exp(-0.20f * airmass),
+        exp(-0.31f * airmass)
+    ) * horizon_fade;
+
+    const float mag_fade = smoothstep(limiting_mag, limiting_mag - 0.75f, vmag);
+    const float relative_flux = pow(10.0f, -0.4f * vmag);
+    const float flux_scale = max(frame.scale_and_count.x, 0.0f);
+    const float half_size_px = max(frame.planet_color_radius[instance_id].w, 2.5f);
+
+    const float2 kQuadCorners[6] = {
+        float2(-1.0f, -1.0f),
+        float2( 1.0f, -1.0f),
+        float2( 1.0f,  1.0f),
+        float2(-1.0f, -1.0f),
+        float2( 1.0f,  1.0f),
+        float2(-1.0f,  1.0f)
+    };
+    const float2 corner = kQuadCorners[vertex_id % 6U] * half_size_px;
+    const float2 pixel_to_ndc = float2(
+        2.0f / max(frame.viewport_and_limits.x, 1.0f),
+        2.0f / max(frame.viewport_and_limits.y, 1.0f)
+    );
+
+    output.position = float4(float2(ndc_x, ndc_y) + corner * pixel_to_ndc, 0.0f, 1.0f);
+    output.local_px = corner;
+    output.radiance = frame.planet_color_radius[instance_id].rgb * (relative_flux * flux_scale * sky_dimming * mag_fade) * extinction;
+    output.world_dir = world_dir;
+    return output;
+}
+
+float vice_planet_cloud_hash(float2 p) {
+    p = p - floor(p / 32.0f) * 32.0f;
+    return fract(sin(dot(p, float2(127.1f, 311.7f))) * 43758.5453f);
+}
+
+float vice_planet_cloud_noise(float2 p) {
+    const float2 cell = floor(p);
+    float2 f = fract(p);
+    f = f * f * (3.0f - 2.0f * f);
+    return mix(
+        mix(vice_planet_cloud_hash(cell), vice_planet_cloud_hash(cell + float2(1.0f, 0.0f)), f.x),
+        mix(vice_planet_cloud_hash(cell + float2(0.0f, 1.0f)), vice_planet_cloud_hash(cell + float2(1.0f, 1.0f)), f.x),
+        f.y
+    );
+}
+
+float vice_planet_analytic_cloud_transmittance(float3 view_dir, constant PlanetFieldFrame& frame) {
+    const float coverage = clamp(frame.cloud_layer_parameters.x, 0.0f, 1.0f);
+    if (coverage <= 0.001f || view_dir.y <= 0.02f) {
+        return 1.0f;
+    }
+    const float height_above = max(frame.cloud_layer_parameters.z - frame.cloud_volume_parameters.w, 60.0f);
+    const float dist = min(height_above / max(view_dir.y, 0.04f), 32000.0f);
+    const float2 world_xz = frame.cloud_animation.zw + view_dir.xz * dist + frame.cloud_animation.xy;
+    const float2 uv = world_xz * max(frame.cloud_layer_parameters.w, 0.00001f);
+    const float fbm = 0.62f * vice_planet_cloud_noise(uv) + 0.38f * vice_planet_cloud_noise(uv * 2.07f + 7.3f);
+    const float cloud_alpha = smoothstep(1.0f - coverage, 1.0f - coverage * 0.25f, fbm) *
+        clamp(frame.cloud_layer_parameters.y, 0.0f, 1.0f) * smoothstep(0.02f, 0.16f, view_dir.y);
+    return 1.0f - clamp(cloud_alpha, 0.0f, 1.0f);
+}
+
+fragment float4 vice_runtime_planets_fs(
+    PlanetVertexOut input [[stage_in]],
+    constant PlanetFieldFrame& frame [[buffer(0)]],
+    texture2d<float> cloud_volume_texture [[texture(1)]]
+) {
+    const float sigma = 0.72f;
+    const float r2 = dot(input.local_px, input.local_px);
+    const float psf = exp(-0.5f * r2 / (sigma * sigma));
+    if (psf <= 0.001f) {
+        discard_fragment();
+    }
+    float cloud_transmittance = 1.0f;
+    if (frame.cloud_volume_parameters.x >= 0.5f) {
+        const uint2 coord = uint2(max(input.position.xy, float2(0.0f)));
+        const float4 cloud = cloud_volume_texture.read(coord);
+        cloud_transmittance = 1.0f - clamp(cloud.a, 0.0f, 1.0f);
+    } else {
+        cloud_transmittance = vice_planet_analytic_cloud_transmittance(normalize(input.world_dir), frame);
+    }
+    return float4(max(input.radiance * psf * cloud_transmittance, 0.0f), 0.0f);
+}
+)";
+
 } // namespace vice::runtime::detail

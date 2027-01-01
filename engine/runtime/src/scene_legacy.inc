@@ -37,6 +37,7 @@
 #include "hiz_history.hpp"
 #include <vice/runtime/local_first_person.hpp>
 #include "material_pipeline.hpp"
+#include <vice/runtime/planets.hpp>
 #include <vice/runtime/star_catalog.hpp>
 #include "sky_shaders.hpp"
 #include "taa_shaders.hpp"
@@ -1352,6 +1353,14 @@ private:
     );
 }
 
+[[nodiscard]] std::unique_ptr<render::Buffer> create_planet_field_constant_buffer(
+    render::Device& device
+) {
+    return render::create_frame_buffered_uniform(
+        device, sizeof(detail::PlanetFieldConstants), "VICE Runtime planet field constants"
+    );
+}
+
 [[nodiscard]] std::unique_ptr<render::Buffer> create_tone_map_constant_buffer(
     render::Device& device
 ) {
@@ -2650,6 +2659,10 @@ struct RuntimeSceneRenderer::State {
     std::unique_ptr<render::Buffer> star_constants;
     std::unique_ptr<render::Buffer> star_instance_buffer;
     std::uint32_t star_catalog_count = 0U;
+    std::unique_ptr<render::ShaderModule> planet_vertex_shader;
+    std::unique_ptr<render::ShaderModule> planet_fragment_shader;
+    std::unique_ptr<render::GraphicsPipeline> planet_pipeline;
+    std::unique_ptr<render::Buffer> planet_constants;
     std::unique_ptr<render::ShaderModule> motion_vertex_shader;
     std::unique_ptr<render::ShaderModule> motion_fragment_shader;
     std::unique_ptr<render::GraphicsPipeline> motion_pipeline;
@@ -3157,6 +3170,46 @@ bool RuntimeSceneRenderer::initialize(
                 set_diagnostics(diagnostics, "VICE Runtime could not complete star field catalog upload.");
                 return false;
             }
+        }
+    }
+
+    {
+        render::ShaderModuleDesc planet_vertex_desc;
+        planet_vertex_desc.stage = render::ShaderStage::vertex;
+        planet_vertex_desc.language = vertex_desc.language;
+        planet_vertex_desc.source = metal ? detail::planet_field_metal_source : detail::planet_field_hlsl_source;
+        planet_vertex_desc.resources = detail::planet_field_vertex_resources;
+        planet_vertex_desc.entry_point = "vice_runtime_planets_vs";
+        planet_vertex_desc.debug_name = "VICE Runtime planet field vertex";
+
+        render::ShaderModuleDesc planet_fragment_desc;
+        planet_fragment_desc.stage = render::ShaderStage::fragment;
+        planet_fragment_desc.language = vertex_desc.language;
+        planet_fragment_desc.source = planet_vertex_desc.source;
+        planet_fragment_desc.resources = detail::planet_field_fragment_resources;
+        planet_fragment_desc.entry_point = "vice_runtime_planets_fs";
+        planet_fragment_desc.debug_name = "VICE Runtime planet field fragment";
+
+        state_->planet_vertex_shader = device.create_shader_module(planet_vertex_desc);
+        state_->planet_fragment_shader = device.create_shader_module(planet_fragment_desc);
+        if (!state_->planet_vertex_shader || !state_->planet_fragment_shader) {
+            set_diagnostics(diagnostics, "VICE Runtime could not create planet field shaders.");
+            return false;
+        }
+
+        render::GraphicsPipelineDesc planet_pipeline_desc;
+        planet_pipeline_desc.vertex_shader = state_->planet_vertex_shader.get();
+        planet_pipeline_desc.fragment_shader = state_->planet_fragment_shader.get();
+        planet_pipeline_desc.color_format = render::TextureFormat::rgba16_float;
+        planet_pipeline_desc.blend = render::BlendMode::additive;
+        planet_pipeline_desc.write_alpha = false;
+        planet_pipeline_desc.cull_mode = render::CullMode::none;
+        planet_pipeline_desc.debug_name = "VICE Runtime planet field pipeline";
+        state_->planet_pipeline = device.create_graphics_pipeline(planet_pipeline_desc);
+        state_->planet_constants = create_planet_field_constant_buffer(device);
+        if (!state_->planet_pipeline || !state_->planet_constants) {
+            set_diagnostics(diagnostics, "VICE Runtime could not create planet field GPU resources.");
+            return false;
         }
     }
 
@@ -6876,6 +6929,87 @@ bool RuntimeSceneRenderer::render_legacy(
                 ) ||
                 !commands->draw(6U, visible_stars)) {
                 set_diagnostics(diagnostics, "VICE Runtime could not execute the HDR star field pass.");
+                return false;
+            }
+        }
+    }
+
+    if (lighting_view_ == RuntimeLightingView::beauty &&
+        state_->planet_pipeline && state_->planet_constants) {
+        // Same daytime/twilight visibility rule as the star field (ADR 0059).
+        const float planet_visibility = celestial.star_visibility;
+        if (planet_visibility > 0.001F) {
+            const bool low_tier = state_->visual_quality.tier == RenderQualityTier::low;
+            const RuntimePlanetsFrame planets_frame = evaluate_runtime_planets(celestial);
+            const float limiting_mag = star_limiting_magnitude(
+                planet_visibility,
+                moonlight.ambient_intensity,
+                1.0F,
+                low_tier
+            );
+            const float lunar_dim = 1.0F / (1.0F + std::max(moonlight.ambient_intensity, 0.0F) * 280.0F);
+            detail::PlanetFieldConstants planet_constants{};
+            planet_constants.camera_forward_tan_half_fov[0] = runtime_camera.forward.x;
+            planet_constants.camera_forward_tan_half_fov[1] = runtime_camera.forward.y;
+            planet_constants.camera_forward_tan_half_fov[2] = runtime_camera.forward.z;
+            planet_constants.camera_forward_tan_half_fov[3] =
+                std::tan(runtime_camera.camera.vertical_fov_radians * 0.5F);
+            planet_constants.camera_right_aspect[0] = camera_right.x;
+            planet_constants.camera_right_aspect[1] = camera_right.y;
+            planet_constants.camera_right_aspect[2] = camera_right.z;
+            planet_constants.camera_right_aspect[3] = runtime_camera.aspect_ratio;
+            planet_constants.camera_up_horizon_sin[0] = runtime_camera.up.x;
+            planet_constants.camera_up_horizon_sin[1] = runtime_camera.up.y;
+            planet_constants.camera_up_horizon_sin[2] = runtime_camera.up.z;
+            planet_constants.camera_up_horizon_sin[3] = sky_constants.background_parameters[3];
+            planet_constants.viewport_and_limits[0] = static_cast<float>(metrics.drawable_width);
+            planet_constants.viewport_and_limits[1] = static_cast<float>(metrics.drawable_height);
+            planet_constants.viewport_and_limits[2] = limiting_mag;
+            planet_constants.viewport_and_limits[3] = planet_visibility * lunar_dim;
+            planet_constants.scale_and_count[0] = 0.045F;
+            planet_constants.scale_and_count[1] = static_cast<float>(solar_system_planet_count);
+            planet_constants.cloud_layer_parameters[0] = sky_constants.cloud_layer_parameters[0];
+            planet_constants.cloud_layer_parameters[1] = sky_constants.cloud_layer_parameters[1];
+            planet_constants.cloud_layer_parameters[2] = sky_constants.cloud_layer_parameters[2];
+            planet_constants.cloud_layer_parameters[3] = sky_constants.cloud_layer_parameters[3];
+            planet_constants.cloud_animation[0] = sky_constants.cloud_animation[0];
+            planet_constants.cloud_animation[1] = sky_constants.cloud_animation[1];
+            planet_constants.cloud_animation[2] = sky_constants.cloud_animation[2];
+            planet_constants.cloud_animation[3] = sky_constants.cloud_animation[3];
+            planet_constants.cloud_volume_parameters[0] = sky_constants.cloud_volume_parameters[0];
+            planet_constants.cloud_volume_parameters[1] = sky_constants.cloud_volume_parameters[1];
+            planet_constants.cloud_volume_parameters[2] = sky_constants.cloud_volume_parameters[2];
+            planet_constants.cloud_volume_parameters[3] = sky_constants.cloud_camera_height[0];
+
+            for (std::size_t i = 0; i < solar_system_planet_count; ++i) {
+                const auto& p = planets_frame.planets[i];
+                planet_constants.planet_dir_vmag[i][0] = p.local_direction.x;
+                planet_constants.planet_dir_vmag[i][1] = p.local_direction.y;
+                planet_constants.planet_dir_vmag[i][2] = p.local_direction.z;
+                planet_constants.planet_dir_vmag[i][3] = p.apparent_magnitude;
+                planet_constants.planet_color_radius[i][0] = p.linear_rgb.x;
+                planet_constants.planet_color_radius[i][1] = p.linear_rgb.y;
+                planet_constants.planet_color_radius[i][2] = p.linear_rgb.z;
+                const float bright_boost = std::clamp((1.0F - p.apparent_magnitude) * 0.35F, 0.0F, 1.5F);
+                planet_constants.planet_color_radius[i][3] = 2.6F + bright_boost;
+            }
+
+            if (!state_->planet_constants->write(0U, std::as_bytes(std::span{&planet_constants, 1})) ||
+                !commands->set_graphics_pipeline(*state_->planet_pipeline) ||
+                !commands->set_graphics_constant_buffer(
+                    detail::planet_field_constants_binding,
+                    *state_->planet_constants,
+                    0U,
+                    sizeof(detail::PlanetFieldConstants)
+                ) ||
+                !commands->set_graphics_texture(
+                    detail::planet_field_cloud_volume_binding,
+                    state_->volumetric_clouds.output() != nullptr
+                        ? *state_->volumetric_clouds.output()
+                        : *state_->motion_vectors
+                ) ||
+                !commands->draw(6U, static_cast<std::uint32_t>(solar_system_planet_count))) {
+                set_diagnostics(diagnostics, "VICE Runtime could not execute the HDR planet field pass.");
                 return false;
             }
         }
