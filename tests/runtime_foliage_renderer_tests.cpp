@@ -15,6 +15,10 @@
 int main() {
     using namespace vice::runtime;
 
+    CHECK(runtime_foliage_shadow_view_count == 17U);
+    CHECK(runtime_foliage_camera_depth_view_index == 16U);
+    CHECK(runtime_foliage_camera_depth_view_index < runtime_foliage_shadow_view_count);
+
     RuntimeFoliageRenderer renderer;
     CHECK(renderer.valid());
 
