@@ -2593,6 +2593,8 @@ struct RuntimeSceneRenderer::State {
     RuntimeRealityMatrixFrame last_reality_matrix{};
     RuntimeSurfaceStateIntegrator surface_state{};
     std::vector<RuntimeArtificialLightSource> artificial_light_sources{};
+    float sky_polarizer_angle_radians = 0.0F;
+    float sky_polarizer_strength = 0.0F;
     RuntimeEnvironmentDebugSnapshot last_environment_snapshot{};
     struct MeshGpu {
         std::unique_ptr<render::Buffer> vertices;
@@ -3876,6 +3878,28 @@ bool RuntimeSceneRenderer::set_artificial_light_sources(
     return true;
 }
 
+bool RuntimeSceneRenderer::set_sky_polarizer(
+    const float angle_radians,
+    const float strength,
+    std::string* const diagnostics
+) {
+    if (state_ == nullptr || !state_->initialized) {
+        set_diagnostics(diagnostics, "Runtime scene renderer is not initialized.");
+        return false;
+    }
+    if (!std::isfinite(angle_radians) || !std::isfinite(strength) ||
+        strength < 0.0F || strength > 1.0F) {
+        set_diagnostics(diagnostics, "Sky polarizer angle must be finite and strength must be in [0, 1].");
+        return false;
+    }
+    state_->sky_polarizer_angle_radians = std::remainder(
+        angle_radians, 6.2831853071795864769F
+    );
+    state_->sky_polarizer_strength = strength;
+    if (diagnostics != nullptr) diagnostics->clear();
+    return true;
+}
+
 void RuntimeSceneRenderer::set_background_blur_pixels(float pixels) noexcept {
     if (state_) {
         state_->background_blur_pixels = std::isfinite(pixels) ? std::clamp(pixels, 0.0F, 6.0F) : 0.0F;
@@ -5011,6 +5035,8 @@ bool RuntimeSceneRenderer::render_legacy(
         detail::runtime_screen_space_diffuse_gi_needed_for(*this);
 
     auto atmosphere = runtime_atmosphere_frame(authored_lights);
+    atmosphere.polarizer_angle_radians = state_->sky_polarizer_angle_radians;
+    atmosphere.polarizer_strength = state_->sky_polarizer_strength;
     const RuntimeCloudWeatherSettings weather_cloud_settings =
         runtime_cloud_settings_from_weather_state(weather_frame.state);
     // Integrate wind over WorldClock deltas so wind changes never teleport
@@ -6871,6 +6897,8 @@ bool RuntimeSceneRenderer::render_legacy(
     sky_constants.storm_flash[1] = atmosphere.lightning_flash_direction.y;
     sky_constants.storm_flash[2] = atmosphere.lightning_flash_direction.z;
     sky_constants.storm_flash[3] = atmosphere.lightning_flash_intensity;
+    sky_constants.polarization_parameters[0] = atmosphere.polarizer_angle_radians;
+    sky_constants.polarization_parameters[1] = atmosphere.polarizer_strength;
     sky_constants.celestial_moon_direction_illumination[0] = celestial.moon_direction.x;
     sky_constants.celestial_moon_direction_illumination[1] = celestial.moon_direction.y;
     sky_constants.celestial_moon_direction_illumination[2] = celestial.moon_direction.z;
