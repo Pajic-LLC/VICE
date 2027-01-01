@@ -2607,6 +2607,7 @@ struct RuntimeSceneRenderer::State {
     const RuntimeEnvironmentDebugController* environment_debug = nullptr;
     RuntimeMoonlightFrame last_moonlight{};
     RuntimeRealityMatrixFrame last_reality_matrix{};
+    RuntimeRealityMatrixFrame previous_reality_matrix{};
     std::map<std::uint64_t, RuntimeSurfaceStateIntegrator> surface_states_by_region{};
     std::vector<RuntimeArtificialLightSource> artificial_light_sources{};
     float sky_polarizer_angle_radians = 0.0F;
@@ -2629,6 +2630,17 @@ struct RuntimeSceneRenderer::State {
     std::unique_ptr<PlanetaryTerrainRenderer> planetary_terrain_renderer;
     std::unique_ptr<RuntimeWaterSurfaceRenderer> water_surface_renderer;
     std::optional<RuntimeWaterSurfaceRenderDesc> water_surface_desc;
+    std::unique_ptr<RuntimeFoliageRenderer> foliage_renderer;
+    struct FoliageSubmission {
+        std::vector<RuntimeFoliageVertex> vertices;
+        std::vector<std::uint32_t> indices;
+        std::vector<RuntimeFoliagePlantInstance> plants;
+        math::Mat4 clip_from_world = math::identity();
+        math::Mat4 previous_clip_from_world = math::identity();
+        math::Vec3 camera_position_world{};
+        RuntimeFoliageMaterial material{};
+    };
+    std::optional<FoliageSubmission> foliage_submission;
     PlanetaryAtmosphereGpuCache atmosphere_luts;
     PlanetaryTerrainGpuCache* planetary_terrain_cache = nullptr;
     std::optional<world::PlanetaryBodyDesc> planetary_body;
@@ -4283,6 +4295,36 @@ bool RuntimeSceneRenderer::set_water_surface(
 void RuntimeSceneRenderer::clear_water_surface() noexcept {
     if (state_ != nullptr) state_->water_surface_desc.reset();
 }
+
+bool RuntimeSceneRenderer::set_foliage(
+    const RuntimeFoliageRenderDesc& desc,
+    std::string* const diagnostics
+) {
+    if (state_ == nullptr || !state_->initialized || state_->device == nullptr) {
+        set_diagnostics(diagnostics, "Runtime scene renderer must be initialized before submitting foliage.");
+        return false;
+    }
+    if (desc.vertices.empty() || desc.indices.empty() || desc.plants.empty() ||
+        desc.indices.size() % 3U != 0U) {
+        set_diagnostics(diagnostics, "Foliage submission requires indexed triangle geometry and plant instances.");
+        return false;
+    }
+    State::FoliageSubmission submission;
+    submission.vertices.assign(desc.vertices.begin(), desc.vertices.end());
+    submission.indices.assign(desc.indices.begin(), desc.indices.end());
+    submission.plants.assign(desc.plants.begin(), desc.plants.end());
+    submission.clip_from_world = desc.clip_from_world;
+    submission.previous_clip_from_world = desc.previous_clip_from_world;
+    submission.camera_position_world = desc.camera_position_world;
+    submission.material = desc.material;
+    state_->foliage_submission = std::move(submission);
+    if (diagnostics != nullptr) diagnostics->clear();
+    return true;
+}
+
+void RuntimeSceneRenderer::clear_foliage() noexcept {
+    if (state_ != nullptr) state_->foliage_submission.reset();
+}
 bool RuntimeSceneRenderer::render_legacy(
     const world::World& world,
     render::Swapchain* const swapchain,
@@ -4984,6 +5026,7 @@ bool RuntimeSceneRenderer::render_legacy(
                 state_->surface_states_by_region.erase(eviction);
             }
         }
+        state_->previous_reality_matrix = state_->last_reality_matrix;
         state_->last_reality_matrix = reality_matrix;
         celestial = reality_matrix.celestial;
         weather_frame = reality_matrix.weather;
