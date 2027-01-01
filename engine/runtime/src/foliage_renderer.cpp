@@ -314,6 +314,7 @@ struct BuiltFoliageBatch {
         finite_vec3(material.sun_direction_world) &&
         finite_vec3(material.sun_color) &&
         finite_vec3(material.sky_irradiance) &&
+        math::dot(material.sun_direction_world, material.sun_direction_world) > 1.0e-8F &&
         std::isfinite(material.sun_intensity) && material.sun_intensity >= 0.0F &&
         material.sun_intensity <= 100.0F &&
         std::isfinite(material.roughness) && material.roughness >= 0.08F &&
@@ -365,6 +366,7 @@ struct BuiltFoliageBatch {
         if (!finite_vec3(vertex.position) || !finite_vec3(vertex.normal) ||
             !std::isfinite(vertex.uv[0]) || !std::isfinite(vertex.uv[1]) ||
             !std::isfinite(vertex.optical_thickness) ||
+            math::dot(vertex.normal, vertex.normal) <= 1.0e-8F ||
             vertex.optical_thickness < 0.0F || vertex.optical_thickness > 1.0F) {
             return fail("Foliage mesh contains a non-finite vertex or invalid optical thickness.");
         }
