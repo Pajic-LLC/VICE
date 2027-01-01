@@ -116,6 +116,12 @@ int main() {
     CHECK(water_layout.stride == 8U * sizeof(float));
     CHECK(water_layout.attributes.size() == 3U);
     CHECK(water_layout.attributes[2].format == vice::render::VertexFormat::float32x2);
+    const auto water_motion_layout = runtime_water_surface_motion_vertex_layout();
+    CHECK(vice::render::is_valid(water_motion_layout));
+    CHECK(water_motion_layout.stride == 6U * sizeof(float));
+    CHECK(water_motion_layout.attributes.size() == 2U);
+    CHECK(water_motion_layout.attributes[0].format == vice::render::VertexFormat::float32x3);
+    CHECK(water_motion_layout.attributes[1].format == vice::render::VertexFormat::float32x3);
     RuntimeWaterSurfaceRenderer water_renderer{16U};
     CHECK(water_renderer.valid());
     CHECK(water_renderer.grid_resolution() == 16U);
