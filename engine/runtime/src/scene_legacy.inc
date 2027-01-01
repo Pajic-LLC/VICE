@@ -2591,7 +2591,7 @@ struct RuntimeSceneRenderer::State {
     const RuntimeEnvironmentDebugController* environment_debug = nullptr;
     RuntimeMoonlightFrame last_moonlight{};
     RuntimeRealityMatrixFrame last_reality_matrix{};
-    RuntimeSurfaceStateIntegrator surface_state{};
+    std::map<std::uint64_t, RuntimeSurfaceStateIntegrator> surface_states_by_region{};
     std::vector<RuntimeArtificialLightSource> artificial_light_sources{};
     float sky_polarizer_angle_radians = 0.0F;
     float sky_polarizer_strength = 0.0F;
@@ -4905,12 +4905,45 @@ bool RuntimeSceneRenderer::render_legacy(
     RuntimeRealityMatrixFrame reality_matrix =
         evaluate_runtime_reality_matrix(reality_input);
     if (reality_matrix.valid) {
+        const auto latitude_cell = static_cast<std::uint32_t>(std::clamp(
+            static_cast<int>(std::floor(
+                (state_->astronomy_settings.observer_latitude_degrees + 90.0) * 2.0
+            )), 0, 359
+        ));
+        const auto longitude_cell = static_cast<std::uint32_t>(std::clamp(
+            static_cast<int>(std::floor(
+                (state_->astronomy_settings.observer_longitude_degrees + 180.0) * 2.0
+            )), 0, 719
+        ));
+        const std::uint64_t surface_region_key =
+            (static_cast<std::uint64_t>(latitude_cell) << 32U) |
+            static_cast<std::uint64_t>(longitude_cell);
+        auto& regional_surface_state =
+            state_->surface_states_by_region[surface_region_key];
         advance_runtime_surface_state(
-            state_->surface_state,
+            regional_surface_state,
             world.world_clock().ticks,
             reality_matrix.meteorology,
             reality_matrix.surface
         );
+        // Bound persistent regional state. Evict the least recently advanced
+        // cell deterministically, using the packed geocell key as tie-breaker.
+        if (state_->surface_states_by_region.size() > 4'096U) {
+            auto eviction = state_->surface_states_by_region.end();
+            for (auto it = state_->surface_states_by_region.begin();
+                it != state_->surface_states_by_region.end(); ++it) {
+                if (it->first == surface_region_key) continue;
+                if (eviction == state_->surface_states_by_region.end() ||
+                    it->second.last_world_ticks < eviction->second.last_world_ticks ||
+                    (it->second.last_world_ticks == eviction->second.last_world_ticks &&
+                     it->first < eviction->first)) {
+                    eviction = it;
+                }
+            }
+            if (eviction != state_->surface_states_by_region.end()) {
+                state_->surface_states_by_region.erase(eviction);
+            }
+        }
         state_->last_reality_matrix = reality_matrix;
         celestial = reality_matrix.celestial;
         weather_frame = reality_matrix.weather;
