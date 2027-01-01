@@ -30,9 +30,11 @@ struct SkyConstants {
     float cloud_planet_parameters[4]{};
     // x: zenith skyglow nits, yzw: normalized artificial-light chromaticity.
     float night_environment[4]{};
+    // xyz: geodesic lightning direction, w: transient flash intensity.
+    float storm_flash[4]{};
 };
 
-static_assert(sizeof(SkyConstants) == 288U);
+static_assert(sizeof(SkyConstants) == 304U);
 static_assert(offsetof(SkyConstants, camera_forward_tan_half_fov) == 0U);
 static_assert(offsetof(SkyConstants, camera_right_aspect) == 16U);
 static_assert(offsetof(SkyConstants, camera_up_rayleigh) == 32U);
@@ -51,6 +53,7 @@ static_assert(offsetof(SkyConstants, cloud_volume_parameters) == 224U);
 static_assert(offsetof(SkyConstants, cloud_planet_center) == 240U);
 static_assert(offsetof(SkyConstants, cloud_planet_parameters) == 256U);
 static_assert(offsetof(SkyConstants, night_environment) == 272U);
+static_assert(offsetof(SkyConstants, storm_flash) == 288U);
 
 inline constexpr render::ShaderBindingKey sky_constants_binding{
     .register_class = render::ShaderRegisterClass::constant_buffer,
@@ -143,6 +146,8 @@ cbuffer SkyFrame : register(b0, space0) {
     float4 cloud_planet_parameters;
     // x: zenith skyglow nits, yzw: normalized artificial-light chromaticity.
     float4 night_environment;
+    // xyz: geodesic lightning direction, w: transient flash intensity.
+    float4 storm_flash;
 };
 Texture2D<float4> sky_panorama : register(t0, space0);
 Texture2D<float4> cloud_volume_texture : register(t1, space0);
@@ -562,6 +567,16 @@ float3 vice_sky_radiance(float3 view_direction) {
         city_horizon_profile * sky_weight;
     // Catalog stars are rendered by the dedicated additive star-field pass (ADR 0059).
     radiance = vice_apply_cloud_layer(radiance, view_direction);
+    const float flash_intensity = max(storm_flash.w, 0.0);
+    if (flash_intensity > 0.001) {
+        const float flash_alignment = clamp(dot(view_direction,
+            normalize(storm_flash.xyz)), -1.0, 1.0);
+        const float flash_chord_squared = max(2.0 - 2.0 * flash_alignment, 0.0);
+        const float flash_profile = exp(-flash_chord_squared / (2.0 * 0.72 * 0.72));
+        const float cloud_flash_gain = 1.0 + 0.65 * saturate(cloud_layer_parameters.x);
+        radiance += float3(0.78, 0.86, 1.0) * flash_intensity *
+            flash_profile * cloud_flash_gain;
+    }
     return max(radiance, 0.0);
 }
 
@@ -624,6 +639,7 @@ struct SkyFrame {
     // x: 1 when a planet body exists, otherwise flat-world global +Y up.
     float4 cloud_planet_parameters;
     float4 night_environment;
+    float4 storm_flash;
 };
 
 struct SkyVertexOut {
@@ -1036,6 +1052,16 @@ float3 vice_sky_radiance(float3 view_direction, constant SkyFrame& frame,
         city_skyglow * city_horizon_profile * sky_weight;
     // Catalog stars are rendered by the dedicated additive star-field pass (ADR 0059).
     radiance = vice_apply_cloud_layer(radiance, view_direction, frame);
+    const float flash_intensity = max(frame.storm_flash.w, 0.0f);
+    if (flash_intensity > 0.001f) {
+        const float flash_alignment = clamp(dot(view_direction,
+            normalize(frame.storm_flash.xyz)), -1.0f, 1.0f);
+        const float flash_chord_squared = max(2.0f - 2.0f * flash_alignment, 0.0f);
+        const float flash_profile = exp(-flash_chord_squared / (2.0f * 0.72f * 0.72f));
+        const float cloud_flash_gain = 1.0f + 0.65f * clamp(frame.cloud_layer_parameters.x, 0.0f, 1.0f);
+        radiance += float3(0.78f, 0.86f, 1.0f) * flash_intensity *
+            flash_profile * cloud_flash_gain;
+    }
     return max(radiance, float3(0.0f));
 }
 
