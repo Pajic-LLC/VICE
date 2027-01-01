@@ -48,6 +48,7 @@ add_library(
     src/weather.cpp
     src/weather_sim.cpp
     src/weather_events.cpp
+    src/water_surface.cpp
     src/volumetric_clouds.cpp
     src/ray_diffuse_gi.cpp
     src/ray_diffuse_gi_bridge.cpp
