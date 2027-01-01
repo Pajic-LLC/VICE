@@ -5065,6 +5065,24 @@ bool RuntimeSceneRenderer::render_legacy(
     const float camera_altitude_m = static_cast<float>(std::max(
         camera_global_position.y - static_cast<double>(atmosphere.settings.fog_base_height), 0.0
     ));
+    const auto& storm_flash = state_->last_reality_matrix.storm;
+    if (storm_flash.flash_active && storm_flash.flash_intensity > 0.001F) {
+        constexpr float assumed_lightning_cloud_base_m = 7'000.0F;
+        const float flash_elevation = std::atan2(
+            assumed_lightning_cloud_base_m - camera_altitude_m,
+            std::max(storm_flash.strike_distance_m, 50.0F)
+        );
+        const float horizontal = std::cos(flash_elevation);
+        atmosphere.lightning_flash_direction = {
+            std::sin(storm_flash.strike_bearing_radians) * horizontal,
+            std::sin(flash_elevation),
+            -std::cos(storm_flash.strike_bearing_radians) * horizontal
+        };
+        atmosphere.lightning_flash_intensity = storm_flash.flash_intensity /
+            (1.0F + storm_flash.strike_distance_m / 15'000.0F);
+    } else {
+        atmosphere.lightning_flash_intensity = 0.0F;
+    }
     if (!state_->environment.sync_procedural_sky(atmosphere, diagnostics)) {
         return false;
     }
@@ -6845,6 +6863,10 @@ bool RuntimeSceneRenderer::render_legacy(
     sky_constants.night_environment[1] = atmosphere.artificial_skyglow_color.x;
     sky_constants.night_environment[2] = atmosphere.artificial_skyglow_color.y;
     sky_constants.night_environment[3] = atmosphere.artificial_skyglow_color.z;
+    sky_constants.storm_flash[0] = atmosphere.lightning_flash_direction.x;
+    sky_constants.storm_flash[1] = atmosphere.lightning_flash_direction.y;
+    sky_constants.storm_flash[2] = atmosphere.lightning_flash_direction.z;
+    sky_constants.storm_flash[3] = atmosphere.lightning_flash_intensity;
     sky_constants.celestial_moon_direction_illumination[0] = celestial.moon_direction.x;
     sky_constants.celestial_moon_direction_illumination[1] = celestial.moon_direction.y;
     sky_constants.celestial_moon_direction_illumination[2] = celestial.moon_direction.z;
@@ -6956,6 +6978,9 @@ bool RuntimeSceneRenderer::render_legacy(
                 )
             );
             const float lunar_dim = 1.0F / (1.0F + std::max(moonlight.ambient_intensity, 0.0F) * 280.0F);
+            const float lightning_star_wash = storm_flash.flash_active
+                ? std::clamp(1.0F - 0.90F * storm_flash.flash_intensity, 0.05F, 1.0F)
+                : 1.0F;
             detail::StarFieldConstants star_constants{};
             star_constants.camera_forward_tan_half_fov[0] = runtime_camera.forward.x;
             star_constants.camera_forward_tan_half_fov[1] = runtime_camera.forward.y;
@@ -6980,7 +7005,7 @@ bool RuntimeSceneRenderer::render_legacy(
             star_constants.viewport_and_limits[3] = celestial.star_visibility;
             star_constants.scintillation_and_scale[0] = sim_seconds;
             star_constants.scintillation_and_scale[1] = low_tier ? 0.0F : 1.0F;
-            star_constants.scintillation_and_scale[2] = lunar_dim;
+            star_constants.scintillation_and_scale[2] = lunar_dim * lightning_star_wash;
             star_constants.scintillation_and_scale[3] = 0.045F;
             star_constants.cloud_layer_parameters[0] = sky_constants.cloud_layer_parameters[0];
             star_constants.cloud_layer_parameters[1] = sky_constants.cloud_layer_parameters[1];
