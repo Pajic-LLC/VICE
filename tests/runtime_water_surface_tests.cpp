@@ -33,6 +33,22 @@ int main() {
     sea.wave_direction_degrees = 34.0F;
     const auto a = evaluate_runtime_water_surface(sea, settings, 1'250.0, -820.0, 12'345.0);
     const auto repeat = evaluate_runtime_water_surface(sea, settings, 1'250.0, -820.0, 12'345.0);
+    RuntimeRealityMatrixFrame published_frame{};
+    published_frame.valid = true;
+    published_frame.unix_seconds = 12'345.0;
+    published_frame.surface = sea;
+    const auto published_sample = evaluate_runtime_water_surface(
+        published_frame, settings, 1'250.0, -820.0
+    );
+    CHECK(published_sample.height_m == a.height_m);
+    CHECK(published_sample.normal_x == a.normal_x);
+    CHECK(published_sample.velocity_y_m_s == a.velocity_y_m_s);
+    published_frame.valid = false;
+    const auto invalid_frame_sample = evaluate_runtime_water_surface(
+        published_frame, settings, 1'250.0, -820.0
+    );
+    CHECK(invalid_frame_sample.height_m == 0.0F);
+    CHECK(invalid_frame_sample.normal_y == 1.0F);
     CHECK(a.height_m == repeat.height_m);
     CHECK(a.normal_x == repeat.normal_x);
     CHECK(a.velocity_y_m_s == repeat.velocity_y_m_s);
