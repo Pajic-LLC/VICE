@@ -30,6 +30,7 @@ struct RuntimeStormFrame {
     double strike_latitude_degrees = 0.0;
     double strike_longitude_degrees = 0.0;
     float strike_distance_m = 0.0F;
+    float strike_bearing_radians = 0.0F;
     float flash_intensity = 0.0F;
     float thunder_delay_seconds = 0.0F;
     float thunder_age_seconds = -1.0F;
