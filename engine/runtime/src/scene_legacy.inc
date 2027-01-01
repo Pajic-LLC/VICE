@@ -6819,6 +6819,14 @@ bool RuntimeSceneRenderer::render_legacy(
         sky_constants.moon_selenographic_z[1] = moon_disc.selenographic_z.y;
         sky_constants.moon_selenographic_z[2] = moon_disc.selenographic_z.z;
     }
+    // Physical body ranges/radii are uploaded in 1000 km to keep float
+    // intersection arithmetic well-conditioned while preserving real ratios.
+    sky_constants.celestial_body_geometry[0] =
+        static_cast<float>(celestial.moon_distance_km / 1'000.0);
+    sky_constants.celestial_body_geometry[1] = 1.7374F;
+    sky_constants.celestial_body_geometry[2] =
+        static_cast<float>(celestial.sun_distance_km / 1'000.0);
+    sky_constants.celestial_body_geometry[3] = 695.7F;
     if (!state_->sky_constants->write(0U, std::as_bytes(std::span{&sky_constants, 1}))) {
         set_diagnostics(diagnostics, "VICE Runtime could not update sky/atmosphere constants.");
         return false;
