@@ -34,7 +34,7 @@ The Sun must follow the same geometry rule. A flat angular mask is convenient, b
 
 ## GPU and CPU Cost
 
-- No new draw call, mesh upload, texture, render target or staging copy is introduced.
+- No new draw call, mesh upload, texture, render target or staging copy is introduced. The constant buffer adds one float4 carrying physical Moon/Sun ranges and radii.
 - The ray/sphere intersection is evaluated only for rays in the body’s angular footprint plus a one-pixel antialias margin.
 - Moon surface shading is evaluated only on the Moon’s covered pixels. Solar limb shading is evaluated only on the Sun’s covered pixels.
 - The CPU evaluates the lunar periodic terms and topocentric vector transforms once per celestial frame.
