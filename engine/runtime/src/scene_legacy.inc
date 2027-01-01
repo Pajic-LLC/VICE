@@ -5049,6 +5049,14 @@ bool RuntimeSceneRenderer::render_legacy(
     atmosphere.moon_color = moonlight.color;
     atmosphere.moon_direct_intensity = moonlight.direct_intensity;
     atmosphere.moon_ambient_intensity = moonlight.ambient_intensity;
+    const auto& artificial_night = state_->last_reality_matrix.night_environment;
+    atmosphere.artificial_skyglow_color = {
+        artificial_night.skyglow_color_r,
+        artificial_night.skyglow_color_g,
+        artificial_night.skyglow_color_b
+    };
+    atmosphere.artificial_skyglow_zenith_nits =
+        artificial_night.artificial_skyglow_zenith_nits;
     // The camera's resolved global environment profile may still specify aerial density.
     if (environment_profile.aerial_density_per_meter)
         atmosphere.settings.aerial_density = *environment_profile.aerial_density_per_meter;
@@ -6833,6 +6841,10 @@ bool RuntimeSceneRenderer::render_legacy(
     sky_constants.background_parameters[3] = std::sin(
         runtime_atmosphere_horizon_dip(camera_altitude_m, atmosphere.settings)
     );
+    sky_constants.night_environment[0] = atmosphere.artificial_skyglow_zenith_nits;
+    sky_constants.night_environment[1] = atmosphere.artificial_skyglow_color.x;
+    sky_constants.night_environment[2] = atmosphere.artificial_skyglow_color.y;
+    sky_constants.night_environment[3] = atmosphere.artificial_skyglow_color.z;
     sky_constants.celestial_moon_direction_illumination[0] = celestial.moon_direction.x;
     sky_constants.celestial_moon_direction_illumination[1] = celestial.moon_direction.y;
     sky_constants.celestial_moon_direction_illumination[2] = celestial.moon_direction.z;
