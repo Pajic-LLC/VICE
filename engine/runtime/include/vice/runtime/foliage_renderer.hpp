@@ -142,7 +142,8 @@ struct RuntimeFoliageRenderResult {
 [[nodiscard]] render::VertexBufferLayoutDesc runtime_foliage_vertex_layout() noexcept;
 [[nodiscard]] render::VertexBufferLayoutDesc runtime_foliage_instance_layout() noexcept;
 [[nodiscard]] render::VertexBufferLayoutDesc runtime_foliage_motion_vertex_layout() noexcept;
-inline constexpr std::uint32_t runtime_foliage_shadow_view_count = 16U;
+inline constexpr std::uint32_t runtime_foliage_shadow_view_count = 17U;
+inline constexpr std::uint32_t runtime_foliage_camera_depth_view_index = 16U;
 
 // Indexed opaque, two-sided geometric foliage. The HDR path uploads shared
 // high/medium/low mesh variants plus per-instance transform/weather streams;
@@ -182,8 +183,8 @@ public:
     );
 
     // Call inside a depth-only directional-shadow pass. Each simultaneous view
-    // owns a distinct frame constant buffer; indices 0-3 are cascades and
-    // indices 4-15 are available to point-light cube faces.
+    // owns a distinct frame constant buffer: indices 0-3 are directional
+    // cascades, 4-15 are the two point-light cube maps, and 16 is camera depth.
     [[nodiscard]] RuntimeFoliageRenderResult draw_shadow(
         render::CommandList& commands,
         const RuntimeRealityMatrixFrame& reality,
