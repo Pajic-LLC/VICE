@@ -432,13 +432,13 @@ RuntimeLunarTerrainController::RuntimeLunarTerrainController(
         settings_.terrain.streaming.maximum_tracked_tiles, 4'096U
     );
     settings_.terrain.streaming.maximum_resident_bytes = std::min(
-        settings_.terrain.streaming.maximum_resident_bytes, 256ULL * 1024ULL * 1024ULL
+        settings_.terrain.streaming.maximum_resident_bytes, std::uint64_t{256ULL * 1024ULL * 1024ULL}
     );
     settings_.terrain.streaming.maximum_tile_bytes = std::min(
-        settings_.terrain.streaming.maximum_tile_bytes, 16ULL * 1024ULL * 1024ULL
+        settings_.terrain.streaming.maximum_tile_bytes, std::uint64_t{16ULL * 1024ULL * 1024ULL}
     );
     settings_.terrain.streaming.maximum_completed_pending_bytes = std::min(
-        settings_.terrain.streaming.maximum_completed_pending_bytes, 64ULL * 1024ULL * 1024ULL
+        settings_.terrain.streaming.maximum_completed_pending_bytes, std::uint64_t{64ULL * 1024ULL * 1024ULL}
     );
     settings_.terrain.gpu.maximum_cached_tiles = std::min(
         settings_.terrain.gpu.maximum_cached_tiles, 4'096U
@@ -447,7 +447,7 @@ RuntimeLunarTerrainController::RuntimeLunarTerrainController(
         settings_.terrain.gpu.maximum_uploads_per_sync, 4U
     );
     settings_.terrain.gpu.maximum_resident_bytes = std::min(
-        settings_.terrain.gpu.maximum_resident_bytes, 128ULL * 1024ULL * 1024ULL
+        settings_.terrain.gpu.maximum_resident_bytes, std::uint64_t{128ULL * 1024ULL * 1024ULL}
     );
     settings_.terrain.gpu.maximum_single_tile_bytes = std::min(
         settings_.terrain.gpu.maximum_single_tile_bytes, 16ULL * 1024ULL * 1024ULL
