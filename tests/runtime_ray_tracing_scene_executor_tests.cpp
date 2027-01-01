@@ -691,7 +691,27 @@ int main() {
     CHECK_SYNCHRONOUS(!frame_executor.execute_synchronous_frame(other_device, other_commands, duplicate_plan, bound_geometry));
     CHECK_SYNCHRONOUS(other_commands.builds.size() == before_duplicate);
     frame_executor.reset();
-    std::cout << "PASS completed-fence AS allocation reuse, exact deformation + TLAS refit, bounded rebuilds, binding/topology/size/device fallback, and prior fence rejection\n";
+
+    // Procedural foliage occupies a real TLAS instance but deliberately has no
+    // authored RenderMeshInstance/material index. The sentinel is preserved in
+    // the GPU map so diffuse-GI ray hits remain opaque without material aliasing.
+    TestRayDevice procedural_device;
+    TestRayCommandList procedural_commands;
+    RuntimeRayTracingSceneExecutor procedural_executor;
+    auto procedural_plan = plan;
+    procedural_plan.scene_instance_indices = {
+        5U, runtime_ray_tracing_invalid_scene_instance
+    };
+    const auto procedural_result = procedural_executor.execute(
+        procedural_device, procedural_commands, procedural_plan, geometry
+    );
+    assert(procedural_result && procedural_result.active);
+    assert(procedural_executor.active_scene_instance_indices().size() == 2U);
+    assert(procedural_executor.active_scene_instance_index(0U) == 5U);
+    assert(procedural_executor.active_scene_instance_index(1U) ==
+        runtime_ray_tracing_invalid_scene_instance);
+
+    std::cout << "PASS completed-fence AS allocation reuse, exact deformation + TLAS refit, bounded rebuilds, binding/topology/size/device fallback, procedural occluder mapping, and prior fence rejection\n";
 #undef CHECK_SYNCHRONOUS
     return 0;
 }
