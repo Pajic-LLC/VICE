@@ -53,14 +53,10 @@ namespace {
 
 [[nodiscard]] bool valid_scene_instance_mapping(const RuntimeRayTracingScenePlan& plan) noexcept {
     if (plan.scene_instance_indices.empty()) return true;
-    return plan.scene_instance_indices.size() == plan.instances.size() &&
-        std::none_of(
-            plan.scene_instance_indices.begin(),
-            plan.scene_instance_indices.end(),
-            [](const std::uint32_t index) {
-                return index == runtime_ray_tracing_invalid_scene_instance;
-            }
-        );
+    // The invalid sentinel is reserved for procedural opaque occluders that
+    // have no authored render-scene/material index (currently foliage). The
+    // ray shaders keep those hits opaque without aliasing another instance's data.
+    return plan.scene_instance_indices.size() == plan.instances.size();
 }
 
 [[nodiscard]] bool same_scene_instance_mapping(
