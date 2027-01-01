@@ -38,7 +38,7 @@ Rgb lerp(const Rgb& a, const Rgb& b, const float t) {
 float aces(const float x) {
     return saturate((x * (2.51F * x + 0.03F)) / (x * (2.43F * x + 0.59F) + 0.14F));
 }
-Rgb filmic(Rgb c) {
+Rgb filmic(Rgb c, const float night = 0.0F) {
     // Default grade: contrast 1.06, saturation 0.94, temperature 0.035.
     c.r *= 1.0F + 0.035F * 0.18F;
     c.b *= 1.0F - 0.035F * 0.18F;
@@ -50,9 +50,23 @@ Rgb filmic(Rgb c) {
     const Rgb m{aces(c.r), aces(c.g), aces(c.b)};
     const float l = luma(m);
     const float h = saturate((l - 0.65F) / 0.35F);
-    const float d = h * h * (3.0F - 2.0F * h) * 0.42F;
-    return {saturate(l + (m.r - l) * (1.0F - d)), saturate(l + (m.g - l) * (1.0F - d)),
+    const float d = h * h * (3.0F - 2.0F * h) * 0.42F * (1.0F - night);
+    Rgb result{saturate(l + (m.r - l) * (1.0F - d)), saturate(l + (m.g - l) * (1.0F - d)),
         saturate(l + (m.b - l) * (1.0F - d))};
+    if (night > 0.0F) {
+        const float peak = std::max({c.r, c.g, c.b});
+        if (peak > 0.1F) {
+            float mapped_peak = aces(peak);
+            if (mapped_peak > 0.8F) {
+                const float excess = mapped_peak - 0.8F;
+                mapped_peak = 0.8F + 0.12F * excess / (excess + 0.12F);
+            }
+            const Rgb preserved{saturate(c.r * mapped_peak / peak), saturate(c.g * mapped_peak / peak),
+                saturate(c.b * mapped_peak / peak)};
+            result = lerp(result, preserved, night * smoothstep(0.1F, 0.5F, peak));
+        }
+    }
+    return result;
 }
 float srgb(float v) {
     v = saturate(v);
@@ -60,10 +74,14 @@ float srgb(float v) {
 }
 
 // fixed == false evaluates the previous tonemap.
-Rgb tonemap(Rgb hdr, const float exposure, const float scene_luma, const bool fixed) {
+Rgb tonemap(Rgb hdr, const float exposure, const float scene_luma, const bool fixed, const float metered_night = 0.0F) {
     hdr = scale(hdr, exposure);
     float scotopic = saturate((std::log2(0.03F) - std::log2(std::max(scene_luma, 1.0e-6F))) / 5.0F);
-    const float night = fixed ? smoothstep(2.0F, 8.0F, exposure) : 0.0F;
+    const float night = fixed ? std::max(smoothstep(2.0F, 8.0F, exposure), saturate(metered_night)) : 0.0F;
+    if (night > 0.0F) {
+        const float mesopic = 0.15F + 0.85F * smoothstep(3.0F, 24.0F, exposure);
+        scotopic *= 1.0F + (mesopic - 1.0F) * night;
+    }
     const float hl = luma(hdr);
     if (night > 0.0F) {
         scotopic *= 1.0F - smoothstep(0.08F, 0.8F, hl) * night;
@@ -74,13 +92,13 @@ Rgb tonemap(Rgb hdr, const float exposure, const float scene_luma, const bool fi
     hdr = lerp(Rgb{rl, rl, rl}, hdr, 1.0F - 0.55F * scotopic);
     if (night > 0.0F) {
         const float l = luma(hdr);
-        if (l > 0.85F) {
-            const float over = l - 0.85F;
-            const float compressed = 0.85F + over / (1.0F + over / 0.25F);
+        if (l > 0.6F) {
+            const float over = l - 0.6F;
+            const float compressed = 0.6F + 0.9F * std::log(1.0F + over / 0.9F);
             hdr = scale(hdr, (l + (compressed - l) * night) / std::max(l, 1.0e-6F));
         }
     }
-    const Rgb m = filmic(hdr);
+    const Rgb m = filmic(hdr, night);
     return {srgb(m.r), srgb(m.g), srgb(m.b)};
 }
 
@@ -109,10 +127,12 @@ int main() {
     const std::string source = read_file(std::string(VICE_SOURCE_DIR) + "/engine/runtime/src/scene_legacy.inc");
     require(!source.empty(), "scene_legacy.inc readable");
     require(count(source, "vice_night_highlight_shoulder(hdr, night)") == 2, "shoulder applied in HLSL and Metal");
-    require(count(source, "smoothstep(2.0, 8.0, exposure_state.x)") == 1, "HLSL night gate");
-    require(count(source, "smoothstep(2.0f, 8.0f, exposure_state.x)") == 1, "Metal night gate");
-    require(count(source, "const float range = 0.25;") == 1 && count(source, "constexpr float range = 0.25f;") == 1,
-        "shoulder range matches in HLSL and Metal");
+    require(count(source, "max(smoothstep(2.0, 8.0, exposure_state.x), saturate(exposure_state.z))") == 1, "HLSL night gate");
+    require(count(source, "max(smoothstep(2.0f, 8.0f, exposure_state.x), clamp(exposure_state.z, 0.0f, 1.0f))") == 1, "Metal night gate");
+    require(count(source, "const float compressed = knee + scale * log(1.0 + over / scale);") == 1 &&
+        count(source, "const float compressed = knee + scale * log(1.0f + over / scale);") == 1,
+        "logarithmic shoulder matches in HLSL and Metal");
+    require(count(source, "const float highlight = exp2(log_samples[44]);") == 2, "highlight guard in HLSL and Metal");
 
     // Colored emissive patches, legacy unitless values like Bay Run windows.
     struct Patch { const char* name; Rgb color; float intensity; };
@@ -143,6 +163,39 @@ int main() {
             }
         }
     }
+
+    // CPU mirror of the night highlight guard (ADR 0063).
+    const auto meter = [](std::array<float,49> samples) {
+        std::sort(samples.begin(), samples.end());
+        const auto peak = std::clamp(samples[44], 1.0e-5F, 8.0F);
+        return std::max(0.75F / peak, 1.0F);
+    };
+    std::array<float,49> field{};
+    field.fill(1.0e-5F);
+    std::array<float,49> city = field;
+    for (std::size_t i = 0; i < 8; ++i) city[i] = 0.45F;
+    const float field_gain = std::min(86.0F, meter(field));
+    const float city_gain = std::min(86.0F, meter(city));
+    std::cerr << "meter field gain=" << field_gain << " city gain=" << city_gain << '\n';
+    require(field_gain == 86.0F, "a dark field keeps its night gain");
+    require(city_gain < 4.0F && city_gain < field_gain, "city lights reduce night gain");
+    Rgb previous{0,0,0};
+    for (const float intensity : {0.41F, 0.55F, 0.68F}) {
+        const Rgb out = tonemap(scale({1.0F, 0.75F, 0.35F}, intensity), city_gain, 1.0e-4F, true, 1.0F);
+        std::cerr << "city window " << intensity << " = " << out.r << ',' << out.g << ',' << out.b
+            << " sat=" << saturation(out) << '\n';
+        require(std::max({out.r,out.g,out.b}) < 0.97F, "city window is below white");
+        require(out.r > out.g && out.g > out.b && saturation(out) > 0.25F, "city window keeps warm hue");
+        require(luma(out) > luma(previous) + 0.004F, "city windows of different brightness stay distinct");
+        previous = out;
+    }
+    // Mid-dark surface color: city adaptation keeps it mesopic; a dark field
+    // with the same exposed brightness shifts toward rods.
+    const Rgb dim_colored{0.001F, 0.0006F, 0.0002F};
+    const Rgb city_dim = tonemap(scale(dim_colored, 40.0F), 2.5F, 1.0e-4F, true, 1.0F);
+    const Rgb field_dim = tonemap(scale(dim_colored, 2.5F * 40.0F / 86.0F), 86.0F, 1.0e-4F, true);
+    std::cerr << "mesopic saturation city=" << saturation(city_dim) << " field=" << saturation(field_dim) << '\n';
+    require(saturation(city_dim) > saturation(field_dim) + 0.1F, "mesopic city keeps more color than a dark field");
 
     // Daylight: exposure up to 2.0 must match the previous tonemap exactly.
     for (const float exposure : {0.62F, 1.0F, 1.72F, 2.0F}) {

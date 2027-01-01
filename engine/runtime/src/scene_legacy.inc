@@ -795,7 +795,23 @@ float3 vice_filmic_tonemap_night(float3 color, float night) {
     // it bleached lit windows and signs to flat white, so it fades out with the
     // night factor (ADR 0063). Daylight (night = 0) keeps the original amount.
     const float desaturate = highlight * highlight * (3.0 - 2.0 * highlight) * 0.42 * (1.0 - night);
-    return saturate(luma + (mapped - luma) * (1.0 - desaturate));
+    float3 result = saturate(luma + (mapped - luma) * (1.0 - desaturate));
+    if (night > 0.0) {
+        // Per-channel ACES washes bright colors toward white. At night map the
+        // brightest channel and scale all channels by the same ratio, and keep
+        // the brightest channel below 0.92 linear (ADR 0063).
+        const float peak = max(color.r, max(color.g, color.b));
+        if (peak > 0.1) {
+            float mapped_peak = vice_aces_fitted(float3(peak, peak, peak)).r;
+            if (mapped_peak > 0.8) {
+                const float excess = mapped_peak - 0.8;
+                mapped_peak = 0.8 + 0.12 * excess / (excess + 0.12);
+            }
+            const float3 preserved = max(color, float3(0.0, 0.0, 0.0)) * (mapped_peak / peak);
+            result = lerp(result, saturate(preserved), night * smoothstep(0.1, 0.5, peak));
+        }
+    }
+    return result;
 }
 float vice_linear_to_srgb_channel(float value) {
     value = saturate(value);
@@ -877,10 +893,13 @@ float4 vice_runtime_meter_fs(ToneMapVertexOut input) : SV_Target0 {
     // (2^7). At the 1e-5 meter floor the gain is about 86, so night stays
     // low-key and emissive windows do not blow out.
     float target = clamp(key_ratio, 0.62, 1.72);
+    float night_target = 0.0;
     if (key_ratio > 1.72) {
         const float night_average = exp2(max(log_average, log_percentile));
         const float night_ratio = 0.19 / night_average;
         target = min(1.72 * pow(max(night_ratio, 1.72) / 1.72, 0.42), 128.0);
+        // Keep night tonemapping active even when the highlight guard lowers the gain.
+        night_target = smoothstep(2.0, 8.0, target);
         // Highlight guard (ADR 0063): the log average and 65th percentile ignore
         // a bright skyline that covers a minority of the meter samples, so a lit
         // city street adapted like a moonless field. Limit the gain so the 92nd
@@ -890,7 +909,7 @@ float4 vice_runtime_meter_fs(ToneMapVertexOut input) : SV_Target0 {
         const float highlight_limit = max(0.75 / max(highlight, 1.0e-5), 1.0);
         target = min(target, highlight_limit);
     }
-    if (tone_map_data.y < 0.5) return float4(target, average, 0.0, 1.0);
+    if (tone_map_data.y < 0.5) return float4(target, average, night_target, 1.0);
     const float previous = exposure_history.Load(int3(0,0,0)).x;
     const float speed = max(tone_map_data.w, 0.25);
     const float rate = (target < previous ? 3.2 : 1.2) * speed;
@@ -899,7 +918,8 @@ float4 vice_runtime_meter_fs(ToneMapVertexOut input) : SV_Target0 {
     const float adapted_luma = previous_luma > 0.0
         ? lerp(previous_luma, average, 1.0 - exp(-rate * tone_map_data.x))
         : average;
-    return float4(adapted, adapted_luma, 0.0, 1.0);
+    const float adapted_night = lerp(exposure_history.Load(int3(0,0,0)).z, night_target, 1.0 - exp(-rate * tone_map_data.x));
+    return float4(adapted, adapted_luma, adapted_night, 1.0);
 }
 float4 vice_runtime_tonemap_fs(ToneMapVertexOut input) : SV_Target0 {
     float3 color = scene_color.Sample(scene_sampler, input.uv).rgb;
@@ -928,12 +948,12 @@ float4 vice_runtime_tonemap_fs(ToneMapVertexOut input) : SV_Target0 {
     const float hdr_luma = dot(hdr, float3(0.2126, 0.7152, 0.0722));
     // Night factor from the adapted exposure. Daylight exposure never exceeds
     // 1.72, so night is exactly 0 and the daylight path is unchanged.
-    const float night = smoothstep(2.0, 8.0, exposure_state.x);
+    const float night = max(smoothstep(2.0, 8.0, exposure_state.x), saturate(exposure_state.z));
     // Mesopic scaling (ADR 0063): a lit street or skyline at night is seen with
     // cones and keeps its color. The eye's adaptation tells how dark the view
     // is: full rod vision only when the adapted gain is high (dark field), fading
     // to a small rod contribution when city lights hold the gain down.
-    scotopic *= lerp(0.15, 1.0, smoothstep(3.0, 24.0, exposure_state.x));
+    if (night > 0.0) scotopic *= lerp(1.0, lerp(0.15, 1.0, smoothstep(3.0, 24.0, exposure_state.x)), night);
     if (night > 0.0) {
         // Cone recovery: bright pixels are seen by cones, so the rod shift
         // fades out between exposed luminance 0.08 and 0.8.
@@ -1015,7 +1035,23 @@ float3 vice_filmic_tonemap_night(float3 color, float night) {
     const float highlight = clamp((luma - 0.65f) / 0.35f, 0.0f, 1.0f);
     // See the HLSL version (ADR 0063).
     const float desaturate = highlight * highlight * (3.0f - 2.0f * highlight) * 0.42f * (1.0f - night);
-    return clamp(luma + (mapped - luma) * (1.0f - desaturate), 0.0f, 1.0f);
+    float3 result = clamp(luma + (mapped - luma) * (1.0f - desaturate), 0.0f, 1.0f);
+    if (night > 0.0f) {
+        // Per-channel ACES washes bright colors toward white. At night map the
+        // brightest channel and scale all channels by the same ratio, and keep
+        // the brightest channel below 0.92 linear (ADR 0063).
+        const float peak = max(color.r, max(color.g, color.b));
+        if (peak > 0.1f) {
+            float mapped_peak = vice_aces_fitted(float3(peak, peak, peak)).r;
+            if (mapped_peak > 0.8f) {
+                const float excess = mapped_peak - 0.8f;
+                mapped_peak = 0.8f + 0.12f * excess / (excess + 0.12f);
+            }
+            const float3 preserved = max(color, float3(0.0f, 0.0f, 0.0f)) * (mapped_peak / peak);
+            result = mix(result, clamp(preserved, 0.0f, 1.0f), night * smoothstep(0.1f, 0.5f, peak));
+        }
+    }
+    return result;
 }
 float vice_linear_to_srgb_channel(float value) {
     value = clamp(value, 0.0, 1.0);
@@ -1093,15 +1129,17 @@ fragment float4 vice_runtime_meter_fs(
     // (2^7). At the 1e-5 meter floor the gain is about 86, so night stays
     // low-key and emissive windows do not blow out.
     float target = clamp(key_ratio, 0.62f, 1.72f);
+    float night_target = 0.0f;
     if (key_ratio > 1.72f) {
         const float night_average = exp2(max(log_average, log_percentile));
         const float night_ratio = 0.19f / night_average;
         target = min(1.72f * pow(max(night_ratio, 1.72f) / 1.72f, 0.42f), 128.0f);
+        night_target = smoothstep(2.0f, 8.0f, target);
         // Highlight guard (ADR 0063). See the HLSL version.
         const float highlight_limit = max(0.75f / max(highlight, 1.0e-5f), 1.0f);
         target = min(target, highlight_limit);
     }
-    if (frame.tone_map_data.y < 0.5f) return float4(target, average, 0.0f, 1.0f);
+    if (frame.tone_map_data.y < 0.5f) return float4(target, average, night_target, 1.0f);
     const float previous = exposure_history.read(uint2(0)).x;
     const float speed = max(frame.tone_map_data.w, 0.25f);
     const float rate = (target < previous ? 3.2f : 1.2f) * speed;
@@ -1110,7 +1148,8 @@ fragment float4 vice_runtime_meter_fs(
     const float adapted_luma = previous_luma > 0.0f
         ? mix(previous_luma, average, 1.0f - exp(-rate * frame.tone_map_data.x))
         : average;
-    return float4(adapted, adapted_luma, 0.0f, 1.0f);
+    const float adapted_night = mix(exposure_history.read(uint2(0)).z, night_target, 1.0f - exp(-rate * frame.tone_map_data.x));
+    return float4(adapted, adapted_luma, adapted_night, 1.0f);
 }
 fragment float4 vice_runtime_tonemap_fs(
     ToneMapVertexOut input [[stage_in]],
@@ -1140,9 +1179,9 @@ fragment float4 vice_runtime_tonemap_fs(
     const float hdr_luma = dot(hdr, float3(0.2126f, 0.7152f, 0.0722f));
     // Night factor from the adapted exposure. Daylight exposure never exceeds
     // 1.72, so night is exactly 0 and the daylight path is unchanged.
-    const float night = smoothstep(2.0f, 8.0f, exposure_state.x);
+    const float night = max(smoothstep(2.0f, 8.0f, exposure_state.x), clamp(exposure_state.z, 0.0f, 1.0f));
     // Mesopic scaling (ADR 0063). See the HLSL version.
-    scotopic *= mix(0.15f, 1.0f, smoothstep(3.0f, 24.0f, exposure_state.x));
+    if (night > 0.0f) scotopic *= mix(1.0f, mix(0.15f, 1.0f, smoothstep(3.0f, 24.0f, exposure_state.x)), night);
     if (night > 0.0f) {
         // Cone recovery: bright pixels are seen by cones, so the rod shift
         // fades out between exposed luminance 0.08 and 0.8.

@@ -194,6 +194,31 @@ TOOLS: list[dict[str, Any]] = [
         },
     },
     {
+        "name": "vice_env_bloom",
+        "description": "Enable or disable bloom in gameplay captures to isolate highlight sources. Does not change time or weather.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "session": {"type": "string"},
+                "enabled": {"type": "boolean"},
+            },
+            "required": ["session", "enabled"],
+        },
+    },
+    {
+        "name": "vice_env_ibl_scale",
+        "description": "Scale sky image-based lighting and sky specular on surfaces (0 disables it, 1 is normal, max 16), or auto=true to restore 1. Does not change time or weather.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "session": {"type": "string"},
+                "scale": {"type": "number", "minimum": 0, "maximum": 16},
+                "auto": {"type": "boolean"},
+            },
+            "required": ["session"],
+        },
+    },
+    {
         "name": "vice_env_reset",
         "description": "Reset all environment debug overrides back to simulation defaults.",
         "inputSchema": {
@@ -308,6 +333,15 @@ def build_cli_args(tool_name: str, args: dict[str, Any]) -> list[str]:
         if args.get("auto"):
             return base + ["camera", "auto"]
         return base + ["camera", str(args["yaw"]), str(args["pitch"])]
+    if tool_name == "vice_env_bloom":
+        enabled = args.get("enabled")
+        if not isinstance(enabled, bool):
+            raise ValueError("vice_env_bloom requires enabled true or false")
+        return base + ["bloom", "on" if enabled else "off"]
+    if tool_name == "vice_env_ibl_scale":
+        if args.get("auto"):
+            return base + ["ibl-scale", "auto"]
+        return base + ["ibl-scale", str(args["scale"])]
     if tool_name == "vice_env_weather_cycle":
         return base + ["weather-cycle", str(args["period_seconds"])]
     if tool_name == "vice_env_weather_sim":

@@ -75,5 +75,15 @@ class ViceMcpServerTests(unittest.TestCase):
         )
 
 
+    def test_bloom_and_ibl_scale(self) -> None:
+        self.assertEqual(server.build_cli_args("vice_env_bloom", {"session": "/tmp/s", "enabled": False}),
+                         ["runtime", "env", "/tmp/s", "bloom", "off"])
+        self.assertEqual(server.build_cli_args("vice_env_bloom", {"session": "/tmp/s", "enabled": True}),
+                         ["runtime", "env", "/tmp/s", "bloom", "on"])
+        self.assertEqual(server.build_cli_args("vice_env_ibl_scale", {"session": "/tmp/s", "scale": 0}),
+                         ["runtime", "env", "/tmp/s", "ibl-scale", "0"])
+        self.assertEqual(server.build_cli_args("vice_env_ibl_scale", {"session": "/tmp/s", "auto": True}),
+                         ["runtime", "env", "/tmp/s", "ibl-scale", "auto"])
+
 if __name__ == "__main__":
     unittest.main()
