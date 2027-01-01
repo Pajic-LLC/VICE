@@ -357,7 +357,7 @@ int run() {
     });
     require(output != nullptr, "contrast target allocates");
 
-    const auto render_case = [&](const char* label, world::World& world) {
+    const auto render_case = [&](const char* label, world::World& world, const runtime::RuntimeLightingView lighting = runtime::RuntimeLightingView::beauty) {
         runtime::RuntimeSceneRenderer renderer;
         std::string diagnostics;
         require(renderer.initialize(*device, render::TextureFormat::bgra8_unorm, root, &diagnostics), diagnostics);
@@ -373,6 +373,7 @@ int run() {
         require(debug.set_sun_override(60.0F, 180.0F), "sun 60 elevation azimuth 180");
         require(debug.set_weather_preset(runtime::RuntimeWeatherPreset::clear), "clear weather");
         renderer.set_environment_debug(&debug);
+        renderer.set_lighting_view(lighting);
         for (int frame = 0; frame < 4; ++frame) {
             require(renderer.render_offscreen(world, *output, runtime::RenderResolution::native,
                 {0.0F, 0.0F, 0.0F, 1.0F}, &diagnostics), diagnostics);
@@ -422,6 +423,18 @@ int run() {
             << " shadow_blue=" << r.shadow_blue << " lit_blue=" << r.lit_blue
             << " cascades=" << r.cascades << '\n';
         require(shadow.n > 50U, "shadow footprint projects into the frame");
+        if (point_lights == 0) {
+            using LV = runtime::RuntimeLightingView;
+            const std::pair<const char*, LV> views[] = {{"visibility", LV::directional_visibility}, {"direct_diffuse", LV::direct_diffuse},
+                {"diffuse_environment", LV::diffuse_environment}, {"indirect", LV::indirect_diffuse}, {"ao", LV::ambient_occlusion}};
+            for (const auto& [name, lv] : views) {
+                const auto dbg = render_case((std::string(label) + " " + name).c_str(), *with_box, lv);
+                const auto in_shadow = sample_ground(dbg, vp, -0.5F, 0.5F, -1.55F, -1.0F);
+                const auto lit = sample_ground(dbg, vp, 2.5F, 3.5F, -1.55F, -1.0F);
+                std::cerr << label << " debug " << name << " shadow_region=" << in_shadow.lum << " lit_region=" << lit.lum
+                    << " shadow_blue=" << in_shadow.blue << " lit_blue=" << lit.blue << '\n';
+            }
+        }
         return r;
     };
 
