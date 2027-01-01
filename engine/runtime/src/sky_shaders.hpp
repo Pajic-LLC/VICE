@@ -32,9 +32,11 @@ struct SkyConstants {
     float night_environment[4]{};
     // xyz: geodesic lightning direction, w: transient flash intensity.
     float storm_flash[4]{};
+    // x: polarizer axis angle in camera plane, y: filter strength [0,1].
+    float polarization_parameters[4]{};
 };
 
-static_assert(sizeof(SkyConstants) == 304U);
+static_assert(sizeof(SkyConstants) == 320U);
 static_assert(offsetof(SkyConstants, camera_forward_tan_half_fov) == 0U);
 static_assert(offsetof(SkyConstants, camera_right_aspect) == 16U);
 static_assert(offsetof(SkyConstants, camera_up_rayleigh) == 32U);
@@ -54,6 +56,7 @@ static_assert(offsetof(SkyConstants, cloud_planet_center) == 240U);
 static_assert(offsetof(SkyConstants, cloud_planet_parameters) == 256U);
 static_assert(offsetof(SkyConstants, night_environment) == 272U);
 static_assert(offsetof(SkyConstants, storm_flash) == 288U);
+static_assert(offsetof(SkyConstants, polarization_parameters) == 304U);
 
 inline constexpr render::ShaderBindingKey sky_constants_binding{
     .register_class = render::ShaderRegisterClass::constant_buffer,
@@ -148,6 +151,8 @@ cbuffer SkyFrame : register(b0, space0) {
     float4 night_environment;
     // xyz: geodesic lightning direction, w: transient flash intensity.
     float4 storm_flash;
+    // x: polarizer axis angle in camera plane, y: filter strength [0,1].
+    float4 polarization_parameters;
 };
 Texture2D<float4> sky_panorama : register(t0, space0);
 Texture2D<float4> cloud_volume_texture : register(t1, space0);
@@ -449,8 +454,21 @@ float3 vice_sky_radiance(float3 view_direction) {
     const float3 beta_rayleigh = float3(0.0058, 0.0135, 0.0331) * rayleigh_strength;
     const float3 beta_mie = float3(0.021, 0.021, 0.021) * mie_strength;
     const float3 extinction = exp(-(beta_rayleigh + beta_mie) * air_mass * 1.35);
+    const float polarizer_strength = saturate(polarization_parameters.y);
+    const float polarization_fraction = (1.0 - mu * mu) /
+        max(1.0 + mu * mu, 1.0e-5);
+    const float3 polarization_axis = normalize(cross(sun_direction, view_direction) +
+        float3(1.0e-6, 0.0, 0.0));
+    const float polarization_angle = atan2(
+        dot(polarization_axis, camera_up_rayleigh.xyz),
+        dot(polarization_axis, camera_right_aspect.xyz)
+    );
+    const float polarization_delta = polarization_angle - polarization_parameters.x;
+    const float polarization_transmission = 1.0 - polarizer_strength *
+        polarization_fraction * pow(sin(polarization_delta), 2.0);
     const float3 phase_scatter =
-        beta_rayleigh * rayleigh_phase + beta_mie * mie_phase;
+        beta_rayleigh * rayleigh_phase * polarization_transmission +
+        beta_mie * mie_phase;
     const float atmosphere_density = saturate(background_parameters.z);
     const float horizon_dip_sine = max(background_parameters.w, 0.0);
     const float solar_horizon_visibility = smoothstep(
@@ -503,8 +521,10 @@ float3 vice_sky_radiance(float3 view_direction) {
                 2.0 * mie_g_lut * mu_lut, 0.0001);
             const float mie_phase_lut = ((1.0 - mie_g_lut * mie_g_lut) / (4.0 * VICE_PI)) /
                 pow(mie_denominator_lut, 1.5);
-            const float3 single_scattering = (beta_rayleigh * rayleigh_phase_lut +
-                beta_mie * mie_phase_lut) / max(extinction, float3(1.0e-8, 1.0e-8, 1.0e-8));
+            const float3 single_scattering = (
+                beta_rayleigh * rayleigh_phase_lut * polarization_transmission +
+                beta_mie * mie_phase_lut
+            ) / max(extinction, float3(1.0e-8, 1.0e-8, 1.0e-8));
             const float solar_visibility = smoothstep(-0.06, 0.025, dot(sun_direction, local_up));
             const float3 multiple = vice_sky_atmosphere_lut_sample(
                 atmosphere_multiscatter_lut, camera_altitude, dot(sun_direction, camera_up));
@@ -640,6 +660,7 @@ struct SkyFrame {
     float4 cloud_planet_parameters;
     float4 night_environment;
     float4 storm_flash;
+    float4 polarization_parameters;
 };
 
 struct SkyVertexOut {
@@ -941,7 +962,21 @@ float3 vice_sky_radiance(float3 view_direction, constant SkyFrame& frame,
     const float3 beta_rayleigh = float3(0.0058f, 0.0135f, 0.0331f) * rayleigh_strength;
     const float3 beta_mie = float3(0.021f) * mie_strength;
     const float3 extinction = exp(-(beta_rayleigh + beta_mie) * air_mass * 1.35f);
-    const float3 phase_scatter = beta_rayleigh * rayleigh_phase + beta_mie * mie_phase;
+    const float polarizer_strength = clamp(frame.polarization_parameters.y, 0.0f, 1.0f);
+    const float polarization_fraction = (1.0f - mu * mu) /
+        max(1.0f + mu * mu, 1.0e-5f);
+    const float3 polarization_axis = normalize(cross(sun_direction, view_direction) +
+        float3(1.0e-6f, 0.0f, 0.0f));
+    const float polarization_angle = atan2(
+        dot(polarization_axis, frame.camera_up_rayleigh.xyz),
+        dot(polarization_axis, frame.camera_right_aspect.xyz)
+    );
+    const float polarization_delta = polarization_angle - frame.polarization_parameters.x;
+    const float polarization_transmission = 1.0f - polarizer_strength *
+        polarization_fraction * pow(sin(polarization_delta), 2.0f);
+    const float3 phase_scatter =
+        beta_rayleigh * rayleigh_phase * polarization_transmission +
+        beta_mie * mie_phase;
     const float atmosphere_density = clamp(frame.background_parameters.z, 0.0f, 1.0f);
     const float horizon_dip_sine = max(frame.background_parameters.w, 0.0f);
     const float solar_horizon_visibility = smoothstep(
@@ -994,8 +1029,10 @@ float3 vice_sky_radiance(float3 view_direction, constant SkyFrame& frame,
                 2.0f * mie_g_lut * mu_lut, 0.0001f);
             const float mie_phase_lut = ((1.0f - mie_g_lut * mie_g_lut) / (4.0f * VICE_PI)) /
                 pow(mie_denominator_lut, 1.5f);
-            const float3 single_scattering = (beta_rayleigh * rayleigh_phase_lut +
-                beta_mie * mie_phase_lut) / max(extinction, float3(1.0e-8f));
+            const float3 single_scattering = (
+                beta_rayleigh * rayleigh_phase_lut * polarization_transmission +
+                beta_mie * mie_phase_lut
+            ) / max(extinction, float3(1.0e-8f));
             const float solar_visibility = smoothstep(-0.06f, 0.025f, dot(sun_direction, local_up));
             const float3 multiple = vice_sky_atmosphere_lut_sample(
                 atmosphere_multiscatter_lut, camera_altitude, dot(sun_direction, camera_up));
