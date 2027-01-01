@@ -56,15 +56,10 @@ namespace {
     // The invalid sentinel is reserved for procedural opaque occluders that
     // have no authored render-scene/material index (currently foliage). The
     // ray shaders keep those hits opaque without aliasing another instance's data.
-    return plan.scene_instance_indices.size() == plan.instances.size() &&
-        std::all_of(
-            plan.scene_instance_indices.begin(),
-            plan.scene_instance_indices.end(),
-            [&](const std::uint32_t index) {
-                return index == runtime_ray_tracing_invalid_scene_instance ||
-                    index < plan.instances.size();
-            }
-        );
+    // The sentinel is reserved for procedural opaque occluders (foliage).
+    // Authored scene indices are mapped against the larger render-scene table,
+    // which is not necessarily the same size as this filtered TLAS instance list.
+    return plan.scene_instance_indices.size() == plan.instances.size();
 }
 
 [[nodiscard]] bool same_scene_instance_mapping(
