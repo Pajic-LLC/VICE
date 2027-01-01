@@ -765,6 +765,9 @@ RuntimeEnvironmentDebugEvaluation RuntimeEnvironmentDebugController::evaluate(
         .sun_elevation_degrees = sun_elev,
         .sun_azimuth_degrees = sun_azim,
         .sun_direction = eval.celestial.sun_direction,
+        .sun_distance_km = eval.celestial.sun_distance_km,
+        .sun_angular_radius_degrees =
+            eval.celestial.sun_angular_radius_radians * static_cast<float>(rad_to_deg),
         .moon_phase_override = active() && state_.moon_phase_override.has_value(),
         .moon_direction_override = active() && state_.moon_direction_override_enabled,
         .moon_phase = eval.celestial.moon_phase,
@@ -774,6 +777,10 @@ RuntimeEnvironmentDebugEvaluation RuntimeEnvironmentDebugController::evaluate(
         .moon_direct_intensity = eval.moonlight.direct_intensity,
         .moon_ambient_intensity = eval.moonlight.ambient_intensity,
         .moon_direction = eval.celestial.moon_direction,
+        .moon_distance_km = eval.celestial.moon_distance_km,
+        .geocentric_moon_distance_km = eval.celestial.geocentric_moon_distance_km,
+        .moon_angular_radius_degrees =
+            eval.celestial.moon_angular_radius_radians * static_cast<float>(rad_to_deg),
         .weather_override = active() && state_.weather_override_enabled,
         .weather_cycle = active() && state_.weather_cycle_enabled,
         .weather_cycle_period_seconds = active() && state_.weather_cycle_enabled ? state_.weather_cycle_period_seconds : 0.0,
@@ -1295,6 +1302,8 @@ std::string serialize_environment_debug_snapshot_json(
         << ",\"sun\":{\"override\":" << (s.sun_override ? "true" : "false")
         << ",\"elev_deg\":" << std::setprecision(2) << s.sun_elevation_degrees
         << ",\"azim_deg\":" << s.sun_azimuth_degrees
+        << ",\"distance_km\":" << std::setprecision(1) << s.sun_distance_km
+        << ",\"angular_radius_deg\":" << std::setprecision(5) << s.sun_angular_radius_degrees
         << ",\"dir\":[" << std::setprecision(4) << s.sun_direction.x << "," << s.sun_direction.y << "," << s.sun_direction.z << "]}"
         << ",\"moon\":{\"phase_override\":" << (s.moon_phase_override ? "true" : "false")
         << ",\"dir_override\":" << (s.moon_direction_override ? "true" : "false")
@@ -1304,6 +1313,9 @@ std::string serialize_environment_debug_snapshot_json(
         << ",\"azim_deg\":" << s.moon_azimuth_degrees
         << ",\"direct\":" << std::setprecision(5) << s.moon_direct_intensity
         << ",\"ambient\":" << s.moon_ambient_intensity
+        << ",\"distance_km\":" << std::setprecision(2) << s.moon_distance_km
+        << ",\"geocentric_distance_km\":" << s.geocentric_moon_distance_km
+        << ",\"angular_radius_deg\":" << std::setprecision(5) << s.moon_angular_radius_degrees
         << ",\"dir\":[" << std::setprecision(4) << s.moon_direction.x << "," << s.moon_direction.y << "," << s.moon_direction.z << "]"
         << ",\"libration_lon_deg\":" << std::setprecision(3) << s.moon_libration_longitude_degrees
         << ",\"libration_lat_deg\":" << s.moon_libration_latitude_degrees
