@@ -34,6 +34,8 @@ struct RuntimeLunarTerrainFrameResult {
     std::string diagnostics;
 };
 
+[[nodiscard]] PlanetaryTerrainMaterial runtime_lunar_terrain_material() noexcept;
+
 // Procedural lunar elevation is deterministic and safe for worker-thread use.
 // Replace the build callback with a versioned LOLA DEM sampler when a real
 // lunar elevation asset is shipped with game content.
@@ -63,7 +65,7 @@ public:
     [[nodiscard]] RuntimeLunarTerrainFrameResult update_and_submit(
         RuntimeSceneRenderer& scene,
         const RuntimeLunarTerrainFrameInput& input,
-        PlanetaryTerrainMaterial material = {}
+        PlanetaryTerrainMaterial material = runtime_lunar_terrain_material()
     );
 
     void clear_scene(RuntimeSceneRenderer& scene) noexcept;
