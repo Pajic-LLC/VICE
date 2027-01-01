@@ -64,6 +64,39 @@ int main() {
     CHECK(a.surface.dominant_wave_period_s >= 2.0F &&
         a.surface.dominant_wave_period_s <= 18.0F);
     CHECK(a.surface.wave_direction_degrees == a.meteorology.wind_direction_deg);
+
+    // Persistent hydrology integrates only WorldClock deltas and is replayable
+    // when reset before a backward time seek.
+    RuntimeSurfaceStateIntegrator surface_integrator{};
+    RuntimeSurfaceEnvironmentFrame wet_surface{};
+    wet_surface.canopy_wetness = 0.8F;
+    wet_surface.snowfall_mm_h = 4.0F;
+    wet_surface.runoff_mm_h = 8.0F;
+    RuntimeWeatherSimState cold_wet = a.meteorology;
+    cold_wet.temperature_c = -8.0F;
+    cold_wet.relative_humidity = 0.9F;
+    cold_wet.surface_wetness = 0.8F;
+    cold_wet.weather.precipitation_mm_h = 4.0F;
+    advance_runtime_surface_state(surface_integrator, 0U, cold_wet, wet_surface);
+    advance_runtime_surface_state(
+        surface_integrator, 3'600ULL * 3ULL * 1'000'000ULL, cold_wet, wet_surface
+    );
+    CHECK(surface_integrator.initialized);
+    CHECK(wet_surface.soil_moisture > 0.25F);
+    CHECK(wet_surface.canopy_wetness > 0.7F);
+    CHECK(wet_surface.snow_water_equivalent_mm > 10.0F);
+    CHECK(wet_surface.snow_cover_potential > 0.0F);
+    CHECK(wet_surface.standing_water_mm > 20.0F);
+    CHECK(wet_surface.flood_potential > 0.0F);
+    const float replay_snow = wet_surface.snow_water_equivalent_mm;
+    advance_runtime_surface_state(
+        surface_integrator, 3'600ULL * 3ULL * 1'000'000ULL, cold_wet, wet_surface
+    );
+    CHECK(wet_surface.snow_water_equivalent_mm == replay_snow);
+    advance_runtime_surface_state(surface_integrator, 0U, cold_wet, wet_surface);
+    CHECK(wet_surface.snow_water_equivalent_mm == 0.0F);
+    CHECK(wet_surface.standing_water_mm == 0.0F);
+
     CHECK(a.storm.valid);
     CHECK(a.storm.convective_intensity >= 0.0F && a.storm.convective_intensity <= 1.0F);
     CHECK(a.storm.updraft_speed_m_s >= 0.0F);
