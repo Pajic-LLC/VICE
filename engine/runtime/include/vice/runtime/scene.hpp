@@ -180,6 +180,9 @@ struct RuntimeAtmosphereFrame {
     math::Vec3 moon_color{0.76F, 0.84F, 1.0F};
     float moon_direct_intensity = 0.0F;
     float moon_ambient_intensity = 0.0F;
+    // Additive artificial skyglow, separate from astronomical starlight and Moon.
+    math::Vec3 artificial_skyglow_color{1.0F, 0.82F, 0.62F};
+    float artificial_skyglow_zenith_nits = 0.0F;
     RuntimeAtmosphereSettings settings{};
 };
 
