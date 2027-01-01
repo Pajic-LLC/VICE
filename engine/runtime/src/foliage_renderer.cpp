@@ -1717,6 +1717,146 @@ struct BuiltFoliageInstancedBatch {
 
 } // namespace
 
+RuntimeFoliageRenderResult RuntimeFoliageRenderer::prepare_draw(
+    render::CommandList& commands,
+    const RuntimeRealityMatrixFrame& reality,
+    const RuntimeFoliageRenderDesc& desc
+) {
+    RuntimeFoliageRenderResult result;
+    const auto fail = [&](const std::string_view message) {
+        result.diagnostics = message;
+        return result;
+    };
+    if (!valid() || impl_->device == nullptr || impl_->cull_compute_pipeline == nullptr ||
+        impl_->finalize_compute_pipeline == nullptr || impl_->cull_constants == nullptr ||
+        impl_->finalize_constants == nullptr) {
+        return fail("Foliage GPU cull/indirect pipeline is not initialized.");
+    }
+    auto batch = build_instanced_batch(reality, desc, impl_->settings, false);
+    if (!batch) return fail(batch.diagnostics);
+    if (batch.instances.empty()) return fail("Foliage GPU preparation has no plant instances.");
+
+    const std::uint32_t slot = render::frame_upload_slot();
+    if (slot >= render::max_frames_in_flight || impl_->visible_vertices[slot] == nullptr ||
+        impl_->instance_data[slot] == nullptr || impl_->indices[slot] == nullptr ||
+        impl_->culled_instances[slot] == nullptr || impl_->lod_counts[slot] == nullptr ||
+        impl_->indirect_arguments[slot] == nullptr) {
+        return fail("Foliage GPU preparation slot is outside the frame-buffered resource ring.");
+    }
+
+    FoliageCullConstants cull{};
+    cull.camera_position[0] = desc.camera_position_world.x;
+    cull.camera_position[1] = desc.camera_position_world.y;
+    cull.camera_position[2] = desc.camera_position_world.z;
+    cull.camera_position[3] = 1.0F;
+    cull.lod_distances[0] = desc.lod_settings.high_detail_distance_m;
+    cull.lod_distances[1] = desc.lod_settings.medium_detail_distance_m;
+    cull.lod_distances[2] = desc.lod_settings.low_detail_distance_m;
+    cull.instance_count = static_cast<std::uint32_t>(batch.instances.size());
+    cull.maximum_instances = impl_->settings.maximum_instances;
+
+    FoliageFinalizeConstants finalize{};
+    finalize.maximum_instances = impl_->settings.maximum_instances;
+    for (std::size_t lod = 0U; lod < 3U; ++lod) {
+        finalize.batches[lod][0] = batch.draws[lod].index_count;
+        finalize.batches[lod][1] = batch.draws[lod].first_index;
+        finalize.batches[lod][2] = std::bit_cast<std::uint32_t>(batch.draws[lod].vertex_offset);
+        finalize.batches[lod][3] = batch.draws[lod].first_instance;
+    }
+    const std::array<std::uint32_t, 3U> zero_counts{};
+    const auto input_view = render::BufferViewDesc{
+        .offset = 0U,
+        .size = static_cast<std::uint64_t>(batch.instances.size()) * sizeof(FoliageGpuInstance),
+        .structure_stride = sizeof(FoliageGpuInstance),
+    };
+    const auto output_view = render::BufferViewDesc{
+        .offset = 0U,
+        .size = static_cast<std::uint64_t>(impl_->settings.maximum_instances) *
+            3U * sizeof(FoliageGpuInstance),
+        .structure_stride = sizeof(FoliageGpuInstance),
+    };
+    const auto counts_view = render::BufferViewDesc{
+        .offset = 0U,
+        .size = sizeof(zero_counts),
+        .structure_stride = sizeof(std::uint32_t),
+    };
+    const auto indirect_view = render::BufferViewDesc{
+        .offset = 0U,
+        .size = 3U * sizeof(render::IndexedIndirectDrawArguments),
+        .structure_stride = sizeof(std::uint32_t),
+    };
+    if (!impl_->visible_vertices[slot]->write(
+            0U, std::as_bytes(std::span<const FoliageGpuVertex>{batch.vertices})
+        ) ||
+        !impl_->instance_data[slot]->write(
+            0U, std::as_bytes(std::span<const FoliageGpuInstance>{batch.instances})
+        ) ||
+        !impl_->indices[slot]->write(
+            0U, std::as_bytes(std::span<const std::uint32_t>{batch.indices})
+        ) ||
+        !impl_->lod_counts[slot]->write(
+            0U, std::as_bytes(std::span<const std::uint32_t>{zero_counts})
+        ) ||
+        !impl_->cull_constants->write(
+            0U, std::as_bytes(std::span<const FoliageCullConstants>{&cull, 1U})
+        ) ||
+        !impl_->finalize_constants->write(
+            0U, std::as_bytes(std::span<const FoliageFinalizeConstants>{&finalize, 1U})
+        )) {
+        return fail("Could not upload foliage source mesh, instances or GPU LOD constants.");
+    }
+
+    const std::uint32_t cull_groups = (
+        static_cast<std::uint32_t>(batch.instances.size()) + 63U
+    ) / 64U;
+    if (!commands.set_compute_pipeline(*impl_->cull_compute_pipeline) ||
+        !commands.set_compute_constant_buffer(
+            foliage_cull_constants_binding, *impl_->cull_constants, 0U, sizeof(FoliageCullConstants)
+        ) ||
+        !commands.set_compute_storage_buffer(
+            foliage_cull_source_binding, *impl_->instance_data[slot], input_view
+        ) ||
+        !commands.set_compute_storage_buffer(
+            foliage_cull_output_binding, *impl_->culled_instances[slot], output_view
+        ) ||
+        !commands.set_compute_storage_buffer(
+            foliage_cull_counts_binding, *impl_->lod_counts[slot], counts_view
+        ) ||
+        !commands.dispatch(render::ComputeDispatchDesc{cull_groups, 1U, 1U})) {
+        return fail("Could not dispatch GPU foliage visibility/LOD compaction.");
+    }
+
+    if (!commands.set_compute_pipeline(*impl_->finalize_compute_pipeline) ||
+        !commands.set_compute_constant_buffer(
+            foliage_finalize_constants_binding,
+            *impl_->finalize_constants,
+            0U,
+            sizeof(FoliageFinalizeConstants)
+        ) ||
+        !commands.set_compute_storage_buffer(
+            foliage_finalize_counts_binding, *impl_->lod_counts[slot], counts_view
+        ) ||
+        !commands.set_compute_storage_buffer(
+            foliage_finalize_indirect_binding, *impl_->indirect_arguments[slot], indirect_view
+        ) ||
+        !commands.dispatch(render::ComputeDispatchDesc{1U, 1U, 1U})) {
+        return fail("Could not generate GPU foliage indexed-indirect arguments.");
+    }
+
+    for (std::size_t lod = 0U; lod < 3U; ++lod) {
+        impl_->prepared_index_counts[slot][lod] = batch.draws[lod].index_count;
+        impl_->prepared_first_indices[slot][lod] = batch.draws[lod].first_index;
+        impl_->prepared_vertex_offsets[slot][lod] = batch.draws[lod].vertex_offset;
+        impl_->prepared_vertex_counts[slot][lod] = batch.draws[lod].vertex_count;
+    }
+    impl_->prepared_instance_counts[slot] = static_cast<std::uint32_t>(batch.instances.size());
+    impl_->prepared[slot] = true;
+    result.plants = impl_->prepared_instance_counts[slot];
+    result.vertices = static_cast<std::uint32_t>(batch.vertices.size());
+    result.triangles = static_cast<std::uint32_t>(batch.indices.size() / 3U);
+    return result;
+}
+
 RuntimeFoliageRenderResult RuntimeFoliageRenderer::draw(
     render::CommandList& commands,
     const RuntimeRealityMatrixFrame& reality,
@@ -1731,14 +1871,18 @@ RuntimeFoliageRenderResult RuntimeFoliageRenderer::draw(
         impl_->frame_constants == nullptr) {
         return fail("Foliage renderer is not initialized.");
     }
-    auto batch = build_instanced_batch(reality, desc, impl_->settings);
-    if (!batch) return fail(batch.diagnostics);
-
     const std::uint32_t slot = render::frame_upload_slot();
-    if (slot >= render::max_frames_in_flight || impl_->visible_vertices[slot] == nullptr ||
-        impl_->instance_data[slot] == nullptr || impl_->indices[slot] == nullptr) {
-        return fail("Foliage upload slot is outside the frame-buffered resource ring.");
+    if (slot >= render::max_frames_in_flight || !impl_->prepared[slot] ||
+        impl_->culled_instances[slot] == nullptr || impl_->visible_vertices[slot] == nullptr ||
+        impl_->indices[slot] == nullptr || impl_->indirect_arguments[slot] == nullptr) {
+        return fail("Foliage draw requires a successful prepare_draw() for the active frame slot.");
     }
+    if (!reality.valid || !std::isfinite(reality.unix_seconds) ||
+        !finite_matrix(desc.clip_from_world) || !finite_vec3(desc.camera_position_world) ||
+        !valid_material(desc.material)) {
+        return fail("Invalid Reality Matrix frame or foliage HDR constants.");
+    }
+
     FoliageFrameConstants constants{};
     constants.clip_from_world = desc.clip_from_world;
     constants.base_color[0] = std::max(desc.material.base_color.x, 0.0F);
@@ -1763,16 +1907,7 @@ RuntimeFoliageRenderResult RuntimeFoliageRenderer::draw(
     constants.camera_position[2] = desc.camera_position_world.z;
     constants.camera_position[3] = 1.0F;
 
-    if (!impl_->visible_vertices[slot]->write(
-            0U, std::as_bytes(std::span<const FoliageGpuVertex>{batch.vertices})
-        ) ||
-        !impl_->instance_data[slot]->write(
-            0U, std::as_bytes(std::span<const FoliageGpuInstance>{batch.instances})
-        ) ||
-        !impl_->indices[slot]->write(
-            0U, std::as_bytes(std::span<const std::uint32_t>{batch.indices})
-        ) ||
-        !impl_->frame_constants->write(
+    if (!impl_->frame_constants->write(
             0U, std::as_bytes(std::span<const FoliageFrameConstants>{&constants, 1U})
         ) ||
         !commands.set_graphics_pipeline(*impl_->pipeline) ||
@@ -1780,22 +1915,28 @@ RuntimeFoliageRenderResult RuntimeFoliageRenderer::draw(
             foliage_frame_binding, *impl_->frame_constants, 0U, sizeof(FoliageFrameConstants)
         ) ||
         !commands.set_vertex_buffer_resolved(0U, *impl_->visible_vertices[slot]) ||
-        !commands.set_vertex_buffer_resolved(1U, *impl_->instance_data[slot]) ||
+        !commands.set_vertex_buffer_resolved(1U, *impl_->culled_instances[slot]) ||
         !commands.set_index_buffer_resolved(*impl_->indices[slot], render::IndexFormat::uint32)) {
-        return fail("Could not upload foliage mesh/instances/constants or bind the instanced HDR draw.");
+        impl_->prepared[slot] = false;
+        return fail("Could not bind foliage geometry and GPU-compacted instances for HDR draws.");
     }
 
-    for (const auto& draw : batch.draws) {
-        if (draw.instance_count == 0U) continue;
-        if (!commands.draw_indexed(
-                draw.index_count, draw.instance_count, draw.first_index,
-                draw.vertex_offset, draw.first_instance)) {
-            return fail("Could not encode a foliage LOD instanced draw.");
+    for (std::size_t lod = 0U; lod < 3U; ++lod) {
+        if (impl_->prepared_index_counts[slot][lod] == 0U) continue;
+        if (!commands.draw_indexed_indirect(
+                *impl_->indirect_arguments[slot],
+                static_cast<std::uint64_t>(lod) * sizeof(render::IndexedIndirectDrawArguments)
+            )) {
+            impl_->prepared[slot] = false;
+            return fail("Could not encode a GPU-generated foliage LOD indirect draw.");
         }
-        result.plants += draw.instance_count;
-        result.vertices += draw.vertex_count * draw.instance_count;
-        result.triangles += (draw.index_count / 3U) * draw.instance_count;
+        result.vertices += impl_->prepared_vertex_counts[slot][lod] *
+            impl_->settings.maximum_instances;
+        result.triangles +=
+            (impl_->prepared_index_counts[slot][lod] / 3U) * impl_->settings.maximum_instances;
     }
+    result.plants = impl_->prepared_instance_counts[slot];
+    impl_->prepared[slot] = false;
     return result;
 }
 
