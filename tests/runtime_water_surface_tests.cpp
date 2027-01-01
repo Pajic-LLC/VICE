@@ -64,6 +64,14 @@ int main() {
     CHECK(above_water.submerged_fraction == 0.0F);
     CHECK(above_water.buoyancy_force_newtons == 0.0F);
     CHECK(above_water.impulse_newton_seconds.y == 0.0F);
+    hull_state.linear_velocity_m_s = {4.0F, 0.0F, 0.0F};
+    const auto dry_moving_hull = evaluate_runtime_water_buoyancy(
+        hull_state, hull, buoyancy_settings, calm_frame, 0.0, 1.0F / 60.0F
+    );
+    CHECK(dry_moving_hull.valid);
+    CHECK(dry_moving_hull.impulse_newton_seconds.x == 0.0F);
+    CHECK(dry_moving_hull.impulse_newton_seconds.y == 0.0F);
+    hull_state.linear_velocity_m_s = {};
     hull_state.world_position.y = -0.5;
     hull_state.linear_velocity_m_s = {};
     const auto fully_submerged = evaluate_runtime_water_buoyancy(
