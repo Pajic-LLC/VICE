@@ -796,7 +796,7 @@ float3 vice_procedural_stars(float3 view_direction, constant SkyFrame& frame) {
 float vice_moon_ellipse(float2 selenographic, float2 centre, float2 radii) {
     float dlon = selenographic.x - centre.x;
     dlon = dlon - 360.0 * floor((dlon + 180.0) / 360.0);
-    dlon = dlon * cos(radians(selenographic.y));
+    dlon = dlon * cos(selenographic.y * 0.01745329252f);
     const float2 q = float2(dlon, selenographic.y - centre.y) / radii;
     return 1.0 - smoothstep(0.65, 1.15, length(q));
 }
@@ -856,8 +856,8 @@ float3 vice_moon_radiance(float3 view_direction, constant SkyFrame& frame) {
     const float3 sy = frame.moon_selenographic_y.xyz;
     const float3 sz = frame.moon_selenographic_z.xyz;
     const float2 selenographic = float2(
-        degrees(atan2(dot(surface_normal, sy), dot(surface_normal, sx))),
-        degrees(asin(clamp(dot(surface_normal, sz), -1.0f, 1.0f)))
+        atan2(dot(surface_normal, sy), dot(surface_normal, sx)) * 57.2957795f,
+        asin(clamp(dot(surface_normal, sz), -1.0f, 1.0f)) * 57.2957795f
     );
     const float albedo = vice_moon_albedo(selenographic);
 
