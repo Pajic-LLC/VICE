@@ -74,6 +74,8 @@ struct PlanetaryTerrainWeather {
     std::array<float, 4> sun_shadow_metadata{};
     std::array<float, 4> sun_shadow_quality_parameters{};
     std::array<float, 4> sky_irradiance{};
+    // x: soil moisture, y: canopy wetness, z: persistent snow cover, w: surface ice.
+    std::array<float, 4> surface_state_parameters{};
     std::array<render::Texture*, 4> sun_shadow_maps{};
     render::Texture* cloud_volume = nullptr;
 };
