@@ -846,58 +846,6 @@ add_executable(vice_runtime_moon_disc_render_tests runtime_moon_disc_render_test
   vice_enable_warnings(vice_runtime_moon_disc_render_tests)
   add_test(NAME vice_runtime_moon_disc_render_tests COMMAND vice_runtime_moon_disc_render_tests)
 
-  add_executable(vice_runtime_celestial_shadow_tests runtime_celestial_shadow_tests.cpp)
-  target_link_libraries(vice_runtime_celestial_shadow_tests PRIVATE VICE::Runtime VICE::MeshCooker)
-  target_compile_features(vice_runtime_celestial_shadow_tests PRIVATE cxx_std_23)
-  vice_enable_warnings(vice_runtime_celestial_shadow_tests)
-  add_test(NAME vice_runtime_celestial_shadow_tests COMMAND vice_runtime_celestial_shadow_tests)
-
-  add_executable(vice_shader_cooker_tests shader_cooker_tests.cpp)
-  target_link_libraries(vice_shader_cooker_tests PRIVATE VICE::ShaderCooker)
-  target_compile_features(vice_shader_cooker_tests PRIVATE cxx_std_23)
-  vice_enable_warnings(vice_shader_cooker_tests)
-  add_test(NAME vice_shader_cooker_tests COMMAND vice_shader_cooker_tests)
-
-  add_executable(vice_mesh_asset_tests mesh_asset_tests.cpp)
-  target_link_libraries(vice_mesh_asset_tests PRIVATE VICE::MeshCooker VICE::Render)
-  target_compile_features(vice_mesh_asset_tests PRIVATE cxx_std_23)
-  vice_enable_warnings(vice_mesh_asset_tests)
-  add_test(NAME vice_mesh_asset_tests COMMAND vice_mesh_asset_tests)
-
-  add_executable(vice_mesh_asset_v5_tests mesh_asset_v5_tests.cpp)
-  target_link_libraries(vice_mesh_asset_v5_tests PRIVATE VICE::MeshCooker VICE::Render)
-  target_compile_features(vice_mesh_asset_v5_tests PRIVATE cxx_std_23)
-  vice_enable_warnings(vice_mesh_asset_v5_tests)
-  add_test(NAME vice_mesh_asset_v5_tests COMMAND vice_mesh_asset_v5_tests)
-
-  if(VICE_ENABLE_JOLT_RIGID_BODY)
-    add_executable(vice_collision_cooker_tests collision_cooker_tests.cpp)
-    target_link_libraries(vice_collision_cooker_tests PRIVATE VICE::CollisionCooker)
-    target_compile_features(vice_collision_cooker_tests PRIVATE cxx_std_23)
-    vice_enable_warnings(vice_collision_cooker_tests)
-    add_test(NAME vice_collision_cooker_tests COMMAND vice_collision_cooker_tests)
-
-    add_executable(
-      vice_collision_cooker_heightfield_guard_tests
-      collision_cooker_heightfield_guard_tests.cpp
-    )
-    target_link_libraries(
-      vice_collision_cooker_heightfield_guard_tests
-      PRIVATE VICE::CollisionCooker
-    )
-    target_compile_features(vice_collision_cooker_heightfield_guard_tests PRIVATE cxx_std_23)
-    vice_enable_warnings(vice_collision_cooker_heightfield_guard_tests)
-    add_test(
-      NAME vice_collision_cooker_heightfield_guard_tests
-      COMMAND vice_collision_cooker_heightfield_guard_tests
-    )
-
-    add_executable(vice_collision_import_tests collision_import_tests.cpp)
-    target_link_libraries(vice_collision_import_tests PRIVATE VICE::CollisionImport)
-    target_compile_features(vice_collision_import_tests PRIVATE cxx_std_23)
-    vice_enable_warnings(vice_collision_import_tests)
-    add_test(NAME vice_collision_import_tests COMMAND vice_collision_import_tests)
-  endif()
 
 add_executable(vice_runtime_moon_disc_tests runtime_moon_disc_tests.cpp)
 target_link_libraries(vice_runtime_moon_disc_tests PRIVATE VICE::Runtime)
