@@ -1,0 +1,119 @@
+#pragma once
+
+#include <vice/math/math.hpp>
+#include <vice/render/rhi.hpp>
+#include <vice/runtime/vegetation_response.hpp>
+
+#include <cstdint>
+#include <memory>
+#include <span>
+#include <string>
+
+namespace vice::runtime {
+
+struct RuntimeFoliageVertex {
+    // Plant-local geometry; the root is at local (0, 0, 0), and local +Y is up.
+    math::Vec3 position{};
+    math::Vec3 normal{0.0F, 1.0F, 0.0F};
+    float uv[2]{};
+    // Linear optical thickness in [0, 1]; 0 is thin/transmissive, 1 is opaque.
+    float optical_thickness = 0.5F;
+};
+
+struct RuntimeFoliagePlantInstance {
+    math::Vec3 root_world{};
+    float heading_radians = 0.0F;
+    float scale = 1.0F;
+    float plant_height_m = 1.0F;
+
+    // Previous transform is used by temporal reprojection. When history is
+    // invalid the renderer deliberately substitutes the current transform.
+    math::Vec3 previous_root_world{};
+    float previous_heading_radians = 0.0F;
+    float previous_scale = 1.0F;
+
+    RuntimeVegetationSpeciesSettings species{};
+};
+
+struct RuntimeFoliageMaterial {
+    math::Vec3 base_color{0.13F, 0.36F, 0.075F};
+    math::Vec3 sun_direction_world{0.0F, 1.0F, 0.0F};
+    math::Vec3 sun_color{1.0F, 0.96F, 0.88F};
+    math::Vec3 sky_irradiance{0.22F, 0.25F, 0.28F};
+    float sun_intensity = 1.0F;
+    float roughness = 0.72F;
+};
+
+struct RuntimeFoliageRenderDesc {
+    std::span<const RuntimeFoliageVertex> vertices;
+    std::span<const std::uint32_t> indices;
+    std::span<const RuntimeFoliagePlantInstance> plants;
+    math::Mat4 clip_from_world = math::identity();
+    math::Mat4 previous_clip_from_world = math::identity();
+    math::Vec3 camera_position_world{};
+    RuntimeFoliageMaterial material{};
+};
+
+struct RuntimeFoliageRendererSettings {
+    std::uint32_t maximum_vertices = 131072U;
+    std::uint32_t maximum_indices = 393216U;
+};
+
+struct RuntimeFoliageRenderResult {
+    std::uint32_t plants = 0U;
+    std::uint32_t vertices = 0U;
+    std::uint32_t triangles = 0U;
+    std::string diagnostics;
+
+    [[nodiscard]] explicit operator bool() const noexcept {
+        return diagnostics.empty();
+    }
+};
+
+[[nodiscard]] render::VertexBufferLayoutDesc runtime_foliage_vertex_layout() noexcept;
+[[nodiscard]] render::VertexBufferLayoutDesc runtime_foliage_motion_vertex_layout() noexcept;
+
+// Indexed opaque, two-sided geometric foliage. Input meshes are expanded into a
+// frame-local stream so Reality Matrix wind, canopy wetness, frost and snow all
+// deform the visible vertices. No alpha-card fallback is used.
+class RuntimeFoliageRenderer final {
+public:
+    explicit RuntimeFoliageRenderer(RuntimeFoliageRendererSettings settings = {});
+    ~RuntimeFoliageRenderer();
+
+    RuntimeFoliageRenderer(const RuntimeFoliageRenderer&) = delete;
+    RuntimeFoliageRenderer& operator=(const RuntimeFoliageRenderer&) = delete;
+    RuntimeFoliageRenderer(RuntimeFoliageRenderer&&) noexcept;
+    RuntimeFoliageRenderer& operator=(RuntimeFoliageRenderer&&) noexcept;
+
+    [[nodiscard]] bool valid() const noexcept;
+    [[nodiscard]] bool initialize(
+        render::Device& device,
+        render::TextureFormat color_format,
+        std::string* diagnostics = nullptr
+    );
+
+    // Call inside the scene HDR pass. Mesh indices must describe triangles.
+    [[nodiscard]] RuntimeFoliageRenderResult draw(
+        render::CommandList& commands,
+        const RuntimeRealityMatrixFrame& reality,
+        const RuntimeFoliageRenderDesc& desc
+    );
+
+    // Call inside the motion-vector pass with the same geometry and instance
+    // ordering used for draw(). Previous transforms and previous weather are
+    // evaluated independently; invalid history emits zero motion.
+    [[nodiscard]] RuntimeFoliageRenderResult draw_motion_vectors(
+        render::CommandList& commands,
+        const RuntimeRealityMatrixFrame& current_reality,
+        const RuntimeRealityMatrixFrame& previous_reality,
+        const RuntimeFoliageRenderDesc& desc,
+        bool history_valid
+    );
+
+private:
+    class Impl;
+    std::unique_ptr<Impl> impl_;
+};
+
+} // namespace vice::runtime
