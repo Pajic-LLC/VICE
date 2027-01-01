@@ -492,6 +492,31 @@ int main() {
     assert(water_commands.constant_binds == 1U);
     assert(water_commands.constant_size == 160U);
 
-    std::cout << "planetary terrain HDR pipeline, camera-relative transforms and indexed draws passed\n";
+    runtime::RuntimeRealityMatrixFrame previous_water_reality = water_reality;
+    previous_water_reality.unix_seconds -= 0.25;
+    runtime::RuntimeWaterSurfaceRenderDesc previous_water_desc = water_desc;
+    previous_water_desc.camera_position.z = -0.25;
+    TestCommandList water_motion_commands;
+    const auto water_motion = water_renderer.draw_motion_vectors(
+        water_motion_commands,
+        water_reality,
+        previous_water_reality,
+        water_desc,
+        previous_water_desc,
+        true
+    );
+    assert(water_motion);
+    assert(water_motion.drawn);
+    assert(water_motion.vertices == 17U * 17U);
+    assert(water_motion.triangles == 16U * 16U * 2U);
+    assert(water_motion_commands.pipeline_binds == 1U);
+    assert(water_motion_commands.vertex_binds == 1U);
+    assert(water_motion_commands.index_binds == 1U);
+    assert(water_motion_commands.indexed_draws == 1U);
+    assert(water_motion_commands.last_index_count == 16U * 16U * 6U);
+    assert(water_motion_commands.constant_binds == 1U);
+    assert(water_motion_commands.constant_size == 128U);
+
+    std::cout << "planetary terrain, water HDR and temporal motion pipelines passed\n";
     return 0;
 }
