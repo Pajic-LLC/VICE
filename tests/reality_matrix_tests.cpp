@@ -128,6 +128,8 @@ int main() {
     CHECK(night.night_environment.artificial_skyglow_zenith_nits > 0.0F);
     CHECK(night.night_environment.artificial_ground_illuminance_lux > 0.0F);
     CHECK(night.night_environment.cloud_skyglow_amplification >= 1.0F);
+    CHECK(night.night_environment.estimated_bortle_class > 1.0F);
+    CHECK(night.night_environment.estimated_bortle_class <= 9.0F);
     CHECK(night.night_environment.skyglow_color_r > night.night_environment.skyglow_color_b);
 
     RuntimeRealityMatrixInput dark_input = night_input;
