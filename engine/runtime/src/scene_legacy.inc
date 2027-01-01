@@ -2630,6 +2630,7 @@ struct RuntimeSceneRenderer::State {
     std::unique_ptr<PlanetaryTerrainRenderer> planetary_terrain_renderer;
     std::unique_ptr<RuntimeWaterSurfaceRenderer> water_surface_renderer;
     std::optional<RuntimeWaterSurfaceRenderDesc> water_surface_desc;
+    std::optional<RuntimeWaterSurfaceRenderDesc> previous_water_surface_desc;
     std::unique_ptr<RuntimeFoliageRenderer> foliage_renderer;
     struct FoliageSubmission {
         std::vector<RuntimeFoliageVertex> vertices;
@@ -4293,7 +4294,10 @@ bool RuntimeSceneRenderer::set_water_surface(
 }
 
 void RuntimeSceneRenderer::clear_water_surface() noexcept {
-    if (state_ != nullptr) state_->water_surface_desc.reset();
+    if (state_ != nullptr) {
+        state_->water_surface_desc.reset();
+        state_->previous_water_surface_desc.reset();
+    }
 }
 
 bool RuntimeSceneRenderer::set_foliage(
