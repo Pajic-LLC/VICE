@@ -70,14 +70,43 @@ struct RuntimeSurfaceEnvironmentFrame {
     float vegetation_moisture = 0.35F;
     float vegetation_heat_stress = 0.0F;
     float snowfall_mm_h = 0.0F;
+    float snow_water_equivalent_mm = 0.0F;
     float snow_cover_potential = 0.0F;
     float surface_ice_potential = 0.0F;
     float runoff_mm_h = 0.0F;
+    float standing_water_mm = 0.0F;
     float flood_potential = 0.0F;
     float significant_wave_height_m = 0.0F;
     float dominant_wave_period_s = 0.0F;
     float wave_direction_degrees = 0.0F;
 };
+
+// Persistent deterministic surface state. Advance once for each published
+// WorldClock frame; call reset() before replaying from an earlier tick.
+struct RuntimeSurfaceStateIntegrator {
+    bool initialized = false;
+    std::uint64_t last_world_ticks = 0U;
+    float soil_moisture = 0.25F;
+    float canopy_wetness = 0.0F;
+    float snow_water_equivalent_mm = 0.0F;
+    float standing_water_mm = 0.0F;
+
+    void reset() noexcept {
+        initialized = false;
+        last_world_ticks = 0U;
+        soil_moisture = 0.25F;
+        canopy_wetness = 0.0F;
+        snow_water_equivalent_mm = 0.0F;
+        standing_water_mm = 0.0F;
+    }
+};
+
+void advance_runtime_surface_state(
+    RuntimeSurfaceStateIntegrator& integrator,
+    std::uint64_t world_ticks,
+    const RuntimeWeatherSimState& meteorology,
+    RuntimeSurfaceEnvironmentFrame& surface
+) noexcept;
 
 struct RuntimeRealityMatrixFrame {
     bool valid = false;
