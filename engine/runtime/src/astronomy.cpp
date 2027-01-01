@@ -192,6 +192,132 @@ struct EclipticPosition {
 
 } // namespace
 
+struct LunarPeriodicTerm {
+    int elongation = 0;
+    int solar_anomaly = 0;
+    int lunar_anomaly = 0;
+    int latitude_argument = 0;
+    double longitude_sine = 0.0;   // 1e-6 degrees
+    double distance_cosine = 0.0;  // 1e-3 km
+    double latitude_sine = 0.0;    // 1e-6 degrees
+};
+
+// Meeus, Astronomical Algorithms, 2nd ed., tables 47.A and 47.B.
+constexpr std::array<LunarPeriodicTerm, 60> lunar_longitude_terms{{
+        {0,0,1,0,6288774,-20905355,0}, {2,0,-1,0,1274027,-3699111,0}, {2,0,0,0,658314,-2955968,0}, {0,0,2,0,213618,-569925,0},
+        {0,1,0,0,-185116,48888,0}, {0,0,0,2,-114332,-3149,0}, {2,0,-2,0,58793,246158,0}, {2,-1,-1,0,57066,-152138,0},
+        {2,0,1,0,53322,-170733,0}, {2,-1,0,0,45758,-204586,0}, {0,1,-1,0,-40923,-129620,0}, {1,0,0,0,-34720,108743,0},
+        {0,1,1,0,-30383,104755,0}, {2,0,0,-2,15327,10321,0}, {0,0,1,2,-12528,0,0}, {0,0,1,-2,10980,79661,0},
+        {4,0,-1,0,10675,-34782,0}, {0,0,3,0,10034,-23210,0}, {4,0,-2,0,8548,-21636,0}, {2,1,-1,0,-7888,24208,0},
+        {2,1,0,0,-6766,30824,0}, {1,0,-1,0,-5163,-8379,0}, {1,1,0,0,4987,-16675,0}, {2,-1,1,0,4036,-12831,0},
+        {2,0,2,0,3994,-10445,0}, {4,0,0,0,3861,-11650,0}, {2,0,-3,0,3665,14403,0}, {0,1,-2,0,-2689,-7003,0},
+        {2,0,-1,2,-2602,0,0}, {2,-1,-2,0,2390,10056,0}, {1,0,1,0,-2348,6322,0}, {2,-2,0,0,2236,-9884,0},
+        {0,1,2,0,-2120,5751,0}, {0,2,0,0,-2069,0,0}, {2,-2,-1,0,2048,-4950,0}, {2,0,1,-2,-1773,4130,0},
+        {2,0,0,2,-1595,0,0}, {4,-1,-1,0,1215,-3958,0}, {0,0,2,2,-1110,0,0}, {3,0,-1,0,-892,3258,0},
+        {2,1,1,0,-810,2616,0}, {4,-1,-2,0,759,-1897,0}, {0,2,-1,0,-713,-2117,0}, {2,2,-1,0,-700,2354,0},
+        {2,1,-2,0,691,0,0}, {2,-1,0,-2,596,0,0}, {4,0,1,0,549,-1423,0}, {0,0,4,0,537,-1117,0},
+        {4,-1,0,0,520,-1571,0}, {1,0,-2,0,-487,-1739,0}, {2,1,0,-2,-399,0,0}, {0,0,2,-2,-381,-4421,0},
+        {1,1,1,0,351,0,0}, {3,0,-2,0,-340,0,0}, {4,0,-3,0,330,0,0}, {2,-1,2,0,327,0,0},
+        {0,2,1,0,-323,1165,0}, {1,1,-1,0,299,0,0}, {2,0,3,0,294,0,0}, {2,0,-1,-2,0,8752,0},
+}};
+constexpr std::array<LunarPeriodicTerm, 60> lunar_latitude_terms{{
+        {0,0,0,1,0,0,5128122}, {0,0,1,1,0,0,280602}, {0,0,1,-1,0,0,277693}, {2,0,0,-1,0,0,173237},
+        {2,0,-1,1,0,0,55413}, {2,0,-1,-1,0,0,46271}, {2,0,0,1,0,0,32573}, {0,0,2,1,0,0,17198},
+        {2,0,1,-1,0,0,9266}, {0,0,2,-1,0,0,8822}, {2,-1,0,-1,0,0,8216}, {2,0,-2,-1,0,0,4324},
+        {2,0,1,1,0,0,4200}, {2,1,0,-1,0,0,-3359}, {2,-1,-1,1,0,0,2463}, {2,-1,0,1,0,0,2211},
+        {2,-1,-1,-1,0,0,2065}, {0,1,-1,-1,0,0,-1870}, {4,0,-1,-1,0,0,1828}, {0,1,0,1,0,0,-1794},
+        {0,0,0,3,0,0,-1749}, {0,1,-1,1,0,0,-1565}, {1,0,0,1,0,0,-1491}, {0,1,1,1,0,0,-1475},
+        {0,1,1,-1,0,0,-1410}, {0,1,0,-1,0,0,-1344}, {1,0,0,-1,0,0,-1335}, {0,0,3,1,0,0,1107},
+        {4,0,0,-1,0,0,1021}, {4,0,-1,1,0,0,833}, {0,0,1,-3,0,0,777}, {4,0,-2,1,0,0,671},
+        {2,0,0,-3,0,0,607}, {2,0,2,-1,0,0,596}, {2,-1,1,-1,0,0,491}, {2,0,-2,1,0,0,-451},
+        {0,0,3,-1,0,0,439}, {2,0,2,1,0,0,422}, {2,0,-3,-1,0,0,421}, {2,1,-1,1,0,0,-366},
+        {2,1,0,1,0,0,-351}, {4,0,0,1,0,0,331}, {2,-1,1,1,0,0,315}, {2,-2,0,-1,0,0,302},
+        {0,0,1,3,0,0,-283}, {2,1,1,-1,0,0,-229}, {1,1,0,-1,0,0,223}, {1,1,0,1,0,0,223},
+        {0,1,-2,-1,0,0,-220}, {2,1,-1,-1,0,0,-220}, {1,0,1,1,0,0,-185}, {2,-1,-2,-1,0,0,181},
+        {0,1,2,1,0,0,-177}, {4,0,-2,-1,0,0,176}, {4,-1,-1,-1,0,0,166}, {1,0,1,-1,0,0,-164},
+        {4,0,1,-1,0,0,132}, {1,0,-1,-1,0,0,-119}, {4,-1,0,-1,0,0,115}, {2,-2,0,1,0,0,107},
+}};
+
+struct LunarDiscGeometry {
+    double longitude = 0.0;   // geocentric ecliptic longitude, radians
+    double latitude = 0.0;    // geocentric ecliptic latitude, radians
+    double node = 0.0;        // mean ascending node, radians
+    double libration_longitude = 0.0; // degrees
+    double libration_latitude = 0.0;  // degrees
+    Equatorial north_pole{};
+};
+
+[[nodiscard]] double signed_degrees(double value) noexcept {
+    value = wrap_degrees(value);
+    return value > 180.0 ? value - 360.0 : value;
+}
+
+[[nodiscard]] LunarDiscGeometry lunar_disc_geometry(const double days_from_j2000) noexcept {
+    const double t = days_from_j2000 / 36'525.0;
+    const double t2 = t * t;
+    const double t3 = t2 * t;
+    const double t4 = t3 * t;
+    const auto rad = [](const double degrees) { return wrap_degrees(degrees) * degrees_to_radians; };
+    const double mean_longitude = 218.3164477 + 481267.88123421 * t - 0.0015786 * t2 +
+        t3 / 538841.0 - t4 / 65194000.0;
+    const double elongation = rad(297.8501921 + 445267.1114034 * t - 0.0018819 * t2 +
+        t3 / 545868.0 - t4 / 113065000.0);
+    const double solar_anomaly = rad(357.5291092 + 35999.0502909 * t - 0.0001536 * t2 +
+        t3 / 24490000.0);
+    const double lunar_anomaly = rad(134.9633964 + 477198.8675055 * t + 0.0087414 * t2 +
+        t3 / 69699.0 - t4 / 14712000.0);
+    const double latitude_argument = rad(93.2720950 + 483202.0175233 * t - 0.0036539 * t2 -
+        t3 / 3526000.0 + t4 / 863310000.0);
+    const double node_degrees = 125.04452 - 1934.136261 * t + 0.0020708 * t2 + t3 / 450000.0;
+    const double a1 = rad(119.75 + 131.849 * t);
+    const double a2 = rad(53.09 + 479264.290 * t);
+    const double a3 = rad(313.45 + 481266.484 * t);
+    const double eccentricity = 1.0 - 0.002516 * t - 0.0000074 * t2;
+    const double mean_longitude_radians = rad(mean_longitude);
+
+    const auto argument = [&](const LunarPeriodicTerm& term) {
+        return term.elongation * elongation + term.solar_anomaly * solar_anomaly +
+            term.lunar_anomaly * lunar_anomaly + term.latitude_argument * latitude_argument;
+    };
+    const auto eccentricity_power = [&](const LunarPeriodicTerm& term) {
+        const int power = std::abs(term.solar_anomaly);
+        return power == 0 ? 1.0 : std::pow(eccentricity, static_cast<double>(power));
+    };
+    double sum_longitude = 0.0;
+    for (const LunarPeriodicTerm& term : lunar_longitude_terms) {
+        sum_longitude += term.longitude_sine * std::sin(argument(term)) * eccentricity_power(term);
+    }
+    double sum_latitude = 0.0;
+    for (const LunarPeriodicTerm& term : lunar_latitude_terms) {
+        sum_latitude += term.latitude_sine * std::sin(argument(term)) * eccentricity_power(term);
+    }
+    sum_longitude += 3958.0 * std::sin(a1) + 1962.0 * std::sin(mean_longitude_radians - latitude_argument) +
+        318.0 * std::sin(a2);
+    sum_latitude += -2235.0 * std::sin(mean_longitude_radians) + 382.0 * std::sin(a3) +
+        175.0 * std::sin(a1 - latitude_argument) + 175.0 * std::sin(a1 + latitude_argument) +
+        127.0 * std::sin(mean_longitude_radians - lunar_anomaly) -
+        115.0 * std::sin(mean_longitude_radians + lunar_anomaly);
+
+    LunarDiscGeometry geometry;
+    geometry.longitude = wrap_radians((mean_longitude + sum_longitude / 1.0e6) * degrees_to_radians);
+    geometry.latitude = (sum_latitude / 1.0e6) * degrees_to_radians;
+    geometry.node = wrap_radians(node_degrees * degrees_to_radians);
+
+    // Optical libration (Meeus ch. 53). Physical libration (~0.02 deg) is omitted.
+    constexpr double inclination = 1.54242 * degrees_to_radians;
+    const double w = geometry.longitude - geometry.node;
+    const double b = geometry.latitude;
+    const double a = std::atan2(
+        std::sin(w) * std::cos(b) * std::cos(inclination) - std::sin(b) * std::sin(inclination),
+        std::cos(w) * std::cos(b)
+    ) / degrees_to_radians;
+    geometry.libration_longitude = signed_degrees(a - latitude_argument / degrees_to_radians);
+    geometry.libration_latitude = std::asin(std::clamp(
+        -std::sin(w) * std::cos(b) * std::sin(inclination) - std::sin(b) * std::cos(inclination),
+        -1.0, 1.0)) / degrees_to_radians;
+    return geometry;
+}
+
 bool runtime_astronomy_settings_valid(const RuntimeAstronomySettings& settings) noexcept {
     return std::isfinite(settings.epoch_unix_seconds) && std::abs(settings.epoch_unix_seconds) <= 1.0e13 &&
         std::isfinite(settings.observer_latitude_degrees) &&
@@ -269,6 +395,43 @@ RuntimeCelestialFrame evaluate_runtime_celestial_frame(
     frame.moon_angular_radius_radians = static_cast<float>(std::asin(std::clamp(
         moon_radius_km / std::max(moon_distance_km, moon_radius_km), 0.0, 1.0
     )));
+
+    {
+        // Physical lunar disc orientation (ADR 0064).
+        const LunarDiscGeometry disc = lunar_disc_geometry(days);
+        frame.moon_libration_longitude_degrees = static_cast<float>(disc.libration_longitude);
+        frame.moon_libration_latitude_degrees = static_cast<float>(disc.libration_latitude);
+        frame.moon_ecliptic_longitude_radians = static_cast<float>(disc.longitude);
+        frame.moon_ecliptic_latitude_radians = static_cast<float>(disc.latitude);
+        frame.sun_ecliptic_longitude_radians = static_cast<float>(sun_ecliptic.longitude);
+        // The lunar north pole lies 90 degrees from the ascending node of the
+        // orbit, at ecliptic latitude 90 - I (Cassini's laws, I = 1.54242 deg).
+        constexpr double lunar_inclination = 1.54242 * degrees_to_radians;
+        const double pole_longitude = disc.node + 0.5 * pi;
+        const double pole_latitude = 0.5 * pi - lunar_inclination;
+        {
+            const auto eq = [&](const double lon, const double lat) {
+                const double x = std::cos(lon) * std::cos(lat);
+                const double y = std::sin(lon) * std::cos(lat) * std::cos(obliquity) -
+                    std::sin(lat) * std::sin(obliquity);
+                const double z = std::sin(lon) * std::cos(lat) * std::sin(obliquity) +
+                    std::sin(lat) * std::cos(obliquity);
+                return std::pair<double, double>{std::atan2(y, x), std::asin(std::clamp(z, -1.0, 1.0))};
+            };
+            const auto [ram, dem] = eq(disc.longitude, disc.latitude);
+            const auto [rap, dep] = eq(pole_longitude, pole_latitude);
+            const double axis = std::atan2(
+                std::cos(dep) * std::sin(rap - ram),
+                std::sin(dep) * std::cos(dem) - std::cos(dep) * std::sin(dem) * std::cos(rap - ram)
+            );
+            frame.moon_axis_position_angle_degrees = static_cast<float>(wrap_degrees(axis / degrees_to_radians));
+        }
+        frame.moon_north_pole_direction = horizontal_direction(
+            to_equatorial(pole_longitude, pole_latitude, obliquity),
+            latitude,
+            local_sidereal
+        );
+    }
 
     const double sidereal_sine = std::sin(local_sidereal);
     const double sidereal_cosine = std::cos(local_sidereal);
@@ -367,6 +530,100 @@ RuntimeMoonlightFrame evaluate_runtime_moonlight(
     frame.ambient_intensity = (starlight_ambient + full_moon_ambient * phase_brightness * horizon_fade) * safe_sky_ambient;
     frame.active = frame.direct_intensity > 1.0e-5F;
     return frame;
+}
+
+RuntimeMoonDiscFrame evaluate_runtime_moon_disc(
+    const RuntimeCelestialFrame& celestial
+) noexcept {
+    RuntimeMoonDiscFrame out;
+    out.libration_longitude_degrees = celestial.moon_libration_longitude_degrees;
+    out.libration_latitude_degrees = celestial.moon_libration_latitude_degrees;
+
+    const auto unit = [](const math::Vec3 v, const math::Vec3 fallback) {
+        const double length = std::sqrt(
+            static_cast<double>(v.x) * v.x + static_cast<double>(v.y) * v.y + static_cast<double>(v.z) * v.z);
+        if (!std::isfinite(length) || length < 1.0e-9) return fallback;
+        return math::Vec3{static_cast<float>(v.x / length), static_cast<float>(v.y / length),
+            static_cast<float>(v.z / length)};
+    };
+    const auto cross = [](const math::Vec3 a, const math::Vec3 b) {
+        return math::Vec3{a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x};
+    };
+    const auto dot = [](const math::Vec3 a, const math::Vec3 b) {
+        return static_cast<double>(a.x) * b.x + static_cast<double>(a.y) * b.y + static_cast<double>(a.z) * b.z;
+    };
+    const auto minus_projection = [&](const math::Vec3 v, const math::Vec3 axis) {
+        const double d = dot(v, axis);
+        return math::Vec3{static_cast<float>(v.x - d * axis.x), static_cast<float>(v.y - d * axis.y),
+            static_cast<float>(v.z - d * axis.z)};
+    };
+
+    const math::Vec3 moon = unit(celestial.moon_direction, math::Vec3{0.0F, 1.0F, 0.0F});
+    // North celestial pole in the local tangent frame: elevation = latitude, due north.
+    const math::Vec3 ncp{0.0F, celestial.sin_latitude, -celestial.cos_latitude};
+    math::Vec3 north = unit(minus_projection(ncp, moon), math::Vec3{0.0F, 0.0F, 0.0F});
+    if (dot(north, north) < 0.5) {
+        // Moon at the celestial pole: fall back to the local zenith direction.
+        north = unit(minus_projection(math::Vec3{0.0F, 1.0F, 0.0F}, moon), math::Vec3{0.0F, 0.0F, -1.0F});
+    }
+    // Position angle grows from north toward east; east = north x moon for a
+    // direction pointing at the observer's sky.
+    const math::Vec3 east = unit(cross(north, moon), math::Vec3{1.0F, 0.0F, 0.0F});
+    out.disc_north = north;
+    out.disc_east = east;
+
+    // Bright limb and axis position angles (Meeus ch. 48 and 53), measured from
+    // the north celestial pole toward east. Computed from the Meeus geocentric
+    // ecliptic positions, which are accurate to arcminutes, rather than the
+    // low-precision rendered moon direction.
+    {
+        constexpr double obliquity = 23.439291 * degrees_to_radians;
+        const auto equatorial = [&](const double lon, const double lat) {
+            const double x = std::cos(lon) * std::cos(lat);
+            const double y = std::sin(lon) * std::cos(lat) * std::cos(obliquity) -
+                std::sin(lat) * std::sin(obliquity);
+            const double z = std::sin(lon) * std::cos(lat) * std::sin(obliquity) +
+                std::sin(lat) * std::cos(obliquity);
+            return std::pair<double, double>{std::atan2(y, x), std::asin(std::clamp(z, -1.0, 1.0))};
+        };
+        const double lm = celestial.moon_ecliptic_longitude_radians;
+        const double bm = celestial.moon_ecliptic_latitude_radians;
+        const auto [ram, dem] = equatorial(lm, bm);
+        const auto [ras, des] = equatorial(celestial.sun_ecliptic_longitude_radians, 0.0);
+        const double chi = std::atan2(
+            std::cos(des) * std::sin(ras - ram),
+            std::sin(des) * std::cos(dem) - std::cos(des) * std::sin(dem) * std::cos(ras - ram)
+        );
+        out.bright_limb_position_angle_degrees = static_cast<float>(wrap_degrees(chi / degrees_to_radians));
+
+        out.axis_position_angle_degrees = celestial.moon_axis_position_angle_degrees;
+    }
+    const math::Vec3 pole = unit(celestial.moon_north_pole_direction, ncp);
+
+    // Earthshine: the Earth seen from the Moon shows the complementary phase.
+    const double illumination = std::isfinite(celestial.moon_illumination)
+        ? std::clamp(static_cast<double>(celestial.moon_illumination), 0.0, 1.0) : 0.5;
+    out.earthshine_factor = static_cast<float>(1.0 - illumination);
+
+    // Selenographic basis. The sub-Earth point (libration) lies along the
+    // direction from the Moon toward the observer, -moon.
+    const math::Vec3 observer{-moon.x, -moon.y, -moon.z};
+    const math::Vec3 z_axis = pole;
+    const math::Vec3 p = unit(minus_projection(observer, z_axis), east);
+    const math::Vec3 q = cross(z_axis, p);
+    const double l = static_cast<double>(celestial.moon_libration_longitude_degrees) * degrees_to_radians;
+    const double cl = std::cos(l);
+    const double sl = std::sin(l);
+    out.selenographic_z = z_axis;
+    out.selenographic_x = math::Vec3{
+        static_cast<float>(cl * p.x - sl * q.x),
+        static_cast<float>(cl * p.y - sl * q.y),
+        static_cast<float>(cl * p.z - sl * q.z)};
+    out.selenographic_y = math::Vec3{
+        static_cast<float>(sl * p.x + cl * q.x),
+        static_cast<float>(sl * p.y + cl * q.y),
+        static_cast<float>(sl * p.z + cl * q.z)};
+    return out;
 }
 
 } // namespace vice::runtime

@@ -6805,6 +6805,20 @@ bool RuntimeSceneRenderer::render_legacy(
     sky_constants.cloud_planet_parameters[0] = state_->weather_planet.spherical ? 1.0F : 0.0F;
     sky_constants.cloud_planet_parameters[1] = weather_frame.state.turbidity;
     sky_constants.cloud_planet_parameters[2] = atmosphere_gpu.lut_enabled ? 1.0F : 0.0F;
+    {
+        // Physical lunar disc basis and earthshine (ADR 0064).
+        const RuntimeMoonDiscFrame moon_disc = evaluate_runtime_moon_disc(celestial);
+        sky_constants.moon_selenographic_x[0] = moon_disc.selenographic_x.x;
+        sky_constants.moon_selenographic_x[1] = moon_disc.selenographic_x.y;
+        sky_constants.moon_selenographic_x[2] = moon_disc.selenographic_x.z;
+        sky_constants.moon_selenographic_x[3] = moon_disc.earthshine_factor;
+        sky_constants.moon_selenographic_y[0] = moon_disc.selenographic_y.x;
+        sky_constants.moon_selenographic_y[1] = moon_disc.selenographic_y.y;
+        sky_constants.moon_selenographic_y[2] = moon_disc.selenographic_y.z;
+        sky_constants.moon_selenographic_z[0] = moon_disc.selenographic_z.x;
+        sky_constants.moon_selenographic_z[1] = moon_disc.selenographic_z.y;
+        sky_constants.moon_selenographic_z[2] = moon_disc.selenographic_z.z;
+    }
     if (!state_->sky_constants->write(0U, std::as_bytes(std::span{&sky_constants, 1}))) {
         set_diagnostics(diagnostics, "VICE Runtime could not update sky/atmosphere constants.");
         return false;

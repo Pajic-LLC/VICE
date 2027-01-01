@@ -41,6 +41,43 @@ struct RuntimeCelestialFrame {
     float sin_local_sidereal = 0.0F;
     float cos_local_sidereal = 1.0F;
     double julian_day = 2'460'000.0;
+
+    // Physical lunar disc (ADR 0064).
+    // Optical libration of the Moon in selenographic longitude and latitude
+    // (Meeus, Astronomical Algorithms, ch. 53). Positive longitude exposes the
+    // Mare Crisium limb, positive latitude the north pole.
+    float moon_libration_longitude_degrees = 0.0F;
+    float moon_libration_latitude_degrees = 0.0F;
+    // Direction of the Moon's north pole of rotation in the local tangent frame.
+    math::Vec3 moon_north_pole_direction{0.0F, 0.0F, -1.0F};
+    // Geocentric ecliptic coordinates of the Moon and Sun (radians), used for
+    // the position angle of the bright limb.
+    float moon_ecliptic_longitude_radians = 0.0F;
+    float moon_ecliptic_latitude_radians = 0.0F;
+    float sun_ecliptic_longitude_radians = 0.0F;
+    // Position angle of the Moon's axis of rotation (celestial north toward east).
+    float moon_axis_position_angle_degrees = 0.0F;
+};
+
+// Apparent orientation of the lunar disc for an observer.
+struct RuntimeMoonDiscFrame {
+    float libration_longitude_degrees = 0.0F;
+    float libration_latitude_degrees = 0.0F;
+    // Position angle of the midpoint of the bright limb, degrees from the
+    // north celestial pole toward east (Meeus ch. 48).
+    float bright_limb_position_angle_degrees = 0.0F;
+    // Position angle of the Moon's rotation axis, same convention.
+    float axis_position_angle_degrees = 0.0F;
+    // Illuminated fraction of the Earth as seen from the Moon, 1 at new moon.
+    float earthshine_factor = 1.0F;
+    // Disc basis in the local tangent frame. disc_east points toward increasing
+    // position angle (celestial east); disc_north toward the north celestial pole.
+    math::Vec3 disc_east{1.0F, 0.0F, 0.0F};
+    math::Vec3 disc_north{0.0F, 0.0F, -1.0F};
+    // Selenographic basis: prime-meridian equator point, +90 deg east point, north pole.
+    math::Vec3 selenographic_x{1.0F, 0.0F, 0.0F};
+    math::Vec3 selenographic_y{0.0F, 1.0F, 0.0F};
+    math::Vec3 selenographic_z{0.0F, 0.0F, 1.0F};
 };
 
 // Physically plausible moonlight lighting inputs derived from celestial state
@@ -83,6 +120,12 @@ struct RuntimeMoonlightFrame {
     float horizon_dip_radians = 0.0F,
     float direct_transmittance = 1.0F,
     float sky_ambient_factor = 1.0F
+) noexcept;
+
+// Orientation of the lunar disc from the celestial frame. Uses the frame's
+// current sun and moon directions, so debug direction overrides are respected.
+[[nodiscard]] RuntimeMoonDiscFrame evaluate_runtime_moon_disc(
+    const RuntimeCelestialFrame& celestial
 ) noexcept;
 
 } // namespace vice::runtime
