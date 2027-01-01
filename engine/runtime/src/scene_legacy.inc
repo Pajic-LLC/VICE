@@ -4889,6 +4889,7 @@ bool RuntimeSceneRenderer::render_legacy(
     reality_input.clock = world.world_clock();
     reality_input.astronomy = state_->astronomy_settings;
     reality_input.weather = state_->weather_sim_settings;
+    reality_input.quality = state_->visual_quality.tier;
     reality_input.atmosphere.planet_radius_m = static_cast<float>(
         state_->astronomy_settings.planetary_radius_m
     );
