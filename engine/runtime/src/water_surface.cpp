@@ -121,12 +121,14 @@ RuntimeWaterSurfaceSample evaluate_runtime_water_surface(
         height += amplitude * sine;
         dh_dx += amplitude * wave_number * dir_x * cosine;
         dh_dz += amplitude * wave_number * dir_z * cosine;
-        velocity_x += current_x + qa * omega * dir_x * sine;
-        velocity_z += current_z + qa * omega * dir_z * sine;
+        velocity_x += qa * omega * dir_x * sine;
+        velocity_z += qa * omega * dir_z * sine;
         velocity_y -= amplitude * omega * cosine;
         total_steepness += wave_number * amplitude;
     }
 
+    velocity_x += current_x;
+    velocity_z += current_z;
     const double normal_length = std::sqrt(
         dh_dx * dh_dx + 1.0 + dh_dz * dh_dz
     );
