@@ -20,7 +20,7 @@ The frame is evaluated from one `WorldClock` snapshot and explicit astronomy, we
 - an atmosphere profile whose aerosol turbidity responds to that same meteorological sample;
 - a derived surface response for soil/canopy moisture, vegetation moisture and heat stress, snowfall/ice potential, runoff/flood potential and wind-wave height/period/direction, plus a WorldClock-driven persistent integrator for soil moisture, canopy wetness, snow water equivalent and standing water;
 - a storm frame with developing/mature/dissipating classification, convective updrafts, downdrafts, outflow, deterministic lightning strike positions/timing, flash intensity and distance-delayed thunder;
-- a night-environment frame that samples geographically anchored artificial-light source inputs, computes distance falloff, local illuminance, skyglow tint and cloud-amplified night skyglow while keeping astronomical sky and moonlight separate;
+- a night-environment frame that samples geographically anchored artificial-light source inputs, computes distance falloff, local illuminance, skyglow tint, an estimated Bortle brightness class and cloud-amplified night skyglow while keeping astronomical sky and moonlight separate; the star limiting magnitude and Milky Way contrast respond to the same skyglow;
 - observer geometric horizon dip and moonlight attenuated by the shared weather state;
 - a quality plan that changes sampling budgets without changing simulation truth.
 
