@@ -49,13 +49,13 @@ int main() {
     if (!foliage_renderer.initialize(
             *device, vice::render::TextureFormat::rgba16_float, &diagnostics
         )) {
-        std::cerr << "Foliage Metal shader/pipeline initialization failed: " << diagnostics << '\\n';
+        std::cerr << "Foliage Metal shader/pipeline initialization failed: " << diagnostics << '\n';
         return 1;
     }
     if (!foliage_renderer.valid()) {
-        std::cerr << "Foliage renderer is not valid after Metal initialization\\n";
+        std::cerr << "Foliage renderer is not valid after Metal initialization\n";
         return 1;
     }
-    std::cout << "Planetary terrain, water and foliage Metal shaders compiled; HDR, depth and motion pipelines created\\n";
+    std::cout << "Planetary terrain, water and foliage Metal shaders compiled; HDR, depth and motion pipelines created\n";
     return 0;
 }
