@@ -184,7 +184,16 @@ public:
         std::string* diagnostics = nullptr
     );
 
-    // Call inside the scene HDR pass. Mesh indices must describe triangles.
+    // Encode GPU distance/LOD classification and indirect arguments while no
+    // render pass is active. Call immediately before the opaque HDR pass.
+    [[nodiscard]] RuntimeFoliageRenderResult prepare_draw(
+        render::CommandList& commands,
+        const RuntimeRealityMatrixFrame& reality,
+        const RuntimeFoliageRenderDesc& desc
+    );
+
+    // Call inside the scene HDR pass after prepare_draw(). Mesh indices must
+    // describe triangles.
     [[nodiscard]] RuntimeFoliageRenderResult draw(
         render::CommandList& commands,
         const RuntimeRealityMatrixFrame& reality,
