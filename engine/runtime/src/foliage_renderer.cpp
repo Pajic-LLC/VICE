@@ -1662,13 +1662,14 @@ struct BuiltFoliageInstancedBatch {
             !runtime_vegetation_species_settings_valid(plant.species)) {
             return fail("Foliage instance contains an invalid transform or species profile.");
         }
-        const float dx = plant.root_world.x - desc.camera_position_world.x;
-        const float dy = plant.root_world.y - desc.camera_position_world.y;
-        const float dz = plant.root_world.z - desc.camera_position_world.z;
-        const float distance = std::sqrt(dx * dx + dy * dy + dz * dz);
-        const RuntimeFoliageLod lod = cpu_lod_selection
-            ? select_runtime_foliage_lod(distance, desc.lod_settings)
-            : RuntimeFoliageLod::high_detail;
+        RuntimeFoliageLod lod = RuntimeFoliageLod::high_detail;
+        if (cpu_lod_selection) {
+            const float dx = plant.root_world.x - desc.camera_position_world.x;
+            const float dy = plant.root_world.y - desc.camera_position_world.y;
+            const float dz = plant.root_world.z - desc.camera_position_world.z;
+            const float distance = std::sqrt(dx * dx + dy * dy + dz * dz);
+            lod = select_runtime_foliage_lod(distance, desc.lod_settings);
+        }
         if (cpu_lod_selection && lod == RuntimeFoliageLod::culled) continue;
         const std::size_t lod_index = static_cast<std::size_t>(lod);
         const RuntimeVegetationResponse response =
