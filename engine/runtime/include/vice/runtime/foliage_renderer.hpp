@@ -128,6 +128,24 @@ struct RuntimeFoliageRendererSettings {
     std::uint32_t maximum_instances = 65536U;
 };
 
+struct RuntimeFoliageRayTracingGeometry {
+    // Camera-relative, already-deformed position stream for the TLAS BLAS.
+    std::vector<math::Vec3> positions;
+    std::vector<std::uint32_t> indices;
+    std::uint64_t source_fingerprint = 0U;
+    std::string diagnostics;
+
+    [[nodiscard]] explicit operator bool() const noexcept {
+        return diagnostics.empty();
+    }
+};
+
+[[nodiscard]] RuntimeFoliageRayTracingGeometry build_runtime_foliage_ray_tracing_geometry(
+    const RuntimeRealityMatrixFrame& reality,
+    const RuntimeFoliageRenderDesc& desc,
+    RuntimeFoliageRendererSettings settings = {}
+);
+
 struct RuntimeFoliageRenderResult {
     std::uint32_t plants = 0U;
     std::uint32_t vertices = 0U;
