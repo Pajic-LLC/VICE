@@ -412,7 +412,7 @@ RuntimeRealityMatrixFrame evaluate_runtime_reality_matrix(
     // aerosol extinction responds to the same meteorological turbidity.
     frame.atmosphere = atmosphere;
     frame.atmosphere.turbidity = std::clamp(
-        atmosphere.turbidity * (0.75F + 1.5F * frame.weather.haze),
+        atmosphere.turbidity * (1.0F + 1.25F * frame.weather.haze),
         0.05F,
         16.0F
     );
