@@ -30,10 +30,15 @@ int main() {
         {-1.0F, 0.0F, 0.0F},
         0.0, 0.0, identity
     );
-    CHECK(std::abs(lunar_orientation.x) < 1.0e-5);
-    CHECK(std::abs(lunar_orientation.y) < 1.0e-5);
-    CHECK(std::abs(lunar_orientation.z) < 1.0e-5);
-    CHECK(std::abs(lunar_orientation.w - 1.0) < 1.0e-5);
+    CHECK(lunar_orientation.has_value());
+    CHECK(std::abs(lunar_orientation->x) < 1.0e-5);
+    CHECK(std::abs(lunar_orientation->y) < 1.0e-5);
+    CHECK(std::abs(lunar_orientation->z) < 1.0e-5);
+    CHECK(std::abs(lunar_orientation->w - 1.0) < 1.0e-5);
+    CHECK(!runtime_lunar_body_orientation_to_global(
+        {0.0F, 0.0F, 0.0F}, {0.0F, 0.0F, 0.0F}, {0.0F, 0.0F, 0.0F},
+        0.0, 0.0, identity
+    ).has_value());
 
     const double serenitatis = runtime_lunar_terrain_elevation_m(28.0, 17.0);
     const double highlands = runtime_lunar_terrain_elevation_m(-45.0, 130.0);
