@@ -172,6 +172,15 @@ public:
         const RuntimeFoliageRenderDesc& desc
     );
 
+    // Call while an rgba16_float surface-guide pass is active. Writes
+    // front-facing octahedral world normals with the same deformation and LOD.
+    [[nodiscard]] RuntimeFoliageRenderResult draw_surface_guide(
+        render::CommandList& commands,
+        const RuntimeRealityMatrixFrame& reality,
+        const RuntimeFoliageRenderDesc& desc,
+        math::Mat4 clip_from_world
+    );
+
     // Call inside a depth-only directional-shadow pass. Each simultaneous view
     // owns a distinct frame constant buffer; indices 0-3 are cascades and
     // indices 4-15 are available to point-light cube faces.
