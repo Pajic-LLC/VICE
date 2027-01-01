@@ -60,7 +60,9 @@ int main() {
         const auto candidate = evaluate_runtime_storm_frame(
             time, latitude, longitude, storm, seed
         );
-        if (candidate.lightning_event_id != 0U && candidate.flash_active) {
+        const double bucket_phase = std::fmod(time, 300.0);
+        if (candidate.lightning_event_id != 0U && candidate.flash_active &&
+            bucket_phase + candidate.thunder_delay_seconds + 1.0 < 300.0) {
             strike_sample_time = time;
             strike = candidate;
             break;
@@ -68,6 +70,7 @@ int main() {
     }
     CHECK(strike.lightning_event_id != 0U);
     CHECK(strike.flash_active);
+    CHECK(strike.event_age_seconds >= 0.0F && strike.event_age_seconds <= 0.22F);
     CHECK(strike.flash_intensity > 0.0F);
     CHECK(strike.strike_distance_m >= 0.0F);
     CHECK(std::isfinite(strike.strike_bearing_radians));
