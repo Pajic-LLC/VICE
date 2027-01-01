@@ -84,10 +84,8 @@ int main() {
     RuntimeRealityMatrixFrame foliage_frame{};
     foliage_frame.valid = true;
     foliage_frame.meteorology.temperature_c = -3.0F;
-    foliage_frame.meteorology.weather.layers[0].coverage = 1.0F;
-    foliage_frame.meteorology.weather.layers[0].density = 1.0F;
-    foliage_frame.meteorology.weather.layers[0].wind_x_m_s = 12.0F;
-    foliage_frame.meteorology.weather.layers[0].wind_z_m_s = 5.0F;
+    foliage_frame.meteorology.wind_speed_m_s = 13.0F;
+    foliage_frame.meteorology.wind_direction_deg = 22.0F;
     foliage_frame.surface.vegetation_moisture = 0.72F;
     foliage_frame.surface.vegetation_heat_stress = 0.15F;
     foliage_frame.surface.canopy_wetness = 0.8F;
