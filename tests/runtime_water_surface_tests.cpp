@@ -13,6 +13,10 @@ int main() {
     const RuntimeWaterSurfaceSettings settings{};
     const auto flat = evaluate_runtime_water_surface(calm, settings, 120.0, -80.0, 42.0);
     CHECK(flat.height_m == 0.0F);
+    calm.astronomical_tide_height_m = 0.4F;
+    const auto tidal = evaluate_runtime_water_surface(calm, settings, 120.0, -80.0, 42.0);
+    CHECK(std::abs(tidal.height_m - 0.4F) < 1.0e-6F);
+    calm.astronomical_tide_height_m = 0.0F;
     CHECK(flat.normal_x == 0.0F && flat.normal_y == 1.0F && flat.normal_z == 0.0F);
 
     RuntimeSurfaceEnvironmentFrame sea{};
