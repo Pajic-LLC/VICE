@@ -364,6 +364,52 @@ fragment float4 vice_foliage_fs(
     return float4(max(leaf, float3(0.0f)), 1.0f);
 }
 
+float vice_foliage_sign_not_zero(float value) {
+    return value >= 0.0 ? 1.0 : -1.0;
+}
+float2 vice_foliage_oct_encode(float3 normal) {
+    normal /= max(abs(normal.x) + abs(normal.y) + abs(normal.z), 1.0e-6);
+    float2 encoded = normal.xy;
+    if (normal.z < 0.0) {
+        encoded = (1.0 - abs(encoded.yx)) *
+            float2(vice_foliage_sign_not_zero(encoded.x), vice_foliage_sign_not_zero(encoded.y));
+    }
+    return encoded * 0.5 + 0.5;
+}
+float4 vice_foliage_guide_fs(
+    FoliageVertexOut input,
+    bool front_face : SV_IsFrontFace
+) : SV_Target0 {
+    float3 normal = vice_foliage_safe_normalize(
+        front_face ? input.world_normal : -input.world_normal,
+        float3(0.0, 1.0, 0.0)
+    );
+    return float4(vice_foliage_oct_encode(normal), 0.0, 1.0);
+}
+
+
+float vice_foliage_sign_not_zero(float value) {
+    return value >= 0.0f ? 1.0f : -1.0f;
+}
+float2 vice_foliage_oct_encode(float3 normal) {
+    normal /= max(abs(normal.x) + abs(normal.y) + abs(normal.z), 1.0e-6f);
+    float2 encoded = normal.xy;
+    if (normal.z < 0.0f) {
+        encoded = (1.0f - abs(encoded.yx)) *
+            float2(vice_foliage_sign_not_zero(encoded.x), vice_foliage_sign_not_zero(encoded.y));
+    }
+    return encoded * 0.5f + 0.5f;
+}
+fragment float4 vice_foliage_guide_fs(
+    FoliageVertexOut input [[stage_in]],
+    bool front_facing [[front_facing]]
+) {
+    const float3 normal = vice_foliage_safe_normalize(
+        front_facing ? input.world_normal : -input.world_normal,
+        float3(0.0f, 1.0f, 0.0f)
+    );
+    return float4(vice_foliage_oct_encode(normal), 0.0f, 1.0f);
+}
 struct FoliageMotionFrame {
     float4x4 current_clip_from_world;
     float4x4 previous_clip_from_world;
@@ -874,10 +920,12 @@ public:
     render::Device* device = nullptr;
     std::unique_ptr<render::ShaderModule> vertex_shader;
     std::unique_ptr<render::ShaderModule> fragment_shader;
+    std::unique_ptr<render::ShaderModule> guide_fragment_shader;
     std::unique_ptr<render::ShaderModule> motion_vertex_shader;
     std::unique_ptr<render::ShaderModule> motion_fragment_shader;
     std::unique_ptr<render::GraphicsPipeline> pipeline;
     std::unique_ptr<render::GraphicsPipeline> shadow_pipeline;
+    std::unique_ptr<render::GraphicsPipeline> guide_pipeline;
     std::unique_ptr<render::GraphicsPipeline> motion_pipeline;
     std::array<std::unique_ptr<render::Buffer>, render::max_frames_in_flight> visible_vertices{};
     std::array<std::unique_ptr<render::Buffer>, render::max_frames_in_flight> instance_data{};
@@ -888,6 +936,7 @@ public:
     std::array<std::unique_ptr<render::Buffer>, render::max_frames_in_flight> shadow_indices{};
     std::array<std::unique_ptr<render::Buffer>, runtime_foliage_shadow_view_count> shadow_frame_constants{};
     std::unique_ptr<render::Buffer> frame_constants;
+    std::unique_ptr<render::Buffer> guide_frame_constants;
     std::unique_ptr<render::Buffer> motion_constants;
 };
 
@@ -940,6 +989,9 @@ bool RuntimeFoliageRenderer::initialize(
     fragment_desc.entry_point = "vice_foliage_fs";
     fragment_desc.debug_name = "VICE Reality Matrix foliage fragment";
 
+    render::ShaderModuleDesc guide_fragment_desc = fragment_desc;
+    guide_fragment_desc.entry_point = "vice_foliage_guide_fs";
+    guide_fragment_desc.debug_name = "VICE foliage diffuse GI normal guide";
     render::ShaderModuleDesc motion_vertex_desc = vertex_desc;
     motion_vertex_desc.resources = foliage_motion_shader_resources;
     motion_vertex_desc.entry_point = "vice_foliage_motion_vs";
@@ -952,9 +1004,11 @@ bool RuntimeFoliageRenderer::initialize(
 
     auto vertex_shader = device.create_shader_module(vertex_desc);
     auto fragment_shader = device.create_shader_module(fragment_desc);
+    auto guide_fragment_shader = device.create_shader_module(guide_fragment_desc);
     auto motion_vertex_shader = device.create_shader_module(motion_vertex_desc);
     auto motion_fragment_shader = device.create_shader_module(motion_fragment_desc);
     if (vertex_shader == nullptr || fragment_shader == nullptr ||
+        guide_fragment_shader == nullptr ||
         motion_vertex_shader == nullptr || motion_fragment_shader == nullptr ||
         vertex_shader->stage() != render::ShaderStage::vertex ||
         fragment_shader->stage() != render::ShaderStage::fragment ||
@@ -993,6 +1047,16 @@ bool RuntimeFoliageRenderer::initialize(
     auto shadow_pipeline = device.create_graphics_pipeline(shadow_pipeline_desc);
     if (shadow_pipeline == nullptr) {
         return fail("Could not create the foliage depth-only shadow pipeline.");
+    }
+    render::GraphicsPipelineDesc guide_pipeline_desc = pipeline_desc;
+    guide_pipeline_desc.fragment_shader = guide_fragment_shader.get();
+    guide_pipeline_desc.color_format = render::TextureFormat::rgba16_float;
+    guide_pipeline_desc.depth.write_enabled = false;
+    guide_pipeline_desc.depth.compare = render::CompareOp::less_equal;
+    guide_pipeline_desc.debug_name = "VICE foliage diffuse-GI normal guide pipeline";
+    auto guide_pipeline = device.create_graphics_pipeline(guide_pipeline_desc);
+    if (guide_pipeline == nullptr) {
+        return fail("Could not create the foliage normal-guide pipeline.");
     }
 
     const auto motion_layout = runtime_foliage_motion_vertex_layout();
@@ -1076,6 +1140,9 @@ bool RuntimeFoliageRenderer::initialize(
     auto frame_constants = render::create_frame_buffered_uniform(
         device, sizeof(FoliageFrameConstants), "VICE foliage frame constants"
     );
+    auto guide_frame_constants = render::create_frame_buffered_uniform(
+        device, sizeof(FoliageFrameConstants), "VICE foliage guide frame constants"
+    );
     auto motion_constants = render::create_frame_buffered_uniform(
         device, sizeof(FoliageMotionConstants), "VICE foliage motion constants"
     );
@@ -1089,20 +1156,24 @@ bool RuntimeFoliageRenderer::initialize(
             return fail("Could not allocate frame-buffered foliage shadow constants.");
         }
     }
-    if (frame_constants == nullptr || motion_constants == nullptr) {
+    if (frame_constants == nullptr || guide_frame_constants == nullptr ||
+        motion_constants == nullptr) {
         return fail("Could not allocate frame-buffered foliage constants.");
     }
 
     impl_->device = &device;
     impl_->vertex_shader = std::move(vertex_shader);
     impl_->fragment_shader = std::move(fragment_shader);
+    impl_->guide_fragment_shader = std::move(guide_fragment_shader);
     impl_->motion_vertex_shader = std::move(motion_vertex_shader);
     impl_->motion_fragment_shader = std::move(motion_fragment_shader);
     impl_->pipeline = std::move(pipeline);
     impl_->shadow_pipeline = std::move(shadow_pipeline);
+    impl_->guide_pipeline = std::move(guide_pipeline);
     impl_->motion_pipeline = std::move(motion_pipeline);
     impl_->shadow_frame_constants = std::move(shadow_frame_constants);
     impl_->frame_constants = std::move(frame_constants);
+    impl_->guide_frame_constants = std::move(guide_frame_constants);
     impl_->motion_constants = std::move(motion_constants);
     if (diagnostics != nullptr) diagnostics->clear();
     return true;
@@ -1363,6 +1434,69 @@ RuntimeFoliageRenderResult RuntimeFoliageRenderer::draw(
                 draw.index_count, draw.instance_count, draw.first_index,
                 draw.vertex_offset, draw.first_instance)) {
             return fail("Could not encode a foliage LOD instanced draw.");
+        }
+        result.plants += draw.instance_count;
+        result.vertices += draw.vertex_count * draw.instance_count;
+        result.triangles += (draw.index_count / 3U) * draw.instance_count;
+    }
+    return result;
+}
+
+RuntimeFoliageRenderResult RuntimeFoliageRenderer::draw_surface_guide(
+    render::CommandList& commands,
+    const RuntimeRealityMatrixFrame& reality,
+    const RuntimeFoliageRenderDesc& desc,
+    const math::Mat4 clip_from_world
+) {
+    RuntimeFoliageRenderResult result;
+    const auto fail = [&](const std::string_view message) {
+        result.diagnostics = message;
+        return result;
+    };
+    if (!valid() || impl_->device == nullptr || impl_->guide_pipeline == nullptr ||
+        impl_->guide_frame_constants == nullptr) {
+        return fail("Foliage surface-guide renderer is not initialized.");
+    }
+    RuntimeFoliageRenderDesc guide_desc = desc;
+    guide_desc.clip_from_world = clip_from_world;
+    auto batch = build_instanced_batch(reality, guide_desc, impl_->settings);
+    if (!batch) return fail(batch.diagnostics);
+    const std::uint32_t slot = render::frame_upload_slot();
+    if (slot >= render::max_frames_in_flight ||
+        impl_->visible_vertices[slot] == nullptr || impl_->instance_data[slot] == nullptr ||
+        impl_->indices[slot] == nullptr) {
+        return fail("Foliage guide upload slot is outside the frame-buffered resource ring.");
+    }
+    FoliageFrameConstants constants{};
+    constants.clip_from_world = clip_from_world;
+    if (!impl_->visible_vertices[slot]->write(
+            0U, std::as_bytes(std::span<const FoliageGpuVertex>{batch.vertices})
+        ) ||
+        !impl_->instance_data[slot]->write(
+            0U, std::as_bytes(std::span<const FoliageGpuInstance>{batch.instances})
+        ) ||
+        !impl_->indices[slot]->write(
+            0U, std::as_bytes(std::span<const std::uint32_t>{batch.indices})
+        ) ||
+        !impl_->guide_frame_constants->write(
+            0U, std::as_bytes(std::span<const FoliageFrameConstants>{&constants, 1U})
+        ) ||
+        !commands.set_graphics_pipeline(*impl_->guide_pipeline) ||
+        !commands.set_graphics_constant_buffer(
+            foliage_frame_binding, *impl_->guide_frame_constants, 0U,
+            sizeof(FoliageFrameConstants)
+        ) ||
+        !commands.set_vertex_buffer_resolved(0U, *impl_->visible_vertices[slot]) ||
+        !commands.set_vertex_buffer_resolved(1U, *impl_->instance_data[slot]) ||
+        !commands.set_index_buffer_resolved(*impl_->indices[slot], render::IndexFormat::uint32)) {
+        return fail("Could not upload foliage guide data or bind the normal-guide pipeline.");
+    }
+    for (const auto& draw : batch.draws) {
+        if (draw.instance_count == 0U) continue;
+        if (!commands.draw_indexed(
+                draw.index_count, draw.instance_count, draw.first_index,
+                draw.vertex_offset, draw.first_instance)) {
+            return fail("Could not encode an instanced foliage normal-guide draw.");
         }
         result.plants += draw.instance_count;
         result.vertices += draw.vertex_count * draw.instance_count;
