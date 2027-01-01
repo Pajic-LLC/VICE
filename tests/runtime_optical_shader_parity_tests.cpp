@@ -35,6 +35,8 @@ int main() {
         "fogbow_profile",
         "arc_target_elevation",
         "precipitation_scatter",
+        "glory_profile",
+        "glory_gate",
     };
     for (const char* token : required) {
         if (hlsl.find(token) == std::string::npos) return 3;
