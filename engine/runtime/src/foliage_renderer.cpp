@@ -38,8 +38,9 @@ struct FoliageGpuVertex {
     float uv[2]{};
     // x optical thickness, y canopy wetness, z frost, w snow droop.
     float surface_state[4]{};
+    float response_state[4]{};
 };
-static_assert(sizeof(FoliageGpuVertex) == 48U);
+static_assert(sizeof(FoliageGpuVertex) == 64U);
 
 struct FoliageMotionGpuVertex {
     float current_position[3]{};
@@ -78,6 +79,7 @@ struct FoliageVertexIn {
     float3 normal : NORMAL0;
     float2 uv : TEXCOORD0;
     float4 surface_state : TEXCOORD1;
+    float4 response_state : TEXCOORD2;
 };
 
 struct FoliageVertexOut {
@@ -86,6 +88,7 @@ struct FoliageVertexOut {
     float3 world_normal : TEXCOORD1;
     float2 uv : TEXCOORD2;
     float4 surface_state : TEXCOORD3;
+    float4 response_state : TEXCOORD4;
 };
 
 FoliageVertexOut vice_foliage_vs(FoliageVertexIn input) {
@@ -95,6 +98,7 @@ FoliageVertexOut vice_foliage_vs(FoliageVertexIn input) {
     output.world_normal = normalize(input.normal);
     output.uv = input.uv;
     output.surface_state = input.surface_state;
+    output.response_state = input.response_state;
     return output;
 }
 
@@ -111,10 +115,15 @@ float4 vice_foliage_fs(FoliageVertexOut input, bool front_face : SV_IsFrontFace)
     float snow = saturate(input.surface_state.w);
     float roughness = clamp(sun_color_roughness.w * (1.0 - wetness * 0.22), 0.08, 0.95);
     float specular_power = lerp(96.0, 12.0, roughness);
-    float specular = pow(max(dot(normal, half_direction), 0.0), specular_power) * (0.08 + wetness * 0.5);
+    float leaf_sheen = saturate(input.response_state.x);
+    float leaf_darkening = saturate(input.response_state.y);
+    float growth_factor = saturate(input.response_state.z);
+    float specular = pow(max(dot(normal, half_direction), 0.0), specular_power) *
+        (0.08 + wetness * 0.24 + leaf_sheen * 0.42);
     float transmission = backlight * (1.0 - thickness) * 0.65;
     float3 leaf = base_color.rgb * (sky_irradiance.rgb + sun_color_roughness.rgb *
         sun_direction_intensity.w * (ndl + transmission));
+    leaf *= (1.0 - leaf_darkening * 0.28) * lerp(0.78, 1.0, growth_factor);
     leaf += sun_color_roughness.rgb * specular;
     leaf = lerp(leaf, leaf * float3(0.82, 0.90, 1.02), frost * 0.62);
     leaf = lerp(leaf, float3(0.78, 0.82, 0.84), snow * 0.82);
@@ -177,6 +186,7 @@ struct FoliageVertexIn {
     float3 normal [[attribute(12)]];
     float2 uv [[attribute(13)]];
     float4 surface_state [[attribute(14)]];
+    float4 response_state [[attribute(15)]];
 };
 
 struct FoliageVertexOut {
@@ -185,6 +195,7 @@ struct FoliageVertexOut {
     float3 world_normal;
     float2 uv;
     float4 surface_state;
+    float4 response_state;
 };
 
 vertex FoliageVertexOut vice_foliage_vs(
@@ -197,6 +208,7 @@ vertex FoliageVertexOut vice_foliage_vs(
     output.world_normal = normalize(input.normal);
     output.uv = input.uv;
     output.surface_state = input.surface_state;
+    output.response_state = input.response_state;
     return output;
 }
 
@@ -217,11 +229,15 @@ fragment float4 vice_foliage_fs(
     const float snow = clamp(input.surface_state.w, 0.0f, 1.0f);
     const float roughness = clamp(frame.sun_color_roughness.w * (1.0f - wetness * 0.22f), 0.08f, 0.95f);
     const float specular_power = mix(96.0f, 12.0f, roughness);
+    const float leaf_sheen = clamp(input.response_state.x, 0.0f, 1.0f);
+    const float leaf_darkening = clamp(input.response_state.y, 0.0f, 1.0f);
+    const float growth_factor = clamp(input.response_state.z, 0.0f, 1.0f);
     const float specular = pow(max(dot(normal, half_direction), 0.0f), specular_power) *
-        (0.08f + wetness * 0.5f);
+        (0.08f + wetness * 0.24f + leaf_sheen * 0.42f);
     const float transmission = backlight * (1.0f - thickness) * 0.65f;
     float3 leaf = frame.base_color.rgb * (frame.sky_irradiance.rgb +
         frame.sun_color_roughness.rgb * frame.sun_direction_intensity.w * (ndl + transmission));
+    leaf *= (1.0f - leaf_darkening * 0.28f) * mix(0.78f, 1.0f, growth_factor);
     leaf += frame.sun_color_roughness.rgb * specular;
     leaf = mix(leaf, leaf * float3(0.82f, 0.90f, 1.02f), frost * 0.62f);
     leaf = mix(leaf, float3(0.78f, 0.82f, 0.84f), snow * 0.82f);
@@ -431,6 +447,12 @@ struct BuiltFoliageBatch {
                     std::clamp(current_response.frost_coverage, 0.0F, 1.0F),
                     std::clamp(current_response.snow_droop_fraction, 0.0F, 1.0F),
                 },
+                .response_state = {
+                    std::clamp(current_response.leaf_sheen, 0.0F, 1.0F),
+                    std::clamp(current_response.leaf_darkening, 0.0F, 1.0F),
+                    std::clamp(current_response.growth_factor, 0.0F, 1.0F),
+                    std::clamp(current_response.gust_factor / 1.8F, 0.0F, 1.0F),
+                },
             });
             result.motion_vertices.push_back(FoliageMotionGpuVertex{
                 .current_position = {current_world.x, current_world.y, current_world.z},
@@ -465,6 +487,10 @@ render::VertexBufferLayoutDesc runtime_foliage_vertex_layout() noexcept {
         render::VertexAttributeDesc{
             .semantic = "TEXCOORD", .semantic_index = 1U, .shader_location = 3U,
             .format = render::VertexFormat::float32x4, .offset = 32U,
+        },
+        render::VertexAttributeDesc{
+            .semantic = "TEXCOORD", .semantic_index = 2U, .shader_location = 4U,
+            .format = render::VertexFormat::float32x4, .offset = 48U,
         },
     };
     return render::VertexBufferLayoutDesc{
