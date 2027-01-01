@@ -550,6 +550,7 @@ public:
         float strength,
         std::string* diagnostics = nullptr
     );
+    [[nodiscard]] void set_far_field_moon_visible(bool visible) noexcept;
 
     [[nodiscard]] bool set_vignette(
         float intensity,
