@@ -43,6 +43,16 @@ int main() {
     );
     CHECK(std::abs(later.height_m - a.height_m) > 1.0e-5F);
 
+    RuntimeWaterSurfaceSettings current_only = settings;
+    current_only.phase_scale = 0.0F;
+    current_only.current_x_m_s = 1.25F;
+    current_only.current_z_m_s = -0.5F;
+    const auto current_sample = evaluate_runtime_water_surface(
+        sea, current_only, 1'250.0, -820.0, 12'345.0
+    );
+    CHECK(std::abs(current_sample.velocity_x_m_s - 1.25F) < 1.0e-5F);
+    CHECK(std::abs(current_sample.velocity_z_m_s + 0.5F) < 1.0e-5F);
+
     RuntimeWaterSurfaceSettings shallow = settings;
     shallow.depth_m = 2.0F;
     const auto shallow_sample = evaluate_runtime_water_surface(
