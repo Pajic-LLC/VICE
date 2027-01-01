@@ -320,14 +320,14 @@ RuntimeRealityMatrixFrame evaluate_runtime_reality_matrix(
     // Equilibrium tide-generating potential from the Moon and Sun. Mean
     // amplitudes are scaled by the local zenith-angle P2 term; coastal
     // resonance and basin hydrodynamics are intentionally left to water worlds.
-    const double moon_p2 = 0.5 * (
-        3.0 * static_cast<double>(frame.celestial.moon_direction.y) *
-            frame.celestial.moon_direction.y - 1.0
+    const double moon_up = std::clamp(
+        static_cast<double>(frame.celestial.moon_direction.y), -1.0, 1.0
     );
-    const double sun_p2 = 0.5 * (
-        3.0 * static_cast<double>(frame.celestial.sun_direction.y) *
-            frame.celestial.sun_direction.y - 1.0
+    const double sun_up = std::clamp(
+        static_cast<double>(frame.celestial.sun_direction.y), -1.0, 1.0
     );
+    const double moon_p2 = 0.5 * (3.0 * moon_up * moon_up - 1.0);
+    const double sun_p2 = 0.5 * (3.0 * sun_up * sun_up - 1.0);
     frame.surface.astronomical_tide_height_m = static_cast<float>(
         0.36 * moon_p2 + 0.16 * sun_p2
     );
