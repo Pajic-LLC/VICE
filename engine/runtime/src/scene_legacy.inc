@@ -6755,7 +6755,8 @@ bool RuntimeSceneRenderer::render_legacy(
             !detail::runtime_ray_ambient_occlusion_after_end_render_pass(*commands)) {
             return false;
         }
-        if (!encode_skin_receiver_guide()) return false;
+        // The shared scene hook encodes surface guides after motion vectors and
+        // dispatches ray/screen-space diffuse GI with the same camera history.
         // Current depth is authoritative here, so Stage E temporal consumers can use the
         // same motion texture before forward PBR without a second motion representation.
         if (!encode_motion_vectors()) return false;
