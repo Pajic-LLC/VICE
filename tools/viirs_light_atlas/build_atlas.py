@@ -1,0 +1,108 @@
+#!/usr/bin/env python3
+"""Build compact VICE artificial-light source points from a VIIRS GeoTIFF."""
+
+from __future__ import annotations
+
+import argparse
+import math
+from pathlib import Path
+
+import numpy as np
+import rasterio
+from rasterio.enums import Resampling
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("input_tif", type=Path)
+    parser.add_argument("output_inc", type=Path)
+    parser.add_argument("--max-sources", type=int, default=4096)
+    parser.add_argument("--threshold", type=float, default=1.0,
+                        help="minimum radiance in nW/cm^2/sr")
+    parser.add_argument("--spacing-degrees", type=float, default=0.25)
+    args = parser.parse_args()
+
+    if args.max_sources < 1 or args.max_sources > 4096:
+        parser.error("--max-sources must be between 1 and 4096")
+    if args.spacing_degrees < 0.05 or args.spacing_degrees > 1.0:
+        parser.error("--spacing-degrees must be between 0.05 and 1.0")
+
+    with rasterio.open(args.input_tif) as src:
+        if src.crs is None or src.crs.to_epsg() != 4326:
+            parser.error("input must be a geographic EPSG:4326 GeoTIFF")
+        west, south, east, north = src.bounds
+        width = max(1, int(round((east - west) / args.spacing_degrees)))
+        height = max(1, int(round((north - south) / args.spacing_degrees)))
+        data = src.read(
+            1,
+            out_shape=(height, width),
+            resampling=Resampling.average,
+            masked=True,
+        )
+        grid = np.asarray(np.ma.filled(data, 0.0), dtype=np.float32)
+        nodata = src.nodata
+
+    if nodata is not None:
+        grid[grid == nodata] = 0.0
+    grid[~np.isfinite(grid)] = 0.0
+    grid = np.maximum(grid, 0.0)
+
+    rows, cols = np.where(grid >= args.threshold)
+    if rows.size == 0:
+        raise SystemExit("No lit cells exceed --threshold")
+
+    values = grid[rows, cols]
+    order = np.argsort(values)[::-1]
+    occupied = np.zeros(grid.shape, dtype=np.bool_)
+    selected: list[tuple[float, float, float, float, float]] = []
+
+    cell_km = args.spacing_degrees * 111.195
+    for index in order:
+        row = int(rows[index])
+        col = int(cols[index])
+        if occupied[row, col]:
+            continue
+
+        radiance = float(values[index])
+        latitude = north - (row + 0.5) * (north - south) / height
+        longitude = west + (col + 0.5) * (east - west) / width
+
+        # A selected cell represents an urban cluster. The source radius grows
+        # slowly with radiance and is capped to keep distant falloff bounded.
+        radius_km = min(120.0, max(12.0, 12.0 + 5.0 * math.sqrt(radiance)))
+        radius_y = max(1, int(math.ceil(radius_km / cell_km)))
+        radius_x = max(1, int(math.ceil(
+            radius_km / max(cell_km * abs(math.cos(math.radians(latitude))), 1.0)
+        )))
+
+        r0, r1 = max(0, row - radius_y), min(height, row + radius_y + 1)
+        c0, c1 = max(0, col - radius_x), min(width, col + radius_x + 1)
+        occupied[r0:r1, c0:c1] = True
+
+        # VNL radiance is nW/cm^2/sr. Approximate photopic conversion assumes
+        # a 555-nm source (683 lm/W); the engine applies distance/cloud falloff.
+        skyglow_nits = min(10.0, radiance * 0.00683)
+        ground_lux = min(100000.0, radiance * 0.0214)
+        selected.append((latitude, longitude, skyglow_nits, ground_lux, radius_km))
+        if len(selected) >= args.max_sources:
+            break
+
+    args.output_inc.parent.mkdir(parents=True, exist_ok=True)
+    with args.output_inc.open("w", encoding="utf-8", newline="\n") as output:
+        output.write("// Generated from EOG VIIRS VNL annual nighttime radiance.\n")
+        output.write("// Source: https://eogdata.mines.edu/products/vnl/ (CC BY 4.0).\n")
+        output.write("// Approximate photopic conversion; see tools/viirs_light_atlas/README.md.\n")
+        for latitude, longitude, skyglow, lux, radius in selected:
+            output.write(
+                "    RuntimeArtificialLightSource{"
+                f"{latitude:.6f}, {longitude:.6f}, "
+                f"{skyglow:.7g}F, {lux:.7g}F, {radius:.4g}F, "
+                "1.0F, 0.82F, 0.62F},\n"
+            )
+
+    print(f"Wrote {len(selected)} light sources to {args.output_inc}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
