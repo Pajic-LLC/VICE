@@ -414,10 +414,43 @@ RuntimeLunarTerrainController::RuntimeLunarTerrainController(
         settings_.terrain.build.elevation_m = runtime_lunar_terrain_elevation_m;
     }
     settings_.terrain.lod.maximum_level = std::clamp(
-        settings_.terrain.lod.maximum_level, std::uint8_t{8U}, std::uint8_t{16U}
+        settings_.terrain.lod.maximum_level, std::uint8_t{8U}, std::uint8_t{14U}
     );
     settings_.terrain.lod.maximum_selected_tiles = std::clamp(
-        settings_.terrain.lod.maximum_selected_tiles, 256U, 4'096U
+        settings_.terrain.lod.maximum_selected_tiles, 256U, 2'048U
+    );
+    settings_.terrain.lod.target_error_pixels = std::clamp(
+        settings_.terrain.lod.target_error_pixels, 1.5, 4.0
+    );
+    settings_.terrain.streaming.maximum_pending_tasks = std::min(
+        settings_.terrain.streaming.maximum_pending_tasks, 8U
+    );
+    settings_.terrain.streaming.maximum_publish_per_pump = std::min(
+        settings_.terrain.streaming.maximum_publish_per_pump, 4U
+    );
+    settings_.terrain.streaming.maximum_tracked_tiles = std::min(
+        settings_.terrain.streaming.maximum_tracked_tiles, 4'096U
+    );
+    settings_.terrain.streaming.maximum_resident_bytes = std::min(
+        settings_.terrain.streaming.maximum_resident_bytes, 256ULL * 1024ULL * 1024ULL
+    );
+    settings_.terrain.streaming.maximum_tile_bytes = std::min(
+        settings_.terrain.streaming.maximum_tile_bytes, 16ULL * 1024ULL * 1024ULL
+    );
+    settings_.terrain.streaming.maximum_completed_pending_bytes = std::min(
+        settings_.terrain.streaming.maximum_completed_pending_bytes, 64ULL * 1024ULL * 1024ULL
+    );
+    settings_.terrain.gpu.maximum_cached_tiles = std::min(
+        settings_.terrain.gpu.maximum_cached_tiles, 4'096U
+    );
+    settings_.terrain.gpu.maximum_uploads_per_sync = std::min(
+        settings_.terrain.gpu.maximum_uploads_per_sync, 4U
+    );
+    settings_.terrain.gpu.maximum_resident_bytes = std::min(
+        settings_.terrain.gpu.maximum_resident_bytes, 128ULL * 1024ULL * 1024ULL
+    );
+    settings_.terrain.gpu.maximum_single_tile_bytes = std::min(
+        settings_.terrain.gpu.maximum_single_tile_bytes, 16ULL * 1024ULL * 1024ULL
     );
     terrain_world_ = std::make_unique<PlanetaryTerrainWorld>(
         scheduler, device, body_, settings_.terrain
