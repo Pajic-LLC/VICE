@@ -316,6 +316,20 @@ RuntimeRealityMatrixFrame evaluate_runtime_reality_matrix(
         2.0F, 18.0F
     );
     frame.surface.wave_direction_degrees = frame.meteorology.wind_direction_deg;
+    // Equilibrium tide-generating potential from the Moon and Sun. Mean
+    // amplitudes are scaled by the local zenith-angle P2 term; coastal
+    // resonance and basin hydrodynamics are intentionally left to water worlds.
+    const double moon_p2 = 0.5 * (
+        3.0 * static_cast<double>(frame.celestial.moon_direction.y) *
+            frame.celestial.moon_direction.y - 1.0
+    );
+    const double sun_p2 = 0.5 * (
+        3.0 * static_cast<double>(frame.celestial.sun_direction.y) *
+            frame.celestial.sun_direction.y - 1.0
+    );
+    frame.surface.astronomical_tide_height_m = static_cast<float>(
+        0.36 * moon_p2 + 0.16 * sun_p2
+    );
 
     frame.storm = evaluate_runtime_storm_frame(
         frame.unix_seconds,
