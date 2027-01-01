@@ -451,6 +451,221 @@ fragment float4 vice_foliage_motion_fs(FoliageMotionVertexOut input [[stage_in]]
 }
 )";
 
+struct FoliageCullConstants {
+    float camera_position[4]{};
+    float lod_distances[4]{};
+    std::uint32_t instance_count = 0U;
+    std::uint32_t maximum_instances = 0U;
+    std::uint32_t padding[2]{};
+};
+static_assert(sizeof(FoliageCullConstants) == 48U);
+
+struct FoliageFinalizeConstants {
+    std::uint32_t maximum_instances = 0U;
+    std::uint32_t padding[3]{};
+    std::uint32_t batches[3][4]{};
+};
+static_assert(sizeof(FoliageFinalizeConstants) == 64U);
+
+constexpr render::ShaderBindingKey foliage_cull_constants_binding{
+    .register_class = render::ShaderRegisterClass::constant_buffer,
+    .binding = 0U,
+    .space = 0U,
+    .array_element = 0U,
+};
+constexpr render::ShaderBindingKey foliage_cull_source_binding{
+    .register_class = render::ShaderRegisterClass::unordered_access,
+    .binding = 1U,
+    .space = 0U,
+    .array_element = 0U,
+};
+constexpr render::ShaderBindingKey foliage_cull_output_binding{
+    .register_class = render::ShaderRegisterClass::unordered_access,
+    .binding = 2U,
+    .space = 0U,
+    .array_element = 0U,
+};
+constexpr render::ShaderBindingKey foliage_cull_counts_binding{
+    .register_class = render::ShaderRegisterClass::unordered_access,
+    .binding = 3U,
+    .space = 0U,
+    .array_element = 0U,
+};
+constexpr render::ShaderBindingKey foliage_finalize_constants_binding = foliage_cull_constants_binding;
+constexpr render::ShaderBindingKey foliage_finalize_counts_binding{
+    .register_class = render::ShaderRegisterClass::unordered_access,
+    .binding = 4U,
+    .space = 0U,
+    .array_element = 0U,
+};
+constexpr render::ShaderBindingKey foliage_finalize_indirect_binding{
+    .register_class = render::ShaderRegisterClass::unordered_access,
+    .binding = 5U,
+    .space = 0U,
+    .array_element = 0U,
+};
+
+inline constexpr std::array foliage_cull_shader_resources{
+    render::ShaderResourceBindingDesc{
+        .register_class = render::ShaderRegisterClass::constant_buffer,
+        .binding = 0U, .space = 0U, .count = 1U, .unbounded = false,
+    },
+    render::ShaderResourceBindingDesc{
+        .register_class = render::ShaderRegisterClass::unordered_access,
+        .binding = 1U, .space = 0U, .count = 1U, .unbounded = false,
+    },
+    render::ShaderResourceBindingDesc{
+        .register_class = render::ShaderRegisterClass::unordered_access,
+        .binding = 2U, .space = 0U, .count = 1U, .unbounded = false,
+    },
+    render::ShaderResourceBindingDesc{
+        .register_class = render::ShaderRegisterClass::unordered_access,
+        .binding = 3U, .space = 0U, .count = 1U, .unbounded = false,
+    },
+};
+inline constexpr std::array foliage_finalize_shader_resources{
+    render::ShaderResourceBindingDesc{
+        .register_class = render::ShaderRegisterClass::constant_buffer,
+        .binding = 0U, .space = 0U, .count = 1U, .unbounded = false,
+    },
+    render::ShaderResourceBindingDesc{
+        .register_class = render::ShaderRegisterClass::unordered_access,
+        .binding = 4U, .space = 0U, .count = 1U, .unbounded = false,
+    },
+    render::ShaderResourceBindingDesc{
+        .register_class = render::ShaderRegisterClass::unordered_access,
+        .binding = 5U, .space = 0U, .count = 1U, .unbounded = false,
+    },
+};
+
+constexpr std::string_view foliage_compute_hlsl_source = R"(
+cbuffer FoliageCullFrame : register(b0, space0) {
+    float4 camera_position;
+    float4 lod_distances;
+    uint instance_count;
+    uint maximum_instances;
+    uint2 cull_padding;
+};
+
+struct FoliageInstance {
+    float4 root_scale;
+    float4 heading_height_bend;
+    float4 wind_snow;
+    float4 surface_state;
+    float4 response_state;
+};
+
+RWStructuredBuffer<FoliageInstance> source_instances : register(u1, space0);
+RWStructuredBuffer<FoliageInstance> culled_instances : register(u2, space0);
+RWStructuredBuffer<uint> lod_counts : register(u3, space0);
+
+[numthreads(64, 1, 1)]
+void vice_foliage_cull_cs(uint3 dispatch_id : SV_DispatchThreadID) {
+    const uint instance_index = dispatch_id.x;
+    if (instance_index >= instance_count) return;
+    const FoliageInstance instance = source_instances[instance_index];
+    const float3 delta = instance.root_scale.xyz - camera_position.xyz;
+    const float distance_squared = dot(delta, delta);
+    uint lod = 0U;
+    if (distance_squared > lod_distances.x * lod_distances.x) lod = 1U;
+    if (distance_squared > lod_distances.y * lod_distances.y) lod = 2U;
+    if (distance_squared > lod_distances.z * lod_distances.z) return;
+    uint local_index = 0U;
+    InterlockedAdd(lod_counts[lod], 1U, local_index);
+    if (local_index < maximum_instances) {
+        culled_instances[lod * maximum_instances + local_index] = instance;
+    }
+}
+
+cbuffer FoliageFinalizeFrame : register(b0, space0) {
+    uint finalize_maximum_instances;
+    uint3 finalize_padding;
+    uint4 batch_metadata[3];
+};
+
+RWStructuredBuffer<uint> finalize_lod_counts : register(u4, space0);
+RWStructuredBuffer<uint> indirect_words : register(u5, space0);
+
+[numthreads(64, 1, 1)]
+void vice_foliage_finalize_cs(uint3 dispatch_id : SV_DispatchThreadID) {
+    const uint lod = dispatch_id.x;
+    if (lod >= 3U) return;
+    const uint4 metadata = batch_metadata[lod];
+    const uint word = lod * 5U;
+    indirect_words[word + 0U] = metadata.x;
+    indirect_words[word + 1U] = min(finalize_lod_counts[lod], finalize_maximum_instances);
+    indirect_words[word + 2U] = metadata.y;
+    indirect_words[word + 3U] = metadata.z;
+    indirect_words[word + 4U] = metadata.w;
+}
+)";
+
+constexpr std::string_view foliage_compute_metal_source = R"(
+#include <metal_stdlib>
+using namespace metal;
+
+struct FoliageInstance {
+    float4 root_scale;
+    float4 heading_height_bend;
+    float4 wind_snow;
+    float4 surface_state;
+    float4 response_state;
+};
+
+struct FoliageCullFrame {
+    float4 camera_position;
+    float4 lod_distances;
+    uint instance_count;
+    uint maximum_instances;
+    uint2 cull_padding;
+};
+
+struct FoliageFinalizeFrame {
+    uint maximum_instances;
+    uint3 finalize_padding;
+    uint4 batch_metadata[3];
+};
+
+kernel void vice_foliage_cull_cs(
+    constant FoliageCullFrame& frame [[buffer(0)]],
+    device FoliageInstance* source_instances [[buffer(1)]],
+    device FoliageInstance* culled_instances [[buffer(2)]],
+    device atomic_uint* lod_counts [[buffer(3)]],
+    uint instance_index [[thread_position_in_grid]]
+) {
+    if (instance_index >= frame.instance_count) return;
+    const FoliageInstance instance = source_instances[instance_index];
+    const float3 delta = instance.root_scale.xyz - frame.camera_position.xyz;
+    const float distance_squared = dot(delta, delta);
+    uint lod = 0U;
+    if (distance_squared > frame.lod_distances.x * frame.lod_distances.x) lod = 1U;
+    if (distance_squared > frame.lod_distances.y * frame.lod_distances.y) lod = 2U;
+    if (distance_squared > frame.lod_distances.z * frame.lod_distances.z) return;
+    const uint local_index = atomic_fetch_add_explicit(
+        &lod_counts[lod], 1U, memory_order_relaxed
+    );
+    if (local_index < frame.maximum_instances) {
+        culled_instances[lod * frame.maximum_instances + local_index] = instance;
+    }
+}
+
+kernel void vice_foliage_finalize_cs(
+    constant FoliageFinalizeFrame& frame [[buffer(0)]],
+    device uint* lod_counts [[buffer(4)]],
+    device uint* indirect_words [[buffer(5)]],
+    uint lod [[thread_position_in_grid]]
+) {
+    if (lod >= 3U) return;
+    const uint4 metadata = frame.batch_metadata[lod];
+    const uint word = lod * 5U;
+    indirect_words[word + 0U] = metadata.x;
+    indirect_words[word + 1U] = min(lod_counts[lod], frame.maximum_instances);
+    indirect_words[word + 2U] = metadata.y;
+    indirect_words[word + 3U] = metadata.z;
+    indirect_words[word + 4U] = metadata.w;
+}
+)";
+
 struct BuiltFoliageBatch {
     std::vector<FoliageGpuVertex> visible_vertices;
     std::vector<FoliageMotionGpuVertex> motion_vertices;
