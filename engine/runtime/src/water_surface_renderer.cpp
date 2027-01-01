@@ -212,6 +212,8 @@ fragment float4 vice_water_fs(
         finite_vec3(desc.material.deep_color) && finite_vec3(desc.material.shallow_color) &&
         finite_vec3(desc.material.foam_color) && finite_vec3(desc.material.sun_direction_world) &&
         finite_vec3(desc.material.sun_color) && finite_vec3(desc.material.sky_irradiance) &&
+        std::abs(math::dot(math::Vec3{desc.world_to_camera_rotation(0U, 0U), desc.world_to_camera_rotation(0U, 1U), desc.world_to_camera_rotation(0U, 2U)},
+                           math::Vec3{desc.world_to_camera_rotation(1U, 0U), desc.world_to_camera_rotation(1U, 1U), desc.world_to_camera_rotation(1U, 2U)})) < 0.02F &&
         std::isfinite(desc.material.sun_intensity) && desc.material.sun_intensity >= 0.0F &&
         desc.material.sun_intensity <= 100.0F &&
         std::isfinite(desc.material.roughness) && desc.material.roughness >= 0.025F &&
@@ -237,13 +239,12 @@ render::VertexBufferLayoutDesc runtime_water_surface_vertex_layout() noexcept {
             .format = render::VertexFormat::float32, .offset = 24U,
         },
     };
-    static const render::VertexBufferLayoutDesc layout{
-        .stride = sizeof(WaterGpuVertex),
+    return render::VertexBufferLayoutDesc{
+        .stride = static_cast<std::uint32_t>(sizeof(WaterGpuVertex)),
         .step_mode = render::VertexStepMode::per_vertex,
         .step_rate = 1U,
         .attributes = attributes,
     };
-    return layout;
 }
 
 class RuntimeWaterSurfaceRenderer::Impl final {
