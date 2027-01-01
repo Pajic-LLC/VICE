@@ -1,0 +1,80 @@
+#include <vice/runtime/reality_matrix.hpp>
+
+#include <cmath>
+#include <cstdint>
+#include <iostream>
+#include <limits>
+
+#define CHECK(c) do { if (!(c)) { std::cerr << "reality_matrix_tests failed line " << __LINE__ << ": " #c << '\n'; return __LINE__; } } while (false)
+
+int main() {
+    using namespace vice::runtime;
+
+    RuntimeRealityMatrixInput input{};
+    input.clock.ticks = 12'345'000'000ULL;
+    input.astronomy.epoch_unix_seconds = 1'752'588'000.0;
+    input.astronomy.observer_latitude_degrees = 25.77;
+    input.astronomy.observer_longitude_degrees = -80.19;
+    input.weather.seed = 0xA11CEULL;
+    input.weather.coastal_factor = 0.92F;
+    input.observer_altitude_m = 12.0F;
+    input.quality = RenderQualityTier::medium;
+
+    CHECK(runtime_reality_matrix_input_valid(input));
+    const auto a = evaluate_runtime_reality_matrix(input);
+    const auto b = evaluate_runtime_reality_matrix(input);
+
+    CHECK(a.valid && b.valid);
+    CHECK(a.world_ticks == input.clock.ticks);
+    CHECK(a.unix_seconds == b.unix_seconds);
+    CHECK(a.celestial.julian_day == b.celestial.julian_day);
+    CHECK(a.celestial.sun_direction.x == b.celestial.sun_direction.x);
+    CHECK(a.celestial.sun_direction.y == b.celestial.sun_direction.y);
+    CHECK(a.celestial.moon_direction.z == b.celestial.moon_direction.z);
+    CHECK(a.meteorology.temperature_c == b.meteorology.temperature_c);
+    CHECK(a.meteorology.pressure_hpa == b.meteorology.pressure_hpa);
+    CHECK(a.meteorology.weather.turbidity == b.meteorology.weather.turbidity);
+    CHECK(a.planets.planets[0].apparent_magnitude == b.planets.planets[0].apparent_magnitude);
+
+    CHECK(runtime_weather_state_valid(a.weather.state));
+    CHECK(a.weather.direct_sun_transmittance >= 0.0F &&
+        a.weather.direct_sun_transmittance <= 1.0F);
+    CHECK(a.weather.sky_ambient_factor >= 0.0F &&
+        a.weather.sky_ambient_factor <= 1.0F);
+    CHECK(a.weather.haze >= 0.0F && a.weather.haze <= 1.0F);
+    CHECK(a.atmosphere.turbidity >= 0.05F && a.atmosphere.turbidity <= 16.0F);
+    CHECK(a.quality_plan.cloud_view_steps == 12U);
+
+    // The weather and aerosol state are coupled from the same meteorological sample.
+    const float expected_turbidity = std::clamp(
+        input.atmosphere.turbidity * (0.75F + 1.5F * a.weather.haze),
+        0.05F, 16.0F
+    );
+    CHECK(std::abs(a.atmosphere.turbidity - expected_turbidity) < 1.0e-6F);
+
+    // A different WorldClock tick changes the shared frame, without wall-clock input.
+    input.clock.ticks += 3'600ULL * 1'000'000ULL;
+    const auto later = evaluate_runtime_reality_matrix(input);
+    CHECK(later.valid);
+    CHECK(later.unix_seconds > a.unix_seconds);
+    CHECK(later.celestial.julian_day > a.celestial.julian_day);
+
+    // Quality changes sampling budgets, never the underlying simulation truth.
+    input.quality = RenderQualityTier::ultra;
+    const auto ultra = evaluate_runtime_reality_matrix(input);
+    CHECK(ultra.valid);
+    CHECK(ultra.quality_plan.cloud_view_steps > later.quality_plan.cloud_view_steps);
+    CHECK(ultra.celestial.julian_day == later.celestial.julian_day);
+    CHECK(ultra.meteorology.temperature_c == later.meteorology.temperature_c);
+
+    // Invalid observer inputs are rejected and produce finite safe fallback data.
+    input.observer_altitude_m = std::numeric_limits<float>::quiet_NaN();
+    CHECK(!runtime_reality_matrix_input_valid(input));
+    const auto fallback = evaluate_runtime_reality_matrix(input);
+    CHECK(!fallback.valid);
+    CHECK(std::isfinite(fallback.observer_altitude_m));
+    CHECK(std::isfinite(fallback.meteorology.temperature_c));
+    CHECK(std::isfinite(fallback.celestial.sun_direction.y));
+
+    return 0;
+}
