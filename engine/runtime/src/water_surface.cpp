@@ -67,6 +67,8 @@ RuntimeWaterSurfaceSample evaluate_runtime_water_surface(
         static_cast<double>(environment.dominant_wave_period_s), 2.0, 18.0
     );
     if (significant_height <= 1.0e-5 || settings.steepness <= 1.0e-5F) {
+        sample.velocity_x_m_s = settings.current_x_m_s;
+        sample.velocity_z_m_s = settings.current_z_m_s;
         return sample;
     }
 
