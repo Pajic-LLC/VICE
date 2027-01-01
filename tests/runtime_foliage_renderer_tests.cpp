@@ -7,7 +7,7 @@
 #define CHECK(condition) do { \
     if (!(condition)) { \
         std::cerr << "runtime_foliage_renderer_tests failed line " << __LINE__ \
-                  << ": " #condition << '\\n'; \
+                  << ": " #condition << '\n'; \
         return __LINE__; \
     } \
 } while (false)
