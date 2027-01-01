@@ -46,8 +46,9 @@ struct RuntimeRayTracingScenePlan {
     std::vector<RuntimeRayTracingBlasPlan> blases;
     std::vector<RuntimeRayTracingInstancePlan> instances;
     // Indexed by TLAS array instance index. Values address the authoritative
-    // RenderMeshInstance span supplied to the planner; they are deliberately
-    // independent of the persistent 24-bit custom InstanceID identity.
+    // RenderMeshInstance span supplied to the planner, or use the invalid
+    // sentinel for procedural opaque occluders without authored scene materials.
+    // They are independent of the persistent 24-bit custom InstanceID identity.
     std::vector<std::uint32_t> scene_instance_indices;
     std::string diagnostics;
 
