@@ -57,3 +57,14 @@ Tests cover preset content, deterministic transition evaluation, quality-tier bu
 ## Amendment: Default engine weather simulation (ADR 0058)
 
 When no debug override, runtime weather API call, or authored `.venv` weather preset is active, the engine now evaluates the deterministic planetary weather simulation (`weather_sim.hpp`, ADR 0058) to produce `RuntimeWeatherState` instead of falling back to the legacy static `0.52` cloud coverage default. The five typed cloud layers, `RuntimeWeatherTransition`, and `RuntimeWeatherWindIntegrator` remain unchanged.
+
+## Amendment: Moonlit clouds and lunar corona
+
+At midnight with a full moon at 45 degrees and partly cloudy weather, clouds barely showed and did not read as moonlit. Two causes in the volumetric cloud scatter:
+
+- The phase cosine was `dot(-ray_direction, light_direction)`. `ray_direction` points from the camera toward the sample and the light direction points toward the light, so looking at the light gave -1. Forward scattering and the silver lining peaked on the anti-light side. The sun and moon phase cosines now use `dot(ray_direction, light_direction)`, matching the atmosphere scattering convention already used for the aerial perspective Mie phase. Daytime clouds now brighten toward the sun, which is the physical forward-scattering lobe.
+- The direct light march ran only when `direct_sun_intensity > 0.001`, so the moon never lit clouds directly. The march now uses the dominant celestial light: the sun while its direct intensity is above 0.001, otherwise the moon when `moon_direct_intensity * moon_horizon_visibility` exceeds `1e-5`. The moon uses the same dual-lobe Henyey-Greenstein phase, silver lining and powder, scaled by moon color and intensity, with the light march stepped toward the moon.
+
+A soft lunar corona and aureole is added when thin high cloud (cirrus, or any layer based at or above 4000 m) is present and the moon is the direct light. It is concentrated within a few degrees of the moon, scaled by the moon intensity, and hidden by thick cloud through the remaining view transmittance.
+
+The moonlight used by the ground is pre-attenuated by the weather's global cloud transmittance. Volumetric clouds now receive the incident moonlight before that attenuation, which equals the ground value under a clear sky, and apply their own local light march. This avoids attenuating the same moonlight twice. Partly cloudy full-moon light at the ground was 0.00489, while the incident moonlight was 0.02024. Ground lighting is unchanged.

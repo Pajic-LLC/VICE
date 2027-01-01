@@ -54,3 +54,13 @@ Decision:
 - The stored scene luminance used for the scotopic shift remains the log average.
 
 The night-sky witness now also asserts that the night median LDR is below half the day median, that full-moon nights are brighter than new-moon nights, that the moon disc stays visible, and that a synthetic 0.5 HDR emissive patch, exposed with the night curve evaluated at the frame's HDR median, does not clip to 1.0.
+
+## Amendment: Exposure-relative bloom
+
+Bloom highlight extraction thresholded raw pre-exposure HDR at 1.35. The full moon disc is about 0.047 HDR, so it never bloomed at night and had no glare, even though the adapted night exposure lifts it well above middle gray on screen.
+
+The extract pass now binds the previous frame's adapted exposure, `exposure_history[1 - exposure_write_index]`, thresholds `brightness * exposure`, and divides the extracted excess back by that exposure so tone mapping applies exposure once. While the adapted exposure is at most 1.72, the daylight range, the factor is 1 and bloom is identical to the previous raw-HDR threshold. Above 1.72 the moon and bright points receive a subtle glare. With adaptive exposure disabled the stored exposure is 1, so fixed-exposure frames are unchanged.
+
+At night the displayed threshold is lowered linearly: the default 1.35 falls to 0.25 as adapted exposure goes from 1.72 to 8, scaled proportionally for authored thresholds. The measured clear full-moon exposure is about 8.6, where the moon disc is only about 0.43 after exposure, so a threshold of 0.8 still extracts no moonlight. Night blur also mixes in a wider normalized lobe. Daylight extraction and blur are unchanged. All bloom passes declare and bind the same exposure texture slot, because the passes share the shader source.
+
+The night sky also adds a subtle clear-air aureole from aerosol scattering around the moon. It follows lunar illumination and fades out in daylight. The witness reads the bloom texture directly and compares daytime bloom with a CPU evaluation of the original extraction and blur.

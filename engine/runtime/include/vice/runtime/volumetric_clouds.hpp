@@ -39,6 +39,9 @@ struct RuntimeVolumetricCloudView {
     bool weather_jumped = false;
     float jitter_x_ndc = 0.0F;
     float jitter_y_ndc = 0.0F;
+    // Moonlight incident on the clouds, before ground-level cloud attenuation.
+    // The volumetric light march computes its own cloud self-shadowing.
+    float moon_incident_intensity = 0.0F;
 };
 
 class RuntimeVolumetricCloudPass final {
