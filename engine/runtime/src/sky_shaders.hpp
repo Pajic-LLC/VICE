@@ -548,6 +548,21 @@ float3 vice_optical_phenomena(float3 view_direction) {
     radiance += float3(0.72, 0.76, 0.82) * fogbow_profile * fogbow_gate *
         solar_visibility * sun_above_horizon * 0.006;
 
+    // Glory: concentric backscatter rings around the antisolar point, gated
+    // by fine droplets/fog. This is an angular Mie-glory approximation.
+    const float glory_inner = exp(-0.5 * pow(anti_solar_angle / 1.25, 2.0));
+    const float glory_ring_1 = exp(-0.5 * pow((anti_solar_angle - 3.0) / 0.85, 2.0));
+    const float glory_ring_2 = exp(-0.5 * pow((anti_solar_angle - 5.8) / 1.05, 2.0));
+    const float glory_ring_3 = exp(-0.5 * pow((anti_solar_angle - 8.8) / 1.35, 2.0));
+    const float glory_profile = glory_inner + 0.72 * glory_ring_1 +
+        0.46 * glory_ring_2 + 0.24 * glory_ring_3;
+    const float glory_gate = smoothstep(0.28, 0.62, aerosol) *
+        smoothstep(0.015, 0.20, rain) * solar_visibility * sun_above_horizon;
+    const float glory_spectrum = saturate(anti_solar_angle / 10.0);
+    const float3 glory_color = lerp(float3(0.92, 0.48, 0.22),
+        float3(0.30, 0.58, 0.92), glory_spectrum);
+    radiance += glory_color * glory_profile * glory_gate * 0.0035;
+
     // Circumhorizontal arc: horizontally oriented plate crystals require a
     // high Sun (>58 degrees). This is a bounded angular approximation, not a
     // full geometric-optics integration over a crystal population.
@@ -1170,6 +1185,19 @@ float3 vice_optical_phenomena(float3 view_direction, constant SkyFrame& frame) {
         smoothstep(0.015f, 0.22f, rain) * (1.0f - smoothstep(0.55f, 0.9f, rain));
     radiance += float3(0.72f, 0.76f, 0.82f) * fogbow_profile * fogbow_gate *
         solar_visibility * sun_above_horizon * 0.006f;
+
+    const float glory_inner = exp(-0.5f * pow(anti_solar_angle / 1.25f, 2.0f));
+    const float glory_ring_1 = exp(-0.5f * pow((anti_solar_angle - 3.0f) / 0.85f, 2.0f));
+    const float glory_ring_2 = exp(-0.5f * pow((anti_solar_angle - 5.8f) / 1.05f, 2.0f));
+    const float glory_ring_3 = exp(-0.5f * pow((anti_solar_angle - 8.8f) / 1.35f, 2.0f));
+    const float glory_profile = glory_inner + 0.72f * glory_ring_1 +
+        0.46f * glory_ring_2 + 0.24f * glory_ring_3;
+    const float glory_gate = smoothstep(0.28f, 0.62f, aerosol) *
+        smoothstep(0.015f, 0.20f, rain) * solar_visibility * sun_above_horizon;
+    const float glory_spectrum = clamp(anti_solar_angle / 10.0f, 0.0f, 1.0f);
+    const float3 glory_color = mix(float3(0.92f, 0.48f, 0.22f),
+        float3(0.30f, 0.58f, 0.92f), glory_spectrum);
+    radiance += glory_color * glory_profile * glory_gate * 0.0035f;
 
     const float sun_elevation_degrees = vice_degrees(asin(clamp(sun_direction.y, -1.0f, 1.0f)));
     const float view_elevation_degrees = vice_degrees(asin(clamp(view_direction.y, -1.0f, 1.0f)));
