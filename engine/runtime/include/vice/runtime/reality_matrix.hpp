@@ -10,18 +10,43 @@
 #include <vice/world/clock.hpp>
 
 #include <cstdint>
+#include <span>
 
 namespace vice::runtime {
 
 // One authoritative, deterministic environment snapshot for all scene
 // consumers. It is derived exclusively from WorldClock and explicit world
 // inputs; it never reads wall-clock time or renderer state.
+// Geographically anchored artificial-light input supplied by a world/content
+// light-pollution atlas (for example, a VIIRS-derived regional tile).
+struct RuntimeArtificialLightSource {
+    double latitude_degrees = 0.0;
+    double longitude_degrees = 0.0;
+    float zenith_skyglow_nits = 0.0F;
+    float ground_illuminance_lux = 0.0F;
+    float influence_radius_km = 25.0F;
+    float color_r = 1.0F;
+    float color_g = 0.82F;
+    float color_b = 0.62F;
+};
+
+struct RuntimeNightEnvironmentFrame {
+    float astronomical_night_factor = 0.0F;
+    float cloud_skyglow_amplification = 1.0F;
+    float artificial_ground_illuminance_lux = 0.0F;
+    float artificial_skyglow_zenith_nits = 0.0F;
+    float skyglow_color_r = 1.0F;
+    float skyglow_color_g = 0.82F;
+    float skyglow_color_b = 0.62F;
+};
+
 struct RuntimeRealityMatrixInput {
     world::WorldClock clock{};
     RuntimeAstronomySettings astronomy{};
     RuntimeWeatherSimSettings weather{};
     PlanetaryAtmosphereProfile atmosphere{};
     RenderQualityTier quality = RenderQualityTier::medium;
+    std::span<const RuntimeArtificialLightSource> artificial_light_sources{};
     // Observer altitude above the active planetary reference surface.
     float observer_altitude_m = 0.0F;
 };
@@ -59,6 +84,7 @@ struct RuntimeRealityMatrixFrame {
     RuntimeWeatherFrame weather{};
     RuntimeSurfaceEnvironmentFrame surface{};
     RuntimeStormFrame storm{};
+    RuntimeNightEnvironmentFrame night_environment{};
     PlanetaryAtmosphereProfile atmosphere{};
     PlanetaryAtmosphereTierPlan quality_plan{};
 };
