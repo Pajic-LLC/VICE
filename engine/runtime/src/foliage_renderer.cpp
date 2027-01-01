@@ -122,7 +122,7 @@ float4 vice_foliage_fs(FoliageVertexOut input, bool front_face : SV_IsFrontFace)
     return float4(max(leaf, 0.0), 1.0);
 }
 
-cbuffer FoliageMotionFrame : register(b0, space0) {
+cbuffer FoliageMotionFrame : register(b1, space0) {
     float4x4 current_clip_from_world;
     float4x4 previous_clip_from_world;
 };
@@ -247,7 +247,7 @@ struct FoliageMotionVertexOut {
 
 vertex FoliageMotionVertexOut vice_foliage_motion_vs(
     FoliageMotionVertexIn input [[stage_in]],
-    constant FoliageMotionFrame& frame [[buffer(0)]]
+    constant FoliageMotionFrame& frame [[buffer(1)]]
 ) {
     FoliageMotionVertexOut output;
     output.current_clip = frame.current_clip_from_world * float4(input.current_position, 1.0f);
@@ -559,10 +559,10 @@ bool RuntimeFoliageRenderer::initialize(
     fragment_desc.debug_name = "VICE Reality Matrix foliage fragment";
 
     render::ShaderModuleDesc motion_vertex_desc = vertex_desc;
-    motion_vertex_desc.entry_point = "vice_foliage_motion_vs";
+    motion_vertex_desc.resources = foliage_motion_shader_resources;\n    motion_vertex_desc.entry_point = "vice_foliage_motion_vs";
     motion_vertex_desc.debug_name = "VICE foliage motion vertex";
     render::ShaderModuleDesc motion_fragment_desc = motion_vertex_desc;
-    motion_fragment_desc.stage = render::ShaderStage::fragment;
+    motion_fragment_desc.stage = render::ShaderStage::fragment;\n    motion_fragment_desc.resources = foliage_motion_shader_resources;
     motion_fragment_desc.entry_point = "vice_foliage_motion_fs";
     motion_fragment_desc.debug_name = "VICE foliage motion fragment";
 
@@ -779,7 +779,7 @@ RuntimeFoliageRenderResult RuntimeFoliageRenderer::draw_motion_vectors(
         ) ||
         !commands.set_graphics_pipeline(*impl_->motion_pipeline) ||
         !commands.set_graphics_constant_buffer(
-            foliage_frame_binding, *impl_->motion_constants, 0U, sizeof(FoliageMotionConstants)
+            foliage_motion_frame_binding, *impl_->motion_constants, 0U, sizeof(FoliageMotionConstants)
         ) ||
         !commands.set_vertex_buffer_resolved(0U, *impl_->motion_vertices[slot]) ||
         !commands.set_index_buffer_resolved(*impl_->indices[slot], render::IndexFormat::uint32) ||
