@@ -497,6 +497,115 @@ struct BuiltFoliageBatch {
 
 } // namespace
 
+namespace {
+std::uint64_t foliage_mix64(std::uint64_t value) noexcept {
+    value += 0x9E3779B97F4A7C15ULL;
+    value = (value ^ (value >> 30U)) * 0xBF58476D1CE4E5B9ULL;
+    value = (value ^ (value >> 27U)) * 0x94D049BB133111EBULL;
+    return value ^ (value >> 31U);
+}
+
+float foliage_random_unit(std::uint64_t value) noexcept {
+    return static_cast<float>(foliage_mix64(value) >> 40U) / 16777216.0F;
+}
+} // namespace
+
+bool runtime_foliage_population_settings_valid(
+    const RuntimeFoliagePopulationSettings& settings
+) noexcept {
+    return settings.candidate_cell_area_m2 > 0.0F &&
+        std::isfinite(settings.candidate_cell_area_m2) &&
+        settings.density_per_m2 >= 0.0F && std::isfinite(settings.density_per_m2) &&
+        settings.maximum_slope_radians >= 0.0F &&
+        settings.maximum_slope_radians <= 1.5707964F &&
+        std::isfinite(settings.maximum_slope_radians) &&
+        settings.minimum_fertility >= 0.0F && settings.minimum_fertility <= 1.0F &&
+        settings.minimum_scale > 0.0F && settings.maximum_scale >= settings.minimum_scale &&
+        std::isfinite(settings.minimum_scale) && std::isfinite(settings.maximum_scale) &&
+        settings.minimum_height_m > 0.05F && settings.maximum_height_m >= settings.minimum_height_m &&
+        std::isfinite(settings.minimum_height_m) && std::isfinite(settings.maximum_height_m) &&
+        settings.maximum_heading_radians > 0.0F &&
+        settings.maximum_heading_radians <= 6.2831855F &&
+        std::isfinite(settings.maximum_heading_radians) && settings.maximum_plants > 0U &&
+        runtime_vegetation_species_settings_valid(settings.species);
+}
+
+RuntimeFoliagePopulationResult generate_runtime_foliage_population(
+    const std::span<const RuntimeFoliagePlacementCandidate> candidates,
+    const RuntimeFoliagePopulationSettings& settings
+) {
+    RuntimeFoliagePopulationResult result;
+    if (!runtime_foliage_population_settings_valid(settings)) {
+        result.diagnostics = "Foliage population settings are invalid.";
+        return result;
+    }
+    result.plants.reserve(std::min<std::size_t>(candidates.size(), settings.maximum_plants));
+    for (const auto& candidate : candidates) {
+        if (!finite_vec3(candidate.root_world) ||
+            !std::isfinite(candidate.terrain_slope_radians) ||
+            !std::isfinite(candidate.fertility) || candidate.terrain_slope_radians < 0.0F ||
+            candidate.fertility < 0.0F || candidate.fertility > 1.0F) {
+            result.diagnostics = "Foliage placement candidate contains invalid terrain data.";
+            result.plants.clear();
+            return result;
+        }
+        if (candidate.terrain_slope_radians > settings.maximum_slope_radians ||
+            candidate.fertility < settings.minimum_fertility) continue;
+
+        const float probability = std::clamp(
+            settings.density_per_m2 * settings.candidate_cell_area_m2 * candidate.fertility,
+            0.0F, 1.0F
+        );
+        const std::uint64_t key = foliage_mix64(candidate.stable_id ^ settings.seed);
+        if (foliage_random_unit(key) >= probability) continue;
+        if (result.plants.size() >= settings.maximum_plants) {
+            result.diagnostics = "Foliage population exceeded its configured plant budget.";
+            result.plants.clear();
+            return result;
+        }
+        const float scale = settings.minimum_scale +
+            (settings.maximum_scale - settings.minimum_scale) * foliage_random_unit(key ^ 0xA24BAED4963EE407ULL);
+        const float height = settings.minimum_height_m +
+            (settings.maximum_height_m - settings.minimum_height_m) * foliage_random_unit(key ^ 0x9FB21C651E98DF25ULL);
+        const float heading = settings.maximum_heading_radians *
+            foliage_random_unit(key ^ 0xC13FA9A902A6328FULL);
+        result.plants.push_back(RuntimeFoliagePlantInstance{
+            .root_world = candidate.root_world,
+            .heading_radians = heading,
+            .scale = scale,
+            .plant_height_m = height,
+            .previous_root_world = candidate.root_world,
+            .previous_heading_radians = heading,
+            .previous_scale = scale,
+            .species = settings.species,
+        });
+    }
+    return result;
+}
+
+bool runtime_foliage_lod_settings_valid(const RuntimeFoliageLodSettings& settings) noexcept {
+    return std::isfinite(settings.high_detail_distance_m) &&
+        std::isfinite(settings.medium_detail_distance_m) &&
+        std::isfinite(settings.low_detail_distance_m) &&
+        settings.high_detail_distance_m >= 0.0F &&
+        settings.medium_detail_distance_m > settings.high_detail_distance_m &&
+        settings.low_detail_distance_m > settings.medium_detail_distance_m;
+}
+
+RuntimeFoliageLod select_runtime_foliage_lod(
+    const float camera_distance_m,
+    const RuntimeFoliageLodSettings& settings
+) noexcept {
+    if (!runtime_foliage_lod_settings_valid(settings) ||
+        !std::isfinite(camera_distance_m) || camera_distance_m < 0.0F) {
+        return RuntimeFoliageLod::culled;
+    }
+    if (camera_distance_m <= settings.high_detail_distance_m) return RuntimeFoliageLod::high_detail;
+    if (camera_distance_m <= settings.medium_detail_distance_m) return RuntimeFoliageLod::medium_detail;
+    if (camera_distance_m <= settings.low_detail_distance_m) return RuntimeFoliageLod::low_detail;
+    return RuntimeFoliageLod::culled;
+}
+
 render::VertexBufferLayoutDesc runtime_foliage_vertex_layout() noexcept {
     static constexpr std::array attributes{
         render::VertexAttributeDesc{
