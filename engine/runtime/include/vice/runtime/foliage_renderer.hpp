@@ -106,9 +106,16 @@ struct RuntimeFoliageMaterial {
 };
 
 struct RuntimeFoliageRenderDesc {
+    // High-detail mesh is required. Medium/low meshes are optional; an omitted
+    // level reuses the nearest supplied higher-detail geometry.
     std::span<const RuntimeFoliageVertex> vertices;
     std::span<const std::uint32_t> indices;
+    std::span<const RuntimeFoliageVertex> medium_detail_vertices;
+    std::span<const std::uint32_t> medium_detail_indices;
+    std::span<const RuntimeFoliageVertex> low_detail_vertices;
+    std::span<const std::uint32_t> low_detail_indices;
     std::span<const RuntimeFoliagePlantInstance> plants;
+    RuntimeFoliageLodSettings lod_settings{};
     math::Mat4 clip_from_world = math::identity();
     math::Mat4 previous_clip_from_world = math::identity();
     math::Vec3 camera_position_world{};
@@ -136,10 +143,10 @@ struct RuntimeFoliageRenderResult {
 [[nodiscard]] render::VertexBufferLayoutDesc runtime_foliage_instance_layout() noexcept;
 [[nodiscard]] render::VertexBufferLayoutDesc runtime_foliage_motion_vertex_layout() noexcept;
 
-// Indexed opaque, two-sided geometric foliage. The HDR path uploads one shared
-// mesh plus a per-instance transform/weather stream and deforms instances in the
-// vertex shader. Motion vectors retain the CPU reference expansion path so
-// current/previous Reality Matrix deformation stays deterministic.
+// Indexed opaque, two-sided geometric foliage. The HDR path uploads shared
+// high/medium/low mesh variants plus per-instance transform/weather streams;
+// vertex shaders deform instances and choose actual mesh geometry by distance.
+// Motion vectors retain CPU reference expansion for temporal consistency.
 class RuntimeFoliageRenderer final {
 public:
     explicit RuntimeFoliageRenderer(RuntimeFoliageRendererSettings settings = {});
