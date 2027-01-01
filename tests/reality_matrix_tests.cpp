@@ -1,5 +1,7 @@
 #include <vice/runtime/reality_matrix.hpp>
 
+#include <algorithm>
+
 #include <cmath>
 #include <cstdint>
 #include <iostream>
