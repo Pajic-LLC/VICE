@@ -4,6 +4,7 @@
 #include <vice/runtime/planetary_terrain_world.hpp>
 
 #include <memory>
+#include <optional>
 #include <string>
 
 namespace vice::runtime {
@@ -45,7 +46,7 @@ struct RuntimeLunarTerrainFrameResult {
     world::PlanetaryQuaternion observer_body_to_global
 ) noexcept;
 
-[[nodiscard]] world::PlanetaryQuaternion runtime_lunar_body_orientation_to_global(
+[[nodiscard]] std::optional<world::PlanetaryQuaternion> runtime_lunar_body_orientation_to_global(
     math::Vec3 selenographic_x_local_eus,
     math::Vec3 selenographic_y_local_eus,
     math::Vec3 selenographic_z_local_eus,
