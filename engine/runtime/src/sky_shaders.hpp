@@ -403,7 +403,8 @@ float3 vice_milky_way_airglow(float3 view_direction) {
 
     // Milky Way: galactic frame fixed on the celestial sphere.
     const float lunar = max(celestial_parameters.z - 0.0012, 0.0);
-    const float mw_factor = night * night / (1.0 + lunar * 3600.0);
+    const float mw_factor = night * night /
+        ((1.0 + lunar * 3600.0) * (1.0 + max(night_environment.x, 0.0) * 60.0));
     float3 milky_way = float3(0.0, 0.0, 0.0);
     if (mw_factor > 0.0005) {
         const float3 eq = vice_night_equatorial_direction(view_direction);
@@ -881,7 +882,8 @@ float3 vice_milky_way_airglow(float3 view_direction, constant SkyFrame& frame) {
 
     // Milky Way: galactic frame fixed on the celestial sphere.
     const float lunar = max(frame.celestial_parameters.z - 0.0012f, 0.0f);
-    const float mw_factor = night * night / (1.0f + lunar * 3600.0f);
+    const float mw_factor = night * night /
+        ((1.0f + lunar * 3600.0f) * (1.0f + max(frame.night_environment.x, 0.0f) * 60.0f));
     float3 milky_way = float3(0.0f, 0.0f, 0.0f);
     if (mw_factor > 0.0005f) {
         const float3 eq = vice_night_equatorial_direction(view_direction, frame);
