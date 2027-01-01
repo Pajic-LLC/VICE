@@ -8,6 +8,7 @@
 #include <memory>
 #include <span>
 #include <string>
+#include <vector>
 
 namespace vice::runtime {
 
@@ -34,6 +35,66 @@ struct RuntimeFoliagePlantInstance {
 
     RuntimeVegetationSpeciesSettings species{};
 };
+
+struct RuntimeFoliagePlacementCandidate {
+    std::uint64_t stable_id = 0U;
+    math::Vec3 root_world{};
+    float terrain_slope_radians = 0.0F;
+    float fertility = 1.0F;
+};
+
+struct RuntimeFoliagePopulationSettings {
+    std::uint64_t seed = 1U;
+    float candidate_cell_area_m2 = 1.0F;
+    float density_per_m2 = 0.35F;
+    float maximum_slope_radians = 0.82F;
+    float minimum_fertility = 0.12F;
+    float minimum_scale = 0.8F;
+    float maximum_scale = 1.25F;
+    float minimum_height_m = 1.5F;
+    float maximum_height_m = 8.0F;
+    float maximum_heading_radians = 6.28318530718F;
+    std::uint32_t maximum_plants = 250000U;
+    RuntimeVegetationSpeciesSettings species{};
+};
+
+struct RuntimeFoliagePopulationResult {
+    std::vector<RuntimeFoliagePlantInstance> plants;
+    std::string diagnostics;
+
+    [[nodiscard]] explicit operator bool() const noexcept {
+        return diagnostics.empty();
+    }
+};
+
+[[nodiscard]] bool runtime_foliage_population_settings_valid(
+    const RuntimeFoliagePopulationSettings& settings
+) noexcept;
+[[nodiscard]] RuntimeFoliagePopulationResult generate_runtime_foliage_population(
+    std::span<const RuntimeFoliagePlacementCandidate> candidates,
+    const RuntimeFoliagePopulationSettings& settings
+);
+
+enum class RuntimeFoliageLod : std::uint8_t {
+    high_detail,
+    medium_detail,
+    low_detail,
+    culled,
+};
+
+struct RuntimeFoliageLodSettings {
+    float high_detail_distance_m = 24.0F;
+    float medium_detail_distance_m = 80.0F;
+    float low_detail_distance_m = 220.0F;
+};
+
+[[nodiscard]] bool runtime_foliage_lod_settings_valid(
+    const RuntimeFoliageLodSettings& settings
+) noexcept;
+[[nodiscard]] RuntimeFoliageLod select_runtime_foliage_lod(
+    float camera_distance_m,
+    const RuntimeFoliageLodSettings& settings
+) noexcept;
 
 struct RuntimeFoliageMaterial {
     math::Vec3 base_color{0.13F, 0.36F, 0.075F};
