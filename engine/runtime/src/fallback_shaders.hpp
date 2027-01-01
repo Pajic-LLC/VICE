@@ -92,7 +92,7 @@ float shadow_depth(uint cascade, float2 uv) {
     if(cascade==2) return shadow2.SampleLevel(shadow_sampler,uv,0);
     return shadow3.SampleLevel(shadow_sampler,uv,0);
 }
-float visibility(float3 world, float ndotl) {
+float visibility(float3 world, float ndotl, float3 world_normal) {
     if(shadow_metadata.x < 0.5) return 1;
     float depth = dot(world-camera_position.xyz,camera_forward.xyz);
     uint cascade = depth > shadow_splits.x ? (depth > shadow_splits.y ? (depth > shadow_splits.z ? 3 : 2) : 1) : 0;
@@ -105,11 +105,24 @@ float visibility(float3 world, float ndotl) {
     // across the cascade depth ranges and erases shadows of 1-2 m objects.
     const float3 depth_axis = shadow_matrices[cascade][2].xyz;
     const float depth_per_metre = max(length(depth_axis), 0.000001);
-    const float texel_metres = 2.0 * shadow_metadata.z / max(length(shadow_matrices[cascade][0].xyz), 0.000001);
-    float bias = depth_per_metre * max(0.015, 0.75 * texel_metres);
+    const float3 x_axis = shadow_matrices[cascade][0].xyz;
+    const float texel_metres = 2.0 * shadow_metadata.z / max(length(x_axis), 0.000001);
+    const float bias = depth_per_metre * max(0.015, 0.75 * texel_metres);
+    // Compare each tap on the receiver plane, like the GPU PBR path. Without
+    // this the ground's depth slope across the 3x3 kernel exceeds the small
+    // world-space bias and lit ground self-shadows on part of the taps.
+    const float3 normal = normalize(world_normal);
+    const float n_depth = dot(normal, depth_axis / depth_per_metre);
+    const float safe_depth = n_depth < 0.0 ? min(n_depth, -0.25) : max(n_depth, 0.25);
+    const float3 y_axis = shadow_matrices[cascade][1].xyz;
+    const float2 depth_per_uv = (-2.0 * depth_per_metre / safe_depth) *
+        float2(dot(normal, x_axis) / max(dot(x_axis, x_axis), 1e-12),
+              -dot(normal, y_axis) / max(dot(y_axis, y_axis), 1e-12));
     float result=0;
-    for(int y=-1;y<=1;++y) for(int x=-1;x<=1;++x)
-        result += p.z-bias <= shadow_depth(cascade,uv+float2(x,y)*shadow_metadata.z) ? 1.0 : 0.0;
+    for(int y=-1;y<=1;++y) for(int x=-1;x<=1;++x) {
+        const float2 offset = float2(x,y)*shadow_metadata.z;
+        result += p.z + dot(depth_per_uv, offset) - bias <= shadow_depth(cascade,uv+offset) ? 1.0 : 0.0;
+    }
     return result/9.0;
 }
 float2 vice_environment_uv(float3 direction, float rotation_radians) {
@@ -392,7 +405,7 @@ float4 vice_runtime_mesh_fs(VertexOut input) : SV_Target0 {
         }
         float3 light_dir=normalize(l);
         float ndotl=saturate(dot(n,light_dir));
-        float shadow=(shadow_metadata.x>.5 && i==(uint)shadow_metadata.y) ? visibility(input.world,ndotl) : 1;
+        float shadow=(shadow_metadata.x>.5 && i==(uint)shadow_metadata.y) ? visibility(input.world,ndotl,input.normal) : 1;
         if(shadow_metadata.x>.5 && i==(uint)shadow_metadata.y) directional_visibility=shadow;
         if(lights[i].position_or_direction.w < .5) {
             shadow *= vice_cloud_shadow_visibility(
@@ -610,7 +623,7 @@ float shadow_depth(uint cascade,float2 uv,depth2d<float> s0,depth2d<float> s1,de
     if(cascade==2) return s2.sample(samp,uv,level(0));
     return s3.sample(samp,uv,level(0));
 }
-float visibility(float3 world,float ndotl,constant SceneFrame& f,depth2d<float> s0,depth2d<float> s1,depth2d<float> s2,depth2d<float> s3,sampler samp) {
+float visibility(float3 world,float ndotl,float3 world_normal,constant SceneFrame& f,depth2d<float> s0,depth2d<float> s1,depth2d<float> s2,depth2d<float> s3,sampler samp) {
     if(f.shadow_metadata.x<.5) return 1;
     float depth=dot(world-f.camera_position.xyz,f.camera_forward.xyz);
     uint cascade=depth>f.shadow_splits.x ? (depth>f.shadow_splits.y ? (depth>f.shadow_splits.z ? 3 : 2) : 1) : 0;
@@ -626,10 +639,20 @@ float visibility(float3 world,float ndotl,constant SceneFrame& f,depth2d<float> 
     const float depth_per_metre=max(length(depth_axis),0.000001f);
     const float3 x_axis=float3(sm[0].x,sm[1].x,sm[2].x);
     const float texel_metres=2.0f*f.shadow_metadata.z/max(length(x_axis),0.000001f);
-    float bias=depth_per_metre*max(0.015f,0.75f*texel_metres);
+    const float bias=depth_per_metre*max(0.015f,0.75f*texel_metres);
+    // Receiver-plane comparison (see the HLSL path).
+    const float3 normal=normalize(world_normal);
+    const float n_depth=dot(normal,depth_axis/depth_per_metre);
+    const float safe_depth=n_depth<0.0f ? min(n_depth,-0.25f) : max(n_depth,0.25f);
+    const float3 y_axis=float3(sm[0].y,sm[1].y,sm[2].y);
+    const float2 depth_per_uv=(-2.0f*depth_per_metre/safe_depth)*
+        float2(dot(normal,x_axis)/max(dot(x_axis,x_axis),1e-12f),
+              -dot(normal,y_axis)/max(dot(y_axis,y_axis),1e-12f));
     float result=0;
-    for(int y=-1;y<=1;++y) for(int x=-1;x<=1;++x)
-        result += p.z-bias<=shadow_depth(cascade,uv+float2(x,y)*f.shadow_metadata.z,s0,s1,s2,s3,samp) ? 1.0 : 0.0;
+    for(int y=-1;y<=1;++y) for(int x=-1;x<=1;++x) {
+        const float2 offset=float2(x,y)*f.shadow_metadata.z;
+        result += p.z+dot(depth_per_uv,offset)-bias<=shadow_depth(cascade,uv+offset,s0,s1,s2,s3,samp) ? 1.0f : 0.0f;
+    }
     return result/9.0;
 }
 float2 vice_environment_uv(float3 direction, float rotation_radians) {
@@ -911,7 +934,7 @@ fragment float4 vice_runtime_mesh_fs(VertexOut input [[stage_in]],constant Scene
         }
         float3 light_dir=normalize(l);
         float ndotl=clamp(dot(n,light_dir),0.0,1.0);
-        float shadow=(f.shadow_metadata.x>.5 && i==uint(f.shadow_metadata.y)) ? visibility(input.world,ndotl,f,s0,s1,s2,s3,samp) : 1;
+        float shadow=(f.shadow_metadata.x>.5 && i==uint(f.shadow_metadata.y)) ? visibility(input.world,ndotl,input.normal,f,s0,s1,s2,s3,samp) : 1;
         if(f.shadow_metadata.x>.5 && i==uint(f.shadow_metadata.y)) directional_visibility=shadow;
         if(f.lights[i].position_or_direction.w < .5f) {
             shadow *= vice_cloud_shadow_visibility(
