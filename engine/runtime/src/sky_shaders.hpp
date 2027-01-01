@@ -250,26 +250,34 @@ float vice_moon_albedo(float2 selenographic) {
 
 float3 vice_moon_radiance(float3 view_direction) {
     const float3 moon_direction = normalize(celestial_moon_direction_illumination.xyz);
-    const float radius = max(celestial_parameters.x, 0.0001);
+    const float angular_radius = clamp(celestial_parameters.x, 0.0001, 0.05);
+
+    // Exact observer-relative ray/sphere intersection. The sphere radius is
+    // one normalized lunar radius; its centre is placed at the distance that
+    // produces the ephemeris-derived angular radius. No quad or planar disc.
+    const float sphere_distance = 1.0 / max(sin(angular_radius), 1.0e-6);
+    const float3 sphere_center = moon_direction * sphere_distance;
     const float alignment = dot(view_direction, moon_direction);
-    const float moon_mask = smoothstep(cos(radius), cos(radius * 0.94), alignment);
-    if (moon_mask <= 0.0001) {
+    const float pixel_width = max(fwidth(alignment), 1.0e-7);
+    const float limb_cosine = cos(angular_radius);
+    if (alignment < limb_cosine - pixel_width) {
         return 0.0;
     }
 
-    const float3 reference = abs(moon_direction.y) < 0.99
-        ? float3(0.0, 1.0, 0.0) : float3(1.0, 0.0, 0.0);
-    const float3 tangent = normalize(cross(reference, moon_direction));
-    const float3 bitangent = normalize(cross(moon_direction, tangent));
-    const float2 disc_position = float2(
-        dot(view_direction, tangent),
-        dot(view_direction, bitangent)
-    ) / radius;
-    const float surface_radius_squared = dot(disc_position, disc_position);
-    const float3 surface_normal = normalize(
-        -moon_direction * sqrt(max(1.0 - surface_radius_squared, 0.0)) +
-        tangent * disc_position.x + bitangent * disc_position.y
+    const float projection = dot(view_direction, sphere_center);
+    const float discriminant = projection * projection -
+        (dot(sphere_center, sphere_center) - 1.0);
+    if (projection <= 0.0) {
+        return 0.0;
+    }
+    const float hit_distance = projection - sqrt(max(discriminant, 0.0));
+    const float3 surface_normal = normalize(view_direction * hit_distance - sphere_center);
+    const float moon_mask = smoothstep(
+        limb_cosine - pixel_width, limb_cosine + pixel_width, alignment
     );
+    if (moon_mask <= 0.0001) {
+        return 0.0;
+    }
 
     // Selenographic coordinates from the libration-aware Moon body basis.
     const float3 sx = moon_selenographic_x.xyz;
@@ -281,26 +289,21 @@ float3 vice_moon_radiance(float3 view_direction) {
     );
     const float albedo = vice_moon_albedo(selenographic);
 
-    // Sunlight on the sphere from the real Sun direction.
+    // Direct sunlight illuminates the same sphere from the astronomical Sun.
     const float3 sun_direction = normalize(sun_direction_mie.xyz);
     const float mu0 = dot(surface_normal, sun_direction);
-    const float mu = max(dot(surface_normal, -moon_direction), 0.02);
+    const float mu = max(dot(surface_normal, -view_direction), 0.02);
     const float lit = smoothstep(-0.02, 0.02, mu0);
-    // Lommel-Seeliger scattering: the full moon stays flat bright to the limb.
-    const float lommel_seeliger = 2.0 * max(mu0, 0.0) / max(max(mu0, 0.0) + mu, 1.0e-3);
-    // Opposition surge near full moon (phase angle near zero).
+    const float lommel_seeliger = 2.0 * max(mu0, 0.0) /
+        max(max(mu0, 0.0) + mu, 1.0e-3);
     const float phase_angle = acos(clamp(-dot(sun_direction, moon_direction), -1.0, 1.0));
     const float surge = (1.0 + 0.30 * exp(-phase_angle / 0.105)) / 1.30;
     const float illumination = saturate(celestial_moon_direction_illumination.w);
     const float phase_scale = 0.35 + 0.65 * illumination;
-    // Calibrated so the integrated full-moon radiance matches the previous disc.
     const float direct = 0.0514 * lommel_seeliger * lit * surge;
 
-    // Earthshine: sunlight reflected from Earth, strongest near new moon.
-    // About 1/1000 of the full-moon surface brightness at full Earth.
     const float earthshine_factor = saturate(moon_selenographic_x.w);
     const float earthshine = 0.0000514 * earthshine_factor * (0.8 + 0.3 * mu);
-
     const float radiance = moon_mask * albedo * (direct * phase_scale + earthshine);
     return float3(0.72, 0.75, 0.79) * radiance;
 }
@@ -581,9 +584,35 @@ float3 vice_sky_radiance(float3 view_direction) {
             atmosphere_density * solar_horizon_visibility;
     }
 
-    const float disk_inner = cos(sun_radius * 0.55);
-    const float disk_outer = cos(sun_radius * 2.2);
-    const float sun_disk = smoothstep(disk_outer, disk_inner, mu);
+    // The visible Sun is the near-side surface of a distant luminous sphere.
+    // Its normalized radius is one; the centre distance preserves the real
+    // apparent angular radius supplied by the atmospheric profile.
+    const float sun_angular_radius = clamp(sun_radius, 0.0001, 0.05);
+    const float sun_sphere_distance = 1.0 / max(sin(sun_angular_radius), 1.0e-6);
+    const float3 sun_sphere_center = sun_direction * sun_sphere_distance;
+    const float sun_alignment = dot(view_direction, sun_direction);
+    const float sun_pixel_width = max(fwidth(sun_alignment), 1.0e-7);
+    const float sun_limb_cosine = cos(sun_angular_radius);
+    float sun_disk = 0.0;
+    if (sun_alignment >= sun_limb_cosine - sun_pixel_width) {
+        const float sun_projection = dot(view_direction, sun_sphere_center);
+        const float sun_discriminant = sun_projection * sun_projection -
+            (dot(sun_sphere_center, sun_sphere_center) - 1.0);
+        if (sun_projection > 0.0) {
+            const float sun_hit_distance = sun_projection - sqrt(max(sun_discriminant, 0.0));
+            const float3 sun_surface_normal = normalize(
+                view_direction * sun_hit_distance - sun_sphere_center
+            );
+            const float solar_limb_mu = saturate(dot(sun_surface_normal, -view_direction));
+            const float coverage = smoothstep(
+                sun_limb_cosine - sun_pixel_width,
+                sun_limb_cosine + sun_pixel_width,
+                sun_alignment
+            );
+            // Linear limb darkening: the solar photosphere is brighter at centre.
+            sun_disk = coverage * (0.4 + 0.6 * solar_limb_mu);
+        }
+    }
     sky += sun_color * sun_intensity * sun_disk * 7.5;
 
     const float sun_height = saturate(sun_direction.y * 0.5 + 0.5);
@@ -780,59 +809,60 @@ float vice_moon_albedo(float2 selenographic) {
 
 float3 vice_moon_radiance(float3 view_direction, constant SkyFrame& frame) {
     const float3 moon_direction = normalize(frame.celestial_moon_direction_illumination.xyz);
-    const float radius = max(frame.celestial_parameters.x, 0.0001);
+    const float angular_radius = clamp(frame.celestial_parameters.x, 0.0001f, 0.05f);
+
+    // Exact observer-relative ray/sphere intersection. The sphere radius is
+    // one normalized lunar radius; its centre is placed at the distance that
+    // produces the ephemeris-derived angular radius. No quad or planar disc.
+    const float sphere_distance = 1.0f / max(sin(angular_radius), 1.0e-6f);
+    const float3 sphere_center = moon_direction * sphere_distance;
     const float alignment = dot(view_direction, moon_direction);
-    const float moon_mask = smoothstep(cos(radius), cos(radius * 0.94), alignment);
-    if (moon_mask <= 0.0001) {
+    const float pixel_width = max(fwidth(alignment), 1.0e-7f);
+    const float limb_cosine = cos(angular_radius);
+    if (alignment < limb_cosine - pixel_width) {
         return float3(0.0f);
     }
 
-    const float3 reference = abs(moon_direction.y) < 0.99
-        ? float3(0.0, 1.0, 0.0) : float3(1.0, 0.0, 0.0);
-    const float3 tangent = normalize(cross(reference, moon_direction));
-    const float3 bitangent = normalize(cross(moon_direction, tangent));
-    const float2 disc_position = float2(
-        dot(view_direction, tangent),
-        dot(view_direction, bitangent)
-    ) / radius;
-    const float surface_radius_squared = dot(disc_position, disc_position);
-    const float3 surface_normal = normalize(
-        -moon_direction * sqrt(max(1.0 - surface_radius_squared, 0.0)) +
-        tangent * disc_position.x + bitangent * disc_position.y
+    const float projection = dot(view_direction, sphere_center);
+    const float discriminant = projection * projection -
+        (dot(sphere_center, sphere_center) - 1.0f);
+    if (projection <= 0.0f) {
+        return float3(0.0f);
+    }
+    const float hit_distance = projection - sqrt(max(discriminant, 0.0f));
+    const float3 surface_normal = normalize(view_direction * hit_distance - sphere_center);
+    const float moon_mask = smoothstep(
+        limb_cosine - pixel_width, limb_cosine + pixel_width, alignment
     );
+    if (moon_mask <= 0.0001f) {
+        return float3(0.0f);
+    }
 
-    // Selenographic coordinates from the libration-aware Moon body basis.
     const float3 sx = frame.moon_selenographic_x.xyz;
     const float3 sy = frame.moon_selenographic_y.xyz;
     const float3 sz = frame.moon_selenographic_z.xyz;
     const float2 selenographic = float2(
         degrees(atan2(dot(surface_normal, sy), dot(surface_normal, sx))),
-        degrees(asin(clamp(dot(surface_normal, sz), -1.0, 1.0)))
+        degrees(asin(clamp(dot(surface_normal, sz), -1.0f, 1.0f)))
     );
     const float albedo = vice_moon_albedo(selenographic);
 
-    // Sunlight on the sphere from the real Sun direction.
     const float3 sun_direction = normalize(frame.sun_direction_mie.xyz);
     const float mu0 = dot(surface_normal, sun_direction);
-    const float mu = max(dot(surface_normal, -moon_direction), 0.02);
-    const float lit = smoothstep(-0.02, 0.02, mu0);
-    // Lommel-Seeliger scattering: the full moon stays flat bright to the limb.
-    const float lommel_seeliger = 2.0 * max(mu0, 0.0) / max(max(mu0, 0.0) + mu, 1.0e-3);
-    // Opposition surge near full moon (phase angle near zero).
-    const float phase_angle = acos(clamp(-dot(sun_direction, moon_direction), -1.0, 1.0));
-    const float surge = (1.0 + 0.30 * exp(-phase_angle / 0.105)) / 1.30;
+    const float mu = max(dot(surface_normal, -view_direction), 0.02f);
+    const float lit = smoothstep(-0.02f, 0.02f, mu0);
+    const float lommel_seeliger = 2.0f * max(mu0, 0.0f) /
+        max(max(mu0, 0.0f) + mu, 1.0e-3f);
+    const float phase_angle = acos(clamp(-dot(sun_direction, moon_direction), -1.0f, 1.0f));
+    const float surge = (1.0f + 0.30f * exp(-phase_angle / 0.105f)) / 1.30f;
     const float illumination = clamp(frame.celestial_moon_direction_illumination.w, 0.0f, 1.0f);
-    const float phase_scale = 0.35 + 0.65 * illumination;
-    // Calibrated so the integrated full-moon radiance matches the previous disc.
-    const float direct = 0.0514 * lommel_seeliger * lit * surge;
+    const float phase_scale = 0.35f + 0.65f * illumination;
+    const float direct = 0.0514f * lommel_seeliger * lit * surge;
 
-    // Earthshine: sunlight reflected from Earth, strongest near new moon.
-    // About 1/1000 of the full-moon surface brightness at full Earth.
     const float earthshine_factor = clamp(frame.moon_selenographic_x.w, 0.0f, 1.0f);
-    const float earthshine = 0.0000514 * earthshine_factor * (0.8 + 0.3 * mu);
-
+    const float earthshine = 0.0000514f * earthshine_factor * (0.8f + 0.3f * mu);
     const float radiance = moon_mask * albedo * (direct * phase_scale + earthshine);
-    return float3(0.72, 0.75, 0.79) * radiance;
+    return float3(0.72f, 0.75f, 0.79f) * radiance;
 }
 
 float vice_cloud_hash(float2 p) {
@@ -1115,9 +1145,32 @@ float3 vice_sky_radiance(float3 view_direction, constant SkyFrame& frame,
             atmosphere_density * solar_horizon_visibility;
     }
 
-    const float disk_inner = cos(sun_radius * 0.55f);
-    const float disk_outer = cos(sun_radius * 2.2f);
-    const float sun_disk = smoothstep(disk_outer, disk_inner, mu);
+    // The visible Sun is the near-side surface of a distant luminous sphere.
+    const float sun_angular_radius = clamp(sun_radius, 0.0001f, 0.05f);
+    const float sun_sphere_distance = 1.0f / max(sin(sun_angular_radius), 1.0e-6f);
+    const float3 sun_sphere_center = sun_direction * sun_sphere_distance;
+    const float sun_alignment = dot(view_direction, sun_direction);
+    const float sun_pixel_width = max(fwidth(sun_alignment), 1.0e-7f);
+    const float sun_limb_cosine = cos(sun_angular_radius);
+    float sun_disk = 0.0f;
+    if (sun_alignment >= sun_limb_cosine - sun_pixel_width) {
+        const float sun_projection = dot(view_direction, sun_sphere_center);
+        const float sun_discriminant = sun_projection * sun_projection -
+            (dot(sun_sphere_center, sun_sphere_center) - 1.0f);
+        if (sun_projection > 0.0f) {
+            const float sun_hit_distance = sun_projection - sqrt(max(sun_discriminant, 0.0f));
+            const float3 sun_surface_normal = normalize(
+                view_direction * sun_hit_distance - sun_sphere_center
+            );
+            const float solar_limb_mu = clamp(dot(sun_surface_normal, -view_direction), 0.0f, 1.0f);
+            const float coverage = smoothstep(
+                sun_limb_cosine - sun_pixel_width,
+                sun_limb_cosine + sun_pixel_width,
+                sun_alignment
+            );
+            sun_disk = coverage * (0.4f + 0.6f * solar_limb_mu);
+        }
+    }
     sky += sun_color * sun_intensity * sun_disk * 7.5f;
 
     const float sun_height = clamp(sun_direction.y * 0.5f + 0.5f, 0.0f, 1.0f);
