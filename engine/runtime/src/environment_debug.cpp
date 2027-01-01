@@ -849,6 +849,28 @@ void RuntimeEnvironmentDebugController::clear_camera_override() noexcept {
     state_.camera_override_enabled = false;
 }
 
+void RuntimeEnvironmentDebugController::set_bloom_enabled(const bool enabled) noexcept {
+    if constexpr (!runtime_environment_debug_compiled) {
+        (void)enabled;
+        return;
+    }
+    state_.bloom_enabled = enabled;
+}
+
+bool RuntimeEnvironmentDebugController::set_ibl_scale(const float scale) noexcept {
+    if constexpr (!runtime_environment_debug_compiled) {
+        (void)scale;
+        return false;
+    }
+    if (!std::isfinite(scale) || scale < 0.0F || scale > 16.0F) return false;
+    state_.ibl_scale = scale;
+    return true;
+}
+
+void RuntimeEnvironmentDebugController::clear_ibl_scale() noexcept {
+    state_.ibl_scale = 1.0F;
+}
+
 bool RuntimeEnvironmentDebugController::load_from_environment(
     const RuntimeAstronomySettings& base_astronomy,
     std::string* const diagnostics
@@ -940,6 +962,27 @@ bool RuntimeEnvironmentDebugController::load_from_environment(
         }
         // Deliberately does not call activate_from_base(): the camera override
         // must not switch the debug clock on.
+        loaded_any = true;
+    }
+    if (const char* v = std::getenv("VICE_DEBUG_BLOOM"); v != nullptr && *v != '\0') {
+        const std::string_view sv{v};
+        if (sv == "1" || sv == "true" || sv == "on") {
+            set_bloom_enabled(true);
+        } else if (sv == "0" || sv == "false" || sv == "off") {
+            set_bloom_enabled(false);
+        } else {
+            set_diag(diagnostics, "Invalid VICE_DEBUG_BLOOM value (expected 0/1 or off/on).");
+            return false;
+        }
+        // Like the camera override, this does not switch the debug clock on.
+        loaded_any = true;
+    }
+    if (const char* v = std::getenv("VICE_DEBUG_IBL_SCALE"); v != nullptr && *v != '\0') {
+        const auto scale = parse_double_sv(v);
+        if (!scale || !set_ibl_scale(static_cast<float>(*scale))) {
+            set_diag(diagnostics, "Invalid VICE_DEBUG_IBL_SCALE value (expected 0..16).");
+            return false;
+        }
         loaded_any = true;
     }
     if (const char* v = std::getenv("VICE_DEBUG_WEATHER"); v != nullptr && *v != '\0') {
@@ -1261,6 +1304,32 @@ bool RuntimeEnvironmentDebugController::apply_command_json(
         const auto pitch = json_number_field(command_json, "pitch");
         if (!yaw || !pitch || !set_camera_override(static_cast<float>(*yaw), static_cast<float>(*pitch))) {
             set_diag(diagnostics, "camera requires yaw and pitch (pitch in [-90, 90]), or auto.");
+            return false;
+        }
+        set_diag(diagnostics, "");
+        return true;
+    }
+
+    if (*action == "bloom") {
+        const auto enabled = json_bool_field(command_json, "enabled");
+        if (!enabled) {
+            set_diag(diagnostics, "bloom requires enabled true or false.");
+            return false;
+        }
+        set_bloom_enabled(*enabled);
+        set_diag(diagnostics, "");
+        return true;
+    }
+
+    if (*action == "ibl_scale") {
+        if (json_bool_field(command_json, "auto").value_or(false)) {
+            clear_ibl_scale();
+            set_diag(diagnostics, "");
+            return true;
+        }
+        const auto scale = json_number_field(command_json, "scale");
+        if (!scale || !set_ibl_scale(static_cast<float>(*scale))) {
+            set_diag(diagnostics, "ibl_scale requires scale in [0, 16], or auto.");
             return false;
         }
         set_diag(diagnostics, "");
