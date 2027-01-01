@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <iostream>
 #include <memory>
 #include <span>
@@ -118,6 +119,8 @@ public:
         constant_buffer = &buffer;
         constant_offset = offset;
         constant_size = size;
+        constant_buffers.push_back(&buffer);
+        constant_sizes.push_back(size);
         ++constant_binds;
         return true;
     }
@@ -158,6 +161,8 @@ public:
     std::uint64_t constant_offset = 0U;
     std::uint64_t constant_size = 0U;
     vice::render::Buffer* constant_buffer = nullptr;
+    std::vector<vice::render::Buffer*> constant_buffers;
+    std::vector<std::uint64_t> constant_sizes;
     vice::render::Buffer* vertex_buffer = nullptr;
     vice::render::Buffer* index_buffer = nullptr;
     vice::render::IndexFormat index_format = vice::render::IndexFormat::uint16;
@@ -327,6 +332,7 @@ int main() {
     assert(textures_after_lut == 4U);
 
     runtime::PlanetaryTerrainWeather shared_weather{};
+    shared_weather.surface_state_parameters = {0.71F, 0.42F, 0.63F, 0.18F};
     shared_weather.atmosphere_tier = runtime::RenderQualityTier::medium;
     shared_weather.atmosphere_transmittance = atmosphere_cache.current().transmittance;
     shared_weather.atmosphere_multiscatter = atmosphere_cache.current().multiscatter;
@@ -335,6 +341,27 @@ int main() {
         cached_commands, cache, draw_tiles, body, *pose, camera, material, &shared_weather
     );
     assert(cached_draw);
+    const auto weather_size = std::find(
+        cached_commands.constant_sizes.begin(), cached_commands.constant_sizes.end(), 704U
+    );
+    assert(weather_size != cached_commands.constant_sizes.end());
+    const auto weather_index = static_cast<std::size_t>(
+        std::distance(cached_commands.constant_sizes.begin(), weather_size)
+    );
+    const auto* uploaded_weather = dynamic_cast<const TestBuffer*>(
+        cached_commands.constant_buffers[weather_index]
+    );
+    assert(uploaded_weather != nullptr);
+    std::array<float, 4> uploaded_surface_state{};
+    std::memcpy(
+        uploaded_surface_state.data(),
+        uploaded_weather->bytes.data() + 688U,
+        sizeof(uploaded_surface_state)
+    );
+    assert(std::abs(uploaded_surface_state[0] - 0.71F) < 1.0e-6F);
+    assert(std::abs(uploaded_surface_state[1] - 0.42F) < 1.0e-6F);
+    assert(std::abs(uploaded_surface_state[2] - 0.63F) < 1.0e-6F);
+    assert(std::abs(uploaded_surface_state[3] - 0.18F) < 1.0e-6F);
     assert(device.created_textures == textures_after_lut);
 
     // Low tier releases the active slot's LUTs and allocates zero new textures.
