@@ -70,6 +70,9 @@ int main() {
     CHECK(strike.flash_active);
     CHECK(strike.flash_intensity > 0.0F);
     CHECK(strike.strike_distance_m >= 0.0F);
+    CHECK(std::isfinite(strike.strike_bearing_radians));
+    CHECK(strike.strike_bearing_radians >= -3.141593F &&
+        strike.strike_bearing_radians <= 3.141593F);
     CHECK(strike.thunder_delay_seconds >= 0.0F);
     CHECK(std::abs(strike.thunder_delay_seconds -
         strike.strike_distance_m / 343.0F) < 0.01F);
