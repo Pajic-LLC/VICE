@@ -990,6 +990,7 @@ bool RuntimeFoliageRenderer::initialize(
     fragment_desc.debug_name = "VICE Reality Matrix foliage fragment";
 
     render::ShaderModuleDesc guide_fragment_desc = fragment_desc;
+    guide_fragment_desc.resources = {};
     guide_fragment_desc.entry_point = "vice_foliage_guide_fs";
     guide_fragment_desc.debug_name = "VICE foliage diffuse GI normal guide";
     render::ShaderModuleDesc motion_vertex_desc = vertex_desc;
