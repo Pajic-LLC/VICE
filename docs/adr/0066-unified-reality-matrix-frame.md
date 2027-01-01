@@ -18,6 +18,7 @@ The frame is evaluated from one `WorldClock` snapshot and explicit astronomy, we
 - the meteorological sample and render-ready weather state;
 - direct-solar transmittance, sky ambient attenuation and haze from that exact weather state;
 - an atmosphere profile whose aerosol turbidity responds to that same meteorological sample;
+- a derived surface response for soil/canopy moisture, vegetation moisture and heat stress, snowfall/ice potential, runoff/flood potential and wind-wave height/period/direction;
 - observer geometric horizon dip and moonlight attenuated by the shared weather state;
 - a quality plan that changes sampling budgets without changing simulation truth.
 
@@ -31,6 +32,7 @@ The deterministic weather driver gains an advected two-dimensional, C2-continuou
 - The frame is a stable extension point for surface water, vegetation, precipitation, lightning and artificial-light coupling.
 - Existing render consumers are not silently migrated by this API addition; integration must be completed subsystem by subsystem.
 - The current regional weather field is a deterministic meteorological approximation, not numerical weather prediction or a fluid solver.
+- Surface values are bounded forcing estimates. They do not replace persistent soil hydrology, ocean circulation, spectral wave simulation, snowpack accumulation/melt state or a vegetation growth model.
 - Native performance and cross-backend visual parity must be measured before assigning final tier budgets.
 
 ## Validation
