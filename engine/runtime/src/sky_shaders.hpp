@@ -314,6 +314,108 @@ float3 vice_sky_atmosphere_lut_sample(Texture2D<float4> lut, float altitude_m, f
         lerp(lut.Load(int3(a.x, b.y, 0)).rgb, lut.Load(int3(b, 0)).rgb, f.x), f.y);
 }
 
+// Milky Way and airglow (ADR 0062). Diffuse night-sky sources added inside the
+// sky fragment shader, before cloud compositing, so clouds occlude them.
+float3 vice_night_equatorial_direction(float3 view_direction) {
+    const float sin_latitude = celestial_star_transform.x;
+    const float cos_latitude = celestial_star_transform.y;
+    const float sin_sidereal = celestial_star_transform.z;
+    const float cos_sidereal = celestial_star_transform.w;
+    const float east = view_direction.x;
+    const float up = view_direction.y;
+    const float north = -view_direction.z;
+    return normalize(float3(
+        -sin_sidereal * east - sin_latitude * cos_sidereal * north +
+            cos_latitude * cos_sidereal * up,
+         cos_sidereal * east - sin_latitude * sin_sidereal * north +
+            cos_latitude * sin_sidereal * up,
+         cos_latitude * north + sin_latitude * up
+    ));
+}
+
+float vice_night_hash(float2 p) {
+    p = p - floor(p / 64.0) * 64.0;
+    return frac(sin(dot(p, float2(127.1, 311.7))) * 43758.5453);
+}
+
+float vice_night_noise(float2 p) {
+    const float2 cell = floor(p);
+    float2 t = frac(p);
+    t = t * t * (3.0 - 2.0 * t);
+    return lerp(
+        lerp(vice_night_hash(cell), vice_night_hash(cell + float2(1.0, 0.0)), t.x),
+        lerp(vice_night_hash(cell + float2(0.0, 1.0)), vice_night_hash(cell + float2(1.0, 1.0)), t.x),
+        t.y
+    );
+}
+
+// Relative Milky Way intensity in galactic coordinates (radians), 1 at the core.
+float vice_milky_way_intensity(float l, float b) {
+    const float band = exp(-0.5 * (b / 0.15) * (b / 0.15));
+    const float along = 0.30 + 0.70 * pow(0.5 * (1.0 + cos(l)), 1.5);
+    const float bulge = 0.9 * exp(-0.5 * (l / 0.22) * (l / 0.22)) *
+        exp(-0.5 * (b / 0.09) * (b / 0.09));
+    const float structure = 1.0 + 0.18 * sin(3.0 * l + 1.3) + 0.10 * sin(7.0 * l - 0.4 + 2.0 * b);
+    // Star-cloud mottling from two octaves of value noise in galactic coordinates.
+    const float2 gp = float2(l, b) * 9.0;
+    const float mottling = 0.65 * vice_night_noise(gp) + 0.35 * vice_night_noise(gp * 2.3 + 5.1);
+    const float lane_offset = b - 0.026;
+    const float lane = exp(-0.5 * (lane_offset / 0.030) * (lane_offset / 0.030));
+    const float rift_extent = exp(-0.5 * ((l - 0.35) / 1.05) * ((l - 0.35) / 1.05));
+    const float dust = 1.0 - 0.68 * lane * rift_extent * (0.7 + 0.6 * mottling);
+    const float halo = 0.05 * exp(-0.5 * (b / 0.60) * (b / 0.60)) * (0.5 + 0.5 * along);
+    return max((band * along * structure * (0.75 + 0.5 * mottling) + bulge) * dust + halo, 0.0);
+}
+
+float vice_night_airmass(float altitude_rad) {
+    const float alt_deg = clamp(altitude_rad * 57.2957795, 0.0, 90.0);
+    const float sin_alt = sin(max(altitude_rad, 0.0));
+    const float denom = sin_alt + 0.50572 * pow(alt_deg + 6.07995, -1.6364);
+    return clamp(1.0 / max(denom, 0.001), 1.0, 38.0);
+}
+
+float3 vice_milky_way_airglow(float3 view_direction) {
+    const float night = saturate(celestial_parameters.y);
+    if (night <= 0.001 || view_direction.y <= -0.02) {
+        return float3(0.0, 0.0, 0.0);
+    }
+    // Star flux scale (0.045) times the 1280x720 / 60 degree reference pixel area
+    // (109430 arcsec^2): radiance = 4924.35 * 10^(-0.4 * SB).
+    const float sb_scale = 4924.35;
+    const float altitude = asin(clamp(view_direction.y, -1.0, 1.0));
+    const float horizon_fade = smoothstep(-0.015, 0.035, view_direction.y);
+    const float airmass = vice_night_airmass(max(altitude, 0.0));
+    const float3 extinction = float3(exp(-0.14 * airmass), exp(-0.20 * airmass), exp(-0.31 * airmass)) * horizon_fade;
+
+    // Airglow: ~22.0 mag/arcsec^2 at the zenith, green 557.7 nm with a slight red,
+    // brightening toward the horizon through the van Rhijn effect (95 km layer).
+    const float ratio = 0.9853;
+    const float sin_alt = sin(max(altitude, 0.0));
+    const float van_rhijn = min(1.0 / sqrt(max(1.0 - ratio * ratio * (1.0 - sin_alt * sin_alt), 0.0001)), 6.0);
+    const float airglow_radiance = sb_scale * 1.5849e-9 * van_rhijn * night;
+    const float3 airglow_tint = float3(0.62, 1.18, 0.55);
+    const float3 airglow = airglow_tint * airglow_radiance * lerp(extinction, float3(1.0, 1.0, 1.0), 0.5) * horizon_fade;
+
+    // Milky Way: galactic frame fixed on the celestial sphere.
+    const float lunar = max(celestial_parameters.z - 0.0012, 0.0);
+    const float mw_factor = night * night / (1.0 + lunar * 3600.0);
+    float3 milky_way = float3(0.0, 0.0, 0.0);
+    if (mw_factor > 0.0005) {
+        const float3 eq = vice_night_equatorial_direction(view_direction);
+        const float3 pole = float3(-0.8676661, -0.1980764, 0.4559838);
+        const float3 centre = float3(-0.0548740, -0.8734372, -0.4838350);
+        const float3 y_axis = float3(0.4941095, -0.4448289, 0.7469826);
+        const float b = asin(clamp(dot(eq, pole), -1.0, 1.0));
+        const float l = atan2(dot(eq, y_axis), dot(eq, centre));
+        // Core surface brightness 20.6 mag/arcsec^2 -> 5.7544e-9 relative flux.
+        const float intensity = vice_milky_way_intensity(l, b);
+        const float mw_radiance = sb_scale * 5.7544e-9 * intensity * mw_factor;
+        const float3 mw_tint = float3(1.06, 1.0, 0.92);
+        milky_way = mw_tint * mw_radiance * extinction;
+    }
+    return airglow + milky_way;
+}
+
 float3 vice_sky_radiance(float3 view_direction) {
     view_direction = normalize(view_direction);
     const float3 sun_direction = normalize(sun_direction_mie.xyz);
@@ -442,6 +544,9 @@ float3 vice_sky_radiance(float3 view_direction) {
         radiance += float3(0.72, 0.78, 0.90) * max(lunar - 0.0012, 0.0) *
             0.16 * moon_scatter * night * sky_weight;
     }
+    // Catalog stars are rendered by the dedicated additive star-field pass (ADR 0059).
+    // Milky Way band and airglow (ADR 0062), occluded by clouds below.
+    radiance += vice_milky_way_airglow(view_direction) * sky_weight;
     // Catalog stars are rendered by the dedicated additive star-field pass (ADR 0059).
     radiance = vice_apply_cloud_layer(radiance, view_direction);
     return max(radiance, 0.0);
@@ -679,6 +784,108 @@ float3 vice_sky_atmosphere_lut_sample(
         mix(lut.read(uint2(a.x, b.y)).rgb, lut.read(b).rgb, f.x), f.y);
 }
 
+// Milky Way and airglow (ADR 0062). Diffuse night-sky sources added inside the
+// sky fragment shader, before cloud compositing, so clouds occlude them.
+float3 vice_night_equatorial_direction(float3 view_direction, constant SkyFrame& frame) {
+    const float sin_latitude = frame.celestial_star_transform.x;
+    const float cos_latitude = frame.celestial_star_transform.y;
+    const float sin_sidereal = frame.celestial_star_transform.z;
+    const float cos_sidereal = frame.celestial_star_transform.w;
+    const float east = view_direction.x;
+    const float up = view_direction.y;
+    const float north = -view_direction.z;
+    return normalize(float3(
+        -sin_sidereal * east - sin_latitude * cos_sidereal * north +
+            cos_latitude * cos_sidereal * up,
+         cos_sidereal * east - sin_latitude * sin_sidereal * north +
+            cos_latitude * sin_sidereal * up,
+         cos_latitude * north + sin_latitude * up
+    ));
+}
+
+float vice_night_hash(float2 p) {
+    p = p - floor(p / 64.0f) * 64.0f;
+    return fract(sin(dot(p, float2(127.1f, 311.7f))) * 43758.5453f);
+}
+
+float vice_night_noise(float2 p) {
+    const float2 cell = floor(p);
+    float2 t = fract(p);
+    t = t * t * (3.0f - 2.0f * t);
+    return mix(
+        mix(vice_night_hash(cell), vice_night_hash(cell + float2(1.0f, 0.0f)), t.x),
+        mix(vice_night_hash(cell + float2(0.0f, 1.0f)), vice_night_hash(cell + float2(1.0f, 1.0f)), t.x),
+        t.y
+    );
+}
+
+// Relative Milky Way intensity in galactic coordinates (radians), 1 at the core.
+float vice_milky_way_intensity(float l, float b) {
+    const float band = exp(-0.5f * (b / 0.15f) * (b / 0.15f));
+    const float along = 0.30f + 0.70f * pow(0.5f * (1.0f + cos(l)), 1.5f);
+    const float bulge = 0.9f * exp(-0.5f * (l / 0.22f) * (l / 0.22f)) *
+        exp(-0.5f * (b / 0.09f) * (b / 0.09f));
+    const float structure = 1.0f + 0.18f * sin(3.0f * l + 1.3f) + 0.10f * sin(7.0f * l - 0.4f + 2.0f * b);
+    // Star-cloud mottling from two octaves of value noise in galactic coordinates.
+    const float2 gp = float2(l, b) * 9.0f;
+    const float mottling = 0.65f * vice_night_noise(gp) + 0.35f * vice_night_noise(gp * 2.3f + 5.1f);
+    const float lane_offset = b - 0.026f;
+    const float lane = exp(-0.5f * (lane_offset / 0.030f) * (lane_offset / 0.030f));
+    const float rift_extent = exp(-0.5f * ((l - 0.35f) / 1.05f) * ((l - 0.35f) / 1.05f));
+    const float dust = 1.0f - 0.68f * lane * rift_extent * (0.7f + 0.6f * mottling);
+    const float halo = 0.05f * exp(-0.5f * (b / 0.60f) * (b / 0.60f)) * (0.5f + 0.5f * along);
+    return max((band * along * structure * (0.75f + 0.5f * mottling) + bulge) * dust + halo, 0.0f);
+}
+
+float vice_night_airmass(float altitude_rad) {
+    const float alt_deg = clamp(altitude_rad * 57.2957795f, 0.0f, 90.0f);
+    const float sin_alt = sin(max(altitude_rad, 0.0f));
+    const float denom = sin_alt + 0.50572f * pow(alt_deg + 6.07995f, -1.6364f);
+    return clamp(1.0f / max(denom, 0.001f), 1.0f, 38.0f);
+}
+
+float3 vice_milky_way_airglow(float3 view_direction, constant SkyFrame& frame) {
+    const float night = clamp(frame.celestial_parameters.y, 0.0f, 1.0f);
+    if (night <= 0.001f || view_direction.y <= -0.02f) {
+        return float3(0.0f, 0.0f, 0.0f);
+    }
+    // Star flux scale (0.045) times the 1280x720 / 60 degree reference pixel area
+    // (109430 arcsec^2): radiance = 4924.35 * 10^(-0.4 * SB).
+    const float sb_scale = 4924.35f;
+    const float altitude = asin(clamp(view_direction.y, -1.0f, 1.0f));
+    const float horizon_fade = smoothstep(-0.015f, 0.035f, view_direction.y);
+    const float airmass = vice_night_airmass(max(altitude, 0.0f));
+    const float3 extinction = float3(exp(-0.14f * airmass), exp(-0.20f * airmass), exp(-0.31f * airmass)) * horizon_fade;
+
+    // Airglow: ~22.0 mag/arcsec^2 at the zenith, green 557.7 nm with a slight red,
+    // brightening toward the horizon through the van Rhijn effect (95 km layer).
+    const float ratio = 0.9853f;
+    const float sin_alt = sin(max(altitude, 0.0f));
+    const float van_rhijn = min(1.0f / sqrt(max(1.0f - ratio * ratio * (1.0f - sin_alt * sin_alt), 0.0001f)), 6.0f);
+    const float airglow_radiance = sb_scale * 1.5849e-9f * van_rhijn * night;
+    const float3 airglow_tint = float3(0.62f, 1.18f, 0.55f);
+    const float3 airglow = airglow_tint * airglow_radiance * mix(extinction, float3(1.0f, 1.0f, 1.0f), 0.5f) * horizon_fade;
+
+    // Milky Way: galactic frame fixed on the celestial sphere.
+    const float lunar = max(frame.celestial_parameters.z - 0.0012f, 0.0f);
+    const float mw_factor = night * night / (1.0f + lunar * 3600.0f);
+    float3 milky_way = float3(0.0f, 0.0f, 0.0f);
+    if (mw_factor > 0.0005f) {
+        const float3 eq = vice_night_equatorial_direction(view_direction, frame);
+        const float3 pole = float3(-0.8676661f, -0.1980764f, 0.4559838f);
+        const float3 centre = float3(-0.0548740f, -0.8734372f, -0.4838350f);
+        const float3 y_axis = float3(0.4941095f, -0.4448289f, 0.7469826f);
+        const float b = asin(clamp(dot(eq, pole), -1.0f, 1.0f));
+        const float l = atan2(dot(eq, y_axis), dot(eq, centre));
+        // Core surface brightness 20.6 mag/arcsec^2 -> 5.7544e-9 relative flux.
+        const float intensity = vice_milky_way_intensity(l, b);
+        const float mw_radiance = sb_scale * 5.7544e-9f * intensity * mw_factor;
+        const float3 mw_tint = float3(1.06f, 1.0f, 0.92f);
+        milky_way = mw_tint * mw_radiance * extinction;
+    }
+    return airglow + milky_way;
+}
+
 float3 vice_sky_radiance(float3 view_direction, constant SkyFrame& frame,
     texture2d<float, access::read> atmosphere_transmittance_lut,
     texture2d<float, access::read> atmosphere_multiscatter_lut) {
@@ -804,6 +1011,9 @@ float3 vice_sky_radiance(float3 view_direction, constant SkyFrame& frame,
         radiance += float3(0.72f, 0.78f, 0.90f) * max(lunar - 0.0012f, 0.0f) *
             0.16f * moon_scatter * night * sky_weight;
     }
+    // Catalog stars are rendered by the dedicated additive star-field pass (ADR 0059).
+    // Milky Way band and airglow (ADR 0062), occluded by clouds below.
+    radiance += vice_milky_way_airglow(view_direction, frame) * sky_weight;
     // Catalog stars are rendered by the dedicated additive star-field pass (ADR 0059).
     radiance = vice_apply_cloud_layer(radiance, view_direction, frame);
     return max(radiance, float3(0.0f));

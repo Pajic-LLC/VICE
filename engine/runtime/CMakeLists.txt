@@ -4,6 +4,7 @@ add_library(
     src/astronomy.cpp
     src/star_catalog.cpp
     src/planets.cpp
+    src/night_sky.cpp
     src/environment_debug.cpp
     src/planetary_atmosphere.cpp
     src/planetary_terrain_streaming.cpp
