@@ -2647,6 +2647,12 @@ struct RuntimeSceneRenderer::State {
         RuntimeFoliageMaterial material{};
     };
     std::optional<FoliageSubmission> foliage_submission;
+    // Foliage has no authored world mesh resource. A private stable identity
+    // keeps its camera-relative, CPU-deformed BLAS separate from cooked assets.
+    world::ResourceId foliage_ray_mesh_resource{world::PersistentId::random()};
+    world::PersistentId foliage_ray_entity{world::PersistentId::random()};
+    std::unique_ptr<render::Buffer> foliage_ray_vertices;
+    std::unique_ptr<render::Buffer> foliage_ray_indices;
     // Remains set for one refresh after foliage is removed, so the last
     // foliage depth is cleared from cascades before the cache becomes reusable.
     bool foliage_shadow_cache_active = false;
@@ -5427,7 +5433,7 @@ bool RuntimeSceneRenderer::render_legacy(
     const auto opaque_instances = std::span{instances}.first(opaque_count);
 
     if (render_diagnostics_.build_ray_scene) {
-        const auto ray_tracing_plan = build_runtime_ray_tracing_scene_plan(
+        auto ray_tracing_plan = build_runtime_ray_tracing_scene_plan(
             opaque_instances,
             state_->catalog.records(),
             camera_global_position
@@ -5436,12 +5442,140 @@ bool RuntimeSceneRenderer::render_legacy(
             set_diagnostics(diagnostics, ray_tracing_plan.diagnostics);
             return false;
         }
+
+        // Bake the exact current Reality Matrix deformation and selected LOD
+        // geometry into one camera-relative BLAS. The TLAS instance is identity
+        // because positions are already in the ray scene's camera-relative frame.
+        if (state_->foliage_submission.has_value() &&
+            state_->device->capabilities().ray_tracing) {
+            const auto& foliage = *state_->foliage_submission;
+            const RuntimeFoliageRenderDesc foliage_desc{
+                .vertices = foliage.vertices,
+                .indices = foliage.indices,
+                .medium_detail_vertices = foliage.medium_detail_vertices,
+                .medium_detail_indices = foliage.medium_detail_indices,
+                .low_detail_vertices = foliage.low_detail_vertices,
+                .low_detail_indices = foliage.low_detail_indices,
+                .plants = foliage.plants,
+                .lod_settings = foliage.lod_settings,
+                .clip_from_world = foliage.clip_from_world,
+                .previous_clip_from_world = foliage.previous_clip_from_world,
+                .camera_position_world = foliage.camera_position_world,
+                .material = foliage.material,
+            };
+            const auto foliage_geometry = build_runtime_foliage_ray_tracing_geometry(
+                state_->last_reality_matrix, foliage_desc
+            );
+            if (!foliage_geometry) {
+                set_diagnostics(
+                    diagnostics,
+                    "VICE Runtime could not build deformed foliage ray geometry: " +
+                        foliage_geometry.diagnostics
+                );
+                return false;
+            }
+            if (!foliage_geometry.positions.empty() && !foliage_geometry.indices.empty()) {
+                const auto vertex_bytes = std::as_bytes(
+                    std::span<const math::Vec3>{foliage_geometry.positions}
+                );
+                const auto index_bytes = std::as_bytes(
+                    std::span<const std::uint32_t>{foliage_geometry.indices}
+                );
+                const auto ensure_foliage_buffer = [&](std::unique_ptr<render::Buffer>& buffer,
+                                                       const std::uint64_t required_size,
+                                                       const render::BufferUsage usage,
+                                                       const char* const debug_name) {
+                    if (buffer == nullptr || buffer->size() < required_size) {
+                        render::BufferDesc desc{
+                            .size = required_size,
+                            .usage = usage,
+                            .memory = render::MemoryLocation::cpu_to_gpu,
+                            .debug_name = debug_name,
+                        };
+                        auto replacement = state_->device->create_buffer(desc);
+                        if (!replacement) return false;
+                        buffer = std::move(replacement);
+                    }
+                    return true;
+                };
+                if (!ensure_foliage_buffer(
+                        state_->foliage_ray_vertices, vertex_bytes.size(),
+                        render::BufferUsage::vertex, "VICE deformed foliage ray vertices"
+                    ) ||
+                    !ensure_foliage_buffer(
+                        state_->foliage_ray_indices, index_bytes.size(),
+                        render::BufferUsage::index, "VICE deformed foliage ray indices"
+                    ) ||
+                    !state_->foliage_ray_vertices->write(0U, vertex_bytes) ||
+                    !state_->foliage_ray_indices->write(0U, index_bytes)) {
+                    set_diagnostics(diagnostics, "VICE Runtime could not upload deformed foliage ray geometry.");
+                    return false;
+                }
+                if (foliage_geometry.positions.size() > std::numeric_limits<std::uint32_t>::max() ||
+                    foliage_geometry.indices.size() > std::numeric_limits<std::uint32_t>::max()) {
+                    set_diagnostics(diagnostics, "VICE Runtime foliage ray geometry exceeds the BLAS index range.");
+                    return false;
+                }
+                RuntimeRayTracingBlasKey foliage_key{
+                    .mesh = state_->foliage_ray_mesh_resource,
+                    .stable_id = state_->foliage_ray_mesh_resource.value.bytes(),
+                    .source_fingerprint = foliage_geometry.source_fingerprint,
+                    .vertex_count = static_cast<std::uint32_t>(foliage_geometry.positions.size()),
+                    .index_count = static_cast<std::uint32_t>(foliage_geometry.indices.size()),
+                };
+                const std::uint32_t foliage_blas_index =
+                    static_cast<std::uint32_t>(ray_tracing_plan.blases.size());
+                ray_tracing_plan.blases.push_back(RuntimeRayTracingBlasPlan{.key = foliage_key});
+                std::uint32_t foliage_instance_id = render::acceleration_structure_instance_id_max;
+                const auto instance_id_used = [&](const std::uint32_t candidate) {
+                    return std::ranges::any_of(ray_tracing_plan.instances, [&](const auto& instance) {
+                        return instance.instance_id == candidate;
+                    });
+                };
+                while (instance_id_used(foliage_instance_id)) {
+                    if (foliage_instance_id == 0U) {
+                        set_diagnostics(diagnostics, "VICE Runtime exhausted ray-scene instance IDs for foliage.");
+                        return false;
+                    }
+                    --foliage_instance_id;
+                }
+                ray_tracing_plan.instances.push_back(RuntimeRayTracingInstancePlan{
+                    .entity = state_->foliage_ray_entity,
+                    .instance_id = foliage_instance_id,
+                    .blas_index = foliage_blas_index,
+                    .mask = render::acceleration_structure_instance_mask_max,
+                });
+                // The diffuse-GI hit shader deliberately treats this unmapped
+                // scene index as an opaque occluder; foliage remains a receiver
+                // through the camera depth + octahedral normal guide passes.
+                ray_tracing_plan.scene_instance_indices.push_back(
+                    runtime_ray_tracing_invalid_scene_instance
+                );
+            }
+        }
+
         const auto ray_tracing_execution = state_->ray_tracing_scene.execute_synchronous_frame(
             *state_->device,
             *commands,
             ray_tracing_plan,
             [&](const RuntimeRayTracingBlasKey& key)
                 -> std::optional<RuntimeRayTracingGeometryBinding> {
+                if (key.mesh == state_->foliage_ray_mesh_resource) {
+                    if (!state_->foliage_ray_vertices || !state_->foliage_ray_indices) {
+                        return std::nullopt;
+                    }
+                    return RuntimeRayTracingGeometryBinding{
+                        .vertex_buffer = state_->foliage_ray_vertices.get(),
+                        .vertex_offset = 0U,
+                        .vertex_stride = static_cast<std::uint32_t>(sizeof(math::Vec3)),
+                        .vertex_format = render::VertexFormat::float32x3,
+                        .index_buffer = state_->foliage_ray_indices.get(),
+                        .index_offset = 0U,
+                        .index_format = render::IndexFormat::uint32,
+                        .opaque = true,
+                        .bind_mesh_fingerprint = 1U,
+                    };
+                }
                 const auto found = state_->meshes.find(key.mesh);
                 if (found == state_->meshes.end() || !found->second.vertices || !found->second.indices) {
                     return std::nullopt;
