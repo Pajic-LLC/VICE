@@ -1634,6 +1634,12 @@ std::vector<RenderMeshInstance> collect_render_mesh_instances(const world::World
     return instances;
 }
 
+// Direct surface sunlight from the engine celestial sun. Slightly stronger
+// than atmosphere.sun_intensity (4.2) so clear noon reaches a roughly 5-6:1
+// lit:shadow ratio with bluish sky-lit shadows. The sky, IBL and clouds keep
+// using atmosphere.sun_intensity, so sky brightness is unchanged.
+constexpr float celestial_surface_sun_intensity = 5.4F;
+
 std::vector<RuntimeLight> collect_runtime_lights(const world::World& world) {
     std::vector<RuntimeLight> lights;
     lights.reserve(max_runtime_lights);
@@ -2465,8 +2471,9 @@ math::Mat4 runtime_model_matrix(const RenderMeshInstance& instance) noexcept {
             1.0F,
         },
     };
-    constants.light_metadata[0] = static_cast<float>(runtime_lights.size());
-    for (std::size_t light_index = 0U; light_index < runtime_lights.size(); ++light_index) {
+    const std::size_t packed_light_count = std::min(runtime_lights.size(), max_runtime_lights);
+    constants.light_metadata[0] = static_cast<float>(packed_light_count);
+    for (std::size_t light_index = 0U; light_index < packed_light_count; ++light_index) {
         constants.lights[light_index] = pack_scene_light(runtime_lights[light_index]);
     }
 
@@ -4859,12 +4866,13 @@ bool RuntimeSceneRenderer::render_legacy(
             camera_world_height_m, planetary_atmosphere_settings
         ));
         const bool sun_above_planet_horizon = celestial.sun_direction.y + solar_horizon > 0.0F;
+        std::vector<RuntimeLight> celestial_lights;
         if (sun_above_planet_horizon) {
-            runtime_lights.push_back(RuntimeLight{
+            celestial_lights.push_back(RuntimeLight{
                 .light = world::Light{
                     .type = world::LightType::directional,
                     .color = {1.0F, 0.952381F, 0.880952F},
-                    .intensity = 4.2F,
+                    .intensity = celestial_surface_sun_intensity,
                     .range = 0.0F,
                     .enabled = true,
                 },
@@ -4875,7 +4883,7 @@ bool RuntimeSceneRenderer::render_legacy(
                 },
             });
         } else if (moonlight.active) {
-            runtime_lights.push_back(RuntimeLight{
+            celestial_lights.push_back(RuntimeLight{
                 .light = world::Light{
                     .type = world::LightType::directional,
                     .color = {moonlight.color.x, moonlight.color.y, moonlight.color.z},
@@ -4890,7 +4898,7 @@ bool RuntimeSceneRenderer::render_legacy(
                 },
             });
         } else {
-            runtime_lights.push_back(RuntimeLight{
+            celestial_lights.push_back(RuntimeLight{
                 .light = world::Light{
                     .type = world::LightType::directional,
                     .color = {1.0F, 0.952381F, 0.880952F},
@@ -4905,7 +4913,17 @@ bool RuntimeSceneRenderer::render_legacy(
                 },
             });
         }
+        // Slot 0 is reserved for the engine celestial directional light so a
+        // scene that already fills max_runtime_lights with local lights can
+        // never push the sun or moon out of the packed light array.
+        if (!celestial_lights.empty()) {
+            if (runtime_lights.size() >= max_runtime_lights) {
+                runtime_lights.resize(max_runtime_lights - 1U);
+            }
+            runtime_lights.insert(runtime_lights.begin(), celestial_lights.front());
+        }
     }
+
     // Shadow rebuild: the shadow setup above only saw authored lights. When the
     // scene authors no directional light, the engine celestial sun (or the moon
     // at night) is the surface directional light, so it must also drive the
@@ -7560,8 +7578,9 @@ bool RuntimeSceneRenderer::render_legacy(
         .view_projection = view_projection,
         .camera_position = {camera_position.x, camera_position.y, camera_position.z, 1.0F},
     };
-    legacy_frame.light_metadata[0] = static_cast<float>(runtime_lights.size());
-    for (std::size_t light_index = 0; light_index < runtime_lights.size(); ++light_index) {
+    const std::size_t packed_light_count = std::min(runtime_lights.size(), max_runtime_lights);
+    legacy_frame.light_metadata[0] = static_cast<float>(packed_light_count);
+    for (std::size_t light_index = 0; light_index < packed_light_count; ++light_index) {
         legacy_frame.lights[light_index] = pack_scene_light(runtime_lights[light_index]);
     }
     if (shadow_view.has_value()) {

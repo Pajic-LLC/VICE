@@ -514,7 +514,11 @@ float vice_terrain_contact_shadow(float3 world_position, float view_depth) {
     uint width, height;
     vice_terrain_shadow_dimensions(cascade, width, height);
     const float texel = 1.0 / max((float)width, 1.0);
-    const float bias = max(sun_shadow_quality_parameters.y, 0.00001);
+    // World-space receiver bias instead of a fixed normalized depth bias.
+    const float3 terrain_depth_axis = sun_shadow_view_projection[cascade][2].xyz;
+    const float terrain_depth_per_metre = max(length(terrain_depth_axis), 0.00001);
+    const float terrain_texel_metres = 2.0 * texel / max(length(sun_shadow_view_projection[cascade][0].xyz), 0.00001);
+    const float bias = terrain_depth_per_metre * max(0.015, 0.75 * terrain_texel_metres);
     const uint blocker_samples = (uint)clamp(round(sun_shadow_quality_parameters.z), 4.0, 12.0);
     const float search_radius = max(sun_shadow_metadata.z, 0.5) * texel;
     float blocker_sum = 0.0;
@@ -1018,7 +1022,13 @@ float vice_terrain_contact_shadow(
     if (cascade == 2U) { width = s2.get_width(); height = s2.get_height(); }
     if (cascade == 3U) { width = s3.get_width(); height = s3.get_height(); }
     const float texel = 1.0f / max(float(width), 1.0f);
-    const float bias = max(weather.sun_shadow_quality_parameters.y, 0.00001f);
+    // World-space receiver bias (Metal matrices index columns).
+    float4x4 terrain_shadow_matrix = weather.sun_shadow_view_projection[cascade];
+    const float3 terrain_depth_axis = float3(terrain_shadow_matrix[0].z, terrain_shadow_matrix[1].z, terrain_shadow_matrix[2].z);
+    const float terrain_depth_per_metre = max(length(terrain_depth_axis), 0.00001f);
+    const float3 terrain_x_axis = float3(terrain_shadow_matrix[0].x, terrain_shadow_matrix[1].x, terrain_shadow_matrix[2].x);
+    const float terrain_texel_metres = 2.0f * texel / max(length(terrain_x_axis), 0.00001f);
+    const float bias = terrain_depth_per_metre * max(0.015f, 0.75f * terrain_texel_metres);
     const uint blockers_to_sample = uint(clamp(round(weather.sun_shadow_quality_parameters.z), 4.0f, 12.0f));
     const float search_radius = max(weather.sun_shadow_metadata.z, 0.5f) * texel;
     float blocker_sum = 0.0f;
