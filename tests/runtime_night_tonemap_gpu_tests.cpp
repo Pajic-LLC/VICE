@@ -57,6 +57,7 @@ ShaderBindingKey key(ShaderRegisterClass c, std::uint32_t b) {
 }
 
 std::vector<Rgba> read_texture(Device& device, Texture& texture) {
+    const bool metal = device.backend() == Backend::metal;
     constexpr std::array resources{
         ShaderResourceBindingDesc{.register_class = ShaderRegisterClass::shader_resource, .binding = 0U},
         ShaderResourceBindingDesc{.register_class = ShaderRegisterClass::unordered_access, .binding = 0U},
@@ -359,7 +360,7 @@ float4 test_scene_fs(ToneMapVertexOut input) : SV_Target0 {
         draw(tone,*output,defaults,hdr.get(),exposure.get());
         return Result{read_texture(*device,*hdr),read_texture(*device,*output),read_texture(*device,*exposure)[0]};
     };
-    const auto at=[&](const std::vector<Rgba>& image,int strip,std::uint32_t y=height/2U) {
+    const auto at=[&](const std::vector<Rgba>& image,int strip,std::uint32_t y=48U) {
         const std::uint32_t x=static_cast<std::uint32_t>((static_cast<float>(strip)+0.5F)*static_cast<float>(width)/6.0F);
         return image[static_cast<std::size_t>(y)*width+x];
     };
