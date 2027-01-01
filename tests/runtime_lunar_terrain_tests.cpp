@@ -13,7 +13,7 @@ int main() {
     CHECK(lunar_material.roughness > 0.9F);
     CHECK(lunar_material.base_color.x > 0.35F && lunar_material.base_color.x < 0.5F);
 
-    const world::PlanetaryQuaternion identity{};
+    const vice::world::PlanetaryQuaternion identity{};
     const auto up_global = runtime_local_eus_direction_to_global(
         {0.0F, 1.0F, 0.0F}, 0.0, 0.0, identity
     );
