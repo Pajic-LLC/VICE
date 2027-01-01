@@ -2590,6 +2590,7 @@ struct RuntimeSceneRenderer::State {
     const RuntimeEnvironmentDebugController* environment_debug = nullptr;
     RuntimeMoonlightFrame last_moonlight{};
     RuntimeRealityMatrixFrame last_reality_matrix{};
+    std::vector<RuntimeArtificialLightSource> artificial_light_sources{};
     RuntimeEnvironmentDebugSnapshot last_environment_snapshot{};
     struct MeshGpu {
         std::unique_ptr<render::Buffer> vertices;
@@ -3856,6 +3857,23 @@ RuntimeEnvironmentDebugSnapshot RuntimeSceneRenderer::last_environment_snapshot(
     return state_ == nullptr ? RuntimeEnvironmentDebugSnapshot{} : state_->last_environment_snapshot;
 }
 
+bool RuntimeSceneRenderer::set_artificial_light_sources(
+    const std::span<const RuntimeArtificialLightSource> sources,
+    std::string* const diagnostics
+) {
+    if (state_ == nullptr || !state_->initialized) {
+        set_diagnostics(diagnostics, "Runtime scene renderer is not initialized.");
+        return false;
+    }
+    if (!runtime_artificial_light_sources_valid(sources)) {
+        set_diagnostics(diagnostics, "Artificial-light atlas sources are invalid or exceed the 4096-source frame budget.");
+        return false;
+    }
+    state_->artificial_light_sources.assign(sources.begin(), sources.end());
+    if (diagnostics != nullptr) diagnostics->clear();
+    return true;
+}
+
 void RuntimeSceneRenderer::set_background_blur_pixels(float pixels) noexcept {
     if (state_) {
         state_->background_blur_pixels = std::isfinite(pixels) ? std::clamp(pixels, 0.0F, 6.0F) : 0.0F;
@@ -4852,6 +4870,7 @@ bool RuntimeSceneRenderer::render_legacy(
         state_->astronomy_settings.atmospheric_scale_height_m
     );
     reality_input.observer_altitude_m = camera_world_height_m;
+    reality_input.artificial_light_sources = state_->artificial_light_sources;
     reality_input.celestial_override = celestial;
     reality_input.meteorology_override = resolved_meteorology;
     reality_input.weather_state_override = weather_frame.state;
