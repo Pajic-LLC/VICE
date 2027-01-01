@@ -120,6 +120,39 @@ int main() {
     CHECK(repeated_ray_geometry);
     CHECK(repeated_ray_geometry.source_fingerprint == ray_geometry.source_fingerprint);
 
+    const std::array medium_mesh{
+        RuntimeFoliageVertex{.position = {0.0F, 0.0F, 0.0F}},
+        RuntimeFoliageVertex{.position = {1.0F, 0.0F, 0.0F}},
+        RuntimeFoliageVertex{.position = {1.0F, 1.0F, 0.0F}},
+        RuntimeFoliageVertex{.position = {0.0F, 1.0F, 0.0F}},
+    };
+    const std::array medium_indices{0U, 1U, 2U, 0U, 2U, 3U};
+    const std::array low_mesh{
+        RuntimeFoliageVertex{.position = {0.0F, 0.0F, 0.0F}},
+        RuntimeFoliageVertex{.position = {0.5F, 0.0F, 0.0F}},
+        RuntimeFoliageVertex{.position = {0.0F, 0.5F, 0.0F}},
+    };
+    const std::array low_indices{0U, 1U, 2U};
+    std::array lod_plants{
+        generated.plants.front(),
+        generated.plants.front(),
+        generated.plants.front(),
+        generated.plants.front(),
+    };
+    lod_plants[0].root_world = {10.0F, 0.0F, 0.0F};
+    lod_plants[1].root_world = {50.0F, 0.0F, 0.0F};
+    lod_plants[2].root_world = {150.0F, 0.0F, 0.0F};
+    lod_plants[3].root_world = {500.0F, 0.0F, 0.0F};
+    ray_desc.medium_detail_vertices = medium_mesh;
+    ray_desc.medium_detail_indices = medium_indices;
+    ray_desc.low_detail_vertices = low_mesh;
+    ray_desc.low_detail_indices = low_indices;
+    ray_desc.plants = lod_plants;
+    const auto mixed_lod_geometry = build_runtime_foliage_ray_tracing_geometry(reality, ray_desc);
+    CHECK(mixed_lod_geometry);
+    CHECK(mixed_lod_geometry.positions.size() == 10U);
+    CHECK(mixed_lod_geometry.indices.size() == 12U);
+
     return 0;
 }
 
