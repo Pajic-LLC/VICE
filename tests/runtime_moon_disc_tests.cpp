@@ -31,9 +31,9 @@ double angle_difference(const double a, const double b) {
 struct Equatorial { double ra; double dec; };
 
 Equatorial recovered_moon(const vice::runtime::RuntimeCelestialFrame& f) {
-    const double east = f.moon_direction.x;
-    const double up = f.moon_direction.y;
-    const double north = -f.moon_direction.z;
+    const double east = f.geocentric_moon_direction.x;
+    const double up = f.geocentric_moon_direction.y;
+    const double north = -f.geocentric_moon_direction.z;
     const double sl = f.sin_latitude;
     const double cl = f.cos_latitude;
     const double dec = std::asin(std::clamp(up * sl + north * cl, -1.0, 1.0));
@@ -87,16 +87,34 @@ int main() {
                       << " phase=" << f.moon_phase << '\n';
             require(angle_difference(eq.ra, c.ra) < 0.1, "rendered moon right ascension");
             require(std::abs(eq.dec - c.dec) < 0.1, "rendered moon declination");
-            const double alignment = std::clamp(vector_dot(f.sun_direction, f.moon_direction), -1.0, 1.0);
+            const double alignment = std::clamp(
+                vector_dot(f.geocentric_sun_direction, f.geocentric_moon_direction),
+                -1.0, 1.0
+            );
             const double expected = 0.5 * (1.0 - alignment);
             require(std::abs(f.moon_illumination - expected) < 1.0e-5, "illumination follows Sun-Moon separation");
+            const double topocentric_dot = std::clamp(
+                vector_dot(f.moon_direction, f.geocentric_moon_direction), -1.0, 1.0
+            );
+            const double parallax_degrees = std::acos(topocentric_dot) * deg;
+            require(parallax_degrees >= 0.0 && parallax_degrees < 1.1,
+                "topocentric lunar parallax is physically bounded");
+            require(f.moon_distance_km >= f.geocentric_moon_distance_km - 6'500.0 &&
+                f.moon_distance_km <= f.geocentric_moon_distance_km + 6'500.0,
+                "topocentric lunar range includes observer displacement");
+            const double expected_moon_radius = std::asin(1'737.4 / f.moon_distance_km);
+            require(std::abs(expected_moon_radius - f.moon_angular_radius_radians) < 1.0e-7,
+                "lunar angular radius follows topocentric range");
+            const double expected_sun_radius = std::asin(695'700.0 / f.sun_distance_km);
+            require(std::abs(expected_sun_radius - f.sun_angular_radius_radians) < 1.0e-7,
+                "solar angular radius follows topocentric range");
             if (c.illumination >= 0.0) {
                 require(std::abs(f.moon_illumination - c.illumination) < 0.005, "reference illuminated fraction");
             }
             if (c.unix_seconds == meeus_time) {
                 require(f.moon_phase > 0.25F && f.moon_phase < 0.5F, "Meeus date is waxing gibbous");
-                const double distance = 1'737.4 / std::sin(static_cast<double>(f.moon_angular_radius_radians));
-                require(std::abs(distance - 368'409.7) < 100.0, "Meeus lunar distance");
+                require(std::abs(f.geocentric_moon_distance_km - 368'409.7) < 100.0,
+                    "Meeus geocentric lunar distance");
             } else {
                 require(f.moon_phase > 0.5F && f.moon_phase < 0.75F, "recent date is waning gibbous");
             }
