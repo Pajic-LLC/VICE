@@ -130,16 +130,17 @@ RuntimeRealityMatrixFrame evaluate_runtime_reality_matrix(
 
     // Astronomy, meteorology and all downstream derived quantities share the
     // exact same clock tick and observer settings.
-    frame.celestial = input.celestial_override
+    frame.celestial = frame.valid && input.celestial_override
         ? *input.celestial_override
         : evaluate_runtime_celestial_frame(input.clock.ticks, astronomy, observer_altitude);
-    frame.meteorology = input.meteorology_override
+    frame.meteorology = frame.valid && input.meteorology_override
         ? *input.meteorology_override
         : evaluate_runtime_weather_sim(input.clock.ticks, astronomy, weather_settings);
     frame.planets = evaluate_runtime_planets(frame.celestial);
 
-    const RuntimeWeatherState& resolved_weather = input.weather_state_override
-        ? *input.weather_state_override : frame.meteorology.weather;
+    const RuntimeWeatherState& resolved_weather =
+        frame.valid && input.weather_state_override
+            ? *input.weather_state_override : frame.meteorology.weather;
     const RuntimeWeatherTransition steady_weather{
         .from = resolved_weather,
         .to = resolved_weather,
