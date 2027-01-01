@@ -520,7 +520,12 @@ int main() {
 
     // Geometric foliage consumes the shared Reality Matrix response and emits
     // both its opaque HDR geometry and its own current/previous motion stream.
-    runtime::RuntimeFoliageRenderer foliage_renderer;
+    runtime::RuntimeFoliageRenderer foliage_renderer{
+        runtime::RuntimeFoliageRendererSettings{
+            .maximum_vertices = 64U,
+            .maximum_indices = 96U,
+        }
+    };
     assert(foliage_renderer.valid());
     assert(foliage_renderer.initialize(device, render::TextureFormat::rgba16_float, &diagnostics));
     assert(diagnostics.empty());
