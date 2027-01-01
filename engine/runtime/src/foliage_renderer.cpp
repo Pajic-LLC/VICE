@@ -577,9 +577,9 @@ void vice_foliage_cull_cs(uint3 dispatch_id : SV_DispatchThreadID) {
     const FoliageInstance instance = source_instances[instance_index];
     const float3 delta = instance.root_scale.xyz - camera_position.xyz;
     const float distance_squared = dot(delta, delta);
-    const float distance = sqrt(max(distance_squared, 0.0));
-    const float depth = dot(delta, camera_forward_near.xyz);
     const float radius = max(instance.surface_state.w, 0.25);
+    const float distance = max(sqrt(max(distance_squared, 0.0)) - radius, 0.0);
+    const float depth = dot(delta, camera_forward_near.xyz);
     if (depth + radius < camera_forward_near.w ||
         depth - radius > lod_distances_far.w) return;
     const float projected_depth = max(depth, camera_forward_near.w);
@@ -665,9 +665,9 @@ kernel void vice_foliage_cull_cs(
     const FoliageInstance instance = source_instances[instance_index];
     const float3 delta = instance.root_scale.xyz - frame.camera_position.xyz;
     const float distance_squared = dot(delta, delta);
-    const float distance = sqrt(max(distance_squared, 0.0f));
-    const float depth = dot(delta, frame.camera_forward_near.xyz);
     const float radius = max(instance.surface_state.w, 0.25f);
+    const float distance = max(sqrt(max(distance_squared, 0.0f)) - radius, 0.0f);
+    const float depth = dot(delta, frame.camera_forward_near.xyz);
     if (depth + radius < frame.camera_forward_near.w ||
         depth - radius > frame.lod_distances_far.w) return;
     const float projected_depth = max(depth, frame.camera_forward_near.w);
@@ -930,13 +930,13 @@ struct BuiltFoliageBatch {
     };
     std::array<std::vector<RuntimeFoliagePlantInstance>, 3U> grouped_plants;
     float maximum_local_radius_squared = 0.0F;
-    for (const auto& vertex : result.vertices) {
-        const math::Vec3 position{
-            vertex.position[0], vertex.position[1], vertex.position[2]
-        };
-        maximum_local_radius_squared = std::max(
-            maximum_local_radius_squared, math::dot(position, position)
-        );
+    for (const auto& mesh : mesh_vertices) {
+        for (const auto& vertex : mesh) {
+            if (!finite_vec3(vertex.position)) continue;
+            maximum_local_radius_squared = std::max(
+                maximum_local_radius_squared, math::dot(vertex.position, vertex.position)
+            );
+        }
     }
     const float maximum_local_radius = std::sqrt(maximum_local_radius_squared);
 
@@ -947,8 +947,17 @@ struct BuiltFoliageBatch {
         const float dx = plant.root_world.x - desc.camera_position_world.x;
         const float dy = plant.root_world.y - desc.camera_position_world.y;
         const float dz = plant.root_world.z - desc.camera_position_world.z;
+        const float bound_radius = std::max(
+            maximum_local_radius * plant.scale +
+                plant.plant_height_m * plant.scale * 0.4F,
+            0.25F
+        );
+        const float surface_distance = std::max(
+            std::sqrt(dx * dx + dy * dy + dz * dz) - bound_radius,
+            0.0F
+        );
         const RuntimeFoliageLod lod = select_runtime_foliage_lod(
-            std::sqrt(dx * dx + dy * dy + dz * dz), desc.lod_settings
+            surface_distance, desc.lod_settings
         );
         if (lod != RuntimeFoliageLod::culled) {
             grouped_plants[static_cast<std::size_t>(lod)].push_back(plant);
