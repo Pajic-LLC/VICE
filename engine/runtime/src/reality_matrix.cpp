@@ -182,11 +182,16 @@ void advance_runtime_surface_state(
             const double runoff = std::max(
                 static_cast<double>(surface.runoff_mm_h), 0.0
             );
-            const double inflow = runoff * hours;
-            const double drainage = static_cast<double>(integrator.standing_water_mm) *
-                (1.0 - std::exp(-delta_seconds / 10'800.0));
+            constexpr double standing_water_time_constant_seconds = 10'800.0;
+            const double standing_water_decay = std::exp(
+                -delta_seconds / standing_water_time_constant_seconds
+            );
+            const double standing_water_equilibrium =
+                runoff * standing_water_time_constant_seconds / 3'600.0;
             integrator.standing_water_mm = static_cast<float>(std::clamp(
-                static_cast<double>(integrator.standing_water_mm) + inflow - drainage,
+                static_cast<double>(integrator.standing_water_mm) *
+                    standing_water_decay +
+                    standing_water_equilibrium * (1.0 - standing_water_decay),
                 0.0, 10'000.0
             ));
             integrator.last_world_ticks = world_ticks;
