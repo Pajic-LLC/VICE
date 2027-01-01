@@ -24,6 +24,29 @@ namespace {
     return t * t * (3.0F - 2.0F * t);
 }
 
+[[nodiscard]] double haversine_distance_km(
+    const double latitude_a,
+    const double longitude_a,
+    const double latitude_b,
+    const double longitude_b
+) noexcept {
+    constexpr double degrees_to_radians = 0.017453292519943295;
+    constexpr double radius_km = 6'371.0;
+    const double lat_a = latitude_a * degrees_to_radians;
+    const double lat_b = latitude_b * degrees_to_radians;
+    const double dlat = (latitude_b - latitude_a) * degrees_to_radians;
+    double dlon_degrees = std::fmod(longitude_b - longitude_a + 180.0, 360.0);
+    if (dlon_degrees < 0.0) dlon_degrees += 360.0;
+    const double dlon = (dlon_degrees - 180.0) * degrees_to_radians;
+    const double sin_lat = std::sin(dlat * 0.5);
+    const double sin_lon = std::sin(dlon * 0.5);
+    const double h = std::clamp(
+        sin_lat * sin_lat + std::cos(lat_a) * std::cos(lat_b) * sin_lon * sin_lon,
+        0.0, 1.0
+    );
+    return 2.0 * radius_km * std::asin(std::sqrt(h));
+}
+
 } // namespace
 
 bool runtime_reality_matrix_input_valid(
@@ -36,7 +59,27 @@ bool runtime_reality_matrix_input_valid(
         std::isfinite(input.observer_altitude_m) &&
         input.observer_altitude_m >= -1'000.0F &&
         input.observer_altitude_m <= 1.0e7F &&
-        input.quality <= RenderQualityTier::ultra;
+        input.quality <= RenderQualityTier::ultra &&
+        input.artificial_light_sources.size() <= 4'096U &&
+        std::all_of(input.artificial_light_sources.begin(),
+            input.artificial_light_sources.end(), [](const RuntimeArtificialLightSource& source) {
+                return std::isfinite(source.latitude_degrees) &&
+                    source.latitude_degrees >= -90.0 && source.latitude_degrees <= 90.0 &&
+                    std::isfinite(source.longitude_degrees) &&
+                    source.longitude_degrees >= -180.0 && source.longitude_degrees <= 180.0 &&
+                    std::isfinite(source.zenith_skyglow_nits) &&
+                    source.zenith_skyglow_nits >= 0.0F &&
+                    source.zenith_skyglow_nits <= 10.0F &&
+                    std::isfinite(source.ground_illuminance_lux) &&
+                    source.ground_illuminance_lux >= 0.0F &&
+                    source.ground_illuminance_lux <= 100'000.0F &&
+                    std::isfinite(source.influence_radius_km) &&
+                    source.influence_radius_km >= 1.0F &&
+                    source.influence_radius_km <= 5'000.0F &&
+                    std::isfinite(source.color_r) && source.color_r >= 0.0F && source.color_r <= 4.0F &&
+                    std::isfinite(source.color_g) && source.color_g >= 0.0F && source.color_g <= 4.0F &&
+                    std::isfinite(source.color_b) && source.color_b >= 0.0F && source.color_b <= 4.0F;
+            });
 }
 
 RuntimeRealityMatrixFrame evaluate_runtime_reality_matrix(
@@ -144,6 +187,62 @@ RuntimeRealityMatrixFrame evaluate_runtime_reality_matrix(
         frame.meteorology,
         weather_settings.seed
     );
+
+    // Artificial lighting remains a separate additive night environment. The
+    // engine never replaces stars, airglow or Moon illumination with city glow.
+    frame.night_environment.astronomical_night_factor = 1.0F - smoothstep(
+        -0.14F, 0.04F, frame.celestial.sun_altitude_radians
+    );
+    double skyglow_sum = 0.0;
+    double ground_illuminance_sum = 0.0;
+    double color_r_sum = 0.0;
+    double color_g_sum = 0.0;
+    double color_b_sum = 0.0;
+    double color_weight = 0.0;
+    double cloud_coverage_sum = 0.0;
+    for (const auto& layer : frame.weather.state.layers) {
+        cloud_coverage_sum += std::clamp(static_cast<double>(layer.coverage), 0.0, 1.0);
+    }
+    const double mean_cloud_coverage = cloud_coverage_sum /
+        static_cast<double>(frame.weather.state.layers.size());
+    frame.night_environment.cloud_skyglow_amplification = static_cast<float>(
+        1.0 + 2.5 * mean_cloud_coverage *
+            frame.night_environment.astronomical_night_factor
+    );
+    for (const auto& source : input.artificial_light_sources) {
+        const double distance_km = haversine_distance_km(
+            astronomy.observer_latitude_degrees,
+            astronomy.observer_longitude_degrees,
+            source.latitude_degrees,
+            source.longitude_degrees
+        );
+        const double radius_km = std::max(
+            static_cast<double>(source.influence_radius_km), 1.0
+        );
+        const double sky_weight = std::exp(-distance_km / radius_km);
+        const double ground_weight = std::exp(-distance_km / (radius_km * 0.35));
+        const double sky_contribution = source.zenith_skyglow_nits * sky_weight;
+        skyglow_sum += sky_contribution;
+        ground_illuminance_sum += source.ground_illuminance_lux * ground_weight;
+        color_r_sum += sky_contribution * source.color_r;
+        color_g_sum += sky_contribution * source.color_g;
+        color_b_sum += sky_contribution * source.color_b;
+        color_weight += sky_contribution;
+    }
+    const double night_factor = frame.night_environment.astronomical_night_factor;
+    frame.night_environment.artificial_ground_illuminance_lux =
+        static_cast<float>(std::clamp(ground_illuminance_sum * night_factor, 0.0, 100'000.0));
+    frame.night_environment.artificial_skyglow_zenith_nits =
+        static_cast<float>(std::clamp(
+            skyglow_sum * frame.night_environment.cloud_skyglow_amplification *
+                night_factor,
+            0.0, 10.0
+        ));
+    if (color_weight > 1.0e-9) {
+        frame.night_environment.skyglow_color_r = static_cast<float>(color_r_sum / color_weight);
+        frame.night_environment.skyglow_color_g = static_cast<float>(color_g_sum / color_weight);
+        frame.night_environment.skyglow_color_b = static_cast<float>(color_b_sum / color_weight);
+    }
 
     // The atmospheric profile keeps its authored molecular composition while
     // aerosol extinction responds to the same meteorological turbidity.
