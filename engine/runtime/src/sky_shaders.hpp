@@ -28,9 +28,11 @@ struct SkyConstants {
     float cloud_planet_center[4]{};
     // x: 1 when a planet body exists, otherwise flat-world global +Y up.
     float cloud_planet_parameters[4]{};
+    // x: zenith skyglow nits, yzw: normalized artificial-light chromaticity.
+    float night_environment[4]{};
 };
 
-static_assert(sizeof(SkyConstants) == 272U);
+static_assert(sizeof(SkyConstants) == 288U);
 static_assert(offsetof(SkyConstants, camera_forward_tan_half_fov) == 0U);
 static_assert(offsetof(SkyConstants, camera_right_aspect) == 16U);
 static_assert(offsetof(SkyConstants, camera_up_rayleigh) == 32U);
@@ -48,6 +50,7 @@ static_assert(offsetof(SkyConstants, cloud_camera_height) == 208U);
 static_assert(offsetof(SkyConstants, cloud_volume_parameters) == 224U);
 static_assert(offsetof(SkyConstants, cloud_planet_center) == 240U);
 static_assert(offsetof(SkyConstants, cloud_planet_parameters) == 256U);
+static_assert(offsetof(SkyConstants, night_environment) == 272U);
 
 inline constexpr render::ShaderBindingKey sky_constants_binding{
     .register_class = render::ShaderRegisterClass::constant_buffer,
@@ -138,6 +141,8 @@ cbuffer SkyFrame : register(b0, space0) {
     float4 cloud_planet_center;
     // x: 1 when a planet body exists, otherwise flat-world global +Y up.
     float4 cloud_planet_parameters;
+    // x: zenith skyglow nits, yzw: normalized artificial-light chromaticity.
+    float4 night_environment;
 };
 Texture2D<float4> sky_panorama : register(t0, space0);
 Texture2D<float4> cloud_volume_texture : register(t1, space0);
@@ -547,6 +552,13 @@ float3 vice_sky_radiance(float3 view_direction) {
     // Catalog stars are rendered by the dedicated additive star-field pass (ADR 0059).
     // Milky Way band and airglow (ADR 0062), occluded by clouds below.
     radiance += vice_milky_way_airglow(view_direction) * sky_weight;
+    // Geographically anchored artificial skyglow is an additive atmospheric
+    // component; it never replaces stars, airglow or the physical Moon.
+    const float city_skyglow = max(night_environment.x, 0.0) * 0.02;
+    const float city_horizon_profile = 0.18 + 0.82 *
+        pow(1.0 - saturate(view_direction.y), 1.5);
+    radiance += max(night_environment.yzw, 0.0) * city_skyglow *
+        city_horizon_profile * sky_weight;
     // Catalog stars are rendered by the dedicated additive star-field pass (ADR 0059).
     radiance = vice_apply_cloud_layer(radiance, view_direction);
     return max(radiance, 0.0);
@@ -610,6 +622,7 @@ struct SkyFrame {
     float4 cloud_planet_center;
     // x: 1 when a planet body exists, otherwise flat-world global +Y up.
     float4 cloud_planet_parameters;
+    float4 night_environment;
 };
 
 struct SkyVertexOut {
@@ -1014,6 +1027,11 @@ float3 vice_sky_radiance(float3 view_direction, constant SkyFrame& frame,
     // Catalog stars are rendered by the dedicated additive star-field pass (ADR 0059).
     // Milky Way band and airglow (ADR 0062), occluded by clouds below.
     radiance += vice_milky_way_airglow(view_direction, frame) * sky_weight;
+    const float city_skyglow = max(frame.night_environment.x, 0.0f) * 0.02f;
+    const float city_horizon_profile = 0.18f + 0.82f *
+        pow(1.0f - clamp(view_direction.y, 0.0f, 1.0f), 1.5f);
+    radiance += max(frame.night_environment.yzw, float3(0.0f)) *
+        city_skyglow * city_horizon_profile * sky_weight;
     // Catalog stars are rendered by the dedicated additive star-field pass (ADR 0059).
     radiance = vice_apply_cloud_layer(radiance, view_direction, frame);
     return max(radiance, float3(0.0f));
