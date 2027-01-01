@@ -40,6 +40,7 @@ struct RuntimeNightEnvironmentFrame {
     float cloud_skyglow_amplification = 1.0F;
     float artificial_ground_illuminance_lux = 0.0F;
     float artificial_skyglow_zenith_nits = 0.0F;
+    float estimated_bortle_class = 1.0F;
     float skyglow_color_r = 1.0F;
     float skyglow_color_g = 0.82F;
     float skyglow_color_b = 0.62F;
