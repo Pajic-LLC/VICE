@@ -42,6 +42,36 @@ int main() {
     CHECK(motion.attributes[1].format == vice::render::VertexFormat::float32x3);
     CHECK(motion.attributes[1].offset == 12U);
 
+    const std::array candidates{
+        RuntimeFoliagePlacementCandidate{.stable_id = 11U, .root_world = {1.0F, 0.0F, 2.0F}, .terrain_slope_radians = 0.1F, .fertility = 1.0F},
+        RuntimeFoliagePlacementCandidate{.stable_id = 12U, .root_world = {3.0F, 0.0F, 4.0F}, .terrain_slope_radians = 1.2F, .fertility = 1.0F},
+        RuntimeFoliagePlacementCandidate{.stable_id = 13U, .root_world = {5.0F, 0.0F, 6.0F}, .terrain_slope_radians = 0.2F, .fertility = 0.05F},
+    };
+    RuntimeFoliagePopulationSettings population;
+    population.seed = 42U;
+    population.density_per_m2 = 1.0F;
+    population.candidate_cell_area_m2 = 1.0F;
+    population.maximum_slope_radians = 0.8F;
+    population.minimum_fertility = 0.1F;
+    const auto generated = generate_runtime_foliage_population(candidates, population);
+    CHECK(generated);
+    CHECK(generated.plants.size() == 1U);
+    CHECK(generated.plants[0].root_world.x == 1.0F);
+    CHECK(generated.plants[0].previous_root_world.x == generated.plants[0].root_world.x);
+    const auto repeated = generate_runtime_foliage_population(candidates, population);
+    CHECK(repeated);
+    CHECK(repeated.plants.size() == generated.plants.size());
+    CHECK(repeated.plants[0].heading_radians == generated.plants[0].heading_radians);
+    CHECK(repeated.plants[0].scale == generated.plants[0].scale);
+
+    RuntimeFoliageLodSettings lod;
+    CHECK(runtime_foliage_lod_settings_valid(lod));
+    CHECK(select_runtime_foliage_lod(10.0F, lod) == RuntimeFoliageLod::high_detail);
+    CHECK(select_runtime_foliage_lod(50.0F, lod) == RuntimeFoliageLod::medium_detail);
+    CHECK(select_runtime_foliage_lod(150.0F, lod) == RuntimeFoliageLod::low_detail);
+    CHECK(select_runtime_foliage_lod(500.0F, lod) == RuntimeFoliageLod::culled);
+    CHECK(select_runtime_foliage_lod(-1.0F, lod) == RuntimeFoliageLod::culled);
+
     return 0;
 }
 
