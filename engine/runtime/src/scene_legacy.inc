@@ -3848,6 +3848,10 @@ RuntimeMoonlightFrame RuntimeSceneRenderer::last_moonlight_frame() const noexcep
     return state_ == nullptr ? RuntimeMoonlightFrame{} : state_->last_moonlight;
 }
 
+RuntimeRealityMatrixFrame RuntimeSceneRenderer::last_reality_matrix_frame() const noexcept {
+    return state_ == nullptr ? RuntimeRealityMatrixFrame{} : state_->last_reality_matrix;
+}
+
 RuntimeEnvironmentDebugSnapshot RuntimeSceneRenderer::last_environment_snapshot() const noexcept {
     return state_ == nullptr ? RuntimeEnvironmentDebugSnapshot{} : state_->last_environment_snapshot;
 }
