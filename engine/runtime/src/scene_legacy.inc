@@ -6127,7 +6127,10 @@ bool RuntimeSceneRenderer::render_legacy(
             auto& previous = state_->point_history[light_slot][face_index];
             auto& pending = state_->point_pending[light_slot][face_index];
             pending.projection = point_shadow_views[light_slot]->face_view_projections[face_index].values;
-            if (render_diagnostics_.point_shadow_cache && previous.reusable(pending)) {
+            const bool foliage_point_shadow_refresh =
+                state_->foliage_submission.has_value() || state_->foliage_shadow_cache_active;
+            if (render_diagnostics_.point_shadow_cache && previous.reusable(pending) &&
+                !foliage_point_shadow_refresh) {
                 ++frame_profile_.point_shadow_faces_reused;
                 continue;
             }
@@ -6182,6 +6185,50 @@ bool RuntimeSceneRenderer::render_legacy(
                         set_diagnostics(diagnostics, "VICE Runtime could not encode a point-shadow caster batch.");
                         return false;
                     }
+                }
+            }
+            if (state_->foliage_submission.has_value()) {
+                if (state_->foliage_renderer == nullptr) {
+                    auto foliage_renderer = std::make_unique<RuntimeFoliageRenderer>();
+                    if (!foliage_renderer->initialize(
+                            *state_->device, scene_color->format(), diagnostics
+                        )) {
+                        return false;
+                    }
+                    state_->foliage_renderer = std::move(foliage_renderer);
+                }
+                const auto& foliage = *state_->foliage_submission;
+                const RuntimeFoliageRenderDesc foliage_desc{
+                    .vertices = foliage.vertices,
+                    .indices = foliage.indices,
+                    .medium_detail_vertices = foliage.medium_detail_vertices,
+                    .medium_detail_indices = foliage.medium_detail_indices,
+                    .low_detail_vertices = foliage.low_detail_vertices,
+                    .low_detail_indices = foliage.low_detail_indices,
+                    .plants = foliage.plants,
+                    .lod_settings = foliage.lod_settings,
+                    .clip_from_world = point_view.face_view_projections[face_index],
+                    .previous_clip_from_world = foliage.previous_clip_from_world,
+                    .camera_position_world = foliage.camera_position_world,
+                    .material = foliage.material,
+                };
+                const auto foliage_shadow = state_->foliage_renderer->draw_shadow(
+                    *commands,
+                    state_->last_reality_matrix,
+                    foliage_desc,
+                    point_view.face_view_projections[face_index],
+                    static_cast<std::uint32_t>(
+                        runtime_shadow_cascade_count +
+                        light_slot * runtime_point_shadow_face_count + face_index
+                    )
+                );
+                if (!foliage_shadow) {
+                    set_diagnostics(
+                        diagnostics,
+                        "VICE Runtime could not draw foliage into a point-shadow face: " +
+                            foliage_shadow.diagnostics
+                    );
+                    return false;
                 }
             }
             if (!commands->end_render_pass()) {
@@ -6681,7 +6728,7 @@ bool RuntimeSceneRenderer::render_legacy(
                 state_->last_reality_matrix,
                 make_foliage_render_desc(),
                 view_projection,
-                runtime_foliage_shadow_view_count - 1U
+                runtime_foliage_camera_depth_view_index
             );
             if (!foliage_depth) {
                 set_diagnostics(
