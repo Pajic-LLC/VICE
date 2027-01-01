@@ -26,6 +26,14 @@ struct RuntimeCelestialFrame {
     // Local tangent frame mapped to the right-handed VICE world axes: +X east, +Y up, +Z south.
     math::Vec3 sun_direction{0.0F, 1.0F, 0.0F};
     math::Vec3 moon_direction{0.0F, 1.0F, 0.0F};
+    // Geocentric directions remain available for phase/reference calculations;
+    // rendered directions above include the observer's topocentric parallax.
+    math::Vec3 geocentric_sun_direction{0.0F, 1.0F, 0.0F};
+    math::Vec3 geocentric_moon_direction{0.0F, 1.0F, 0.0F};
+    double sun_distance_km = 149597870.7;
+    double moon_distance_km = 384400.0;
+    double geocentric_moon_distance_km = 384400.0;
+    float sun_angular_radius_radians = 0.00465F;
     float sun_altitude_radians = 0.0F;
     float moon_altitude_radians = 0.0F;
     // Synodic phase in [0, 1): 0 = new moon, 0.25 = first quarter, 0.5 = full moon, 0.75 = last quarter.
