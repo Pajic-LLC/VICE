@@ -898,7 +898,6 @@ add_executable(vice_runtime_moon_disc_render_tests runtime_moon_disc_render_test
     vice_enable_warnings(vice_collision_import_tests)
     add_test(NAME vice_collision_import_tests COMMAND vice_collision_import_tests)
   endif()
-endif()
 
 add_executable(vice_runtime_moon_disc_tests runtime_moon_disc_tests.cpp)
 target_link_libraries(vice_runtime_moon_disc_tests PRIVATE VICE::Runtime)
