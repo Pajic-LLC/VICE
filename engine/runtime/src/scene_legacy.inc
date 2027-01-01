@@ -4326,6 +4326,32 @@ bool RuntimeSceneRenderer::set_foliage(
     return true;
 }
 
+bool RuntimeSceneRenderer::update_foliage_instances(
+    const std::span<const RuntimeFoliagePlantInstance> plants,
+    const math::Mat4 clip_from_world,
+    const math::Mat4 previous_clip_from_world,
+    const math::Vec3 camera_position_world,
+    const RuntimeFoliageMaterial material,
+    std::string* const diagnostics
+) {
+    if (state_ == nullptr || !state_->foliage_submission.has_value()) {
+        set_diagnostics(diagnostics, "Submit foliage geometry with set_foliage() before updating its instances.");
+        return false;
+    }
+    if (plants.empty()) {
+        set_diagnostics(diagnostics, "Foliage frame update requires at least one plant instance.");
+        return false;
+    }
+    auto& submission = *state_->foliage_submission;
+    submission.plants.assign(plants.begin(), plants.end());
+    submission.clip_from_world = clip_from_world;
+    submission.previous_clip_from_world = previous_clip_from_world;
+    submission.camera_position_world = camera_position_world;
+    submission.material = material;
+    if (diagnostics != nullptr) diagnostics->clear();
+    return true;
+}
+
 void RuntimeSceneRenderer::clear_foliage() noexcept {
     if (state_ != nullptr) state_->foliage_submission.reset();
 }
