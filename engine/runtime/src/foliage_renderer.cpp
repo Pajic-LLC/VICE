@@ -583,10 +583,12 @@ void vice_foliage_cull_cs(uint3 dispatch_id : SV_DispatchThreadID) {
     if (depth + radius < camera_forward_near.w ||
         depth - radius > lod_distances_far.w) return;
     const float projected_depth = max(depth, camera_forward_near.w);
-    const float horizontal_extent =
-        projected_depth * camera_right_tan_half_fov.w * camera_up_aspect.w + radius;
-    const float vertical_extent =
-        projected_depth * camera_right_tan_half_fov.w + radius;
+    const float horizontal_slope = camera_right_tan_half_fov.w * camera_up_aspect.w;
+    const float vertical_slope = camera_right_tan_half_fov.w;
+    const float horizontal_extent = projected_depth * horizontal_slope +
+        radius * sqrt(1.0 + horizontal_slope * horizontal_slope);
+    const float vertical_extent = projected_depth * vertical_slope +
+        radius * sqrt(1.0 + vertical_slope * vertical_slope);
     if (abs(dot(delta, camera_right_tan_half_fov.xyz)) > horizontal_extent ||
         abs(dot(delta, camera_up_aspect.xyz)) > vertical_extent) return;
     uint lod = 0U;
@@ -669,10 +671,13 @@ kernel void vice_foliage_cull_cs(
     if (depth + radius < frame.camera_forward_near.w ||
         depth - radius > frame.lod_distances_far.w) return;
     const float projected_depth = max(depth, frame.camera_forward_near.w);
-    const float horizontal_extent =
-        projected_depth * frame.camera_right_tan_half_fov.w * frame.camera_up_aspect.w + radius;
-    const float vertical_extent =
-        projected_depth * frame.camera_right_tan_half_fov.w + radius;
+    const float horizontal_slope =
+        frame.camera_right_tan_half_fov.w * frame.camera_up_aspect.w;
+    const float vertical_slope = frame.camera_right_tan_half_fov.w;
+    const float horizontal_extent = projected_depth * horizontal_slope +
+        radius * sqrt(1.0f + horizontal_slope * horizontal_slope);
+    const float vertical_extent = projected_depth * vertical_slope +
+        radius * sqrt(1.0f + vertical_slope * vertical_slope);
     if (abs(dot(delta, frame.camera_right_tan_half_fov.xyz)) > horizontal_extent ||
         abs(dot(delta, frame.camera_up_aspect.xyz)) > vertical_extent) return;
     uint lod = 0U;
