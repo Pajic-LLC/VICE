@@ -27,6 +27,13 @@ int main() {
     if (hlsl_start == std::string::npos || hlsl_end == std::string::npos ||
         metal_start == std::string::npos || metal_end == std::string::npos) return 2;
 
+    const auto metal_source_start = source.find("#include <metal_stdlib>");
+    const auto metal_degrees_helper = source.find(
+        "float vice_degrees(float radians)", metal_source_start
+    );
+    if (metal_source_start == std::string::npos || metal_degrees_helper == std::string::npos ||
+        metal_degrees_helper > metal_start) return 7;
+
     const std::string hlsl = source.substr(hlsl_start, hlsl_end - hlsl_start);
     const std::string metal = source.substr(metal_start, metal_end - metal_start);
     constexpr const char* required[] = {
