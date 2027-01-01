@@ -107,8 +107,7 @@ bool runtime_reality_matrix_input_valid(
              std::isfinite(input.celestial_override->sun_direction.z) &&
              std::isfinite(input.celestial_override->moon_direction.x) &&
              std::isfinite(input.celestial_override->moon_direction.y) &&
-             std::isfinite(input.celestial_override->moon_direction.z))) &&
-        true;
+             std::isfinite(input.celestial_override->moon_direction.z)));
 }
 
 void advance_runtime_surface_state(
