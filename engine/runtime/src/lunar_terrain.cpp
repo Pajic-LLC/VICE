@@ -245,7 +245,18 @@ world::PlanetaryQuaternion runtime_lunar_body_orientation_to_global(
     const double observer_longitude_degrees,
     const world::PlanetaryQuaternion observer_body_to_global
 ) noexcept {
-    if (!finite_quaternion(observer_body_to_global)) return {};
+    const auto finite_axis = [](const math::Vec3 axis) noexcept {
+        return std::isfinite(axis.x) && std::isfinite(axis.y) && std::isfinite(axis.z);
+    };
+    if (!finite_quaternion(observer_body_to_global) ||
+        !finite_axis(selenographic_x_local_eus) ||
+        !finite_axis(selenographic_y_local_eus) ||
+        !finite_axis(selenographic_z_local_eus) ||
+        !std::isfinite(observer_latitude_degrees) ||
+        observer_latitude_degrees < -90.0 || observer_latitude_degrees > 90.0 ||
+        !std::isfinite(observer_longitude_degrees)) {
+        return {};
+    }
     const Vector3d x = normalized(local_eus_to_global_double(
         selenographic_x_local_eus, observer_latitude_degrees,
         observer_longitude_degrees, observer_body_to_global
@@ -258,11 +269,15 @@ world::PlanetaryQuaternion runtime_lunar_body_orientation_to_global(
         selenographic_z_local_eus, observer_latitude_degrees,
         observer_longitude_degrees, observer_body_to_global
     ));
+    if (dot(x, x) < 0.9 || dot(y, y) < 0.9 || dot(z_reference, z_reference) < 0.9) {
+        return {};
+    }
     y = normalized({
         y.x - dot(y, x) * x.x,
         y.y - dot(y, x) * x.y,
         y.z - dot(y, x) * x.z
     });
+    if (dot(y, y) < 0.9) return {};
     Vector3d z = normalized(cross(x, y));
     if (dot(z, z_reference) < 0.0) {
         y = {-y.x, -y.y, -y.z};
