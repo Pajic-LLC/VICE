@@ -2627,6 +2627,8 @@ struct RuntimeSceneRenderer::State {
 
     render::Device* device = nullptr;
     std::unique_ptr<PlanetaryTerrainRenderer> planetary_terrain_renderer;
+    std::unique_ptr<RuntimeWaterSurfaceRenderer> water_surface_renderer;
+    std::optional<RuntimeWaterSurfaceRenderDesc> water_surface_desc;
     PlanetaryAtmosphereGpuCache atmosphere_luts;
     PlanetaryTerrainGpuCache* planetary_terrain_cache = nullptr;
     std::optional<world::PlanetaryBodyDesc> planetary_body;
@@ -4264,6 +4266,23 @@ void RuntimeSceneRenderer::clear_planetary_terrain() noexcept {
     state_->planetary_draw_tiles.clear();
 }
 
+
+bool RuntimeSceneRenderer::set_water_surface(
+    RuntimeWaterSurfaceRenderDesc desc,
+    std::string* const diagnostics
+) {
+    if (state_ == nullptr || !state_->initialized || state_->device == nullptr) {
+        set_diagnostics(diagnostics, "Runtime scene renderer is not initialized.");
+        return false;
+    }
+    state_->water_surface_desc = std::move(desc);
+    if (diagnostics != nullptr) diagnostics->clear();
+    return true;
+}
+
+void RuntimeSceneRenderer::clear_water_surface() noexcept {
+    if (state_ != nullptr) state_->water_surface_desc.reset();
+}
 bool RuntimeSceneRenderer::render_legacy(
     const world::World& world,
     render::Swapchain* const swapchain,
@@ -8204,6 +8223,33 @@ bool RuntimeSceneRenderer::render_legacy(
                 .starts_masked_run = starts_run,
             });
             last_profile_environments = environments;
+        }
+    }
+
+    // Water is blended after opaque forward geometry while the authoritative
+    // HDR color/depth pass is still open. The water sampler consumes the exact
+    // Reality Matrix snapshot already evaluated for this rendered frame.
+    if (state_->water_surface_desc.has_value()) {
+        if (state_->water_surface_renderer == nullptr) {
+            auto water_renderer = std::make_unique<RuntimeWaterSurfaceRenderer>();
+            if (!water_renderer->initialize(
+                    *state_->device, scene_color->format(), diagnostics
+                )) {
+                return false;
+            }
+            state_->water_surface_renderer = std::move(water_renderer);
+        }
+        const RuntimeWaterSurfaceRenderResult water_draw =
+            state_->water_surface_renderer->draw(
+                *commands, state_->last_reality_matrix, *state_->water_surface_desc
+            );
+        if (!water_draw) {
+            set_diagnostics(
+                diagnostics,
+                "VICE Runtime could not draw the Reality Matrix water surface: " +
+                    water_draw.diagnostics
+            );
+            return false;
         }
     }
 
