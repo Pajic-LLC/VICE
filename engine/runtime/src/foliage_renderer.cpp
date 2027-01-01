@@ -1255,7 +1255,8 @@ struct BuiltFoliageInstancedBatch {
 [[nodiscard]] BuiltFoliageInstancedBatch build_instanced_batch(
     const RuntimeRealityMatrixFrame& reality,
     const RuntimeFoliageRenderDesc& desc,
-    const RuntimeFoliageRendererSettings& settings
+    const RuntimeFoliageRendererSettings& settings,
+    const bool cpu_lod_selection = true
 ) {
     BuiltFoliageInstancedBatch result;
     const auto fail = [&](const std::string_view message) {
@@ -1369,14 +1370,16 @@ struct BuiltFoliageInstancedBatch {
         const float dy = plant.root_world.y - desc.camera_position_world.y;
         const float dz = plant.root_world.z - desc.camera_position_world.z;
         const float distance = std::sqrt(dx * dx + dy * dy + dz * dz);
-        const RuntimeFoliageLod lod = select_runtime_foliage_lod(distance, desc.lod_settings);
-        if (lod == RuntimeFoliageLod::culled) continue;
+        const RuntimeFoliageLod lod = cpu_lod_selection
+            ? select_runtime_foliage_lod(distance, desc.lod_settings)
+            : RuntimeFoliageLod::high_detail;
+        if (cpu_lod_selection && lod == RuntimeFoliageLod::culled) continue;
         const std::size_t lod_index = static_cast<std::size_t>(lod);
         const RuntimeVegetationResponse response =
             evaluate_runtime_vegetation_response(reality, plant.species);
         const float cosine = std::cos(plant.heading_radians);
         const float sine = std::sin(plant.heading_radians);
-        grouped_instances[lod_index].push_back(FoliageGpuInstance{
+        FoliageGpuInstance instance{
             .root_scale = {plant.root_world.x, plant.root_world.y, plant.root_world.z, plant.scale},
             .heading_height_bend = {
                 cosine, sine, plant.plant_height_m * plant.scale, response.bend_angle_radians
@@ -1395,15 +1398,23 @@ struct BuiltFoliageInstancedBatch {
                 std::clamp(response.leaf_darkening, 0.0F, 1.0F),
                 std::clamp(response.growth_factor, 0.0F, 1.0F), 0.0F
             },
-        });
+        };
+        if (cpu_lod_selection) grouped_instances[lod_index].push_back(instance);
+        else result.instances.push_back(instance);
     }
 
     for (std::size_t lod = 0U; lod < 3U; ++lod) {
         auto& draw = result.draws[lod];
-        draw.first_instance = static_cast<std::uint32_t>(result.instances.size());
-        draw.instance_count = static_cast<std::uint32_t>(grouped_instances[lod].size());
-        result.instances.insert(result.instances.end(),
-            grouped_instances[lod].begin(), grouped_instances[lod].end());
+        if (cpu_lod_selection) {
+            draw.first_instance = static_cast<std::uint32_t>(result.instances.size());
+            draw.instance_count = static_cast<std::uint32_t>(grouped_instances[lod].size());
+            result.instances.insert(result.instances.end(),
+                grouped_instances[lod].begin(), grouped_instances[lod].end());
+        } else {
+            // Each LOD gets a fixed output partition populated by the GPU culler.
+            draw.first_instance = static_cast<std::uint32_t>(lod) * settings.maximum_instances;
+            draw.instance_count = 0U;
+        }
     }
     return result;
 }
