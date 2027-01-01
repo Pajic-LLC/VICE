@@ -87,8 +87,8 @@ int main() {
                       << " phase=" << f.moon_phase << '\n';
             require(angle_difference(eq.ra, c.ra) < 0.1, "rendered moon right ascension");
             require(std::abs(eq.dec - c.dec) < 0.1, "rendered moon declination");
-            const double separation = std::acos(std::clamp(vector_dot(f.sun_direction, f.moon_direction), -1.0, 1.0));
-            const double expected = 0.5 * (1.0 + std::cos(separation));
+            const double alignment = std::clamp(vector_dot(f.sun_direction, f.moon_direction), -1.0, 1.0);
+            const double expected = 0.5 * (1.0 - alignment);
             require(std::abs(f.moon_illumination - expected) < 1.0e-5, "illumination follows Sun-Moon separation");
             if (c.illumination >= 0.0) {
                 require(std::abs(f.moon_illumination - c.illumination) < 0.005, "reference illuminated fraction");
