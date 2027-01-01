@@ -98,7 +98,7 @@ RuntimeRealityMatrixFrame evaluate_runtime_reality_matrix(
     frame.surface.snow_cover_potential = smoothstep(
         0.15F, 4.0F, frame.surface.snowfall_mm_h
     ) * freezing_fraction;
-    frame.surface.surface_ice_potential = smoothstep(1.5F, -5.0F, temperature) *
+    frame.surface.surface_ice_potential = (1.0F - smoothstep(-5.0F, 1.5F, temperature)) *
         (0.35F + 0.65F * wetness);
     frame.surface.soil_moisture = std::clamp(
         0.16F + 0.64F * wetness + 0.12F * humidity,
