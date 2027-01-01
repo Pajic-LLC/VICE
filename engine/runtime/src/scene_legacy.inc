@@ -6193,6 +6193,19 @@ bool RuntimeSceneRenderer::render_legacy(
         return encoded && ended;
     };
 
+    const auto make_foliage_render_desc = [&]() {
+        const auto& submission = *state_->foliage_submission;
+        return RuntimeFoliageRenderDesc{
+            .vertices = submission.vertices,
+            .indices = submission.indices,
+            .plants = submission.plants,
+            .clip_from_world = submission.clip_from_world,
+            .previous_clip_from_world = submission.previous_clip_from_world,
+            .camera_position_world = submission.camera_position_world,
+            .material = submission.material,
+        };
+    };
+
     bool motion_vectors_encoded = false;
     const auto encode_motion_vectors = [&]() -> bool {
         render::RenderPassDesc motion_pass;
@@ -6311,6 +6324,32 @@ bool RuntimeSceneRenderer::render_legacy(
                     diagnostics,
                     "VICE Runtime could not encode planetary terrain motion vectors: " +
                         terrain_motion.diagnostics
+                );
+                return false;
+            }
+        }
+        if (state_->foliage_submission.has_value()) {
+            if (state_->foliage_renderer == nullptr) {
+                auto foliage_renderer = std::make_unique<RuntimeFoliageRenderer>();
+                if (!foliage_renderer->initialize(
+                        *state_->device, scene_color->format(), diagnostics
+                    )) {
+                    return false;
+                }
+                state_->foliage_renderer = std::move(foliage_renderer);
+            }
+            const auto foliage_motion = state_->foliage_renderer->draw_motion_vectors(
+                *commands,
+                state_->last_reality_matrix,
+                state_->previous_reality_matrix,
+                make_foliage_render_desc(),
+                temporal_frame.history_valid && state_->previous_reality_matrix.valid
+            );
+            if (!foliage_motion) {
+                set_diagnostics(
+                    diagnostics,
+                    "VICE Runtime could not encode foliage motion vectors: " +
+                        foliage_motion.diagnostics
                 );
                 return false;
             }
@@ -8266,6 +8305,30 @@ bool RuntimeSceneRenderer::render_legacy(
                 .starts_masked_run = starts_run,
             });
             last_profile_environments = environments;
+        }
+    }
+
+    // Indexed geometric foliage joins the same opaque HDR/depth path as scene meshes.
+    if (state_->foliage_submission.has_value()) {
+        if (state_->foliage_renderer == nullptr) {
+            auto foliage_renderer = std::make_unique<RuntimeFoliageRenderer>();
+            if (!foliage_renderer->initialize(
+                    *state_->device, scene_color->format(), diagnostics
+                )) {
+                return false;
+            }
+            state_->foliage_renderer = std::move(foliage_renderer);
+        }
+        const auto foliage_draw = state_->foliage_renderer->draw(
+            *commands, state_->last_reality_matrix, make_foliage_render_desc()
+        );
+        if (!foliage_draw) {
+            set_diagnostics(
+                diagnostics,
+                "VICE Runtime could not draw Reality Matrix foliage: " +
+                    foliage_draw.diagnostics
+            );
+            return false;
         }
     }
 
