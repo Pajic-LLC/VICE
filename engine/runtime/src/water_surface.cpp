@@ -147,4 +147,17 @@ RuntimeWaterSurfaceSample evaluate_runtime_water_surface(
     return sample;
 }
 
+
+RuntimeWaterSurfaceSample evaluate_runtime_water_surface(
+    const RuntimeRealityMatrixFrame& frame,
+    const RuntimeWaterSurfaceSettings& settings,
+    const double world_x_m,
+    const double world_z_m
+) noexcept {
+    if (!frame.valid || !std::isfinite(frame.unix_seconds)) return {};
+    return evaluate_runtime_water_surface(
+        frame.surface, settings, world_x_m, world_z_m, frame.unix_seconds
+    );
+}
+
 } // namespace vice::runtime
