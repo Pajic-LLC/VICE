@@ -1,6 +1,7 @@
 #include <vice/runtime/reality_matrix.hpp>
 
 #include <algorithm>
+#include <array>
 
 #include <cmath>
 #include <cstdint>
@@ -69,6 +70,52 @@ int main() {
     CHECK(a.storm.downdraft_speed_m_s >= 0.0F);
     CHECK(a.storm.outflow_speed_m_s >= 0.0F);
     CHECK(a.storm.lightning_rate_per_minute >= 0.0F);
+
+    // Geographic artificial-light sources remain separate from the astronomical
+    // sky and are attenuated by distance, night state and cloud amplification.
+    const std::array<RuntimeArtificialLightSource, 1> miami_lights{{
+        RuntimeArtificialLightSource{
+            .latitude_degrees = 25.77,
+            .longitude_degrees = -80.19,
+            .zenith_skyglow_nits = 0.05F,
+            .ground_illuminance_lux = 2.0F,
+            .influence_radius_km = 100.0F,
+            .color_r = 1.0F,
+            .color_g = 0.78F,
+            .color_b = 0.55F,
+        }
+    }};
+    RuntimeRealityMatrixInput night_input = input;
+    night_input.astronomy.epoch_unix_seconds = 1'752'552'000.0;
+    night_input.artificial_light_sources = miami_lights;
+    night_input.clock.ticks = 0U;
+    const auto night = evaluate_runtime_reality_matrix(night_input);
+    CHECK(night.valid);
+    CHECK(night.night_environment.astronomical_night_factor > 0.9F);
+    CHECK(night.night_environment.artificial_skyglow_zenith_nits > 0.0F);
+    CHECK(night.night_environment.artificial_ground_illuminance_lux > 0.0F);
+    CHECK(night.night_environment.cloud_skyglow_amplification >= 1.0F);
+    CHECK(night.night_environment.skyglow_color_r > night.night_environment.skyglow_color_b);
+
+    RuntimeRealityMatrixInput dark_input = night_input;
+    dark_input.artificial_light_sources = {};
+    const auto dark = evaluate_runtime_reality_matrix(dark_input);
+    CHECK(dark.valid);
+    CHECK(dark.night_environment.artificial_skyglow_zenith_nits == 0.0F);
+    CHECK(dark.night_environment.artificial_ground_illuminance_lux == 0.0F);
+
+    RuntimeRealityMatrixInput invalid_light_input = night_input;
+    const std::array<RuntimeArtificialLightSource, 1> invalid_lights{{
+        RuntimeArtificialLightSource{
+            .latitude_degrees = std::numeric_limits<double>::quiet_NaN(),
+            .longitude_degrees = -80.19,
+            .zenith_skyglow_nits = 0.05F,
+        }
+    }};
+    invalid_light_input.artificial_light_sources = invalid_lights;
+    const auto invalid_light = evaluate_runtime_reality_matrix(invalid_light_input);
+    CHECK(!invalid_light.valid);
+    CHECK(invalid_light.night_environment.artificial_skyglow_zenith_nits == 0.0F);
 
     // The weather and aerosol state are coupled from the same meteorological sample.
     const float expected_turbidity = std::clamp(
