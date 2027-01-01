@@ -370,7 +370,7 @@ int run() {
         renderer.set_render_diagnostics(opts);
         runtime::RuntimeEnvironmentDebugController debug;
         require(debug.set_utc_datetime(runtime::UtcDateTime{.year = 2027, .month = 1, .day = 1, .hour = 17, .minute = 0, .second = 0.0}), "noon");
-        require(debug.set_sun_override(60.0F, 180.0F), "sun 60 elevation azimuth 180");
+        require(debug.set_sun_override(60.0F, 0.0F), "sun 60 elevation azimuth 0, shadow falls toward the camera");
         require(debug.set_weather_preset(runtime::RuntimeWeatherPreset::clear), "clear weather");
         renderer.set_environment_debug(&debug);
         renderer.set_lighting_view(lighting);
@@ -391,7 +391,7 @@ int run() {
     };
 
     // Sun at elevation 60, azimuth 180 (toward +Z): the 1.6 m box casts its
-    // shadow toward -Z by 1.6 / tan(60) = 0.92 m. The visible footprint on the
+    // shadow toward +Z by 1.6 / tan(60) = 0.92 m. The visible footprint on the
     // ground is z in [-1.72, -0.8], x in [-0.8, 0.8]; sample its inner part.
     struct Result { double shadow = 0, lit_same = 0, lit_beside = 0, ratio = 0, shadow_blue = 0, lit_blue = 0; std::size_t cascades = 0; };
     const auto compare = [&](const char* label, const int point_lights) {
@@ -404,9 +404,9 @@ int run() {
         const auto shadowed = render_case((std::string(label) + " with_box").c_str(), *with_box);
         const auto reference = render_case((std::string(label) + " no_box").c_str(), *no_box);
         const auto& vp = view->view_projection;
-        const auto shadow = sample_ground(shadowed, vp, -0.5F, 0.5F, -1.55F, -1.0F);
-        const auto same = sample_ground(reference, vp, -0.5F, 0.5F, -1.55F, -1.0F);
-        const auto beside = sample_ground(shadowed, vp, 2.5F, 3.5F, -1.55F, -1.0F);
+        const auto shadow = sample_ground(shadowed, vp, -0.5F, 0.5F, 1.0F, 1.55F);
+        const auto same = sample_ground(reference, vp, -0.5F, 0.5F, 1.0F, 1.55F);
+        const auto beside = sample_ground(shadowed, vp, 2.5F, 3.5F, 1.0F, 1.55F);
         Result r;
         r.shadow = shadow.lum;
         r.lit_same = same.lum;
@@ -429,18 +429,18 @@ int run() {
                 {"diffuse_environment", LV::diffuse_environment}, {"indirect", LV::indirect_diffuse}, {"ao", LV::ambient_occlusion}};
             for (const auto& [name, lv] : views) {
                 const auto dbg = render_case((std::string(label) + " " + name).c_str(), *with_box, lv);
-                const auto in_shadow = sample_ground(dbg, vp, -0.5F, 0.5F, -1.55F, -1.0F);
-                const auto lit = sample_ground(dbg, vp, 2.5F, 3.5F, -1.55F, -1.0F);
+                const auto in_shadow = sample_ground(dbg, vp, -0.5F, 0.5F, 1.0F, 1.55F);
+                const auto lit = sample_ground(dbg, vp, 2.5F, 3.5F, 1.0F, 1.55F);
                 std::cerr << label << " debug " << name << " shadow_region=" << in_shadow.lum << " lit_region=" << lit.lum
                     << " shadow_blue=" << in_shadow.blue << " lit_blue=" << lit.blue << '\n';
                 if (lv == LV::directional_visibility) {
                     // Per-sample map over the footprint and its surroundings (x across, z down the page).
                     for (int j = 0; j <= 16; ++j) {
-                        std::cerr << label << " vis row z=" << (-2.6F + 3.2F * static_cast<float>(j) / 16.0F) << " :";
+                        std::cerr << label << " vis row z=" << (-0.6F + 3.2F * static_cast<float>(j) / 16.0F) << " :";
                         for (int i = 0; i <= 24; ++i) {
                             const auto one = sample_ground(dbg, vp, -2.4F + 4.8F * static_cast<float>(i) / 24.0F,
                                 -2.4F + 4.8F * static_cast<float>(i) / 24.0F,
-                                -2.6F + 3.2F * static_cast<float>(j) / 16.0F, -2.6F + 3.2F * static_cast<float>(j) / 16.0F);
+                                -0.6F + 3.2F * static_cast<float>(j) / 16.0F, -0.6F + 3.2F * static_cast<float>(j) / 16.0F);
                             char buf[16];
                             std::snprintf(buf, sizeof(buf), " %.2f", one.lum);
                             std::cerr << buf;
