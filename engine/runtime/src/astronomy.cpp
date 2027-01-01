@@ -99,6 +99,54 @@ struct EclipticPosition {
     };
 }
 
+[[nodiscard]] math::Vec3 horizontal_direction_topocentric(
+    const Equatorial& object,
+    const double object_distance_km,
+    const double latitude,
+    const double local_sidereal,
+    const double observer_altitude_m,
+    double& topocentric_distance_km
+) noexcept {
+    // Convert the geocentric equatorial body position into an inertial vector,
+    // subtract the observer's geocentric position, then project into the
+    // observer's east/up/south tangent frame. This is the parallax correction.
+    const double cos_declination = std::cos(object.declination);
+    const double object_x = object_distance_km * cos_declination * std::cos(object.right_ascension);
+    const double object_y = object_distance_km * cos_declination * std::sin(object.right_ascension);
+    const double object_z = object_distance_km * std::sin(object.declination);
+
+    const double safe_altitude_km = std::isfinite(observer_altitude_m)
+        ? std::max(observer_altitude_m, 0.0) / 1'000.0 : 0.0;
+    const double observer_radius_km = earth_radius_km + safe_altitude_km;
+    const double cos_latitude = std::cos(latitude);
+    const double sin_latitude = std::sin(latitude);
+    const double cos_sidereal = std::cos(local_sidereal);
+    const double sin_sidereal = std::sin(local_sidereal);
+    const double observer_x = observer_radius_km * cos_latitude * cos_sidereal;
+    const double observer_y = observer_radius_km * cos_latitude * sin_sidereal;
+    const double observer_z = observer_radius_km * sin_latitude;
+
+    const double dx = object_x - observer_x;
+    const double dy = object_y - observer_y;
+    const double dz = object_z - observer_z;
+    const double east = -sin_sidereal * dx + cos_sidereal * dy;
+    const double north = -sin_latitude * cos_sidereal * dx -
+        sin_latitude * sin_sidereal * dy + cos_latitude * dz;
+    const double up = cos_latitude * cos_sidereal * dx +
+        cos_latitude * sin_sidereal * dy + sin_latitude * dz;
+    topocentric_distance_km = std::sqrt(east * east + north * north + up * up);
+    if (!(topocentric_distance_km > 1.0e-9) || !std::isfinite(topocentric_distance_km)) {
+        topocentric_distance_km = std::max(object_distance_km, 1.0);
+        return horizontal_direction(object, latitude, local_sidereal);
+    }
+    const double inverse_distance = 1.0 / topocentric_distance_km;
+    return {
+        static_cast<float>(east * inverse_distance),
+        static_cast<float>(up * inverse_distance),
+        static_cast<float>(-north * inverse_distance),
+    };
+}
+
 [[nodiscard]] float altitude(const math::Vec3 direction) noexcept {
     return static_cast<float>(std::asin(std::clamp(
         static_cast<double>(direction.y), -1.0, 1.0
@@ -287,32 +335,52 @@ RuntimeCelestialFrame evaluate_runtime_celestial_frame(
 
     RuntimeCelestialFrame frame;
     frame.julian_day = julian_day;
-    frame.sun_direction = horizontal_direction(sun_equatorial, latitude, local_sidereal);
+
+    const double safe_observer_altitude_m = std::isfinite(camera_altitude_m)
+        ? std::max(static_cast<double>(camera_altitude_m), 0.0) : 0.0;
+    frame.geocentric_sun_direction = horizontal_direction(
+        sun_equatorial, latitude, local_sidereal
+    );
+    const double geocentric_sun_distance_km =
+        sun_ecliptic.distance_earth_radii * earth_radius_km;
+    frame.sun_direction = horizontal_direction_topocentric(
+        sun_equatorial, geocentric_sun_distance_km, latitude, local_sidereal,
+        safe_observer_altitude_m, frame.sun_distance_km
+    );
     frame.sun_altitude_radians = altitude(frame.sun_direction);
+    frame.sun_angular_radius_radians = static_cast<float>(std::asin(std::clamp(
+        695'700.0 / std::max(frame.sun_distance_km, 695'700.0), 0.0, 1.0
+    )));
+
     // Single lunar ephemeris (Meeus ch. 47) for placement, distance, phase,
     // illumination, libration and position angles (ADR 0064).
     const LunarDiscGeometry disc = lunar_disc_geometry(days);
     const auto& moon_ecliptic = disc;
-    frame.moon_direction = horizontal_direction(
-        to_equatorial(moon_ecliptic.longitude, moon_ecliptic.latitude, obliquity),
-        latitude,
-        local_sidereal
+    const Equatorial moon_equatorial = to_equatorial(
+        moon_ecliptic.longitude, moon_ecliptic.latitude, obliquity
     );
+    frame.geocentric_moon_direction = horizontal_direction(
+        moon_equatorial, latitude, local_sidereal
+    );
+    frame.moon_direction = horizontal_direction_topocentric(
+        moon_equatorial, disc.distance_km, latitude, local_sidereal,
+        safe_observer_altitude_m, frame.moon_distance_km
+    );
+    frame.geocentric_moon_distance_km = disc.distance_km;
     frame.moon_altitude_radians = altitude(frame.moon_direction);
     const double lunar_elongation = wrap_radians(moon_ecliptic.longitude - sun_ecliptic.longitude);
     frame.moon_phase = static_cast<float>(lunar_elongation / (2.0 * pi));
 
     const double sun_dot_moon = std::clamp(
-        static_cast<double>(frame.sun_direction.x) * frame.moon_direction.x +
-        static_cast<double>(frame.sun_direction.y) * frame.moon_direction.y +
-        static_cast<double>(frame.sun_direction.z) * frame.moon_direction.z,
+        static_cast<double>(frame.geocentric_sun_direction.x) * frame.geocentric_moon_direction.x +
+        static_cast<double>(frame.geocentric_sun_direction.y) * frame.geocentric_moon_direction.y +
+        static_cast<double>(frame.geocentric_sun_direction.z) * frame.geocentric_moon_direction.z,
         -1.0, 1.0
     );
     frame.moon_illumination = static_cast<float>(0.5 * (1.0 - sun_dot_moon));
 
-    const double moon_distance_km = disc.distance_km;
     frame.moon_angular_radius_radians = static_cast<float>(std::asin(std::clamp(
-        moon_radius_km / std::max(moon_distance_km, moon_radius_km), 0.0, 1.0
+        moon_radius_km / std::max(frame.moon_distance_km, moon_radius_km), 0.0, 1.0
     )));
 
     {
