@@ -36,6 +36,24 @@ struct RuntimeLunarTerrainFrameResult {
 
 [[nodiscard]] PlanetaryTerrainMaterial runtime_lunar_terrain_material() noexcept;
 
+// Convert the astronomy frame's local east/up/south vectors into the engine's
+// global frame using the observer's geodetic location and planetary body pose.
+[[nodiscard]] math::Vec3 runtime_local_eus_direction_to_global(
+    math::Vec3 local_eus_direction,
+    double observer_latitude_degrees,
+    double observer_longitude_degrees,
+    world::PlanetaryQuaternion observer_body_to_global
+) noexcept;
+
+[[nodiscard]] world::PlanetaryQuaternion runtime_lunar_body_orientation_to_global(
+    math::Vec3 selenographic_x_local_eus,
+    math::Vec3 selenographic_y_local_eus,
+    math::Vec3 selenographic_z_local_eus,
+    double observer_latitude_degrees,
+    double observer_longitude_degrees,
+    world::PlanetaryQuaternion observer_body_to_global
+) noexcept;
+
 // Procedural lunar elevation is deterministic and safe for worker-thread use.
 // Replace the build callback with a versioned LOLA DEM sampler when a real
 // lunar elevation asset is shipped with game content.
