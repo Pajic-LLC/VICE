@@ -2635,7 +2635,12 @@ struct RuntimeSceneRenderer::State {
     struct FoliageSubmission {
         std::vector<RuntimeFoliageVertex> vertices;
         std::vector<std::uint32_t> indices;
+        std::vector<RuntimeFoliageVertex> medium_detail_vertices;
+        std::vector<std::uint32_t> medium_detail_indices;
+        std::vector<RuntimeFoliageVertex> low_detail_vertices;
+        std::vector<std::uint32_t> low_detail_indices;
         std::vector<RuntimeFoliagePlantInstance> plants;
+        RuntimeFoliageLodSettings lod_settings{};
         math::Mat4 clip_from_world = math::identity();
         math::Mat4 previous_clip_from_world = math::identity();
         math::Vec3 camera_position_world{};
@@ -4316,7 +4321,16 @@ bool RuntimeSceneRenderer::set_foliage(
     State::FoliageSubmission submission;
     submission.vertices.assign(desc.vertices.begin(), desc.vertices.end());
     submission.indices.assign(desc.indices.begin(), desc.indices.end());
+    submission.medium_detail_vertices.assign(
+        desc.medium_detail_vertices.begin(), desc.medium_detail_vertices.end());
+    submission.medium_detail_indices.assign(
+        desc.medium_detail_indices.begin(), desc.medium_detail_indices.end());
+    submission.low_detail_vertices.assign(
+        desc.low_detail_vertices.begin(), desc.low_detail_vertices.end());
+    submission.low_detail_indices.assign(
+        desc.low_detail_indices.begin(), desc.low_detail_indices.end());
     submission.plants.assign(desc.plants.begin(), desc.plants.end());
+    submission.lod_settings = desc.lod_settings;
     submission.clip_from_world = desc.clip_from_world;
     submission.previous_clip_from_world = desc.previous_clip_from_world;
     submission.camera_position_world = desc.camera_position_world;
@@ -6228,7 +6242,12 @@ bool RuntimeSceneRenderer::render_legacy(
         return RuntimeFoliageRenderDesc{
             .vertices = submission.vertices,
             .indices = submission.indices,
+            .medium_detail_vertices = submission.medium_detail_vertices,
+            .medium_detail_indices = submission.medium_detail_indices,
+            .low_detail_vertices = submission.low_detail_vertices,
+            .low_detail_indices = submission.low_detail_indices,
             .plants = submission.plants,
+            .lod_settings = submission.lod_settings,
             .clip_from_world = submission.clip_from_world,
             .previous_clip_from_world = submission.previous_clip_from_world,
             .camera_position_world = submission.camera_position_world,
