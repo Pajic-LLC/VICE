@@ -75,8 +75,6 @@ RuntimeWaterSurfaceSample evaluate_runtime_water_surface(
         static_cast<double>(environment.wave_direction_degrees) * pi / 180.0;
     const double current_x = static_cast<double>(settings.current_x_m_s);
     const double current_z = static_cast<double>(settings.current_z_m_s);
-    const double x = world_x_m - current_x * world_seconds;
-    const double z = world_z_m - current_z * world_seconds;
 
     constexpr std::array<double, 4> wavelength_scales{0.38, 0.68, 1.0, 1.55};
     constexpr std::array<double, 4> amplitude_weights{0.16, 0.24, 0.38, 0.22};
@@ -104,8 +102,14 @@ RuntimeWaterSurfaceSample evaluate_runtime_water_surface(
             direction_spread_degrees[i] * pi / 180.0;
         const double dir_x = std::cos(direction);
         const double dir_z = std::sin(direction);
-        const double phase = wave_number * (dir_x * x + dir_z * z) -
-            omega * world_seconds + static_cast<double>(i) * 1.731;
+        const double current_phase_speed = wave_number *
+            (dir_x * current_x + dir_z * current_z);
+        const double phase = std::remainder(
+            wave_number * (dir_x * world_x_m + dir_z * world_z_m) -
+                (omega + current_phase_speed) * world_seconds +
+                static_cast<double>(i) * 1.731,
+            2.0 * pi
+        );
         const double sine = std::sin(phase);
         const double cosine = std::cos(phase);
         const double q = std::min(
@@ -117,8 +121,8 @@ RuntimeWaterSurfaceSample evaluate_runtime_water_surface(
         height += amplitude * sine;
         dh_dx += amplitude * wave_number * dir_x * cosine;
         dh_dz += amplitude * wave_number * dir_z * cosine;
-        velocity_x += qa * omega * dir_x * sine;
-        velocity_z += qa * omega * dir_z * sine;
+        velocity_x += current_x + qa * omega * dir_x * sine;
+        velocity_z += current_z + qa * omega * dir_z * sine;
         velocity_y -= amplitude * omega * cosine;
         total_steepness += wave_number * amplitude;
     }
