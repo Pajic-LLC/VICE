@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstdint>
 #include <iostream>
+#include <limits>
 
 #define CHECK(c) do { if (!(c)) { std::cerr << "storm_lifecycle_tests failed line " << __LINE__ << ": " #c << '\n'; return __LINE__; } } while (false)
 
