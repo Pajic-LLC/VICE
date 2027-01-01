@@ -874,11 +874,16 @@ public:
     std::unique_ptr<render::ShaderModule> motion_vertex_shader;
     std::unique_ptr<render::ShaderModule> motion_fragment_shader;
     std::unique_ptr<render::GraphicsPipeline> pipeline;
+    std::unique_ptr<render::GraphicsPipeline> shadow_pipeline;
     std::unique_ptr<render::GraphicsPipeline> motion_pipeline;
     std::array<std::unique_ptr<render::Buffer>, render::max_frames_in_flight> visible_vertices{};
     std::array<std::unique_ptr<render::Buffer>, render::max_frames_in_flight> instance_data{};
     std::array<std::unique_ptr<render::Buffer>, render::max_frames_in_flight> motion_vertices{};
     std::array<std::unique_ptr<render::Buffer>, render::max_frames_in_flight> indices{};
+    std::array<std::unique_ptr<render::Buffer>, render::max_frames_in_flight> shadow_visible_vertices{};
+    std::array<std::unique_ptr<render::Buffer>, render::max_frames_in_flight> shadow_instance_data{};
+    std::array<std::unique_ptr<render::Buffer>, render::max_frames_in_flight> shadow_indices{};
+    std::array<std::unique_ptr<render::Buffer>, runtime_foliage_shadow_view_count> shadow_frame_constants{};
     std::unique_ptr<render::Buffer> frame_constants;
     std::unique_ptr<render::Buffer> motion_constants;
 };
@@ -974,6 +979,19 @@ bool RuntimeFoliageRenderer::initialize(
     auto pipeline = device.create_graphics_pipeline(pipeline_desc);
     if (pipeline == nullptr) return fail("Could not create the foliage HDR pipeline.");
 
+    render::GraphicsPipelineDesc shadow_pipeline_desc = pipeline_desc;
+    shadow_pipeline_desc.fragment_shader = nullptr;
+    shadow_pipeline_desc.color_format = render::TextureFormat::undefined;
+    shadow_pipeline_desc.depth.format = render::TextureFormat::depth32_float;
+    shadow_pipeline_desc.depth.test_enabled = true;
+    shadow_pipeline_desc.depth.write_enabled = true;
+    shadow_pipeline_desc.depth.compare = render::CompareOp::less_equal;
+    shadow_pipeline_desc.debug_name = "VICE Reality Matrix foliage directional-shadow pipeline";
+    auto shadow_pipeline = device.create_graphics_pipeline(shadow_pipeline_desc);
+    if (shadow_pipeline == nullptr) {
+        return fail("Could not create the foliage depth-only shadow pipeline.");
+    }
+
     const auto motion_layout = runtime_foliage_motion_vertex_layout();
     const std::array motion_layouts{motion_layout};
     render::GraphicsPipelineDesc motion_pipeline_desc = pipeline_desc;
@@ -998,6 +1016,24 @@ bool RuntimeFoliageRenderer::initialize(
         .memory = render::MemoryLocation::cpu_to_gpu,
         .debug_name = "VICE frame-local foliage instance data",
     };
+    const render::BufferDesc shadow_visible_desc{
+        .size = static_cast<std::uint64_t>(impl_->settings.maximum_vertices) * sizeof(FoliageGpuVertex),
+        .usage = render::BufferUsage::vertex,
+        .memory = render::MemoryLocation::cpu_to_gpu,
+        .debug_name = "VICE frame-local foliage shadow vertices",
+    };
+    const render::BufferDesc shadow_instance_desc{
+        .size = static_cast<std::uint64_t>(impl_->settings.maximum_instances) * sizeof(FoliageGpuInstance),
+        .usage = render::BufferUsage::vertex,
+        .memory = render::MemoryLocation::cpu_to_gpu,
+        .debug_name = "VICE frame-local foliage shadow instance data",
+    };
+    const render::BufferDesc shadow_index_desc{
+        .size = static_cast<std::uint64_t>(impl_->settings.maximum_indices) * sizeof(std::uint32_t),
+        .usage = render::BufferUsage::index,
+        .memory = render::MemoryLocation::cpu_to_gpu,
+        .debug_name = "VICE frame-local foliage shadow indices",
+    };
     const render::BufferDesc motion_desc{
         .size = static_cast<std::uint64_t>(impl_->settings.maximum_vertices) * sizeof(FoliageMotionGpuVertex),
         .usage = render::BufferUsage::vertex,
@@ -1011,6 +1047,8 @@ bool RuntimeFoliageRenderer::initialize(
         .debug_name = "VICE frame-local foliage indices",
     };
     if (!render::is_valid(visible_desc) || !render::is_valid(instance_desc) ||
+        !render::is_valid(shadow_visible_desc) || !render::is_valid(shadow_instance_desc) ||
+        !render::is_valid(shadow_index_desc) ||
         !render::is_valid(motion_desc) || !render::is_valid(index_desc)) {
         return fail("Foliage dynamic buffer descriptors are invalid.");
     }
@@ -1020,9 +1058,15 @@ bool RuntimeFoliageRenderer::initialize(
         impl_->instance_data[slot] = device.create_buffer(instance_desc);
         impl_->motion_vertices[slot] = device.create_buffer(motion_desc);
         impl_->indices[slot] = device.create_buffer(index_desc);
+        impl_->shadow_visible_vertices[slot] = device.create_buffer(shadow_visible_desc);
+        impl_->shadow_instance_data[slot] = device.create_buffer(shadow_instance_desc);
+        impl_->shadow_indices[slot] = device.create_buffer(shadow_index_desc);
         if (impl_->visible_vertices[slot] == nullptr ||
             impl_->instance_data[slot] == nullptr ||
-            impl_->motion_vertices[slot] == nullptr || impl_->indices[slot] == nullptr) {
+            impl_->motion_vertices[slot] == nullptr || impl_->indices[slot] == nullptr ||
+            impl_->shadow_visible_vertices[slot] == nullptr ||
+            impl_->shadow_instance_data[slot] == nullptr ||
+            impl_->shadow_indices[slot] == nullptr) {
             return fail("Could not allocate frame-local foliage geometry buffers.");
         }
     }
@@ -1032,6 +1076,16 @@ bool RuntimeFoliageRenderer::initialize(
     auto motion_constants = render::create_frame_buffered_uniform(
         device, sizeof(FoliageMotionConstants), "VICE foliage motion constants"
     );
+    std::array<std::unique_ptr<render::Buffer>, runtime_foliage_shadow_view_count>
+        shadow_frame_constants{};
+    for (auto& constants : shadow_frame_constants) {
+        constants = render::create_frame_buffered_uniform(
+            device, sizeof(FoliageFrameConstants), "VICE foliage shadow frame constants"
+        );
+        if (constants == nullptr) {
+            return fail("Could not allocate frame-buffered foliage shadow constants.");
+        }
+    }
     if (frame_constants == nullptr || motion_constants == nullptr) {
         return fail("Could not allocate frame-buffered foliage constants.");
     }
@@ -1042,7 +1096,9 @@ bool RuntimeFoliageRenderer::initialize(
     impl_->motion_vertex_shader = std::move(motion_vertex_shader);
     impl_->motion_fragment_shader = std::move(motion_fragment_shader);
     impl_->pipeline = std::move(pipeline);
+    impl_->shadow_pipeline = std::move(shadow_pipeline);
     impl_->motion_pipeline = std::move(motion_pipeline);
+    impl_->shadow_frame_constants = std::move(shadow_frame_constants);
     impl_->frame_constants = std::move(frame_constants);
     impl_->motion_constants = std::move(motion_constants);
     if (diagnostics != nullptr) diagnostics->clear();
@@ -1304,6 +1360,77 @@ RuntimeFoliageRenderResult RuntimeFoliageRenderer::draw(
                 draw.index_count, draw.instance_count, draw.first_index,
                 draw.vertex_offset, draw.first_instance)) {
             return fail("Could not encode a foliage LOD instanced draw.");
+        }
+        result.plants += draw.instance_count;
+        result.vertices += draw.vertex_count * draw.instance_count;
+        result.triangles += (draw.index_count / 3U) * draw.instance_count;
+    }
+    return result;
+}
+
+RuntimeFoliageRenderResult RuntimeFoliageRenderer::draw_shadow(
+    render::CommandList& commands,
+    const RuntimeRealityMatrixFrame& reality,
+    const RuntimeFoliageRenderDesc& desc,
+    const math::Mat4 clip_from_world,
+    const std::uint32_t shadow_view_index
+) {
+    RuntimeFoliageRenderResult result;
+    const auto fail = [&](const std::string_view message) {
+        result.diagnostics = message;
+        return result;
+    };
+    if (!valid() || impl_->device == nullptr || impl_->shadow_pipeline == nullptr ||
+        shadow_view_index >= runtime_foliage_shadow_view_count ||
+        impl_->shadow_frame_constants[shadow_view_index] == nullptr) {
+        return fail("Foliage shadow renderer is not initialized or the shadow-view index is invalid.");
+    }
+    RuntimeFoliageRenderDesc shadow_desc = desc;
+    shadow_desc.clip_from_world = clip_from_world;
+    auto batch = build_instanced_batch(reality, shadow_desc, impl_->settings);
+    if (!batch) return fail(batch.diagnostics);
+
+    const std::uint32_t slot = render::frame_upload_slot();
+    if (slot >= render::max_frames_in_flight ||
+        impl_->shadow_visible_vertices[slot] == nullptr ||
+        impl_->shadow_instance_data[slot] == nullptr ||
+        impl_->shadow_indices[slot] == nullptr) {
+        return fail("Foliage shadow upload slot is outside the frame-buffered resource ring.");
+    }
+    FoliageFrameConstants constants{};
+    constants.clip_from_world = clip_from_world;
+    if (!impl_->shadow_visible_vertices[slot]->write(
+            0U, std::as_bytes(std::span<const FoliageGpuVertex>{batch.vertices})
+        ) ||
+        !impl_->shadow_instance_data[slot]->write(
+            0U, std::as_bytes(std::span<const FoliageGpuInstance>{batch.instances})
+        ) ||
+        !impl_->shadow_indices[slot]->write(
+            0U, std::as_bytes(std::span<const std::uint32_t>{batch.indices})
+        ) ||
+        !impl_->shadow_frame_constants[shadow_view_index]->write(
+            0U, std::as_bytes(std::span<const FoliageFrameConstants>{&constants, 1U})
+        ) ||
+        !commands.set_graphics_pipeline(*impl_->shadow_pipeline) ||
+        !commands.set_graphics_constant_buffer(
+            foliage_frame_binding,
+            *impl_->shadow_frame_constants[shadow_view_index],
+            0U,
+            sizeof(FoliageFrameConstants)
+        ) ||
+        !commands.set_vertex_buffer_resolved(0U, *impl_->shadow_visible_vertices[slot]) ||
+        !commands.set_vertex_buffer_resolved(1U, *impl_->shadow_instance_data[slot]) ||
+        !commands.set_index_buffer_resolved(
+            *impl_->shadow_indices[slot], render::IndexFormat::uint32
+        )) {
+        return fail("Could not upload foliage shadow geometry/constants or bind the depth-only pipeline.");
+    }
+    for (const auto& draw : batch.draws) {
+        if (draw.instance_count == 0U) continue;
+        if (!commands.draw_indexed(
+                draw.index_count, draw.instance_count, draw.first_index,
+                draw.vertex_offset, draw.first_instance)) {
+            return fail("Could not encode a foliage instanced shadow draw.");
         }
         result.plants += draw.instance_count;
         result.vertices += draw.vertex_count * draw.instance_count;
