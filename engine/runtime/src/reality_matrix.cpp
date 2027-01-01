@@ -209,7 +209,8 @@ RuntimeRealityMatrixFrame evaluate_runtime_reality_matrix(
         1.0 + 2.5 * mean_cloud_coverage *
             frame.night_environment.astronomical_night_factor
     );
-    if (frame.valid) for (const auto& source : input.artificial_light_sources) {
+    if (frame.valid) {
+        for (const auto& source : input.artificial_light_sources) {
         const double distance_km = haversine_distance_km(
             astronomy.observer_latitude_degrees,
             astronomy.observer_longitude_degrees,
@@ -227,7 +228,8 @@ RuntimeRealityMatrixFrame evaluate_runtime_reality_matrix(
         color_r_sum += sky_contribution * source.color_r;
         color_g_sum += sky_contribution * source.color_g;
         color_b_sum += sky_contribution * source.color_b;
-        color_weight += sky_contribution;
+            color_weight += sky_contribution;
+        }
     }
     const double night_factor = frame.night_environment.astronomical_night_factor;
     frame.night_environment.artificial_ground_illuminance_lux =
