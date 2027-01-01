@@ -39,4 +39,13 @@ struct RuntimeWaterSurfaceSample {
     double world_seconds
 ) noexcept;
 
+// Uses the exact published Reality Matrix frame and WorldClock-derived time.
+// Invalid frames return a neutral sample rather than stale or wall-clock data.
+[[nodiscard]] RuntimeWaterSurfaceSample evaluate_runtime_water_surface(
+    const RuntimeRealityMatrixFrame& frame,
+    const RuntimeWaterSurfaceSettings& settings,
+    double world_x_m,
+    double world_z_m
+) noexcept;
+
 } // namespace vice::runtime
