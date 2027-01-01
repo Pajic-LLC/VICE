@@ -185,6 +185,8 @@ struct RuntimeAtmosphereFrame {
     float artificial_skyglow_zenith_nits = 0.0F;
     math::Vec3 lightning_flash_direction{0.0F, 1.0F, 0.0F};
     float lightning_flash_intensity = 0.0F;
+    float polarizer_angle_radians = 0.0F;
+    float polarizer_strength = 0.0F;
     RuntimeAtmosphereSettings settings{};
 };
 
@@ -540,6 +542,11 @@ public:
     [[nodiscard]] RuntimeWeatherSource last_weather_source() const noexcept;
     [[nodiscard]] bool set_artificial_light_sources(
         std::span<const RuntimeArtificialLightSource> sources,
+        std::string* diagnostics = nullptr
+    );
+    [[nodiscard]] bool set_sky_polarizer(
+        float angle_radians,
+        float strength,
         std::string* diagnostics = nullptr
     );
 
