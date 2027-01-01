@@ -15,6 +15,7 @@
 #include <vice/runtime/material_cache_telemetry.hpp>
 #include <vice/runtime/planetary_terrain_renderer.hpp>
 #include <vice/runtime/water_surface_renderer.hpp>
+#include <vice/runtime/foliage_renderer.hpp>
 #include <vice/runtime/render_resolution.hpp>
 #include <vice/runtime/sun_shadow.hpp>
 #include <vice/runtime/ray_diffuse_gi_settings.hpp>
@@ -581,6 +582,14 @@ public:
         std::string* diagnostics = nullptr
     );
     void clear_water_surface() noexcept;
+
+    // Submit indexed two-sided foliage geometry for the current and temporal
+    // motion-vector passes. Input spans are copied and owned by the scene renderer.
+    [[nodiscard]] bool set_foliage(
+        const RuntimeFoliageRenderDesc& desc,
+        std::string* diagnostics = nullptr
+    );
+    void clear_foliage() noexcept;
 
     [[nodiscard]] bool set_resource_budgets(
         RuntimeRenderResourceBudgets budgets,
