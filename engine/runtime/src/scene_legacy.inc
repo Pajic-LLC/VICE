@@ -1,5 +1,6 @@
 #include <vice/runtime/scene.hpp>
 #include <vice/runtime/planetary_terrain_renderer.hpp>
+#include <vice/runtime/reality_matrix.hpp>
 #include <vice/runtime/sun_shadow.hpp>
 #include "tone_map_frame_constants.hpp"
 #include <vice/render/constant_ring.hpp>
@@ -2588,6 +2589,7 @@ struct RuntimeSceneRenderer::State {
     RuntimeAstronomySettings astronomy_settings{};
     const RuntimeEnvironmentDebugController* environment_debug = nullptr;
     RuntimeMoonlightFrame last_moonlight{};
+    RuntimeRealityMatrixFrame last_reality_matrix{};
     RuntimeEnvironmentDebugSnapshot last_environment_snapshot{};
     struct MeshGpu {
         std::unique_ptr<render::Buffer> vertices;
@@ -4828,6 +4830,34 @@ bool RuntimeSceneRenderer::render_legacy(
             .fog_density = state_->cached_weather_sim.fog_density,
             .surface_wetness = state_->cached_weather_sim.surface_wetness,
         };
+    }
+
+    // Publish one shared Reality Matrix frame after the existing weather-source
+    // and debug-override precedence has been resolved. All downstream render
+    // consumers now receive the same celestial/weather/lighting snapshot.
+    RuntimeWeatherSimState resolved_meteorology = state_->cached_weather_sim;
+    resolved_meteorology.weather = weather_frame.state;
+    RuntimeRealityMatrixInput reality_input{};
+    reality_input.clock = world.world_clock();
+    reality_input.astronomy = state_->astronomy_settings;
+    reality_input.weather = state_->weather_sim_settings;
+    reality_input.atmosphere.planet_radius_m = static_cast<float>(
+        state_->astronomy_settings.planetary_radius_m
+    );
+    reality_input.atmosphere.rayleigh_scale_height_m = static_cast<float>(
+        state_->astronomy_settings.atmospheric_scale_height_m
+    );
+    reality_input.observer_altitude_m = camera_world_height_m;
+    reality_input.celestial_override = celestial;
+    reality_input.meteorology_override = resolved_meteorology;
+    reality_input.weather_state_override = weather_frame.state;
+    const RuntimeRealityMatrixFrame reality_matrix =
+        evaluate_runtime_reality_matrix(reality_input);
+    if (reality_matrix.valid) {
+        state_->last_reality_matrix = reality_matrix;
+        celestial = reality_matrix.celestial;
+        weather_frame = reality_matrix.weather;
+        moonlight = reality_matrix.moonlight;
     }
     state_->last_moonlight = moonlight;
 
