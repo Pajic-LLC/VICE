@@ -1,4 +1,5 @@
 #include <vice/runtime/scene.hpp>
+#include <vice/runtime/weather.hpp>
 #include <vice/runtime/planetary_terrain_renderer.hpp>
 #include <vice/runtime/sun_shadow.hpp>
 #include "tone_map_frame_constants.hpp"
