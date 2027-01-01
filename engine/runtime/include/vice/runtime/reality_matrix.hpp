@@ -25,6 +25,24 @@ struct RuntimeRealityMatrixInput {
     float observer_altitude_m = 0.0F;
 };
 
+// Derived surface response from the shared meteorological sample. These are
+// bounded environmental drivers for water, terrain and vegetation systems;
+// they are not a replacement for persistent hydrology or a wave solver.
+struct RuntimeSurfaceEnvironmentFrame {
+    float soil_moisture = 0.35F;
+    float canopy_wetness = 0.0F;
+    float vegetation_moisture = 0.35F;
+    float vegetation_heat_stress = 0.0F;
+    float snowfall_mm_h = 0.0F;
+    float snow_cover_potential = 0.0F;
+    float surface_ice_potential = 0.0F;
+    float runoff_mm_h = 0.0F;
+    float flood_potential = 0.0F;
+    float significant_wave_height_m = 0.0F;
+    float dominant_wave_period_s = 0.0F;
+    float wave_direction_degrees = 0.0F;
+};
+
 struct RuntimeRealityMatrixFrame {
     bool valid = false;
     std::uint64_t world_ticks = 0U;
@@ -38,6 +56,7 @@ struct RuntimeRealityMatrixFrame {
 
     RuntimeWeatherSimState meteorology{};
     RuntimeWeatherFrame weather{};
+    RuntimeSurfaceEnvironmentFrame surface{};
     PlanetaryAtmosphereProfile atmosphere{};
     PlanetaryAtmosphereTierPlan quality_plan{};
 };
