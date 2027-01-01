@@ -433,6 +433,21 @@ int run() {
                 const auto lit = sample_ground(dbg, vp, 2.5F, 3.5F, -1.55F, -1.0F);
                 std::cerr << label << " debug " << name << " shadow_region=" << in_shadow.lum << " lit_region=" << lit.lum
                     << " shadow_blue=" << in_shadow.blue << " lit_blue=" << lit.blue << '\n';
+                if (lv == LV::directional_visibility) {
+                    // Per-sample map over the footprint and its surroundings (x across, z down the page).
+                    for (int j = 0; j <= 16; ++j) {
+                        std::cerr << label << " vis row z=" << (-2.6F + 3.2F * static_cast<float>(j) / 16.0F) << " :";
+                        for (int i = 0; i <= 24; ++i) {
+                            const auto one = sample_ground(dbg, vp, -2.4F + 4.8F * static_cast<float>(i) / 24.0F,
+                                -2.4F + 4.8F * static_cast<float>(i) / 24.0F,
+                                -2.6F + 3.2F * static_cast<float>(j) / 16.0F, -2.6F + 3.2F * static_cast<float>(j) / 16.0F);
+                            char buf[16];
+                            std::snprintf(buf, sizeof(buf), " %.2f", one.lum);
+                            std::cerr << buf;
+                        }
+                        std::cerr << '\n';
+                    }
+                }
             }
         }
         return r;
