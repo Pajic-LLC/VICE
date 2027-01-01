@@ -23,6 +23,12 @@ int main() {
         .maximum_indices = 2U,
     }};
     CHECK(!invalid_renderer.valid());
+    RuntimeFoliageRenderer oversized_instances{RuntimeFoliageRendererSettings{
+        .maximum_vertices = 3U,
+        .maximum_indices = 3U,
+        .maximum_instances = 0U,
+    }};
+    CHECK(!oversized_instances.valid());
 
     const auto visible = runtime_foliage_vertex_layout();
     CHECK(visible.stride == 64U);
@@ -34,6 +40,16 @@ int main() {
     CHECK(visible.attributes[3].offset == 32U);
     CHECK(visible.attributes[4].format == vice::render::VertexFormat::float32x4);
     CHECK(visible.attributes[4].offset == 48U);
+
+    const auto instances = runtime_foliage_instance_layout();
+    CHECK(instances.stride == 80U);
+    CHECK(instances.step_mode == vice::render::VertexStepMode::per_instance);
+    CHECK(instances.step_rate == 1U);
+    CHECK(instances.attributes.size() == 5U);
+    CHECK(instances.attributes[0].format == vice::render::VertexFormat::float32x4);
+    CHECK(instances.attributes[0].offset == 0U);
+    CHECK(instances.attributes[4].format == vice::render::VertexFormat::float32x4);
+    CHECK(instances.attributes[4].offset == 64U);
 
     const auto motion = runtime_foliage_motion_vertex_layout();
     CHECK(motion.stride == 24U);
