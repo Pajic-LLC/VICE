@@ -95,6 +95,8 @@ int main() {
         foliage_frame, RuntimeVegetationSpeciesSettings{}
     );
     CHECK(foliage.wind_speed_m_s > 10.0F);
+    CHECK(std::abs(foliage.wind_direction_world.x - std::cos(22.0F * 0.01745329252F)) < 1.0e-5F);
+    CHECK(std::abs(foliage.wind_direction_world.z - std::sin(22.0F * 0.01745329252F)) < 1.0e-5F);
     CHECK(foliage.bend_angle_radians > 0.0F);
     CHECK(foliage.canopy_wetness > 0.0F);
     CHECK(foliage.snow_load_kg_m2 > 0.0F);
