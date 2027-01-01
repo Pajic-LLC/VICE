@@ -377,6 +377,16 @@ RuntimeRealityMatrixFrame evaluate_runtime_reality_matrix(
                 night_factor,
             0.0, 10.0
         ));
+    frame.night_environment.estimated_bortle_class = static_cast<float>(
+        std::clamp(
+            1.0 + 2.4 * std::log10(
+                1.0 + static_cast<double>(
+                    frame.night_environment.artificial_skyglow_zenith_nits
+                ) / 0.0002
+            ),
+            1.0, 9.0
+        )
+    );
     if (color_weight > 1.0e-9) {
         frame.night_environment.skyglow_color_r = static_cast<float>(color_r_sum / color_weight);
         frame.night_environment.skyglow_color_g = static_cast<float>(color_g_sum / color_weight);
