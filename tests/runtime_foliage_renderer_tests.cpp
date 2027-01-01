@@ -1,6 +1,7 @@
 #include <vice/runtime/foliage_renderer.hpp>
 
 #include <array>
+#include <cmath>
 #include <cstdint>
 #include <iostream>
 
@@ -91,6 +92,33 @@ int main() {
     CHECK(select_runtime_foliage_lod(150.0F, lod) == RuntimeFoliageLod::low_detail);
     CHECK(select_runtime_foliage_lod(500.0F, lod) == RuntimeFoliageLod::culled);
     CHECK(select_runtime_foliage_lod(-1.0F, lod) == RuntimeFoliageLod::culled);
+
+    RuntimeRealityMatrixFrame reality{};
+    reality.valid = true;
+    reality.unix_seconds = 1234.0;
+    const std::array triangle{
+        RuntimeFoliageVertex{.position = {0.0F, 0.0F, 0.0F}},
+        RuntimeFoliageVertex{.position = {1.0F, 0.0F, 0.0F}},
+        RuntimeFoliageVertex{.position = {0.0F, 1.0F, 0.0F}},
+    };
+    const std::array triangle_indices{0U, 1U, 2U};
+    const std::array plants{generated.plants.front()};
+    RuntimeFoliageRenderDesc ray_desc{
+        .vertices = triangle,
+        .indices = triangle_indices,
+        .plants = plants,
+        .lod_settings = lod,
+        .camera_position_world = {0.0F, 0.0F, 0.0F},
+    };
+    const auto ray_geometry = build_runtime_foliage_ray_tracing_geometry(reality, ray_desc);
+    CHECK(ray_geometry);
+    CHECK(ray_geometry.positions.size() == 3U);
+    CHECK(ray_geometry.indices.size() == 3U);
+    CHECK(ray_geometry.source_fingerprint != 0U);
+    CHECK(std::isfinite(ray_geometry.positions[0].x));
+    const auto repeated_ray_geometry = build_runtime_foliage_ray_tracing_geometry(reality, ray_desc);
+    CHECK(repeated_ray_geometry);
+    CHECK(repeated_ray_geometry.source_fingerprint == ray_geometry.source_fingerprint);
 
     return 0;
 }
