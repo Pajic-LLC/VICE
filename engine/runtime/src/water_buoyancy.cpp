@@ -154,11 +154,14 @@ RuntimeWaterBuoyancyResult evaluate_runtime_water_buoyancy(
     };
     const float relative_speed = magnitude(relative_velocity);
     math::Vec3 drag_impulse{};
-    if (relative_speed > 1.0e-5F && body.drag_area_m2 > 0.0F &&
-        body.drag_coefficient > 0.0F && settings.maximum_drag_acceleration_m_s2 > 0.0F) {
+    if (result.submerged_fraction > 0.0F && relative_speed > 1.0e-5F &&
+        body.drag_area_m2 > 0.0F && body.drag_coefficient > 0.0F &&
+        settings.maximum_drag_acceleration_m_s2 > 0.0F) {
         const float drag_force_scale = -0.5F * settings.water_density_kg_m3 *
             body.drag_coefficient * body.drag_area_m2 * relative_speed;
-        math::Vec3 drag_force = multiply(relative_velocity, drag_force_scale);
+        math::Vec3 drag_force = multiply(
+            relative_velocity, drag_force_scale * result.submerged_fraction
+        );
         const float maximum_drag_force =
             body_state.mass_kg * settings.maximum_drag_acceleration_m_s2;
         drag_force = clamp_magnitude(drag_force, maximum_drag_force);
