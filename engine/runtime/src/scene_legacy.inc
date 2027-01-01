@@ -2647,6 +2647,9 @@ struct RuntimeSceneRenderer::State {
         RuntimeFoliageMaterial material{};
     };
     std::optional<FoliageSubmission> foliage_submission;
+    // Remains set for one refresh after foliage is removed, so the last
+    // foliage depth is cleared from cascades before the cache becomes reusable.
+    bool foliage_shadow_cache_active = false;
     PlanetaryAtmosphereGpuCache atmosphere_luts;
     PlanetaryTerrainGpuCache* planetary_terrain_cache = nullptr;
     std::optional<world::PlanetaryBodyDesc> planetary_body;
@@ -6659,8 +6662,10 @@ bool RuntimeSceneRenderer::render_legacy(
 
     // GPU PBR reads ray visibility when it was produced successfully. Other
     // material paths and frames without valid ray visibility still need cascades.
+    const bool foliage_shadow_refresh = state_->foliage_submission.has_value() ||
+        state_->foliage_shadow_cache_active;
     const bool uses_shadow_cascades = shadow_view.has_value() &&
-        (state_->foliage_submission.has_value() || has_masked_shadow_casters ||
+        (foliage_shadow_refresh || has_masked_shadow_casters ||
          has_other_shadow_receivers || !detail::runtime_gpu_pbr_has_directional_ray_visibility());
     auto& next_shadows = state_->next_directional_shadow_snapshot;
     auto& shadow_caster_indices = state_->directional_shadow_caster_indices;
@@ -6725,7 +6730,7 @@ bool RuntimeSceneRenderer::render_legacy(
         // the static mesh caster cache. Conservatively redraw every cascade while
         // foliage is submitted, so a moved/growing/wind-bent plant cannot leave
         // stale depth in a cached shadow map.
-        if (state_->foliage_submission.has_value()) {
+        if (foliage_shadow_refresh) {
             for (std::size_t i = 0U; i < repair_masks.size(); ++i) {
                 repair_masks[i] = detail::all_shadow_tiles;
                 redraw_cascades[i] = true;
@@ -6954,6 +6959,7 @@ bool RuntimeSceneRenderer::render_legacy(
             }
             ++frame_profile_.directional_shadow_cascades_rendered;
         }
+        state_->foliage_shadow_cache_active = state_->foliage_submission.has_value();
     }
 
     const math::Vec3 camera_right = math::normalize(math::cross(runtime_camera.forward, runtime_camera.up));
