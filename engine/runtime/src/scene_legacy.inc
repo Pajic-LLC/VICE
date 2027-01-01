@@ -6938,7 +6938,7 @@ bool RuntimeSceneRenderer::render_legacy(
         const float limiting_mag = star_limiting_magnitude(
             celestial.star_visibility,
             moonlight.ambient_intensity,
-            1.0F,
+            state_->last_reality_matrix.night_environment.estimated_bortle_class,
             low_tier
         );
         const std::uint32_t visible_stars = static_cast<std::uint32_t>(
