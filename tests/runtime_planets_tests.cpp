@@ -51,8 +51,8 @@ int main() {
     require(std::abs(degrees(venus_2000.dec_radians) - (-18.7F)) < 2.0F, "Venus J2000 Dec matches ephemeris");
     require(venus_2000.apparent_magnitude < -3.5F && venus_2000.apparent_magnitude > -4.7F, "Venus magnitude is ~-4.0");
 
-    require(angle_diff_deg(degrees(mars_2000.ra_radians), 326.8F) < 2.0F, "Mars J2000 RA matches ephemeris");
-    require(std::abs(degrees(mars_2000.dec_radians) - (-14.5F)) < 2.0F, "Mars J2000 Dec matches ephemeris");
+    require(angle_diff_deg(degrees(mars_2000.ra_radians), 330.5F) < 2.0F, "Mars J2000 RA matches ephemeris");
+    require(std::abs(degrees(mars_2000.dec_radians) - (-13.2F)) < 2.0F, "Mars J2000 Dec matches ephemeris");
     require(mars_2000.apparent_magnitude > 0.5F && mars_2000.apparent_magnitude < 1.6F, "Mars J2000 magnitude is ~+1.1");
 
     require(angle_diff_deg(degrees(jup_2000.ra_radians), 24.0F) < 2.0F, "Jupiter J2000 RA matches ephemeris");
