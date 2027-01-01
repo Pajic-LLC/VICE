@@ -470,7 +470,9 @@ float3 vice_cloud_scatter(
         0.78 * vice_cloud_henyey_greenstein(moon_cosine_angle, 0.72) +
         0.22 * vice_cloud_henyey_greenstein(moon_cosine_angle, -0.24);
     const float moon_silver_lining = pow(moon_phase_cosine, 24.0) * 0.16;
-    const float moon_light_intensity = moon_direct_intensity * moon_horizon_visibility;
+    const float moon_incident_intensity = cloud_planet_parameters.w > 0.0
+        ? cloud_planet_parameters.w : moon_direct_intensity;
+    const float moon_light_intensity = max(moon_incident_intensity, moon_direct_intensity) * moon_horizon_visibility;
     // Dominant celestial light for the direct light march. The sun wins while
     // it is above the horizon; otherwise the moon marches with the same
     // dual-lobe phase, silver lining and powder.
@@ -537,7 +539,7 @@ float3 vice_cloud_scatter(
         }
         high_thin_cloud = saturate(high_thin_cloud * 6.0);
         const float moon_separation = acos(clamp(dot(ray_direction, moon_direction), -1.0, 1.0));
-        const float aureole = exp(-moon_separation * moon_separation / (2.0 * 0.020 * 0.020));
+        const float aureole = exp(-moon_separation * moon_separation / (2.0 * 0.045 * 0.045));
         const float corona_ring = exp(-pow((moon_separation - 0.045) / 0.018, 2.0));
         const float lunar_corona = (aureole * 0.9 + corona_ring * 0.25) * high_thin_cloud *
             moon_light_intensity * (1.0 - daylight_factor) * transmittance;
@@ -1098,7 +1100,9 @@ float3 vice_cloud_scatter(
         0.78f * vice_cloud_henyey_greenstein(moon_cosine_angle, 0.72f) +
         0.22f * vice_cloud_henyey_greenstein(moon_cosine_angle, -0.24f);
     const float moon_silver_lining = pow(moon_phase_cosine, 24.0f) * 0.16f;
-    const float moon_light_intensity = moon_direct_intensity * moon_horizon_visibility;
+    const float moon_incident_intensity = frame.cloud_planet_parameters.w > 0.0f
+        ? frame.cloud_planet_parameters.w : moon_direct_intensity;
+    const float moon_light_intensity = max(moon_incident_intensity, moon_direct_intensity) * moon_horizon_visibility;
     const bool sun_is_direct = direct_sun_intensity > 0.001f;
     const bool moon_is_direct = !sun_is_direct && moon_light_intensity > 1.0e-5f;
     const float3 night_cloud_ambient = moon_color * (
@@ -1160,7 +1164,7 @@ float3 vice_cloud_scatter(
         }
         high_thin_cloud = clamp(high_thin_cloud * 6.0f, 0.0f, 1.0f);
         const float moon_separation = acos(clamp(dot(ray_direction, moon_direction), -1.0f, 1.0f));
-        const float aureole = exp(-moon_separation * moon_separation / (2.0f * 0.020f * 0.020f));
+        const float aureole = exp(-moon_separation * moon_separation / (2.0f * 0.045f * 0.045f));
         const float corona_ring = exp(-pow((moon_separation - 0.045f) / 0.018f, 2.0f));
         const float lunar_corona = (aureole * 0.9f + corona_ring * 0.25f) * high_thin_cloud *
             moon_light_intensity * (1.0f - daylight_factor) * transmittance;

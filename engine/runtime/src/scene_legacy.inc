@@ -6382,6 +6382,13 @@ bool RuntimeSceneRenderer::render_legacy(
         .weather_jumped = weather_jumped,
         .jitter_x_ndc = jitter.x_ndc,
         .jitter_y_ndc = jitter.y_ndc,
+        // Ground moonlight is already attenuated by the global weather
+        // transmittance. Clouds receive the incident moonlight and compute
+        // local self-shadowing in their own light march.
+        .moon_incident_intensity = evaluate_runtime_moonlight(
+            celestial,
+            runtime_atmosphere_horizon_dip(camera_world_height_m, atmosphere.settings)
+        ).direct_intensity,
     };
     if (volumetric_clouds_active) {
         if (!state_->volumetric_clouds.resize(

@@ -1980,6 +1980,15 @@ render::Texture* RuntimeSceneRenderer::raw_scene_color() const noexcept {
     return state_ == nullptr ? nullptr : state_->scene_color.get();
 }
 
+render::Texture* RuntimeSceneRenderer::bloom_color() const noexcept {
+    return state_ == nullptr ? nullptr : state_->bloom_extract.get();
+}
+
+render::Texture* RuntimeSceneRenderer::exposure_color() const noexcept {
+    if (state_ == nullptr || !state_->exposure_tick) return nullptr;
+    return state_->exposure_history[1U - state_->exposure_write_index].get();
+}
+
 render::Texture* RuntimeSceneRenderer::resolved_scene_color() const noexcept {
     if (state_ == nullptr) return nullptr;
     if (state_->temporal_color_history_released) return state_->scene_color.get();

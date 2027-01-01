@@ -432,6 +432,15 @@ float3 vice_sky_radiance(float3 view_direction) {
         const float lunar = max(celestial_parameters.z, 0.0);
         const float3 night_sky = float3(0.18, 0.28, 0.55) * (0.0012 + lunar) * night;
         radiance += night_sky * sky_weight;
+        // Clear-air aerosol scattering around the moon. The incident lunar
+        // skylight already includes phase and moon elevation.
+        const float moon_alignment = clamp(dot(view_direction,
+            normalize(celestial_moon_direction_illumination.xyz)), -1.0, 1.0);
+        const float chord_squared = max(2.0 - 2.0 * moon_alignment, 0.0);
+        const float moon_scatter = 0.65 * exp(-chord_squared / (2.0 * 0.020 * 0.020)) +
+            0.35 * exp(-chord_squared / (2.0 * 0.060 * 0.060));
+        radiance += float3(0.72, 0.78, 0.90) * max(lunar - 0.0012, 0.0) *
+            0.16 * moon_scatter * night * sky_weight;
     }
     if (celestial_parameters.y > 0.001) {
         radiance += vice_procedural_stars(view_direction) *
@@ -790,6 +799,13 @@ float3 vice_sky_radiance(float3 view_direction, constant SkyFrame& frame,
         const float lunar = max(frame.celestial_parameters.z, 0.0f);
         const float3 night_sky = float3(0.18f, 0.28f, 0.55f) * (0.0012f + lunar) * night;
         radiance += night_sky * sky_weight;
+        const float moon_alignment = clamp(dot(view_direction,
+            normalize(frame.celestial_moon_direction_illumination.xyz)), -1.0f, 1.0f);
+        const float chord_squared = max(2.0f - 2.0f * moon_alignment, 0.0f);
+        const float moon_scatter = 0.65f * exp(-chord_squared / (2.0f * 0.020f * 0.020f)) +
+            0.35f * exp(-chord_squared / (2.0f * 0.060f * 0.060f));
+        radiance += float3(0.72f, 0.78f, 0.90f) * max(lunar - 0.0012f, 0.0f) *
+            0.16f * moon_scatter * night * sky_weight;
     }
     if (frame.celestial_parameters.y > 0.001f) {
         radiance += vice_procedural_stars(view_direction, frame) *

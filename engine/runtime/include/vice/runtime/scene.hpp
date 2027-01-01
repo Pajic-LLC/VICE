@@ -635,6 +635,10 @@ public:
     );
     [[nodiscard]] render::Texture* raw_scene_color() const noexcept;
     [[nodiscard]] render::Texture* resolved_scene_color() const noexcept;
+    // Post-process diagnostics: horizontally and vertically blurred bloom,
+    // and the most recent exposure meter result.
+    [[nodiscard]] render::Texture* bloom_color() const noexcept;
+    [[nodiscard]] render::Texture* exposure_color() const noexcept;
     // False while a temporal upscaler owns the temporal resolve and the two TAA
     // color history textures have been released (issue #619).
     [[nodiscard]] bool taa_color_history_allocated() const noexcept;

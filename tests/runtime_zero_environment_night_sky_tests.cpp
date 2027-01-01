@@ -171,7 +171,9 @@ int main() {
     require(output != nullptr, "LDR target allocates");
 
     struct Result { float moon_ldr = 0; float moon_hdr = 0; float sky_ldr_mean = 0; float median_ldr = 0; float star_ldr = 0; float median_hdr = 0; bool clouds = false;
-        float cloud_hdr_mean = 0; float near_moon_hdr = 0; float away_moon_hdr = 0; float halo_ldr = 0; float far_ldr = 0; float frame_ldr_mean = 0; };
+        float cloud_hdr_mean = 0; float near_moon_hdr = 0; float away_moon_hdr = 0; float halo_ldr = 0; float far_ldr = 0; float frame_ldr_mean = 0;
+        float actual_exposure = 0; float bloom_halo = 0; float bloom_far = 0;
+        float bloom_reference_error = 0; float bloom_reference_mean = 0; bool bloom_read = false; };
     const auto run = [&](const char* label, const float phase, const runtime::RuntimeWeatherPreset weather, const bool adapt, const bool daytime = false) -> Result {
         runtime::RuntimeSceneRenderer renderer;
         std::string diagnostics;
@@ -394,6 +396,107 @@ int main() {
                 << " far_ldr=" << result.far_ldr
                 << " frame_ldr_mean=" << result.frame_ldr_mean << '\n';
         }
+        if (daytime || (adapt && weather == runtime::RuntimeWeatherPreset::clear && phase > 0.25F)) {
+            require(renderer.bloom_color() != nullptr && renderer.exposure_color() != nullptr,
+                "bloom and exposure diagnostics are available");
+            const auto exposure_px = read_texture(*device, *renderer.exposure_color(), "exposure");
+            const auto bloom = read_texture(*device, *renderer.bloom_color(), "bloom");
+            const int bw = static_cast<int>(renderer.bloom_color()->width());
+            const int bh = static_cast<int>(renderer.bloom_color()->height());
+            result.actual_exposure = exposure_px.front().r;
+            result.bloom_read = true;
+            double halo = 0.0, far = 0.0;
+            std::size_t halo_n = 0, far_n = 0;
+            // Narrow ring immediately outside the moon disc, where the blur
+            // kernel spreads the extracted moonlight.
+            for (int y = 0; y < bh; ++y) {
+                for (int x = 0; x < bw; ++x) {
+                    const float dx = (static_cast<float>(x) + 0.5F - static_cast<float>(bw) * 0.5F) /
+                        static_cast<float>(bh) * 1.0471975512F;
+                    const float dy = (static_cast<float>(y) + 0.5F - static_cast<float>(bh) * 0.5F) /
+                        static_cast<float>(bh) * 1.0471975512F;
+                    const float angle = std::sqrt(dx * dx + dy * dy);
+                    const float l = luma(bloom[static_cast<std::size_t>(y) * static_cast<std::size_t>(bw) + static_cast<std::size_t>(x)]);
+                    if (angle > 0.006F && angle < 0.020F) { halo += l; ++halo_n; }
+                    if (angle > 0.16F && angle < 0.28F) { far += l; ++far_n; }
+                }
+            }
+            result.bloom_halo = halo_n ? static_cast<float>(halo / static_cast<double>(halo_n)) : 0.0F;
+            result.bloom_far = far_n ? static_cast<float>(far / static_cast<double>(far_n)) : 0.0F;
+            if (daytime) {
+                // Reference: the original daylight extraction at raw HDR 1.35,
+                // followed by the original separable Gaussian blur.
+                using V3 = std::array<float, 3>;
+                const auto sample_axis = [](float coordinate, int size, int& i0, int& i1, float& f) {
+                    const float c = coordinate - 0.5F;
+                    const float base = std::floor(c);
+                    f = c - base;
+                    i0 = std::clamp(static_cast<int>(base), 0, size - 1);
+                    i1 = std::clamp(static_cast<int>(base) + 1, 0, size - 1);
+                };
+                std::vector<V3> extracted(static_cast<std::size_t>(bw) * static_cast<std::size_t>(bh));
+                for (int y = 0; y < bh; ++y) {
+                    int y0, y1; float fy;
+                    sample_axis((static_cast<float>(y) + 0.5F) / static_cast<float>(bh) * static_cast<float>(hh),
+                        static_cast<int>(hh), y0, y1, fy);
+                    for (int x = 0; x < bw; ++x) {
+                        int x0, x1; float fx;
+                        sample_axis((static_cast<float>(x) + 0.5F) / static_cast<float>(bw) * static_cast<float>(hw),
+                            static_cast<int>(hw), x0, x1, fx);
+                        const auto at = [&](int px, int py) -> const Rgba& {
+                            return hdr[static_cast<std::size_t>(py) * hw + static_cast<std::size_t>(px)];
+                        };
+                        const Rgba& a = at(x0,y0); const Rgba& b = at(x1,y0);
+                        const Rgba& c = at(x0,y1); const Rgba& d = at(x1,y1);
+                        const auto blend = [&](float av, float bv, float cv, float dv) {
+                            const float top = av + (bv-av)*fx;
+                            const float bottom = cv + (dv-cv)*fx;
+                            return std::max(top + (bottom-top)*fy, 0.0F);
+                        };
+                        V3 color{blend(a.r,b.r,c.r,d.r), blend(a.g,b.g,c.g,d.g), blend(a.b,b.b,c.b,d.b)};
+                        const float brightness = std::max(color[0], std::max(color[1], color[2]));
+                        constexpr float threshold = 1.35F;
+                        constexpr float knee = threshold * 0.40F;
+                        float soft = std::clamp(brightness-threshold+knee, 0.0F, 2.0F*knee);
+                        soft = soft*soft/(4.0F*knee+0.00001F);
+                        const float scale = std::max(brightness-threshold, soft) / std::max(brightness, 0.00001F);
+                        for (float& channel : color) channel *= scale;
+                        extracted[static_cast<std::size_t>(y)*static_cast<std::size_t>(bw)+static_cast<std::size_t>(x)] = color;
+                    }
+                }
+                const auto blur = [&](const std::vector<V3>& input, bool horizontal) {
+                    std::vector<V3> out(input.size());
+                    constexpr std::array<float,5> offsets{0.0F,1.3846153846F,-1.3846153846F,3.2307692308F,-3.2307692308F};
+                    constexpr std::array<float,5> weights{0.2270270270F,0.3162162162F,0.3162162162F,0.0702702703F,0.0702702703F};
+                    for (int y=0;y<bh;++y) for (int x=0;x<bw;++x) {
+                        V3 sum{0.0F,0.0F,0.0F};
+                        for (std::size_t k=0;k<offsets.size();++k) {
+                            int i0,i1; float f;
+                            sample_axis(static_cast<float>(horizontal?x:y)+0.5F+offsets[k],horizontal?bw:bh,i0,i1,f);
+                            const auto index0=static_cast<std::size_t>(horizontal?y:i0)*static_cast<std::size_t>(bw)+static_cast<std::size_t>(horizontal?i0:x);
+                            const auto index1=static_cast<std::size_t>(horizontal?y:i1)*static_cast<std::size_t>(bw)+static_cast<std::size_t>(horizontal?i1:x);
+                            for (std::size_t ch=0;ch<3;++ch)
+                                sum[ch]+=weights[k]*(input[index0][ch]+(input[index1][ch]-input[index0][ch])*f);
+                        }
+                        out[static_cast<std::size_t>(y)*static_cast<std::size_t>(bw)+static_cast<std::size_t>(x)]=sum;
+                    }
+                    return out;
+                };
+                const auto expected=blur(blur(extracted,true),false);
+                double error=0.0, reference=0.0;
+                for (std::size_t i=0;i<expected.size();++i) {
+                    const float e=0.2126F*expected[i][0]+0.7152F*expected[i][1]+0.0722F*expected[i][2];
+                    error+=std::abs(luma(bloom[i])-e);
+                    reference+=e;
+                }
+                result.bloom_reference_error=static_cast<float>(error/static_cast<double>(expected.size()));
+                result.bloom_reference_mean=static_cast<float>(reference/static_cast<double>(expected.size()));
+            }
+            std::cerr << label << " bloom_metrics exposure=" << result.actual_exposure
+                << " bloom_halo_hdr=" << result.bloom_halo << " bloom_far_hdr=" << result.bloom_far
+                << " day_reference_error=" << result.bloom_reference_error
+                << " day_reference_mean=" << result.bloom_reference_mean << '\n';
+        }
         std::cerr << label << " median_ldr=" << result.median_ldr << '\n';
         renderer.set_environment_debug(nullptr);
         return result;
@@ -488,6 +591,13 @@ int main() {
         "moon halo comes from the moon, not the background");
     require(full_cloudy.halo_ldr > full_cloudy.far_ldr,
         "lunar corona is present through thin cloud on a partly cloudy full moon night");
+
+    require(full_clear.bloom_read && full_clear.bloom_halo > full_clear.bloom_far + 1.0e-7F,
+        "night bloom extracts a halo around the full moon");
+    require(day.bloom_read && day.actual_exposure <= 1.72F, "daytime exposure stays in the daylight range");
+    require(day.bloom_reference_mean > 0.0F, "daytime bloom reference contains highlights");
+    require(day.bloom_reference_error <= day.bloom_reference_mean * 0.05F + 1.0e-5F,
+        "daytime bloom matches the original raw HDR threshold and blur");
 
     std::filesystem::remove_all(root, error);
     std::cerr << "Zero-environment night sky witness finished\n";

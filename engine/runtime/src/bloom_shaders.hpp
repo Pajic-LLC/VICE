@@ -182,9 +182,9 @@ float3 vice_bloom_extract(float3 color, float glare_exposure) {
     const float configured = max(bloom_data0.z, 0.0);
     // Dark-adapted eyes see glare around sources well below the daylight
     // threshold. Scale relative to the configured threshold so authored
-    // settings keep their proportions: default 1.35 falls to 0.8 at night.
+    // settings keep their proportions: default 1.35 falls to 0.25 at night.
     const float night = saturate((glare_exposure - 1.72) / (8.0 - 1.72));
-    const float threshold = configured * lerp(1.0, 0.8 / 1.35, night);
+    const float threshold = configured * lerp(1.0, 0.25 / 1.35, night);
     const float knee = max(threshold * saturate(bloom_data0.w), 0.00001);
     float soft = brightness - threshold + knee;
     soft = clamp(soft, 0.0, 2.0 * knee);
@@ -219,6 +219,22 @@ float4 vice_runtime_bloom_blur_fs(BloomVertexOut input) : SV_Target0 {
     color += source_color.Sample(bloom_sampler, input.uv - texel * 1.3846153846).rgb * 0.3162162162;
     color += source_color.Sample(bloom_sampler, input.uv + texel * 3.2307692308).rgb * 0.0702702703;
     color += source_color.Sample(bloom_sampler, input.uv - texel * 3.2307692308).rgb * 0.0702702703;
+    // At night, add a wider scattering lobe around bright points. Daylight
+    // retains the original narrow kernel exactly.
+    const float adapted = bloom_exposure.Load(int3(0, 0, 0)).x;
+    if (adapted > 1.72) {
+        const float night = saturate((adapted - 1.72) / (8.0 - 1.72));
+        float3 wide = source_color.Sample(bloom_sampler, input.uv).rgb * 0.20;
+        wide += (source_color.Sample(bloom_sampler, input.uv + texel * 2.0).rgb +
+                 source_color.Sample(bloom_sampler, input.uv - texel * 2.0).rgb) * 0.17;
+        wide += (source_color.Sample(bloom_sampler, input.uv + texel * 4.5).rgb +
+                 source_color.Sample(bloom_sampler, input.uv - texel * 4.5).rgb) * 0.12;
+        wide += (source_color.Sample(bloom_sampler, input.uv + texel * 7.0).rgb +
+                 source_color.Sample(bloom_sampler, input.uv - texel * 7.0).rgb) * 0.07;
+        wide += (source_color.Sample(bloom_sampler, input.uv + texel * 10.0).rgb +
+                 source_color.Sample(bloom_sampler, input.uv - texel * 10.0).rgb) * 0.04;
+        color = lerp(color, wide, 0.5 * night);
+    }
     return float4(max(color, 0.0), 1.0);
 }
 
@@ -265,7 +281,7 @@ float3 vice_bloom_extract(float3 color, constant BloomFrame& frame, float glare_
     const float brightness = max(color.r, max(color.g, color.b));
     const float configured = max(frame.bloom_data0.z, 0.0);
     const float night = clamp((glare_exposure - 1.72f) / (8.0f - 1.72f), 0.0f, 1.0f);
-    const float threshold = configured * mix(1.0f, 0.8f / 1.35f, night);
+    const float threshold = configured * mix(1.0f, 0.25f / 1.35f, night);
     const float knee = max(threshold * clamp(frame.bloom_data0.w, 0.0, 1.0), 0.00001);
     float soft = brightness - threshold + knee;
     soft = clamp(soft, 0.0, 2.0 * knee);
@@ -304,6 +320,20 @@ fragment float4 vice_runtime_bloom_blur_fs(
     color += source_color.sample(bloom_sampler, input.uv - texel * 1.3846153846).rgb * 0.3162162162;
     color += source_color.sample(bloom_sampler, input.uv + texel * 3.2307692308).rgb * 0.0702702703;
     color += source_color.sample(bloom_sampler, input.uv - texel * 3.2307692308).rgb * 0.0702702703;
+    const float adapted = bloom_exposure.read(uint2(0)).x;
+    if (adapted > 1.72f) {
+        const float night = clamp((adapted - 1.72f) / (8.0f - 1.72f), 0.0f, 1.0f);
+        float3 wide = source_color.sample(bloom_sampler, input.uv).rgb * 0.20f;
+        wide += (source_color.sample(bloom_sampler, input.uv + texel * 2.0f).rgb +
+                 source_color.sample(bloom_sampler, input.uv - texel * 2.0f).rgb) * 0.17f;
+        wide += (source_color.sample(bloom_sampler, input.uv + texel * 4.5f).rgb +
+                 source_color.sample(bloom_sampler, input.uv - texel * 4.5f).rgb) * 0.12f;
+        wide += (source_color.sample(bloom_sampler, input.uv + texel * 7.0f).rgb +
+                 source_color.sample(bloom_sampler, input.uv - texel * 7.0f).rgb) * 0.07f;
+        wide += (source_color.sample(bloom_sampler, input.uv + texel * 10.0f).rgb +
+                 source_color.sample(bloom_sampler, input.uv - texel * 10.0f).rgb) * 0.04f;
+        color = mix(color, wide, 0.5f * night);
+    }
     return float4(max(color, float3(0.0)), 1.0);
 }
 

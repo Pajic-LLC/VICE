@@ -154,6 +154,7 @@ void set_diagnostics(std::string* const diagnostics, const char* const message) 
     constants.cloud_planet_parameters[0] = std::max(view.planet_radius_m, 100'000.0F);
     constants.cloud_planet_parameters[1] = view.planet_spherical ? 1.0F : 0.0F;
     constants.cloud_planet_parameters[2] = std::max(view.moon_direct_intensity, 0.0F);
+    constants.cloud_planet_parameters[3] = std::max(view.moon_incident_intensity, 0.0F);
     constants.planet_center_from_camera[0] = static_cast<float>(view.planet_center_from_camera_x);
     constants.planet_center_from_camera[1] = static_cast<float>(view.planet_center_from_camera_y);
     constants.planet_center_from_camera[2] = static_cast<float>(view.planet_center_from_camera_z);
