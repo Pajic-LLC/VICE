@@ -13,6 +13,28 @@ int main() {
     CHECK(lunar_material.roughness > 0.9F);
     CHECK(lunar_material.base_color.x > 0.35F && lunar_material.base_color.x < 0.5F);
 
+    const world::PlanetaryQuaternion identity{};
+    const auto up_global = runtime_local_eus_direction_to_global(
+        {0.0F, 1.0F, 0.0F}, 0.0, 0.0, identity
+    );
+    CHECK(std::abs(up_global.x - 1.0F) < 1.0e-5F);
+    CHECK(std::abs(up_global.y) < 1.0e-5F);
+    CHECK(std::abs(up_global.z) < 1.0e-5F);
+    const auto east_global = runtime_local_eus_direction_to_global(
+        {1.0F, 0.0F, 0.0F}, 0.0, 0.0, identity
+    );
+    CHECK(std::abs(east_global.z + 1.0F) < 1.0e-5F);
+    const auto lunar_orientation = runtime_lunar_body_orientation_to_global(
+        {0.0F, 1.0F, 0.0F},
+        {0.0F, 0.0F, -1.0F},
+        {-1.0F, 0.0F, 0.0F},
+        0.0, 0.0, identity
+    );
+    CHECK(std::abs(lunar_orientation.x) < 1.0e-5);
+    CHECK(std::abs(lunar_orientation.y) < 1.0e-5);
+    CHECK(std::abs(lunar_orientation.z) < 1.0e-5);
+    CHECK(std::abs(lunar_orientation.w - 1.0) < 1.0e-5);
+
     const double serenitatis = runtime_lunar_terrain_elevation_m(28.0, 17.0);
     const double highlands = runtime_lunar_terrain_elevation_m(-45.0, 130.0);
     CHECK(std::isfinite(serenitatis));
