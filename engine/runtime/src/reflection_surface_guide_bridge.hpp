@@ -350,7 +350,7 @@ void runtime_screen_space_diffuse_gi_note_lit_history_written(bool written) noex
         encode_skin_receiver_guide() && \
         ::vice::runtime::detail::runtime_ray_diffuse_gi_after_surface_guide( \
             this, \
-            has_gpu_pbr_receivers || !skin_receiver_draws.empty(), \
+            has_gpu_pbr_receivers || !skin_receiver_draws.empty() || state_->foliage_submission.has_value(), \
             *state_->device, \
             *commands, \
             current_depth, \
