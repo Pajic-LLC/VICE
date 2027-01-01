@@ -25,13 +25,15 @@ int main() {
     CHECK(!invalid_renderer.valid());
 
     const auto visible = runtime_foliage_vertex_layout();
-    CHECK(visible.stride == 48U);
-    CHECK(visible.attributes.size() == 4U);
+    CHECK(visible.stride == 64U);
+    CHECK(visible.attributes.size() == 5U);
     CHECK(visible.attributes[0].format == vice::render::VertexFormat::float32x3);
     CHECK(visible.attributes[1].format == vice::render::VertexFormat::float32x3);
     CHECK(visible.attributes[2].format == vice::render::VertexFormat::float32x2);
     CHECK(visible.attributes[3].format == vice::render::VertexFormat::float32x4);
     CHECK(visible.attributes[3].offset == 32U);
+    CHECK(visible.attributes[4].format == vice::render::VertexFormat::float32x4);
+    CHECK(visible.attributes[4].offset == 48U);
 
     const auto motion = runtime_foliage_motion_vertex_layout();
     CHECK(motion.stride == 24U);
