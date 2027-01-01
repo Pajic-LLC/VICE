@@ -6117,6 +6117,7 @@ bool RuntimeSceneRenderer::render_legacy(
 
     for (std::size_t light_slot = 0U; light_slot < point_shadow_views.size(); ++light_slot) {
         if (!point_shadow_views[light_slot].has_value()) continue;
+        const auto& point_view = *point_shadow_views[light_slot];
         const auto point_instance_table = state_->gpu_point_shadow_instances[light_slot].result();
         const render::BufferViewDesc point_model_view{
             .offset = 0U,
