@@ -291,6 +291,14 @@ struct BuiltFoliageBatch {
     });
 }
 
+[[nodiscard]] math::Vec3 scale_vec3(const math::Vec3 value, const float scale) noexcept {
+    return {value.x * scale, value.y * scale, value.z * scale};
+}
+
+[[nodiscard]] math::Vec3 add_vec3(const math::Vec3 left, const math::Vec3 right) noexcept {
+    return {left.x + right.x, left.y + right.y, left.z + right.z};
+}
+
 [[nodiscard]] math::Vec3 rotate_y(const math::Vec3 value, const float angle) noexcept {
     const float cosine = std::cos(angle);
     const float sine = std::sin(angle);
@@ -391,19 +399,19 @@ struct BuiltFoliageBatch {
         const float previous_scale = history_valid ? plant.previous_scale : plant.scale;
 
         for (const auto& vertex : desc.vertices) {
-            const math::Vec3 current_local = rotate_y(vertex.position * plant.scale, plant.heading_radians);
+            const math::Vec3 current_local = rotate_y(scale_vec3(vertex.position, plant.scale), plant.heading_radians);
             const math::Vec3 current_normal = math::normalize(rotate_y(vertex.normal, plant.heading_radians));
             const auto current_deformed = deform_runtime_vegetation_vertex(
                 current_local, current_normal, plant.plant_height_m * plant.scale, current_response
             );
-            const math::Vec3 current_world = plant.root_world + current_deformed.position;
+            const math::Vec3 current_world = add_vec3(plant.root_world, current_deformed.position);
 
-            const math::Vec3 previous_local = rotate_y(vertex.position * previous_scale, previous_heading);
+            const math::Vec3 previous_local = rotate_y(scale_vec3(vertex.position, previous_scale), previous_heading);
             const math::Vec3 previous_normal = math::normalize(rotate_y(vertex.normal, previous_heading));
             const auto previous_deformed = deform_runtime_vegetation_vertex(
                 previous_local, previous_normal, plant.plant_height_m * previous_scale, previous_response
             );
-            const math::Vec3 previous_world = previous_root + previous_deformed.position;
+            const math::Vec3 previous_world = add_vec3(previous_root, previous_deformed.position);
             if (!finite_vec3(current_world) || !finite_vec3(previous_world) ||
                 !finite_vec3(current_deformed.normal)) {
                 return fail("Foliage deformation produced a non-finite vertex.");
