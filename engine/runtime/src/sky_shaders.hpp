@@ -1055,6 +1055,8 @@ float3 vice_milky_way_airglow(float3 view_direction, constant SkyFrame& frame) {
     return airglow + milky_way;
 }
 
+float vice_degrees(float angle) { return angle * 57.2957795f; }
+
 float3 vice_optical_phenomena(float3 view_direction, constant SkyFrame& frame) {
     const float rain = clamp(frame.optical_phenomena.x, 0.0f, 1.0f);
     const float ice = clamp(frame.optical_phenomena.y, 0.0f, 1.0f);
@@ -1066,7 +1068,7 @@ float3 vice_optical_phenomena(float3 view_direction, constant SkyFrame& frame) {
 
     // Primary rainbow: wavelength dispersion gives an inner violet and outer red edge.
     if (rain > 0.01f && solar_visibility > 0.01f && sun_above_horizon > 0.01f) {
-        const float anti_solar_angle = degrees(acos(clamp(
+        const float anti_solar_angle = vice_degrees(acos(clamp(
             dot(view_direction, -sun_direction), -1.0f, 1.0f
         )));
         const float spectrum = clamp((anti_solar_angle - 40.6f) / 1.8f, 0.0f, 1.0f);
@@ -1089,7 +1091,7 @@ float3 vice_optical_phenomena(float3 view_direction, constant SkyFrame& frame) {
     }
 
     if (ice > 0.005f) {
-        const float solar_angle = degrees(acos(clamp(
+        const float solar_angle = vice_degrees(acos(clamp(
             dot(view_direction, sun_direction), -1.0f, 1.0f
         )));
         const float solar_halo = exp(-0.5f * pow((solar_angle - 22.0f) / 1.05f, 2.0f));
@@ -1101,7 +1103,7 @@ float3 vice_optical_phenomena(float3 view_direction, constant SkyFrame& frame) {
             sun_above_horizon * (0.012f * (1.0f - 0.25f * aerosol));
 
         const float3 moon_direction = normalize(frame.celestial_moon_direction_illumination.xyz);
-        const float lunar_angle = degrees(acos(clamp(
+        const float lunar_angle = vice_degrees(acos(clamp(
             dot(view_direction, moon_direction), -1.0f, 1.0f
         )));
         const float lunar_halo = exp(-0.5f * pow((lunar_angle - 22.0f) / 1.15f, 2.0f));
@@ -1123,8 +1125,8 @@ float3 vice_optical_phenomena(float3 view_direction, constant SkyFrame& frame) {
             sun_direction.y,
             -si * sun_direction.x + c * sun_direction.z
         ));
-        const float left_angle = degrees(acos(clamp(dot(view_direction, dog_left), -1.0f, 1.0f)));
-        const float right_angle = degrees(acos(clamp(dot(view_direction, dog_right), -1.0f, 1.0f)));
+        const float left_angle = vice_degrees(acos(clamp(dot(view_direction, dog_left), -1.0f, 1.0f)));
+        const float right_angle = vice_degrees(acos(clamp(dot(view_direction, dog_right), -1.0f, 1.0f)));
         const float dog_profile =
             exp(-0.5f * pow(left_angle / 1.15f, 2.0f)) +
             exp(-0.5f * pow(right_angle / 1.15f, 2.0f));
@@ -1134,7 +1136,7 @@ float3 vice_optical_phenomena(float3 view_direction, constant SkyFrame& frame) {
 
     // Secondary rainbow with reversed spectral order.
     if (rain > 0.01f && solar_visibility > 0.01f && sun_above_horizon > 0.01f) {
-        const float secondary_angle = degrees(acos(clamp(
+        const float secondary_angle = vice_degrees(acos(clamp(
             dot(view_direction, -sun_direction), -1.0f, 1.0f
         )));
         const float secondary_t = clamp((secondary_angle - 50.0f) / 1.8f, 0.0f, 1.0f);
@@ -1155,7 +1157,7 @@ float3 vice_optical_phenomena(float3 view_direction, constant SkyFrame& frame) {
             (0.009f * (1.0f - 0.45f * aerosol));
     }
 
-    const float anti_solar_angle = degrees(acos(clamp(
+    const float anti_solar_angle = vice_degrees(acos(clamp(
         dot(view_direction, -sun_direction), -1.0f, 1.0f
     )));
     const float bow_overlap = smoothstep(0.08f, 0.42f, rain) *
@@ -1169,8 +1171,8 @@ float3 vice_optical_phenomena(float3 view_direction, constant SkyFrame& frame) {
     radiance += float3(0.72f, 0.76f, 0.82f) * fogbow_profile * fogbow_gate *
         solar_visibility * sun_above_horizon * 0.006f;
 
-    const float sun_elevation_degrees = degrees(asin(clamp(sun_direction.y, -1.0f, 1.0f)));
-    const float view_elevation_degrees = degrees(asin(clamp(view_direction.y, -1.0f, 1.0f)));
+    const float sun_elevation_degrees = vice_degrees(asin(clamp(sun_direction.y, -1.0f, 1.0f)));
+    const float view_elevation_degrees = vice_degrees(asin(clamp(view_direction.y, -1.0f, 1.0f)));
     const float arc_target_elevation = sun_elevation_degrees - 46.0f;
     const float arc_elevation_profile = exp(-0.5f *
         pow((view_elevation_degrees - arc_target_elevation) / 1.65f, 2.0f));
