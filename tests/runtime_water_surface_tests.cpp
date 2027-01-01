@@ -1,5 +1,6 @@
 #include <vice/runtime/water_surface.hpp>
 #include <vice/runtime/water_buoyancy.hpp>
+#include <vice/runtime/water_buoyancy_physics.hpp>
 #include <vice/runtime/vegetation_response.hpp>
 #include <vice/runtime/water_surface_renderer.hpp>
 
