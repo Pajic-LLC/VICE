@@ -73,6 +73,7 @@ int main() {
     }};
 
     for (const auto& c : cases) {
+        double maximum_lunar_parallax_degrees = 0.0;
         for (const auto& loc : locations) {
             RuntimeAstronomySettings settings;
             settings.epoch_unix_seconds = c.unix_seconds;
@@ -97,8 +98,16 @@ int main() {
                 vector_dot(f.moon_direction, f.geocentric_moon_direction), -1.0, 1.0
             );
             const double parallax_degrees = std::acos(topocentric_dot) * deg;
+            maximum_lunar_parallax_degrees = std::max(
+                maximum_lunar_parallax_degrees, parallax_degrees
+            );
             require(parallax_degrees >= 0.0 && parallax_degrees < 1.1,
                 "topocentric lunar parallax is physically bounded");
+            const double solar_parallax_degrees = std::acos(std::clamp(
+                vector_dot(f.sun_direction, f.geocentric_sun_direction), -1.0, 1.0
+            )) * deg;
+            require(solar_parallax_degrees < 0.01,
+                "solar topocentric parallax remains below one hundredth of a degree");
             require(f.moon_distance_km >= f.geocentric_moon_distance_km - 6'500.0 &&
                 f.moon_distance_km <= f.geocentric_moon_distance_km + 6'500.0,
                 "topocentric lunar range includes observer displacement");
@@ -119,6 +128,8 @@ int main() {
                 require(f.moon_phase > 0.5F && f.moon_phase < 0.75F, "recent date is waning gibbous");
             }
         }
+        require(maximum_lunar_parallax_degrees > 0.1,
+            "observer displacement produces measurable lunar parallax");
     }
 
     std::array<double, 3> tilts{};
