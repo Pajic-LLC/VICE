@@ -1,5 +1,6 @@
 #include <vice/runtime/planetary_terrain_renderer.hpp>
 #include <vice/runtime/water_surface_renderer.hpp>
+#include <vice/runtime/foliage_renderer.hpp>
 #include <vice/render/constant_ring.hpp>
 
 #include <algorithm>
@@ -517,6 +518,83 @@ int main() {
     assert(water_motion_commands.constant_binds == 1U);
     assert(water_motion_commands.constant_size == 128U);
 
-    std::cout << "planetary terrain, water HDR and temporal motion pipelines passed\n";
+    // Geometric foliage consumes the shared Reality Matrix response and emits
+    // both its opaque HDR geometry and its own current/previous motion stream.
+    runtime::RuntimeFoliageRenderer foliage_renderer;
+    assert(foliage_renderer.valid());
+    assert(foliage_renderer.initialize(device, render::TextureFormat::rgba16_float, &diagnostics));
+    assert(diagnostics.empty());
+    const std::array foliage_vertices{
+        runtime::RuntimeFoliageVertex{
+            .position = {-0.25F, 0.0F, 0.0F},
+            .normal = {0.0F, 0.0F, 1.0F},
+            .uv = {0.0F, 0.0F},
+            .optical_thickness = 0.3F,
+        },
+        runtime::RuntimeFoliageVertex{
+            .position = {0.25F, 0.0F, 0.0F},
+            .normal = {0.0F, 0.0F, 1.0F},
+            .uv = {1.0F, 0.0F},
+            .optical_thickness = 0.3F,
+        },
+        runtime::RuntimeFoliageVertex{
+            .position = {0.0F, 1.0F, 0.0F},
+            .normal = {0.0F, 0.0F, 1.0F},
+            .uv = {0.5F, 1.0F},
+            .optical_thickness = 0.3F,
+        },
+    };
+    const std::array<std::uint32_t, 3U> foliage_indices{0U, 1U, 2U};
+    runtime::RuntimeFoliagePlantInstance foliage_plant;
+    foliage_plant.root_world = {0.0F, 0.0F, -5.0F};
+    foliage_plant.previous_root_world = foliage_plant.root_world;
+    foliage_plant.plant_height_m = 1.0F;
+    const std::array foliage_plants{foliage_plant};
+    runtime::RuntimeFoliageRenderDesc foliage_desc;
+    foliage_desc.vertices = foliage_vertices;
+    foliage_desc.indices = foliage_indices;
+    foliage_desc.plants = foliage_plants;
+    foliage_desc.clip_from_world = math::identity();
+    foliage_desc.previous_clip_from_world = math::identity();
+    foliage_desc.camera_position_world = {0.0F, 0.0F, 0.0F};
+    TestCommandList foliage_commands;
+    const auto foliage_draw = foliage_renderer.draw(
+        foliage_commands, water_reality, foliage_desc
+    );
+    assert(foliage_draw);
+    assert(foliage_draw.plants == 1U);
+    assert(foliage_draw.vertices == 3U);
+    assert(foliage_draw.triangles == 1U);
+    assert(foliage_commands.pipeline_binds == 1U);
+    assert(foliage_commands.vertex_binds == 1U);
+    assert(foliage_commands.index_binds == 1U);
+    assert(foliage_commands.indexed_draws == 1U);
+    assert(foliage_commands.last_index_count == 3U);
+    assert(foliage_commands.constant_binds == 1U);
+    assert(foliage_commands.constant_size == 144U);
+
+    runtime::RuntimeRealityMatrixFrame previous_foliage_reality = water_reality;
+    previous_foliage_reality.unix_seconds -= 0.25;
+    TestCommandList foliage_motion_commands;
+    const auto foliage_motion = foliage_renderer.draw_motion_vectors(
+        foliage_motion_commands,
+        water_reality,
+        previous_foliage_reality,
+        foliage_desc,
+        true
+    );
+    assert(foliage_motion);
+    assert(foliage_motion.plants == 1U);
+    assert(foliage_motion.vertices == 3U);
+    assert(foliage_motion.triangles == 1U);
+    assert(foliage_motion_commands.pipeline_binds == 1U);
+    assert(foliage_motion_commands.vertex_binds == 1U);
+    assert(foliage_motion_commands.index_binds == 1U);
+    assert(foliage_motion_commands.indexed_draws == 1U);
+    assert(foliage_motion_commands.last_index_count == 3U);
+    assert(foliage_motion_commands.constant_binds == 1U);
+    assert(foliage_motion_commands.constant_size == 128U);
+
+    std::cout << "planetary terrain, water and foliage HDR/temporal pipelines passed\n";
     return 0;
 }
