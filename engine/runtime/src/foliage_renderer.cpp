@@ -587,6 +587,82 @@ struct BuiltFoliageBatch {
     return result;
 }
 
+[[nodiscard]] BuiltFoliageBatch build_lod_motion_batch(
+    const RuntimeRealityMatrixFrame& current_reality,
+    const RuntimeRealityMatrixFrame& previous_reality,
+    const RuntimeFoliageRenderDesc& desc,
+    const bool history_valid,
+    const RuntimeFoliageRendererSettings& settings
+) {
+    BuiltFoliageBatch combined;
+    const auto fail = [&](const std::string_view message) {
+        combined.diagnostics = message;
+        return combined;
+    };
+    if (!runtime_foliage_lod_settings_valid(desc.lod_settings)) {
+        return fail("Foliage motion pass received invalid LOD thresholds.");
+    }
+    const bool medium_vertices_present = !desc.medium_detail_vertices.empty();
+    const bool medium_indices_present = !desc.medium_detail_indices.empty();
+    const bool low_vertices_present = !desc.low_detail_vertices.empty();
+    const bool low_indices_present = !desc.low_detail_indices.empty();
+    if (medium_vertices_present != medium_indices_present ||
+        low_vertices_present != low_indices_present) {
+        return fail("Each optional foliage LOD must provide both vertices and indices.");
+    }
+    const std::span<const RuntimeFoliageVertex> mesh_vertices[3]{
+        desc.vertices,
+        medium_vertices_present ? desc.medium_detail_vertices : desc.vertices,
+        low_vertices_present ? desc.low_detail_vertices :
+            (medium_vertices_present ? desc.medium_detail_vertices : desc.vertices),
+    };
+    const std::span<const std::uint32_t> mesh_indices[3]{
+        desc.indices,
+        medium_indices_present ? desc.medium_detail_indices : desc.indices,
+        low_indices_present ? desc.low_detail_indices :
+            (medium_indices_present ? desc.medium_detail_indices : desc.indices),
+    };
+    std::array<std::vector<RuntimeFoliagePlantInstance>, 3U> grouped_plants;
+    for (const auto& plant : desc.plants) {
+        const float dx = plant.root_world.x - desc.camera_position_world.x;
+        const float dy = plant.root_world.y - desc.camera_position_world.y;
+        const float dz = plant.root_world.z - desc.camera_position_world.z;
+        const RuntimeFoliageLod lod = select_runtime_foliage_lod(
+            std::sqrt(dx * dx + dy * dy + dz * dz), desc.lod_settings
+        );
+        if (lod != RuntimeFoliageLod::culled) {
+            grouped_plants[static_cast<std::size_t>(lod)].push_back(plant);
+        }
+    }
+    for (std::size_t lod = 0U; lod < 3U; ++lod) {
+        if (grouped_plants[lod].empty()) continue;
+        RuntimeFoliageRenderDesc lod_desc = desc;
+        lod_desc.vertices = mesh_vertices[lod];
+        lod_desc.indices = mesh_indices[lod];
+        lod_desc.medium_detail_vertices = {};
+        lod_desc.medium_detail_indices = {};
+        lod_desc.low_detail_vertices = {};
+        lod_desc.low_detail_indices = {};
+        lod_desc.plants = grouped_plants[lod];
+        auto part = build_batch(
+            current_reality, previous_reality, lod_desc, history_valid, settings
+        );
+        if (!part) return fail(part.diagnostics);
+        if (combined.visible_vertices.size() > settings.maximum_vertices - part.visible_vertices.size() ||
+            combined.indices.size() > settings.maximum_indices - part.indices.size()) {
+            return fail("Combined foliage LOD motion geometry exceeds the renderer's upload budget.");
+        }
+        const auto vertex_base = static_cast<std::uint32_t>(combined.visible_vertices.size());
+        combined.visible_vertices.insert(
+            combined.visible_vertices.end(), part.visible_vertices.begin(), part.visible_vertices.end());
+        combined.motion_vertices.insert(
+            combined.motion_vertices.end(), part.motion_vertices.begin(), part.motion_vertices.end());
+        for (const auto index : part.indices) combined.indices.push_back(vertex_base + index);
+        combined.plant_count += part.plant_count;
+    }
+    return combined;
+}
+
 } // namespace
 
 namespace {
@@ -981,6 +1057,7 @@ struct FoliageInstancedDrawRange {
     std::int32_t vertex_offset = 0;
     std::uint32_t first_instance = 0U;
     std::uint32_t instance_count = 0U;
+    std::uint32_t vertex_count = 0U;
 };
 
 struct BuiltFoliageInstancedBatch {
@@ -1045,39 +1122,58 @@ struct BuiltFoliageInstancedBatch {
     for (std::size_t lod = 0U; lod < 3U; ++lod) {
         if (mesh_vertices[lod].empty() || mesh_indices[lod].empty() ||
             mesh_indices[lod].size() % 3U != 0U ||
-            result.vertices.size() > settings.maximum_vertices - mesh_vertices[lod].size() ||
-            result.indices.size() > settings.maximum_indices - mesh_indices[lod].size() ||
-            result.vertices.size() > static_cast<std::size_t>(std::numeric_limits<std::int32_t>::max())) {
+            mesh_vertices[lod].size() > settings.maximum_vertices ||
+            mesh_indices[lod].size() > settings.maximum_indices) {
             return fail("Foliage LOD mesh is empty, malformed or exceeds the shared geometry budget.");
         }
-        vertex_offsets[lod] = static_cast<std::uint32_t>(result.vertices.size());
-        first_indices[lod] = static_cast<std::uint32_t>(result.indices.size());
-        for (const auto& vertex : mesh_vertices[lod]) {
-            if (!finite_vec3(vertex.position) || !finite_vec3(vertex.normal) ||
-                !std::isfinite(vertex.uv[0]) || !std::isfinite(vertex.uv[1]) ||
-                !std::isfinite(vertex.optical_thickness) ||
-                math::dot(vertex.normal, vertex.normal) <= 1.0e-8F ||
-                vertex.optical_thickness < 0.0F || vertex.optical_thickness > 1.0F) {
-                return fail("Foliage LOD mesh contains a non-finite vertex or invalid optical thickness.");
+        bool reused_geometry = false;
+        for (std::size_t previous_lod = 0U; previous_lod < lod; ++previous_lod) {
+            if (mesh_vertices[lod].data() == mesh_vertices[previous_lod].data() &&
+                mesh_vertices[lod].size() == mesh_vertices[previous_lod].size() &&
+                mesh_indices[lod].data() == mesh_indices[previous_lod].data() &&
+                mesh_indices[lod].size() == mesh_indices[previous_lod].size()) {
+                vertex_offsets[lod] = vertex_offsets[previous_lod];
+                first_indices[lod] = first_indices[previous_lod];
+                reused_geometry = true;
+                break;
             }
-            result.vertices.push_back(FoliageGpuVertex{
-                .position = {vertex.position.x, vertex.position.y, vertex.position.z},
-                .normal = {vertex.normal.x, vertex.normal.y, vertex.normal.z},
-                .uv = {vertex.uv[0], vertex.uv[1]},
-                .surface_state = {vertex.optical_thickness, 0.0F, 0.0F, 0.0F},
-                .response_state = {},
-            });
         }
-        for (const auto index : mesh_indices[lod]) {
-            if (index >= mesh_vertices[lod].size()) {
-                return fail("Foliage LOD index references a vertex outside its mesh.");
+        if (!reused_geometry) {
+            if (result.vertices.size() > settings.maximum_vertices - mesh_vertices[lod].size() ||
+                result.indices.size() > settings.maximum_indices - mesh_indices[lod].size() ||
+                result.vertices.size() > static_cast<std::size_t>(std::numeric_limits<std::int32_t>::max())) {
+                return fail("Combined foliage LOD geometry exceeds the renderer's upload budget.");
             }
-            result.indices.push_back(index);
+            vertex_offsets[lod] = static_cast<std::uint32_t>(result.vertices.size());
+            first_indices[lod] = static_cast<std::uint32_t>(result.indices.size());
+            for (const auto& vertex : mesh_vertices[lod]) {
+                if (!finite_vec3(vertex.position) || !finite_vec3(vertex.normal) ||
+                    !std::isfinite(vertex.uv[0]) || !std::isfinite(vertex.uv[1]) ||
+                    !std::isfinite(vertex.optical_thickness) ||
+                    math::dot(vertex.normal, vertex.normal) <= 1.0e-8F ||
+                    vertex.optical_thickness < 0.0F || vertex.optical_thickness > 1.0F) {
+                    return fail("Foliage LOD mesh contains a non-finite vertex or invalid optical thickness.");
+                }
+                result.vertices.push_back(FoliageGpuVertex{
+                    .position = {vertex.position.x, vertex.position.y, vertex.position.z},
+                    .normal = {vertex.normal.x, vertex.normal.y, vertex.normal.z},
+                    .uv = {vertex.uv[0], vertex.uv[1]},
+                    .surface_state = {vertex.optical_thickness, 0.0F, 0.0F, 0.0F},
+                    .response_state = {},
+                });
+            }
+            for (const auto index : mesh_indices[lod]) {
+                if (index >= mesh_vertices[lod].size()) {
+                    return fail("Foliage LOD index references a vertex outside its mesh.");
+                }
+                result.indices.push_back(index);
+            }
         }
         result.draws[lod] = FoliageInstancedDrawRange{
             .index_count = static_cast<std::uint32_t>(mesh_indices[lod].size()),
             .first_index = first_indices[lod],
             .vertex_offset = static_cast<std::int32_t>(vertex_offsets[lod]),
+            .vertex_count = static_cast<std::uint32_t>(mesh_vertices[lod].size()),
         };
     }
 
@@ -1210,9 +1306,7 @@ RuntimeFoliageRenderResult RuntimeFoliageRenderer::draw(
             return fail("Could not encode a foliage LOD instanced draw.");
         }
         result.plants += draw.instance_count;
-        result.vertices += static_cast<std::uint32_t>(
-            (draw.index_count > 0U ? batch.vertices.size() : 0U) * draw.instance_count
-        );
+        result.vertices += draw.vertex_count * draw.instance_count;
         result.triangles += (draw.index_count / 3U) * draw.instance_count;
     }
     return result;
@@ -1234,7 +1328,7 @@ RuntimeFoliageRenderResult RuntimeFoliageRenderer::draw_motion_vectors(
         impl_->motion_constants == nullptr) {
         return fail("Foliage motion renderer is not initialized.");
     }
-    auto batch = build_batch(
+    auto batch = build_lod_motion_batch(
         current_reality, previous_reality, desc, history_valid, impl_->settings
     );
     if (!batch) return fail(batch.diagnostics);
