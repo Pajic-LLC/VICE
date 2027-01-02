@@ -624,11 +624,12 @@ int main() {
     // HDR instancing binds both the shared mesh stream and compacted instance stream.
     assert(foliage_commands.vertex_binds == 2U);
     assert(foliage_commands.index_binds == 1U);
-    // The test double's indexed_draws counter includes both direct and
-    // indexed-indirect calls; the indirect counter distinguishes this path.
-    assert(foliage_commands.indexed_draws == 1U);
-    assert(foliage_commands.indirect_draws == 1U);
-    assert(foliage_commands.last_indirect_offset == 0U);
+    // One GPU indirect draw is encoded for each non-empty foliage LOD
+    // geometry range. This fixture supplies high, medium and low meshes.
+    assert(foliage_commands.indexed_draws == 3U);
+    assert(foliage_commands.indirect_draws == 3U);
+    assert(foliage_commands.last_indirect_offset ==
+        2U * sizeof(vice::render::IndexedIndirectDrawArguments));
     assert(foliage_commands.constant_binds == 1U);
     assert(foliage_commands.constant_size == 144U);
 
