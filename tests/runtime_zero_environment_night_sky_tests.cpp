@@ -173,8 +173,12 @@ int main() {
     struct Result { float moon_ldr = 0; float moon_hdr = 0; float sky_ldr_mean = 0; float median_ldr = 0; float star_ldr = 0; float median_hdr = 0; bool clouds = false;
         float cloud_hdr_mean = 0; float near_moon_hdr = 0; float away_moon_hdr = 0; float halo_ldr = 0; float far_ldr = 0; float frame_ldr_mean = 0;
         float actual_exposure = 0; float bloom_halo = 0; float bloom_far = 0;
-        float bloom_reference_error = 0; float bloom_reference_mean = 0; bool bloom_read = false; };
-    const auto run = [&](const char* label, const float phase, const runtime::RuntimeWeatherPreset weather, const bool adapt, const bool daytime = false) -> Result {
+        float bloom_reference_error = 0; float bloom_reference_mean = 0; bool bloom_read = false;
+        float center_hdr_luma = 0.0F; float center_hdr_chroma = 0.0F; };
+    const auto run = [&](const char* label, const float phase, const runtime::RuntimeWeatherPreset weather,
+                         const bool adapt, const bool daytime = false,
+                         const float sun_elevation = 55.0F, const float sun_azimuth = 180.0F,
+                         const bool rainbow_witness = false) -> Result {
         runtime::RuntimeSceneRenderer renderer;
         std::string diagnostics;
         require(renderer.initialize(*device, render::TextureFormat::bgra8_unorm, root, &diagnostics), diagnostics);
@@ -191,7 +195,7 @@ int main() {
         if (daytime) {
             require(debug.set_utc_datetime(runtime::UtcDateTime{.year = 2027, .month = 1, .day = 1, .hour = 17, .minute = 0, .second = 0.0}),
                 "noon EST");
-            require(debug.set_sun_override(55.0F, 180.0F), "day sun high in the south");
+            require(debug.set_sun_override(sun_elevation, sun_azimuth), "day sun override");
         } else {
             require(debug.set_utc_datetime(runtime::UtcDateTime{.year = 2027, .month = 1, .day = 1, .hour = 5, .minute = 0, .second = 0.0}),
                 "midnight EST");
@@ -199,6 +203,18 @@ int main() {
         require(debug.set_moon_direction_override(45.0F, 180.0F), "moon at 45 elevation azimuth 180");
         require(debug.set_moon_phase_override(phase), "moon phase override");
         require(debug.set_weather_preset(weather), "weather override");
+        if (rainbow_witness) {
+            // Keep the cloud column clear so direct sunlight survives, then add
+            // rain droplets through the same weather input used by the renderer.
+            require(debug.apply_weather_parameters(runtime::RuntimeWeatherParameterPatch{
+                .precipitation_mm_h = 12.0F,
+                .turbidity = 0.04F,
+            }), "rainbow droplet and aerosol inputs");
+            // Sun: north at +15 degrees. The camera looks south at +26 degrees,
+            // placing the primary 41.5-degree antisolar bow at frame centre.
+            require(debug.set_camera_override(180.0F, 26.0F),
+                "camera aims at the anti-solar rainbow annulus");
+        }
         renderer.set_environment_debug(&debug);
         for (int frame = 0; frame < 4; ++frame) {
             require(renderer.render_offscreen(sky_world, *output, runtime::RenderResolution::native,
@@ -210,6 +226,12 @@ int main() {
         const std::uint32_t hw = renderer.raw_scene_color()->width();
         const std::uint32_t hh = renderer.raw_scene_color()->height();
         const auto moon = renderer.last_moonlight_frame();
+        const auto& center_pixel = hdr[static_cast<std::size_t>(hh / 2U) * hw + hw / 2U];
+        const float center_max = std::max({center_pixel.r, center_pixel.g, center_pixel.b});
+        const float center_min = std::min({center_pixel.r, center_pixel.g, center_pixel.b});
+        const float center_hdr_luma = luma(center_pixel);
+        const float center_hdr_chroma = center_max > 1.0e-6F
+            ? (center_max - center_min) / center_max : 0.0F;
 
         // Moon disc: brightest HDR pixel near the image center, scaled to HDR size.
         const float sx = static_cast<float>(hw) / static_cast<float>(width);
@@ -326,6 +348,8 @@ int main() {
             << " moon_ambient=" << moon.ambient_intensity
             << " moon_active=" << moon.active
             << " | moon_disc_hdr=" << moon_hdr << " moon_disc_ldr=" << moon_ldr
+            << " | center_hdr_luma=" << center_hdr_luma
+            << " center_hdr_chroma=" << center_hdr_chroma
             << " | sky_hdr_mean=" << hdr_sum / static_cast<double>(hdr.size())
             << " sky_ldr_mean=" << ldr_sum / static_cast<double>(ldr.size())
             << " hdr_p99=" << p99
@@ -347,6 +371,8 @@ int main() {
         Result result;
         result.moon_ldr = moon_ldr;
         result.moon_hdr = moon_hdr;
+        result.center_hdr_luma = center_hdr_luma;
+        result.center_hdr_chroma = center_hdr_chroma;
         result.sky_ldr_mean = static_cast<float>(ldr_sum / static_cast<double>(ldr.size()));
         result.median_ldr = ldr_luma[ldr_luma.size() / 2U];
         result.star_ldr = star_ldr;
@@ -509,6 +535,12 @@ int main() {
     run("full_moon clear fixed_exposure", 0.5F, runtime::RuntimeWeatherPreset::clear, false);
     run("full_moon partly_cloudy fixed_exposure", 0.5F, runtime::RuntimeWeatherPreset::partly_cloudy, false);
     const auto day = run("day noon clear adapted", 0.5F, runtime::RuntimeWeatherPreset::clear, true, true);
+    const auto rainbow = run(
+        "rainbow_witness", 0.0F, runtime::RuntimeWeatherPreset::clear,
+        false, true, 15.0F, 0.0F, true
+    );
+    std::cerr << "rainbow witness center HDR luma=" << rainbow.center_hdr_luma
+              << " chroma=" << rainbow.center_hdr_chroma << '\\n';
 
     std::cerr << "moonlit summary full_cloudy_cloud_hdr=" << full_cloudy.cloud_hdr_mean
         << " new_cloudy_cloud_hdr=" << new_cloudy.cloud_hdr_mean
