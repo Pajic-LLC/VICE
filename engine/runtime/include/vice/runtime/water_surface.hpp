@@ -53,4 +53,14 @@ struct RuntimeWaterSurfaceSample {
     double world_z_m
 ) noexcept;
 
+// Samples the displaced Gerstner surface at an Eulerian world-space X/Z point.
+// Internally inverts the horizontal orbital displacement with a bounded fixed-
+// point solve, so collision and buoyancy queries agree with rendered vertices.
+[[nodiscard]] RuntimeWaterSurfaceSample evaluate_runtime_water_surface_at_world_position(
+    const RuntimeRealityMatrixFrame& frame,
+    const RuntimeWaterSurfaceSettings& settings,
+    double world_x_m,
+    double world_z_m
+) noexcept;
+
 } // namespace vice::runtime

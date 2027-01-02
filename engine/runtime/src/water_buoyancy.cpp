@@ -109,7 +109,7 @@ RuntimeWaterBuoyancyResult evaluate_runtime_water_buoyancy(
         return fail("Invalid rigid-body snapshot, water datum or physics step duration.");
     }
 
-    const auto sample = evaluate_runtime_water_surface(
+    const auto sample = evaluate_runtime_water_surface_at_world_position(
         reality, body.waves, body_state.world_position.x, body_state.world_position.z
     );
     const double surface_y = water_datum_y_m + static_cast<double>(sample.height_m);

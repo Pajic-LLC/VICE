@@ -188,4 +188,43 @@ RuntimeWaterSurfaceSample evaluate_runtime_water_surface(
     );
 }
 
+RuntimeWaterSurfaceSample evaluate_runtime_water_surface_at_world_position(
+    const RuntimeRealityMatrixFrame& frame,
+    const RuntimeWaterSurfaceSettings& settings,
+    const double world_x_m,
+    const double world_z_m
+) noexcept {
+    if (!frame.valid || !std::isfinite(frame.unix_seconds) ||
+        !std::isfinite(world_x_m) || !std::isfinite(world_z_m) ||
+        !runtime_water_surface_settings_valid(settings)) {
+        return {};
+    }
+
+    // Invert P(x,z) = (x,z) + horizontal_displacement(x,z). The wave
+    // steepness is bounded, so fixed-point iteration converges for the
+    // supported surface profile without a general nonlinear solver.
+    double parameter_x = world_x_m;
+    double parameter_z = world_z_m;
+    RuntimeWaterSurfaceSample sample{};
+    constexpr int maximum_iterations = 5;
+    constexpr double convergence_m = 1.0e-5;
+    for (int iteration = 0; iteration < maximum_iterations; ++iteration) {
+        sample = evaluate_runtime_water_surface(frame, settings, parameter_x, parameter_z);
+        if (!std::isfinite(sample.displacement_x_m) ||
+            !std::isfinite(sample.displacement_z_m)) {
+            return {};
+        }
+        const double next_x = world_x_m - static_cast<double>(sample.displacement_x_m);
+        const double next_z = world_z_m - static_cast<double>(sample.displacement_z_m);
+        const double error_x = next_x - parameter_x;
+        const double error_z = next_z - parameter_z;
+        parameter_x = next_x;
+        parameter_z = next_z;
+        if (error_x * error_x + error_z * error_z <= convergence_m * convergence_m) {
+            break;
+        }
+    }
+    return evaluate_runtime_water_surface(frame, settings, parameter_x, parameter_z);
+}
+
 } // namespace vice::runtime

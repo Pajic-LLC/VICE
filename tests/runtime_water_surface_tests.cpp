@@ -141,6 +141,20 @@ int main() {
     CHECK(published_sample.displacement_z_m == a.displacement_z_m);
     CHECK(published_sample.normal_x == a.normal_x);
     CHECK(published_sample.velocity_y_m_s == a.velocity_y_m_s);
+
+    // A displaced surface parameter point must map back to the same height
+    // when queried at its Eulerian world-space position (as a hull does).
+    const auto eulerian_sample = evaluate_runtime_water_surface_at_world_position(
+        published_frame,
+        settings,
+        1'250.0 + static_cast<double>(a.displacement_x_m),
+        -820.0 + static_cast<double>(a.displacement_z_m)
+    );
+    CHECK(eulerian_sample.height_m == a.height_m ||
+        std::abs(eulerian_sample.height_m - a.height_m) < 1.0e-3F);
+    CHECK(std::abs(eulerian_sample.displacement_x_m - a.displacement_x_m) < 1.0e-3F);
+    CHECK(std::abs(eulerian_sample.displacement_z_m - a.displacement_z_m) < 1.0e-3F);
+
     published_frame.valid = false;
     const auto invalid_frame_sample = evaluate_runtime_water_surface(
         published_frame, settings, 1'250.0, -820.0
