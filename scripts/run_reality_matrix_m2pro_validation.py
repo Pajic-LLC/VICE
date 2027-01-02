@@ -99,10 +99,10 @@ def main() -> int:
     output = (args.output or ROOT / "artifacts" / f"reality-matrix-macos-arm64-{stamp}").resolve()
     if output.exists():
         parser.error(f"Evidence directory already exists: {output}")
+    evidence = machine_evidence()
     output.mkdir(parents=True)
     (output / "sky-witnesses").mkdir()
 
-    evidence = machine_evidence()
     evidence.update({
         "output_directory": str(output),
         "quality_tier": args.tier,

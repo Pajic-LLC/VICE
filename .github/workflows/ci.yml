@@ -22,6 +22,8 @@ jobs:
       - run: python -m unittest discover -s tools/render_reference -p 'test_*.py'
       - run: python -m unittest discover -s tools/terrain -p 'test_*.py'
       - run: python -m unittest discover -s tools/viirs_light_atlas -p 'test_*.py'
+      - name: Validate macOS Reality Matrix evidence runner syntax
+        run: python -m py_compile scripts/run_reality_matrix_m2pro_validation.py
       - name: Exercise ordinary Blender importer paths with generated vehicle fixtures
         run: python -m unittest discover -s tools/blender_export -p 'test_*.py' -v
       - run: python tools/render_reference/run.py --generate-only --output "${{ runner.temp }}/render-reference"
