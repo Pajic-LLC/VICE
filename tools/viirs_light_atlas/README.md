@@ -21,7 +21,7 @@ Use the annual `average-masked` or `median-masked` layer where available to supp
 python3 tools/viirs_light_atlas/build_atlas.py input_global_vnl.tif generated/viirs_light_sources.inc --band 1
 ```
 
-Dependencies: Python 3, NumPy and Rasterio.
+Dependencies: Python 3, NumPy and Rasterio. Pass `--year 2025` (or the actual source product year) so the manifest records the correct annual dataset.
 
 The tool downsamples the selected GeoTIFF band to a 0.25-degree analysis grid, selects spatially separated high-radiance cells, and emits at most 4096 C++ aggregate initializers compatible with `RuntimeArtificialLightSource`. Equal-radiance cells use an explicit row/column tie-break so repeated builds produce the same source ordering. EOG's documented VNL V2 coverage is 180W–180E and 75N–65S; regions beyond that coverage receive no generated light sources. Set `--band` to the band containing the chosen masked radiance variable (verify the band order with `gdalinfo`). It converts VIIRS broadband radiance to approximate photopic luminance/illuminance using a documented 555-nm efficacy assumption and assigns a warm-white default spectrum. These are rendering inputs, not a scientific skyglow inversion.
 

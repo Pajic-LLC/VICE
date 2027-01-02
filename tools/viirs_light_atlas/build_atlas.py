@@ -10,8 +10,19 @@ import math
 from pathlib import Path
 
 import numpy as np
-import rasterio
-from rasterio.enums import Resampling
+
+
+def rank_candidates(grid: np.ndarray, threshold: float) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Return qualifying cells ordered by radiance, then stable row/column."""
+    values_grid = np.asarray(grid, dtype=np.float32)
+    if values_grid.ndim != 2:
+        raise ValueError("radiance grid must be two-dimensional")
+    if not math.isfinite(threshold) or threshold < 0.0:
+        raise ValueError("threshold must be finite and non-negative")
+    rows, cols = np.where(values_grid >= threshold)
+    values = values_grid[rows, cols]
+    order = np.lexsort((cols, rows, -values))
+    return rows[order], cols[order], values[order]
 
 
 def main() -> int:
@@ -36,6 +47,11 @@ def main() -> int:
         parser.error("--spacing-degrees must be finite and between 0.05 and 1.0")
     if not math.isfinite(args.threshold) or args.threshold < 0.0:
         parser.error("--threshold must be finite and non-negative")
+    if args.year is not None and args.year < 1:
+        parser.error("--year must be a positive calendar year")
+
+    import rasterio
+    from rasterio.enums import Resampling
 
     with rasterio.open(args.input_tif) as src:
         if src.crs is None or src.crs.to_epsg() != 4326:
@@ -56,7 +72,7 @@ def main() -> int:
         band_description = src.descriptions[args.band - 1]
         input_width = int(src.width)
         input_height = int(src.height)
-        input_nodata = src.nodata
+        input_nodata = src.nodatavals[args.band - 1]
         width = max(1, int(round((east - west) / args.spacing_degrees)))
         height = max(1, int(round((north - south) / args.spacing_degrees)))
         data = src.read(
@@ -66,26 +82,22 @@ def main() -> int:
             masked=True,
         )
         grid = np.asarray(np.ma.filled(data, 0.0), dtype=np.float32)
-        nodata = src.nodata
+        nodata = input_nodata
 
     if nodata is not None:
         grid[grid == nodata] = 0.0
     grid[~np.isfinite(grid)] = 0.0
     grid = np.maximum(grid, 0.0)
 
-    rows, cols = np.where(grid >= args.threshold)
+    rows, cols, values = rank_candidates(grid, args.threshold)
     if rows.size == 0:
         raise SystemExit("No lit cells exceed --threshold")
 
-    values = grid[rows, cols]
-    # Stable spatial tie-breaks make the atlas byte-for-byte reproducible even
-    # when several urban cells have identical quantized radiance values.
-    order = np.lexsort((cols, rows, -values))
     occupied = np.zeros(grid.shape, dtype=np.bool_)
     selected: list[tuple[float, float, float, float, float]] = []
 
     cell_km = args.spacing_degrees * 111.195
-    for index in order:
+    for index in range(values.size):
         row = int(rows[index])
         col = int(cols[index])
         if occupied[row, col]:
