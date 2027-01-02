@@ -12,6 +12,15 @@ from pathlib import Path
 import numpy as np
 
 
+def sha256_file(path: Path) -> str:
+    """Hash large source products without loading the complete file into memory."""
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
 def rank_candidates(grid: np.ndarray, threshold: float) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Return qualifying cells ordered by radiance, then stable row/column."""
     values_grid = np.asarray(grid, dtype=np.float32)
@@ -146,6 +155,7 @@ def main() -> int:
         args.output_inc.suffix + ".json"
     )
     manifest_path.parent.mkdir(parents=True, exist_ok=True)
+    source_digest = sha256_file(args.input_tif)
     manifest = {
         "format_version": 1,
         "producer": "VICE VIIRS light-atlas builder",
@@ -167,6 +177,8 @@ def main() -> int:
             "product_year": args.year,
             "url": "https://eogdata.mines.edu/products/vnl/",
             "input_file": args.input_tif.name,
+            "input_size_bytes": args.input_tif.stat().st_size,
+            "input_sha256": source_digest,
             "crs": "EPSG:4326",
             "input_width": input_width,
             "input_height": input_height,
