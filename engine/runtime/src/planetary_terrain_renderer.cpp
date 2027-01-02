@@ -95,8 +95,9 @@ struct PlanetaryTerrainWeatherConstants {
     float sun_shadow_metadata[4]{};
     float sun_shadow_quality_parameters[4]{};
     float sky_irradiance[4]{};
+    float surface_state_parameters[4]{};
 };
-static_assert(sizeof(PlanetaryTerrainWeatherConstants) == 688U);
+static_assert(sizeof(PlanetaryTerrainWeatherConstants) == 704U);
 static_assert(offsetof(PlanetaryTerrainWeatherConstants, cloud_shadow_parameters) == 0U);
 static_assert(offsetof(PlanetaryTerrainWeatherConstants, cloud_shadow_animation) == 16U);
 static_assert(offsetof(PlanetaryTerrainWeatherConstants, cloud_shadow_camera) == 32U);
@@ -111,6 +112,7 @@ static_assert(offsetof(PlanetaryTerrainWeatherConstants, sun_shadow_cascade_spli
 static_assert(offsetof(PlanetaryTerrainWeatherConstants, sun_shadow_metadata) == 640U);
 static_assert(offsetof(PlanetaryTerrainWeatherConstants, sun_shadow_quality_parameters) == 656U);
 static_assert(offsetof(PlanetaryTerrainWeatherConstants, sky_irradiance) == 672U);
+static_assert(offsetof(PlanetaryTerrainWeatherConstants, surface_state_parameters) == 688U);
 static_assert(sizeof(PlanetaryTerrainWeatherConstants) <= 3U * constant_stride);
 
 constexpr render::ShaderBindingKey terrain_weather_binding{
@@ -237,6 +239,7 @@ cbuffer PlanetaryTerrainWeather : register(b1, space0) {
     float4 sun_shadow_metadata;
     float4 sun_shadow_quality_parameters;
     float4 sky_irradiance;
+    float4 surface_state_parameters;
 };
 Texture2D<float4> atmosphere_transmittance : register(t0, space0);
 Texture2D<float4> atmosphere_multiscatter : register(t1, space0);
@@ -579,13 +582,31 @@ float4 vice_planetary_terrain_fs(PlanetaryTerrainVertexOut input) : SV_Target0 {
     const float grass = max(1.0 - rock - snow - sand, 0.0);
     const float total = max(rock + snow + sand + grass, 0.001);
     const float3 tint = max(base_color_roughness.rgb, 0.0) / float3(0.32, 0.34, 0.30);
-    const float3 albedo = tint * (
+    const float3 biome_albedo = tint * (
         float3(0.24, 0.23, 0.20) * (rock / total) +
         float3(0.68, 0.59, 0.40) * (sand / total) +
         float3(0.20, 0.29, 0.14) * (grass / total) +
         float3(0.78, 0.83, 0.88) * (snow / total));
-    const float roughness = clamp(base_color_roughness.w *
+    const float soil_moisture = saturate(surface_state_parameters.x);
+    const float canopy_wetness = saturate(surface_state_parameters.y);
+    const float persistent_snow = saturate(surface_state_parameters.z);
+    const float surface_ice = saturate(surface_state_parameters.w);
+    const float wetness = saturate(soil_moisture * 0.72 + canopy_wetness * 0.28);
+    const float snow_surface = saturate(persistent_snow * (1.0 - rock) *
+        smoothstep(0.22, 0.82, slope));
+    const float ice_surface = saturate(surface_ice * smoothstep(0.22, 0.82, slope));
+    const float exposed_ground = (1.0 - snow_surface) * (1.0 - ice_surface);
+    const float3 wet_albedo = biome_albedo *
+        (1.0 - 0.28 * wetness * exposed_ground);
+    const float3 snow_albedo = tint * float3(0.82, 0.87, 0.92);
+    const float3 ice_albedo = tint * float3(0.69, 0.78, 0.86);
+    const float3 albedo = lerp(lerp(wet_albedo, snow_albedo, snow_surface * 0.82),
+        ice_albedo, ice_surface * 0.68);
+    float roughness = clamp(base_color_roughness.w *
         (rock * 1.03 + sand * 0.92 + grass * 1.02 + snow * 1.08), 0.045, 1.0);
+    roughness = lerp(roughness, min(0.98, roughness * 1.12), snow_surface * 0.75);
+    roughness = lerp(roughness, max(0.10, roughness * 0.38), wetness * exposed_ground);
+    roughness = lerp(roughness, 0.12, ice_surface * 0.85);
     const float alpha = roughness * roughness;
     const float alpha2 = alpha * alpha;
     const float ndl = saturate(dot(normal, light_direction));
@@ -752,6 +773,7 @@ struct PlanetaryTerrainWeather {
     float4 sun_shadow_metadata;
     float4 sun_shadow_quality_parameters;
     float4 sky_irradiance;
+    float4 surface_state_parameters;
 };
 
 float vice_cloud_hash(float2 p, constant PlanetaryTerrainWeather& f) {
@@ -1099,13 +1121,31 @@ fragment float4 vice_planetary_terrain_fs(
     const float grass = max(1.0f - rock - snow - sand, 0.0f);
     const float total = max(rock + snow + sand + grass, 0.001f);
     const float3 tint = max(frame.base_color_roughness.rgb, float3(0.0f)) / float3(0.32f, 0.34f, 0.30f);
-    const float3 albedo = tint * (
+    const float3 biome_albedo = tint * (
         float3(0.24f, 0.23f, 0.20f) * (rock / total) +
         float3(0.68f, 0.59f, 0.40f) * (sand / total) +
         float3(0.20f, 0.29f, 0.14f) * (grass / total) +
         float3(0.78f, 0.83f, 0.88f) * (snow / total));
-    const float roughness = clamp(frame.base_color_roughness.w *
+    const float soil_moisture = clamp(weather.surface_state_parameters.x, 0.0f, 1.0f);
+    const float canopy_wetness = clamp(weather.surface_state_parameters.y, 0.0f, 1.0f);
+    const float persistent_snow = clamp(weather.surface_state_parameters.z, 0.0f, 1.0f);
+    const float surface_ice = clamp(weather.surface_state_parameters.w, 0.0f, 1.0f);
+    const float wetness = clamp(soil_moisture * 0.72f + canopy_wetness * 0.28f, 0.0f, 1.0f);
+    const float snow_surface = clamp(persistent_snow * (1.0f - rock) *
+        smoothstep(0.22f, 0.82f, slope), 0.0f, 1.0f);
+    const float ice_surface = clamp(surface_ice * smoothstep(0.22f, 0.82f, slope), 0.0f, 1.0f);
+    const float exposed_ground = (1.0f - snow_surface) * (1.0f - ice_surface);
+    const float3 wet_albedo = biome_albedo *
+        (1.0f - 0.28f * wetness * exposed_ground);
+    const float3 snow_albedo = tint * float3(0.82f, 0.87f, 0.92f);
+    const float3 ice_albedo = tint * float3(0.69f, 0.78f, 0.86f);
+    const float3 albedo = mix(mix(wet_albedo, snow_albedo, snow_surface * 0.82f),
+        ice_albedo, ice_surface * 0.68f);
+    float roughness = clamp(frame.base_color_roughness.w *
         (rock * 1.03f + sand * 0.92f + grass * 1.02f + snow * 1.08f), 0.045f, 1.0f);
+    roughness = mix(roughness, min(0.98f, roughness * 1.12f), snow_surface * 0.75f);
+    roughness = mix(roughness, max(0.10f, roughness * 0.38f), wetness * exposed_ground);
+    roughness = mix(roughness, 0.12f, ice_surface * 0.85f);
     const float alpha = roughness * roughness;
     const float alpha2 = alpha * alpha;
     const float ndl = clamp(dot(normal, light_direction), 0.0f, 1.0f);
@@ -1992,6 +2032,7 @@ PlanetaryTerrainRenderResult PlanetaryTerrainRenderer::draw(
         copy4(weather_constants.sun_shadow_metadata, weather->sun_shadow_metadata);
         copy4(weather_constants.sun_shadow_quality_parameters, weather->sun_shadow_quality_parameters);
         copy4(weather_constants.sky_irradiance, weather->sky_irradiance);
+        copy4(weather_constants.surface_state_parameters, weather->surface_state_parameters);
         for (std::size_t cascade = 0U; cascade < 4U; ++cascade) {
             if (weather->sun_shadow_maps[cascade] == nullptr) {
                 weather_constants.sun_shadow_metadata[0] = 0.0F;

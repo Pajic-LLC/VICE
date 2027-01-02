@@ -1,5 +1,8 @@
 #include <vice/runtime/planetary_terrain_renderer.hpp>
+#include <vice/runtime/water_surface_renderer.hpp>
+#include <vice/runtime/foliage_renderer.hpp>
 #include <vice/render/constant_ring.hpp>
+#include <vice/render/compute.hpp>
 
 #include <algorithm>
 #include <array>
@@ -7,7 +10,9 @@
 #include <cstddef>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <iostream>
+#include <iterator>
 #include <memory>
 #include <span>
 #include <string>
@@ -81,6 +86,8 @@ public:
     }
 };
 
+class TestComputePipeline final : public vice::render::ComputePipeline {};
+
 class TestCommandList final : public vice::render::CommandList {
 public:
     bool copy_buffer(vice::render::Buffer&, std::uint64_t,
@@ -118,6 +125,8 @@ public:
         constant_buffer = &buffer;
         constant_offset = offset;
         constant_size = size;
+        constant_buffers.push_back(&buffer);
+        constant_sizes.push_back(size);
         ++constant_binds;
         return true;
     }
@@ -136,6 +145,27 @@ public:
                                       vice::render::Texture&) override { return true; }
     bool set_graphics_sampler(const vice::render::ShaderBindingKey&,
                               vice::render::Sampler&) override { return true; }
+    bool set_compute_pipeline(vice::render::ComputePipeline&) override {
+        ++compute_pipeline_binds;
+        return true;
+    }
+    bool set_compute_constant_buffer(const vice::render::ShaderBindingKey&,
+                                     vice::render::Buffer&,
+                                     std::uint64_t,
+                                     std::uint64_t) override {
+        ++compute_constant_binds;
+        return true;
+    }
+    bool set_compute_storage_buffer(const vice::render::ShaderBindingKey&,
+                                    vice::render::Buffer&,
+                                    const vice::render::BufferViewDesc&) override {
+        ++compute_storage_binds;
+        return true;
+    }
+    bool dispatch(const vice::render::ComputeDispatchDesc&) override {
+        ++compute_dispatches;
+        return true;
+    }
     bool draw(std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t) override {
         return true;
     }
@@ -143,6 +173,13 @@ public:
                       std::int32_t, std::uint32_t) override {
         ++indexed_draws;
         last_index_count = count;
+        return true;
+    }
+    bool draw_indexed_indirect(vice::render::Buffer&,
+                               const std::uint64_t offset) override {
+        ++indexed_draws;
+        ++indirect_draws;
+        last_indirect_offset = offset;
         return true;
     }
     bool end_render_pass() override { return true; }
@@ -154,10 +191,18 @@ public:
     std::uint32_t vertex_binds = 0U;
     std::uint32_t index_binds = 0U;
     std::uint32_t indexed_draws = 0U;
+    std::uint32_t indirect_draws = 0U;
+    std::uint32_t compute_pipeline_binds = 0U;
+    std::uint32_t compute_constant_binds = 0U;
+    std::uint32_t compute_storage_binds = 0U;
+    std::uint32_t compute_dispatches = 0U;
     std::uint32_t last_index_count = 0U;
+    std::uint64_t last_indirect_offset = 0U;
     std::uint64_t constant_offset = 0U;
     std::uint64_t constant_size = 0U;
     vice::render::Buffer* constant_buffer = nullptr;
+    std::vector<vice::render::Buffer*> constant_buffers;
+    std::vector<std::uint64_t> constant_sizes;
     vice::render::Buffer* vertex_buffer = nullptr;
     vice::render::Buffer* index_buffer = nullptr;
     vice::render::IndexFormat index_format = vice::render::IndexFormat::uint16;
@@ -204,6 +249,13 @@ public:
         ++created_pipelines;
         return std::make_unique<TestGraphicsPipeline>();
     }
+    std::unique_ptr<vice::render::ComputePipeline> create_compute_pipeline(
+        const vice::render::ComputePipelineDesc& desc
+    ) override {
+        if (!vice::render::is_valid(desc)) return nullptr;
+        ++created_compute_pipelines;
+        return std::make_unique<TestComputePipeline>();
+    }
     std::unique_ptr<vice::render::CommandList> create_command_list() override {
         return std::make_unique<TestCommandList>();
     }
@@ -221,6 +273,7 @@ public:
     std::uint32_t created_textures = 0U;
     std::uint32_t created_shaders = 0U;
     std::uint32_t created_pipelines = 0U;
+    std::uint32_t created_compute_pipelines = 0U;
 };
 
 } // namespace
@@ -327,6 +380,7 @@ int main() {
     assert(textures_after_lut == 4U);
 
     runtime::PlanetaryTerrainWeather shared_weather{};
+    shared_weather.surface_state_parameters = {0.71F, 0.42F, 0.63F, 0.18F};
     shared_weather.atmosphere_tier = runtime::RenderQualityTier::medium;
     shared_weather.atmosphere_transmittance = atmosphere_cache.current().transmittance;
     shared_weather.atmosphere_multiscatter = atmosphere_cache.current().multiscatter;
@@ -335,6 +389,21 @@ int main() {
         cached_commands, cache, draw_tiles, body, *pose, camera, material, &shared_weather
     );
     assert(cached_draw);
+    const auto weather_size = std::find(
+        cached_commands.constant_sizes.begin(), cached_commands.constant_sizes.end(), 704U
+    );
+    assert(weather_size != cached_commands.constant_sizes.end());
+    const auto weather_index = static_cast<std::size_t>(
+        std::distance(cached_commands.constant_sizes.begin(), weather_size)
+    );
+    std::array<float, 4> uploaded_surface_state{};
+    assert(cached_commands.constant_buffers[weather_index]->read(
+        688U, std::as_writable_bytes(std::span{uploaded_surface_state})
+    ));
+    assert(std::abs(uploaded_surface_state[0] - 0.71F) < 1.0e-6F);
+    assert(std::abs(uploaded_surface_state[1] - 0.42F) < 1.0e-6F);
+    assert(std::abs(uploaded_surface_state[2] - 0.63F) < 1.0e-6F);
+    assert(std::abs(uploaded_surface_state[3] - 0.18F) < 1.0e-6F);
     assert(device.created_textures == textures_after_lut);
 
     // Low tier releases the active slot's LUTs and allocates zero new textures.
@@ -430,6 +499,162 @@ int main() {
     assert(!foreign_result);
     assert(foreign_commands.pipeline_binds == 0U);
 
-    std::cout << "planetary terrain HDR pipeline, camera-relative transforms and indexed draws passed\n";
+    // The Reality Matrix water renderer uses the shared wave evaluator and emits an HDR indexed draw.
+    runtime::RuntimeWaterSurfaceRenderer water_renderer{16U};
+    assert(water_renderer.valid());
+    assert(water_renderer.initialize(device, render::TextureFormat::rgba16_float, &diagnostics));
+    assert(diagnostics.empty());
+    runtime::RuntimeRealityMatrixFrame water_reality{};
+    water_reality.valid = true;
+    water_reality.unix_seconds = 1234.0;
+    water_reality.surface.significant_wave_height_m = 1.8F;
+    water_reality.surface.dominant_wave_period_s = 7.2F;
+    water_reality.surface.wave_direction_degrees = 42.0F;
+    runtime::RuntimeWaterSurfaceRenderDesc water_desc;
+    water_desc.camera_position = {0.0, 1.0, 0.0};
+    water_desc.patch_origin = {0.0, 0.0, -5.0};
+    water_desc.width_m = 24.0F;
+    water_desc.depth_m = 24.0F;
+    water_desc.clip_from_camera = math::identity();
+    water_desc.world_to_camera_rotation = math::identity();
+    render::set_frame_upload_slot(0U);
+    TestCommandList water_commands;
+    const auto water_draw = water_renderer.draw(water_commands, water_reality, water_desc);
+    assert(water_draw);
+    assert(water_draw.drawn);
+    assert(water_draw.vertices == 17U * 17U);
+    assert(water_draw.triangles == 16U * 16U * 2U);
+    assert(water_commands.pipeline_binds == 1U);
+    assert(water_commands.vertex_binds == 1U);
+    assert(water_commands.index_binds == 1U);
+    assert(water_commands.indexed_draws == 1U);
+    assert(water_commands.last_index_count == 16U * 16U * 6U);
+    assert(water_commands.constant_binds == 1U);
+    assert(water_commands.constant_size == 160U);
+
+    runtime::RuntimeRealityMatrixFrame previous_water_reality = water_reality;
+    previous_water_reality.unix_seconds -= 0.25;
+    runtime::RuntimeWaterSurfaceRenderDesc previous_water_desc = water_desc;
+    previous_water_desc.camera_position.z = -0.25;
+    TestCommandList water_motion_commands;
+    const auto water_motion = water_renderer.draw_motion_vectors(
+        water_motion_commands,
+        water_reality,
+        previous_water_reality,
+        water_desc,
+        previous_water_desc,
+        true
+    );
+    assert(water_motion);
+    assert(water_motion.drawn);
+    assert(water_motion.vertices == 17U * 17U);
+    assert(water_motion.triangles == 16U * 16U * 2U);
+    assert(water_motion_commands.pipeline_binds == 1U);
+    assert(water_motion_commands.vertex_binds == 1U);
+    assert(water_motion_commands.index_binds == 1U);
+    assert(water_motion_commands.indexed_draws == 1U);
+    assert(water_motion_commands.last_index_count == 16U * 16U * 6U);
+    assert(water_motion_commands.constant_binds == 1U);
+    assert(water_motion_commands.constant_size == 128U);
+
+    // Geometric foliage consumes the shared Reality Matrix response and emits
+    // both its opaque HDR geometry and its own current/previous motion stream.
+    runtime::RuntimeFoliageRenderer foliage_renderer{
+        runtime::RuntimeFoliageRendererSettings{
+            .maximum_vertices = 64U,
+            .maximum_indices = 96U,
+        }
+    };
+    assert(foliage_renderer.valid());
+    assert(foliage_renderer.initialize(device, render::TextureFormat::rgba16_float, &diagnostics));
+    assert(diagnostics.empty());
+    const std::array foliage_vertices{
+        runtime::RuntimeFoliageVertex{
+            .position = {-0.25F, 0.0F, 0.0F},
+            .normal = {0.0F, 0.0F, 1.0F},
+            .uv = {0.0F, 0.0F},
+            .optical_thickness = 0.3F,
+        },
+        runtime::RuntimeFoliageVertex{
+            .position = {0.25F, 0.0F, 0.0F},
+            .normal = {0.0F, 0.0F, 1.0F},
+            .uv = {1.0F, 0.0F},
+            .optical_thickness = 0.3F,
+        },
+        runtime::RuntimeFoliageVertex{
+            .position = {0.0F, 1.0F, 0.0F},
+            .normal = {0.0F, 0.0F, 1.0F},
+            .uv = {0.5F, 1.0F},
+            .optical_thickness = 0.3F,
+        },
+    };
+    const std::array<std::uint32_t, 3U> foliage_indices{0U, 1U, 2U};
+    runtime::RuntimeFoliagePlantInstance foliage_plant;
+    foliage_plant.root_world = {0.0F, 0.0F, -5.0F};
+    foliage_plant.previous_root_world = foliage_plant.root_world;
+    foliage_plant.plant_height_m = 1.0F;
+    const std::array foliage_plants{foliage_plant};
+    runtime::RuntimeFoliageRenderDesc foliage_desc;
+    foliage_desc.vertices = foliage_vertices;
+    foliage_desc.indices = foliage_indices;
+    foliage_desc.plants = foliage_plants;
+    foliage_desc.clip_from_world = math::identity();
+    foliage_desc.previous_clip_from_world = math::identity();
+    foliage_desc.camera_position_world = {0.0F, 0.0F, 0.0F};
+    TestCommandList foliage_commands;
+    const auto foliage_prepare = foliage_renderer.prepare_draw(
+        foliage_commands, water_reality, foliage_desc
+    );
+    assert(foliage_prepare);
+    assert(foliage_prepare.plants == 1U);
+    assert(foliage_prepare.vertices == 3U);
+    assert(foliage_prepare.triangles == 1U);
+    assert(foliage_commands.compute_pipeline_binds == 2U);
+    assert(foliage_commands.compute_constant_binds == 2U);
+    assert(foliage_commands.compute_storage_binds == 5U);
+    assert(foliage_commands.compute_dispatches == 2U);
+    const auto foliage_draw = foliage_renderer.draw(
+        foliage_commands, water_reality, foliage_desc
+    );
+    assert(foliage_draw);
+    assert(foliage_draw.plants == 1U);
+    assert(foliage_draw.vertices == 3U);
+    assert(foliage_draw.triangles == 1U);
+    assert(foliage_commands.pipeline_binds == 1U);
+    // HDR instancing binds both the shared mesh stream and compacted instance stream.
+    assert(foliage_commands.vertex_binds == 2U);
+    assert(foliage_commands.index_binds == 1U);
+    // One GPU indirect draw is encoded for each non-empty foliage LOD
+    // geometry range. This fixture supplies high, medium and low meshes.
+    assert(foliage_commands.indexed_draws == 3U);
+    assert(foliage_commands.indirect_draws == 3U);
+    assert(foliage_commands.last_indirect_offset ==
+        2U * sizeof(vice::render::IndexedIndirectDrawArguments));
+    assert(foliage_commands.constant_binds == 1U);
+    assert(foliage_commands.constant_size == 144U);
+
+    runtime::RuntimeRealityMatrixFrame previous_foliage_reality = water_reality;
+    previous_foliage_reality.unix_seconds -= 0.25;
+    TestCommandList foliage_motion_commands;
+    const auto foliage_motion = foliage_renderer.draw_motion_vectors(
+        foliage_motion_commands,
+        water_reality,
+        previous_foliage_reality,
+        foliage_desc,
+        true
+    );
+    assert(foliage_motion);
+    assert(foliage_motion.plants == 1U);
+    assert(foliage_motion.vertices == 3U);
+    assert(foliage_motion.triangles == 1U);
+    assert(foliage_motion_commands.pipeline_binds == 1U);
+    assert(foliage_motion_commands.vertex_binds == 1U);
+    assert(foliage_motion_commands.index_binds == 1U);
+    assert(foliage_motion_commands.indexed_draws == 1U);
+    assert(foliage_motion_commands.last_index_count == 3U);
+    assert(foliage_motion_commands.constant_binds == 1U);
+    assert(foliage_motion_commands.constant_size == 128U);
+
+    std::cout << "planetary terrain, water and foliage HDR/temporal pipelines passed\n";
     return 0;
 }

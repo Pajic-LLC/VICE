@@ -1,5 +1,7 @@
 #include <vice/runtime/scene.hpp>
+#include <vice/runtime/weather.hpp>
 #include <vice/runtime/planetary_terrain_renderer.hpp>
+#include <vice/runtime/reality_matrix.hpp>
 #include <vice/runtime/sun_shadow.hpp>
 #include "tone_map_frame_constants.hpp"
 #include <vice/render/constant_ring.hpp>
@@ -56,6 +58,7 @@
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
+#include <vector>
 
 namespace vice::runtime {
 namespace {
@@ -1839,6 +1842,17 @@ math::Vec3 evaluate_runtime_sky_radiance(
         std::max(atmosphere.sun_color.y, 0.0F),
         std::max(atmosphere.sun_color.z, 0.0F),
     };
+    const float artificial_skyglow_color[3]{
+        std::max(atmosphere.artificial_skyglow_color.x, 0.0F),
+        std::max(atmosphere.artificial_skyglow_color.y, 0.0F),
+        std::max(atmosphere.artificial_skyglow_color.z, 0.0F),
+    };
+    const float artificial_skyglow = std::max(
+        atmosphere.artificial_skyglow_zenith_nits, 0.0F
+    ) * 0.02F;
+    const float artificial_ground_radiance = std::max(
+        atmosphere.artificial_ground_illuminance_lux, 0.0F
+    ) * 0.000318309886F;
     const float ground[3]{
         std::max(settings.ground_albedo.x, 0.0F),
         std::max(settings.ground_albedo.y, 0.0F),
@@ -1866,6 +1880,9 @@ math::Vec3 evaluate_runtime_sky_radiance(
         if (include_sun_disk) {
             sky += sun_color[channel] * sun_intensity * sun_disk * 7.5F;
         }
+        const float artificial_horizon_profile = 0.18F + 0.82F * horizon;
+        sky += artificial_skyglow_color[channel] * artificial_skyglow *
+            artificial_horizon_profile;
         if (atmosphere.moon_ambient_intensity > 0.0F) {
             const math::Vec3 moon_dir = math::normalize(atmosphere.moon_direction);
             const float moon_mu = std::clamp(math::dot(view_direction, moon_dir), -1.0F, 1.0F);
@@ -1884,7 +1901,8 @@ math::Vec3 evaluate_runtime_sky_radiance(
         );
         const float ground_radiance = ground[channel] * (
             sun_color[channel] * (0.12F * std::clamp(sun_intensity / 4.2F, 0.0F, 1.0F) + sun_intensity * 0.07F * sun_height) * solar_visibility_smooth +
-            moon_ground_c * atmosphere.moon_ambient_intensity * 0.35F
+            moon_ground_c * atmosphere.moon_ambient_intensity * 0.35F +
+            artificial_ground_radiance
         );
         output[channel] = std::max(
             ground_radiance + (sky - ground_radiance) * sky_weight,
@@ -2588,6 +2606,13 @@ struct RuntimeSceneRenderer::State {
     RuntimeAstronomySettings astronomy_settings{};
     const RuntimeEnvironmentDebugController* environment_debug = nullptr;
     RuntimeMoonlightFrame last_moonlight{};
+    RuntimeRealityMatrixFrame last_reality_matrix{};
+    RuntimeRealityMatrixFrame previous_reality_matrix{};
+    std::map<std::uint64_t, RuntimeSurfaceStateIntegrator> surface_states_by_region{};
+    std::vector<RuntimeArtificialLightSource> artificial_light_sources{};
+    float sky_polarizer_angle_radians = 0.0F;
+    float sky_polarizer_strength = 0.0F;
+    bool far_field_moon_visible = true;
     RuntimeEnvironmentDebugSnapshot last_environment_snapshot{};
     struct MeshGpu {
         std::unique_ptr<render::Buffer> vertices;
@@ -2603,6 +2628,34 @@ struct RuntimeSceneRenderer::State {
 
     render::Device* device = nullptr;
     std::unique_ptr<PlanetaryTerrainRenderer> planetary_terrain_renderer;
+    std::unique_ptr<RuntimeWaterSurfaceRenderer> water_surface_renderer;
+    std::optional<RuntimeWaterSurfaceRenderDesc> water_surface_desc;
+    std::optional<RuntimeWaterSurfaceRenderDesc> previous_water_surface_desc;
+    std::unique_ptr<RuntimeFoliageRenderer> foliage_renderer;
+    struct FoliageSubmission {
+        std::vector<RuntimeFoliageVertex> vertices;
+        std::vector<std::uint32_t> indices;
+        std::vector<RuntimeFoliageVertex> medium_detail_vertices;
+        std::vector<std::uint32_t> medium_detail_indices;
+        std::vector<RuntimeFoliageVertex> low_detail_vertices;
+        std::vector<std::uint32_t> low_detail_indices;
+        std::vector<RuntimeFoliagePlantInstance> plants;
+        RuntimeFoliageLodSettings lod_settings{};
+        math::Mat4 clip_from_world = math::identity();
+        math::Mat4 previous_clip_from_world = math::identity();
+        math::Vec3 camera_position_world{};
+        RuntimeFoliageMaterial material{};
+    };
+    std::optional<FoliageSubmission> foliage_submission;
+    // Foliage has no authored world mesh resource. A private stable identity
+    // keeps its camera-relative, CPU-deformed BLAS separate from cooked assets.
+    world::ResourceId foliage_ray_mesh_resource{world::PersistentId::random()};
+    world::PersistentId foliage_ray_entity{world::PersistentId::random()};
+    std::unique_ptr<render::Buffer> foliage_ray_vertices;
+    std::unique_ptr<render::Buffer> foliage_ray_indices;
+    // Remains set for one refresh after foliage is removed, so the last
+    // foliage depth is cleared from cascades before the cache becomes reusable.
+    bool foliage_shadow_cache_active = false;
     PlanetaryAtmosphereGpuCache atmosphere_luts;
     PlanetaryTerrainGpuCache* planetary_terrain_cache = nullptr;
     std::optional<world::PlanetaryBodyDesc> planetary_body;
@@ -3846,8 +3899,55 @@ RuntimeMoonlightFrame RuntimeSceneRenderer::last_moonlight_frame() const noexcep
     return state_ == nullptr ? RuntimeMoonlightFrame{} : state_->last_moonlight;
 }
 
+RuntimeRealityMatrixFrame RuntimeSceneRenderer::last_reality_matrix_frame() const noexcept {
+    return state_ == nullptr ? RuntimeRealityMatrixFrame{} : state_->last_reality_matrix;
+}
+
 RuntimeEnvironmentDebugSnapshot RuntimeSceneRenderer::last_environment_snapshot() const noexcept {
     return state_ == nullptr ? RuntimeEnvironmentDebugSnapshot{} : state_->last_environment_snapshot;
+}
+
+bool RuntimeSceneRenderer::set_artificial_light_sources(
+    const std::span<const RuntimeArtificialLightSource> sources,
+    std::string* const diagnostics
+) {
+    if (state_ == nullptr || !state_->initialized) {
+        set_diagnostics(diagnostics, "Runtime scene renderer is not initialized.");
+        return false;
+    }
+    if (!runtime_artificial_light_sources_valid(sources)) {
+        set_diagnostics(diagnostics, "Artificial-light atlas sources are invalid or exceed the 4096-source frame budget.");
+        return false;
+    }
+    state_->artificial_light_sources.assign(sources.begin(), sources.end());
+    if (diagnostics != nullptr) diagnostics->clear();
+    return true;
+}
+
+bool RuntimeSceneRenderer::set_sky_polarizer(
+    const float angle_radians,
+    const float strength,
+    std::string* const diagnostics
+) {
+    if (state_ == nullptr || !state_->initialized) {
+        set_diagnostics(diagnostics, "Runtime scene renderer is not initialized.");
+        return false;
+    }
+    if (!std::isfinite(angle_radians) || !std::isfinite(strength) ||
+        strength < 0.0F || strength > 1.0F) {
+        set_diagnostics(diagnostics, "Sky polarizer angle must be finite and strength must be in [0, 1].");
+        return false;
+    }
+    state_->sky_polarizer_angle_radians = std::remainder(
+        angle_radians, 6.2831853071795864769F
+    );
+    state_->sky_polarizer_strength = strength;
+    if (diagnostics != nullptr) diagnostics->clear();
+    return true;
+}
+
+void RuntimeSceneRenderer::set_far_field_moon_visible(const bool visible) noexcept {
+    if (state_ != nullptr) state_->far_field_moon_visible = visible;
 }
 
 void RuntimeSceneRenderer::set_background_blur_pixels(float pixels) noexcept {
@@ -4193,6 +4293,91 @@ void RuntimeSceneRenderer::clear_planetary_terrain() noexcept {
     state_->planetary_draw_tiles.clear();
 }
 
+
+bool RuntimeSceneRenderer::set_water_surface(
+    RuntimeWaterSurfaceRenderDesc desc,
+    std::string* const diagnostics
+) {
+    if (state_ == nullptr || !state_->initialized || state_->device == nullptr) {
+        set_diagnostics(diagnostics, "Runtime scene renderer is not initialized.");
+        return false;
+    }
+    state_->water_surface_desc = std::move(desc);
+    if (diagnostics != nullptr) diagnostics->clear();
+    return true;
+}
+
+void RuntimeSceneRenderer::clear_water_surface() noexcept {
+    if (state_ != nullptr) {
+        state_->water_surface_desc.reset();
+        state_->previous_water_surface_desc.reset();
+    }
+}
+
+bool RuntimeSceneRenderer::set_foliage(
+    const RuntimeFoliageRenderDesc& desc,
+    std::string* const diagnostics
+) {
+    if (state_ == nullptr || !state_->initialized || state_->device == nullptr) {
+        set_diagnostics(diagnostics, "Runtime scene renderer must be initialized before submitting foliage.");
+        return false;
+    }
+    if (desc.vertices.empty() || desc.indices.empty() || desc.plants.empty() ||
+        desc.indices.size() % 3U != 0U) {
+        set_diagnostics(diagnostics, "Foliage submission requires indexed triangle geometry and plant instances.");
+        return false;
+    }
+    State::FoliageSubmission submission;
+    submission.vertices.assign(desc.vertices.begin(), desc.vertices.end());
+    submission.indices.assign(desc.indices.begin(), desc.indices.end());
+    submission.medium_detail_vertices.assign(
+        desc.medium_detail_vertices.begin(), desc.medium_detail_vertices.end());
+    submission.medium_detail_indices.assign(
+        desc.medium_detail_indices.begin(), desc.medium_detail_indices.end());
+    submission.low_detail_vertices.assign(
+        desc.low_detail_vertices.begin(), desc.low_detail_vertices.end());
+    submission.low_detail_indices.assign(
+        desc.low_detail_indices.begin(), desc.low_detail_indices.end());
+    submission.plants.assign(desc.plants.begin(), desc.plants.end());
+    submission.lod_settings = desc.lod_settings;
+    submission.clip_from_world = desc.clip_from_world;
+    submission.previous_clip_from_world = desc.previous_clip_from_world;
+    submission.camera_position_world = desc.camera_position_world;
+    submission.material = desc.material;
+    state_->foliage_submission = std::move(submission);
+    if (diagnostics != nullptr) diagnostics->clear();
+    return true;
+}
+
+bool RuntimeSceneRenderer::update_foliage_instances(
+    const std::span<const RuntimeFoliagePlantInstance> plants,
+    const math::Mat4 clip_from_world,
+    const math::Mat4 previous_clip_from_world,
+    const math::Vec3 camera_position_world,
+    const RuntimeFoliageMaterial material,
+    std::string* const diagnostics
+) {
+    if (state_ == nullptr || !state_->foliage_submission.has_value()) {
+        set_diagnostics(diagnostics, "Submit foliage geometry with set_foliage() before updating its instances.");
+        return false;
+    }
+    if (plants.empty()) {
+        set_diagnostics(diagnostics, "Foliage frame update requires at least one plant instance.");
+        return false;
+    }
+    auto& submission = *state_->foliage_submission;
+    submission.plants.assign(plants.begin(), plants.end());
+    submission.clip_from_world = clip_from_world;
+    submission.previous_clip_from_world = previous_clip_from_world;
+    submission.camera_position_world = camera_position_world;
+    submission.material = material;
+    if (diagnostics != nullptr) diagnostics->clear();
+    return true;
+}
+
+void RuntimeSceneRenderer::clear_foliage() noexcept {
+    if (state_ != nullptr) state_->foliage_submission.reset();
+}
 bool RuntimeSceneRenderer::render_legacy(
     const world::World& world,
     render::Swapchain* const swapchain,
@@ -4829,6 +5014,77 @@ bool RuntimeSceneRenderer::render_legacy(
             .surface_wetness = state_->cached_weather_sim.surface_wetness,
         };
     }
+
+    // Publish one shared Reality Matrix frame after the existing weather-source
+    // and debug-override precedence has been resolved. All downstream render
+    // consumers now receive the same celestial/weather/lighting snapshot.
+    RuntimeWeatherSimState resolved_meteorology = state_->cached_weather_sim;
+    resolved_meteorology.weather = weather_frame.state;
+    RuntimeRealityMatrixInput reality_input{};
+    reality_input.clock = world.world_clock();
+    reality_input.astronomy = state_->astronomy_settings;
+    reality_input.weather = state_->weather_sim_settings;
+    reality_input.quality = state_->visual_quality.tier;
+    reality_input.atmosphere.planet_radius_m = static_cast<float>(
+        state_->astronomy_settings.planetary_radius_m
+    );
+    reality_input.atmosphere.rayleigh_scale_height_m = static_cast<float>(
+        state_->astronomy_settings.atmospheric_scale_height_m
+    );
+    reality_input.observer_altitude_m = camera_world_height_m;
+    reality_input.artificial_light_sources =
+        std::span<const RuntimeArtificialLightSource>(state_->artificial_light_sources);
+    reality_input.celestial_override = celestial;
+    reality_input.meteorology_override = resolved_meteorology;
+    reality_input.weather_state_override = weather_frame.state;
+    RuntimeRealityMatrixFrame reality_matrix =
+        evaluate_runtime_reality_matrix(reality_input);
+    if (reality_matrix.valid) {
+        const auto latitude_cell = static_cast<std::uint32_t>(std::clamp(
+            static_cast<int>(std::floor(
+                (state_->astronomy_settings.observer_latitude_degrees + 90.0) * 2.0
+            )), 0, 359
+        ));
+        const auto longitude_cell = static_cast<std::uint32_t>(std::clamp(
+            static_cast<int>(std::floor(
+                (state_->astronomy_settings.observer_longitude_degrees + 180.0) * 2.0
+            )), 0, 719
+        ));
+        const std::uint64_t surface_region_key =
+            (static_cast<std::uint64_t>(latitude_cell) << 32U) |
+            static_cast<std::uint64_t>(longitude_cell);
+        auto& regional_surface_state =
+            state_->surface_states_by_region[surface_region_key];
+        advance_runtime_surface_state(
+            regional_surface_state,
+            world.world_clock().ticks,
+            reality_matrix.meteorology,
+            reality_matrix.surface
+        );
+        // Bound persistent regional state. Evict the least recently advanced
+        // cell deterministically, using the packed geocell key as tie-breaker.
+        if (state_->surface_states_by_region.size() > 4'096U) {
+            auto eviction = state_->surface_states_by_region.end();
+            for (auto it = state_->surface_states_by_region.begin();
+                it != state_->surface_states_by_region.end(); ++it) {
+                if (it->first == surface_region_key) continue;
+                if (eviction == state_->surface_states_by_region.end() ||
+                    it->second.last_world_ticks < eviction->second.last_world_ticks ||
+                    (it->second.last_world_ticks == eviction->second.last_world_ticks &&
+                     it->first < eviction->first)) {
+                    eviction = it;
+                }
+            }
+            if (eviction != state_->surface_states_by_region.end()) {
+                state_->surface_states_by_region.erase(eviction);
+            }
+        }
+        state_->previous_reality_matrix = state_->last_reality_matrix;
+        state_->last_reality_matrix = reality_matrix;
+        celestial = reality_matrix.celestial;
+        weather_frame = reality_matrix.weather;
+        moonlight = reality_matrix.moonlight;
+    }
     state_->last_moonlight = moonlight;
 
     // Clouds follow the effective weather only. An authored sky panorama never
@@ -4946,9 +5202,12 @@ bool RuntimeSceneRenderer::render_legacy(
         detail::runtime_ray_ambient_occlusion_needs_camera_depth_prepass() ||
         detail::runtime_reflection_surface_guide_needs_camera_depth_prepass(state_->device) ||
         detail::runtime_screen_space_reflections_needed_for(*this) ||
-        detail::runtime_screen_space_diffuse_gi_needed_for(*this);
+        detail::runtime_screen_space_diffuse_gi_needed_for(*this) ||
+        (state_->foliage_submission.has_value() && ray_diffuse_gi_settings().enabled);
 
     auto atmosphere = runtime_atmosphere_frame(authored_lights);
+    atmosphere.polarizer_angle_radians = state_->sky_polarizer_angle_radians;
+    atmosphere.polarizer_strength = state_->sky_polarizer_strength;
     const RuntimeCloudWeatherSettings weather_cloud_settings =
         runtime_cloud_settings_from_weather_state(weather_frame.state);
     // Integrate wind over WorldClock deltas so wind changes never teleport
@@ -4987,14 +5246,46 @@ bool RuntimeSceneRenderer::render_legacy(
     atmosphere.moon_color = moonlight.color;
     atmosphere.moon_direct_intensity = moonlight.direct_intensity;
     atmosphere.moon_ambient_intensity = moonlight.ambient_intensity;
+    const auto& artificial_night = state_->last_reality_matrix.night_environment;
+    atmosphere.artificial_skyglow_color = {
+        artificial_night.skyglow_color_r,
+        artificial_night.skyglow_color_g,
+        artificial_night.skyglow_color_b
+    };
+    atmosphere.artificial_skyglow_zenith_nits =
+        artificial_night.artificial_skyglow_zenith_nits;
+    atmosphere.artificial_ground_illuminance_lux =
+        artificial_night.artificial_ground_illuminance_lux;
     // The camera's resolved global environment profile may still specify aerial density.
     if (environment_profile.aerial_density_per_meter)
         atmosphere.settings.aerial_density = *environment_profile.aerial_density_per_meter;
-    atmosphere.settings.mie_strength *= 1.0F + weather_frame.haze * 0.85F;
-    atmosphere.settings.aerial_density *= 1.0F + weather_frame.haze * 2.5F;
+    const float shared_aerosol_scale = std::clamp(
+        state_->last_reality_matrix.atmosphere.turbidity / 2.0F,
+        0.25F, 4.0F
+    );
+    atmosphere.settings.mie_strength *= shared_aerosol_scale;
+    atmosphere.settings.aerial_density *= shared_aerosol_scale;
     const float camera_altitude_m = static_cast<float>(std::max(
         camera_global_position.y - static_cast<double>(atmosphere.settings.fog_base_height), 0.0
     ));
+    const auto& storm_flash = state_->last_reality_matrix.storm;
+    if (storm_flash.flash_active && storm_flash.flash_intensity > 0.001F) {
+        constexpr float assumed_lightning_cloud_base_m = 7'000.0F;
+        const float flash_elevation = std::atan2(
+            assumed_lightning_cloud_base_m - camera_altitude_m,
+            std::max(storm_flash.strike_distance_m, 50.0F)
+        );
+        const float horizontal = std::cos(flash_elevation);
+        atmosphere.lightning_flash_direction = {
+            std::sin(storm_flash.strike_bearing_radians) * horizontal,
+            std::sin(flash_elevation),
+            -std::cos(storm_flash.strike_bearing_radians) * horizontal
+        };
+        atmosphere.lightning_flash_intensity = storm_flash.flash_intensity /
+            (1.0F + storm_flash.strike_distance_m / 15'000.0F);
+    } else {
+        atmosphere.lightning_flash_intensity = 0.0F;
+    }
     if (!state_->environment.sync_procedural_sky(atmosphere, diagnostics)) {
         return false;
     }
@@ -5142,7 +5433,7 @@ bool RuntimeSceneRenderer::render_legacy(
     const auto opaque_instances = std::span{instances}.first(opaque_count);
 
     if (render_diagnostics_.build_ray_scene) {
-        const auto ray_tracing_plan = build_runtime_ray_tracing_scene_plan(
+        auto ray_tracing_plan = build_runtime_ray_tracing_scene_plan(
             opaque_instances,
             state_->catalog.records(),
             camera_global_position
@@ -5151,12 +5442,140 @@ bool RuntimeSceneRenderer::render_legacy(
             set_diagnostics(diagnostics, ray_tracing_plan.diagnostics);
             return false;
         }
+
+        // Bake the exact current Reality Matrix deformation and selected LOD
+        // geometry into one camera-relative BLAS. The TLAS instance is identity
+        // because positions are already in the ray scene's camera-relative frame.
+        if (state_->foliage_submission.has_value() &&
+            state_->device->capabilities().ray_tracing) {
+            const auto& foliage = *state_->foliage_submission;
+            const RuntimeFoliageRenderDesc foliage_desc{
+                .vertices = foliage.vertices,
+                .indices = foliage.indices,
+                .medium_detail_vertices = foliage.medium_detail_vertices,
+                .medium_detail_indices = foliage.medium_detail_indices,
+                .low_detail_vertices = foliage.low_detail_vertices,
+                .low_detail_indices = foliage.low_detail_indices,
+                .plants = foliage.plants,
+                .lod_settings = foliage.lod_settings,
+                .clip_from_world = foliage.clip_from_world,
+                .previous_clip_from_world = foliage.previous_clip_from_world,
+                .camera_position_world = runtime_camera.position,
+                .material = foliage.material,
+            };
+            const auto foliage_geometry = build_runtime_foliage_ray_tracing_geometry(
+                state_->last_reality_matrix, foliage_desc
+            );
+            if (!foliage_geometry) {
+                set_diagnostics(
+                    diagnostics,
+                    "VICE Runtime could not build deformed foliage ray geometry: " +
+                        foliage_geometry.diagnostics
+                );
+                return false;
+            }
+            if (!foliage_geometry.positions.empty() && !foliage_geometry.indices.empty()) {
+                const auto vertex_bytes = std::as_bytes(
+                    std::span<const math::Vec3>{foliage_geometry.positions}
+                );
+                const auto index_bytes = std::as_bytes(
+                    std::span<const std::uint32_t>{foliage_geometry.indices}
+                );
+                const auto ensure_foliage_buffer = [&](std::unique_ptr<render::Buffer>& buffer,
+                                                       const std::uint64_t required_size,
+                                                       const render::BufferUsage usage,
+                                                       const char* const debug_name) {
+                    if (buffer == nullptr || buffer->size() < required_size) {
+                        render::BufferDesc desc{
+                            .size = required_size,
+                            .usage = usage,
+                            .memory = render::MemoryLocation::cpu_to_gpu,
+                            .debug_name = debug_name,
+                        };
+                        auto replacement = state_->device->create_buffer(desc);
+                        if (!replacement) return false;
+                        buffer = std::move(replacement);
+                    }
+                    return true;
+                };
+                if (!ensure_foliage_buffer(
+                        state_->foliage_ray_vertices, vertex_bytes.size(),
+                        render::BufferUsage::vertex, "VICE deformed foliage ray vertices"
+                    ) ||
+                    !ensure_foliage_buffer(
+                        state_->foliage_ray_indices, index_bytes.size(),
+                        render::BufferUsage::index, "VICE deformed foliage ray indices"
+                    ) ||
+                    !state_->foliage_ray_vertices->write(0U, vertex_bytes) ||
+                    !state_->foliage_ray_indices->write(0U, index_bytes)) {
+                    set_diagnostics(diagnostics, "VICE Runtime could not upload deformed foliage ray geometry.");
+                    return false;
+                }
+                if (foliage_geometry.positions.size() > std::numeric_limits<std::uint32_t>::max() ||
+                    foliage_geometry.indices.size() > std::numeric_limits<std::uint32_t>::max()) {
+                    set_diagnostics(diagnostics, "VICE Runtime foliage ray geometry exceeds the BLAS index range.");
+                    return false;
+                }
+                RuntimeRayTracingBlasKey foliage_key{
+                    .mesh = state_->foliage_ray_mesh_resource,
+                    .stable_id = state_->foliage_ray_mesh_resource.value.bytes(),
+                    .source_fingerprint = foliage_geometry.source_fingerprint,
+                    .vertex_count = static_cast<std::uint32_t>(foliage_geometry.positions.size()),
+                    .index_count = static_cast<std::uint32_t>(foliage_geometry.indices.size()),
+                };
+                const std::uint32_t foliage_blas_index =
+                    static_cast<std::uint32_t>(ray_tracing_plan.blases.size());
+                ray_tracing_plan.blases.push_back(RuntimeRayTracingBlasPlan{.key = foliage_key});
+                std::uint32_t foliage_instance_id = render::acceleration_structure_instance_id_max;
+                const auto instance_id_used = [&](const std::uint32_t candidate) {
+                    return std::ranges::any_of(ray_tracing_plan.instances, [&](const auto& instance) {
+                        return instance.instance_id == candidate;
+                    });
+                };
+                while (instance_id_used(foliage_instance_id)) {
+                    if (foliage_instance_id == 0U) {
+                        set_diagnostics(diagnostics, "VICE Runtime exhausted ray-scene instance IDs for foliage.");
+                        return false;
+                    }
+                    --foliage_instance_id;
+                }
+                ray_tracing_plan.instances.push_back(RuntimeRayTracingInstancePlan{
+                    .entity = state_->foliage_ray_entity,
+                    .instance_id = foliage_instance_id,
+                    .blas_index = foliage_blas_index,
+                    .mask = render::acceleration_structure_instance_mask_max,
+                });
+                // The diffuse-GI hit shader deliberately treats this unmapped
+                // scene index as an opaque occluder; foliage remains a receiver
+                // through the camera depth + octahedral normal guide passes.
+                ray_tracing_plan.scene_instance_indices.push_back(
+                    runtime_ray_tracing_invalid_scene_instance
+                );
+            }
+        }
+
         const auto ray_tracing_execution = state_->ray_tracing_scene.execute_synchronous_frame(
             *state_->device,
             *commands,
             ray_tracing_plan,
             [&](const RuntimeRayTracingBlasKey& key)
                 -> std::optional<RuntimeRayTracingGeometryBinding> {
+                if (key.mesh == state_->foliage_ray_mesh_resource) {
+                    if (!state_->foliage_ray_vertices || !state_->foliage_ray_indices) {
+                        return std::nullopt;
+                    }
+                    return RuntimeRayTracingGeometryBinding{
+                        .vertex_buffer = state_->foliage_ray_vertices.get(),
+                        .vertex_offset = 0U,
+                        .vertex_stride = static_cast<std::uint32_t>(sizeof(math::Vec3)),
+                        .vertex_format = render::VertexFormat::float32x3,
+                        .index_buffer = state_->foliage_ray_indices.get(),
+                        .index_offset = 0U,
+                        .index_format = render::IndexFormat::uint32,
+                        .opaque = true,
+                        .bind_mesh_fingerprint = 1U,
+                    };
+                }
                 const auto found = state_->meshes.find(key.mesh);
                 if (found == state_->meshes.end() || !found->second.vertices || !found->second.indices) {
                     return std::nullopt;
@@ -5832,6 +6251,7 @@ bool RuntimeSceneRenderer::render_legacy(
 
     for (std::size_t light_slot = 0U; light_slot < point_shadow_views.size(); ++light_slot) {
         if (!point_shadow_views[light_slot].has_value()) continue;
+        const auto& point_view = *point_shadow_views[light_slot];
         const auto point_instance_table = state_->gpu_point_shadow_instances[light_slot].result();
         const render::BufferViewDesc point_model_view{
             .offset = 0U,
@@ -5842,7 +6262,10 @@ bool RuntimeSceneRenderer::render_legacy(
             auto& previous = state_->point_history[light_slot][face_index];
             auto& pending = state_->point_pending[light_slot][face_index];
             pending.projection = point_shadow_views[light_slot]->face_view_projections[face_index].values;
-            if (render_diagnostics_.point_shadow_cache && previous.reusable(pending)) {
+            const bool foliage_point_shadow_refresh =
+                state_->foliage_submission.has_value() || state_->foliage_shadow_cache_active;
+            if (render_diagnostics_.point_shadow_cache && previous.reusable(pending) &&
+                !foliage_point_shadow_refresh) {
                 ++frame_profile_.point_shadow_faces_reused;
                 continue;
             }
@@ -5899,11 +6322,71 @@ bool RuntimeSceneRenderer::render_legacy(
                     }
                 }
             }
+            if (state_->foliage_submission.has_value()) {
+                if (state_->foliage_renderer == nullptr) {
+                    auto foliage_renderer = std::make_unique<RuntimeFoliageRenderer>();
+                    if (!foliage_renderer->initialize(
+                            *state_->device, scene_color->format(), diagnostics
+                        )) {
+                        return false;
+                    }
+                    state_->foliage_renderer = std::move(foliage_renderer);
+                }
+                const auto& foliage = *state_->foliage_submission;
+                const RuntimeFoliageRenderDesc foliage_desc{
+                    .vertices = foliage.vertices,
+                    .indices = foliage.indices,
+                    .medium_detail_vertices = foliage.medium_detail_vertices,
+                    .medium_detail_indices = foliage.medium_detail_indices,
+                    .low_detail_vertices = foliage.low_detail_vertices,
+                    .low_detail_indices = foliage.low_detail_indices,
+                    .plants = foliage.plants,
+                    .lod_settings = foliage.lod_settings,
+                    .clip_from_world = point_view.face_view_projections[face_index],
+                    .previous_clip_from_world = foliage.previous_clip_from_world,
+                    .camera_position_world = runtime_camera.position,
+                    .material = foliage.material,
+                };
+                const auto foliage_shadow = state_->foliage_renderer->draw_shadow(
+                    *commands,
+                    state_->last_reality_matrix,
+                    foliage_desc,
+                    point_view.face_view_projections[face_index],
+                    static_cast<std::uint32_t>(
+                        runtime_shadow_cascade_count +
+                        light_slot * runtime_point_shadow_face_count + face_index
+                    )
+                );
+                if (!foliage_shadow) {
+                    set_diagnostics(
+                        diagnostics,
+                        "VICE Runtime could not draw foliage into a point-shadow face: " +
+                            foliage_shadow.diagnostics
+                    );
+                    return false;
+                }
+            }
             if (!commands->end_render_pass()) {
                 set_diagnostics(diagnostics, "VICE Runtime could not finish a point-light shadow face.");
                 return false;
             }
+            if (state_->foliage_submission.has_value()) {
+                state_->foliage_shadow_cache_active = true;
+            }
         }
+    }
+
+    // If directional shadows are inactive, invalidate their cached snapshot
+    // before releasing the foliage latch. Point faces that were present have
+    // already been redrawn above; invalidate absent slots for a future light.
+    if (!shadow_view.has_value() && !state_->foliage_submission.has_value() &&
+        state_->foliage_shadow_cache_active) {
+        state_->directional_shadow_snapshot.valid.fill(false);
+        for (std::size_t light_slot = 0U; light_slot < point_shadow_views.size(); ++light_slot) {
+            if (point_shadow_views[light_slot].has_value()) continue;
+            for (auto& face : state_->point_history[light_slot]) face.valid = false;
+        }
+        state_->foliage_shadow_cache_active = false;
     }
 
     struct SkinReceiverDraw {
@@ -5916,7 +6399,10 @@ bool RuntimeSceneRenderer::render_legacy(
     };
     std::vector<SkinReceiverDraw> skin_receiver_draws;
     const auto encode_skin_receiver_guide = [&]() -> bool {
-        if (!ray_diffuse_gi_settings().enabled || skin_receiver_draws.empty()) return true;
+        const bool has_foliage = state_->foliage_submission.has_value();
+        const bool diffuse_gi_active = ray_diffuse_gi_settings().enabled ||
+            detail::runtime_screen_space_diffuse_gi_needed_for(*this);
+        if (!diffuse_gi_active || (skin_receiver_draws.empty() && !has_foliage)) return true;
         auto* guide = detail::runtime_reflection_surface_guide_texture(this);
         if (!guide) return true;
         render::RenderPassDesc pass;
@@ -5951,9 +6437,76 @@ bool RuntimeSceneRenderer::render_legacy(
                 break;
             }
         }
+        if (encoded && has_foliage) {
+            if (state_->foliage_renderer == nullptr) {
+                auto foliage_renderer = std::make_unique<RuntimeFoliageRenderer>();
+                if (!foliage_renderer->initialize(
+                        *state_->device, scene_color->format(), diagnostics
+                    )) {
+                    encoded = false;
+                } else {
+                    state_->foliage_renderer = std::move(foliage_renderer);
+                }
+            }
+            if (encoded) {
+                const auto& foliage = *state_->foliage_submission;
+                const RuntimeFoliageRenderDesc foliage_desc{
+                    .vertices = foliage.vertices,
+                    .indices = foliage.indices,
+                    .medium_detail_vertices = foliage.medium_detail_vertices,
+                    .medium_detail_indices = foliage.medium_detail_indices,
+                    .low_detail_vertices = foliage.low_detail_vertices,
+                    .low_detail_indices = foliage.low_detail_indices,
+                    .plants = foliage.plants,
+                    .lod_settings = foliage.lod_settings,
+                    .clip_from_world = view_projection,
+                    .previous_clip_from_world = foliage.previous_clip_from_world,
+                    .camera_position_world = runtime_camera.position,
+                    .material = foliage.material,
+                };
+                const auto foliage_guide = state_->foliage_renderer->draw_surface_guide(
+                    *commands,
+                    state_->last_reality_matrix,
+                    foliage_desc,
+                    view_projection
+                );
+                if (!foliage_guide) {
+                    set_diagnostics(
+                        diagnostics,
+                        "VICE Runtime could not encode foliage diffuse-GI normals: " +
+                            foliage_guide.diagnostics
+                    );
+                    encoded = false;
+                }
+            }
+        }
         const bool ended = commands->end_render_pass();
-        if (!encoded || !ended) set_diagnostics(diagnostics, "Could not draw the V3 skin normal guide.");
+        if (!encoded || !ended) set_diagnostics(diagnostics, "Could not draw the V3 skin/foliage normal guide.");
         return encoded && ended;
+    };
+
+    const auto make_foliage_render_desc = [&]() {
+        const auto& submission = *state_->foliage_submission;
+        return RuntimeFoliageRenderDesc{
+            .vertices = submission.vertices,
+            .indices = submission.indices,
+            .medium_detail_vertices = submission.medium_detail_vertices,
+            .medium_detail_indices = submission.medium_detail_indices,
+            .low_detail_vertices = submission.low_detail_vertices,
+            .low_detail_indices = submission.low_detail_indices,
+            .plants = submission.plants,
+            .lod_settings = submission.lod_settings,
+            .clip_from_world = submission.clip_from_world,
+            .previous_clip_from_world = submission.previous_clip_from_world,
+            .camera_position_world = runtime_camera.position,
+            .camera_forward_world = runtime_camera.forward,
+            .camera_up_world = runtime_camera.up,
+            .camera_vertical_fov_radians = runtime_camera.camera.vertical_fov_radians,
+            .camera_aspect_ratio = runtime_camera.aspect_ratio,
+            .camera_near_plane_m = runtime_camera.camera.near_plane,
+            .camera_far_plane_m = runtime_camera.camera.far_plane,
+            .material = submission.material,
+        };
     };
 
     bool motion_vectors_encoded = false;
@@ -6074,6 +6627,65 @@ bool RuntimeSceneRenderer::render_legacy(
                     diagnostics,
                     "VICE Runtime could not encode planetary terrain motion vectors: " +
                         terrain_motion.diagnostics
+                );
+                return false;
+            }
+        }
+        if (state_->foliage_submission.has_value()) {
+            if (state_->foliage_renderer == nullptr) {
+                auto foliage_renderer = std::make_unique<RuntimeFoliageRenderer>();
+                if (!foliage_renderer->initialize(
+                        *state_->device, scene_color->format(), diagnostics
+                    )) {
+                    return false;
+                }
+                state_->foliage_renderer = std::move(foliage_renderer);
+            }
+            const auto foliage_motion = state_->foliage_renderer->draw_motion_vectors(
+                *commands,
+                state_->last_reality_matrix,
+                state_->previous_reality_matrix,
+                make_foliage_render_desc(),
+                temporal_frame.history_valid && state_->previous_reality_matrix.valid
+            );
+            if (!foliage_motion) {
+                set_diagnostics(
+                    diagnostics,
+                    "VICE Runtime could not encode foliage motion vectors: " +
+                        foliage_motion.diagnostics
+                );
+                return false;
+            }
+        }
+        if (state_->water_surface_desc.has_value()) {
+            if (state_->water_surface_renderer == nullptr) {
+                auto water_renderer = std::make_unique<RuntimeWaterSurfaceRenderer>();
+                if (!water_renderer->initialize(
+                        *state_->device, scene_color->format(), diagnostics
+                    )) {
+                    return false;
+                }
+                state_->water_surface_renderer = std::move(water_renderer);
+            }
+            const RuntimeWaterSurfaceRenderDesc& previous_water_desc =
+                state_->previous_water_surface_desc.has_value()
+                    ? *state_->previous_water_surface_desc : *state_->water_surface_desc;
+            const bool water_history_valid = temporal_frame.history_valid &&
+                state_->previous_reality_matrix.valid &&
+                state_->previous_water_surface_desc.has_value();
+            const auto water_motion = state_->water_surface_renderer->draw_motion_vectors(
+                *commands,
+                state_->last_reality_matrix,
+                state_->previous_reality_matrix,
+                *state_->water_surface_desc,
+                previous_water_desc,
+                water_history_valid
+            );
+            if (!water_motion) {
+                set_diagnostics(
+                    diagnostics,
+                    "VICE Runtime could not encode water motion vectors: " +
+                        water_motion.diagnostics
                 );
                 return false;
             }
@@ -6259,6 +6871,32 @@ bool RuntimeSceneRenderer::render_legacy(
                 return false;
             }
         }
+        if (state_->foliage_submission.has_value()) {
+            if (state_->foliage_renderer == nullptr) {
+                auto foliage_renderer = std::make_unique<RuntimeFoliageRenderer>();
+                if (!foliage_renderer->initialize(
+                        *state_->device, scene_color->format(), diagnostics
+                    )) {
+                    return false;
+                }
+                state_->foliage_renderer = std::move(foliage_renderer);
+            }
+            const auto foliage_depth = state_->foliage_renderer->draw_shadow(
+                *commands,
+                state_->last_reality_matrix,
+                make_foliage_render_desc(),
+                view_projection,
+                runtime_foliage_camera_depth_view_index
+            );
+            if (!foliage_depth) {
+                set_diagnostics(
+                    diagnostics,
+                    "VICE Runtime could not draw foliage into camera depth for GI: " +
+                        foliage_depth.diagnostics
+                );
+                return false;
+            }
+        }
         if (!commands->end_render_pass()) {
             set_diagnostics(diagnostics, "VICE Runtime could not finish the camera depth prepass.");
             return false;
@@ -6268,6 +6906,8 @@ bool RuntimeSceneRenderer::render_legacy(
             !detail::runtime_ray_ambient_occlusion_after_end_render_pass(*commands)) {
             return false;
         }
+        // The shared scene hook encodes surface guides after motion vectors and
+        // dispatches ray/screen-space diffuse GI with the same camera history.
         // Current depth is authoritative here, so Stage E temporal consumers can use the
         // same motion texture before forward PBR without a second motion representation.
         if (!encode_motion_vectors()) return false;
@@ -6301,9 +6941,11 @@ bool RuntimeSceneRenderer::render_legacy(
 
     // GPU PBR reads ray visibility when it was produced successfully. Other
     // material paths and frames without valid ray visibility still need cascades.
+    const bool foliage_shadow_refresh = state_->foliage_submission.has_value() ||
+        state_->foliage_shadow_cache_active;
     const bool uses_shadow_cascades = shadow_view.has_value() &&
-        (has_masked_shadow_casters || has_other_shadow_receivers ||
-         !detail::runtime_gpu_pbr_has_directional_ray_visibility());
+        (foliage_shadow_refresh || has_masked_shadow_casters ||
+         has_other_shadow_receivers || !detail::runtime_gpu_pbr_has_directional_ray_visibility());
     auto& next_shadows = state_->next_directional_shadow_snapshot;
     auto& shadow_caster_indices = state_->directional_shadow_caster_indices;
     std::array<bool, runtime_shadow_cascade_count> redraw_cascades{};
@@ -6363,6 +7005,16 @@ bool RuntimeSceneRenderer::render_legacy(
             });
         }
         repair_masks=previous.dirty_shadow_tiles(next_shadows);
+        // Plant positions and Reality Matrix deformation are not represented in
+        // the static mesh caster cache. Conservatively redraw every cascade while
+        // foliage is submitted, so a moved/growing/wind-bent plant cannot leave
+        // stale depth in a cached shadow map.
+        if (foliage_shadow_refresh) {
+            for (std::size_t i = 0U; i < repair_masks.size(); ++i) {
+                repair_masks[i] = detail::all_shadow_tiles;
+                redraw_cascades[i] = true;
+            }
+        }
         for(std::size_t i=0;i<repair_masks.size();++i) {
             redraw_cascades[i]=repair_masks[i]!=0U;
             if (!state_->shadow_tile_clear_pipeline && redraw_cascades[i]) repair_masks[i]=detail::all_shadow_tiles;
@@ -6554,12 +7206,39 @@ bool RuntimeSceneRenderer::render_legacy(
                     }
                 }
             }
+            if (state_->foliage_submission.has_value()) {
+                if (state_->foliage_renderer == nullptr) {
+                    auto foliage_renderer = std::make_unique<RuntimeFoliageRenderer>();
+                    if (!foliage_renderer->initialize(
+                            *state_->device, scene_color->format(), diagnostics
+                        )) {
+                        return false;
+                    }
+                    state_->foliage_renderer = std::move(foliage_renderer);
+                }
+                const auto foliage_shadow = state_->foliage_renderer->draw_shadow(
+                    *commands,
+                    state_->last_reality_matrix,
+                    make_foliage_render_desc(),
+                    shadow_view->cascades[cascade_index].view_projection,
+                    static_cast<std::uint32_t>(cascade_index)
+                );
+                if (!foliage_shadow) {
+                    set_diagnostics(
+                        diagnostics,
+                        "VICE Runtime could not draw foliage into directional shadow cascade: " +
+                            foliage_shadow.diagnostics
+                    );
+                    return false;
+                }
+            }
             if (!commands->end_render_pass()) {
                 set_diagnostics(diagnostics, "VICE Runtime could not finish a directional shadow cascade.");
                 return false;
             }
             ++frame_profile_.directional_shadow_cascades_rendered;
         }
+        state_->foliage_shadow_cache_active = state_->foliage_submission.has_value();
     }
 
     const math::Vec3 camera_right = math::normalize(math::cross(runtime_camera.forward, runtime_camera.up));
@@ -6771,6 +7450,48 @@ bool RuntimeSceneRenderer::render_legacy(
     sky_constants.background_parameters[3] = std::sin(
         runtime_atmosphere_horizon_dip(camera_altitude_m, atmosphere.settings)
     );
+    {
+        // Physical lunar disc basis and earthshine (ADR 0064).
+        const RuntimeMoonDiscFrame moon_disc = evaluate_runtime_moon_disc(celestial);
+        sky_constants.moon_selenographic_x[0] = moon_disc.selenographic_x.x;
+        sky_constants.moon_selenographic_x[1] = moon_disc.selenographic_x.y;
+        sky_constants.moon_selenographic_x[2] = moon_disc.selenographic_x.z;
+        sky_constants.moon_selenographic_x[3] = moon_disc.earthshine_factor;
+        sky_constants.moon_selenographic_y[0] = moon_disc.selenographic_y.x;
+        sky_constants.moon_selenographic_y[1] = moon_disc.selenographic_y.y;
+        sky_constants.moon_selenographic_y[2] = moon_disc.selenographic_y.z;
+        sky_constants.moon_selenographic_z[0] = moon_disc.selenographic_z.x;
+        sky_constants.moon_selenographic_z[1] = moon_disc.selenographic_z.y;
+        sky_constants.moon_selenographic_z[2] = moon_disc.selenographic_z.z;
+    }
+    // Physical body ranges/radii are uploaded in 1000 km to keep float
+    // intersection arithmetic well-conditioned while preserving real ratios.
+    sky_constants.celestial_body_geometry[0] =
+        static_cast<float>(celestial.moon_distance_km / 1'000.0);
+    sky_constants.celestial_body_geometry[1] = 1.7374F;
+    sky_constants.celestial_body_geometry[2] =
+        static_cast<float>(celestial.sun_distance_km / 1'000.0);
+    sky_constants.celestial_body_geometry[3] = 695.7F;
+    // Optical phenomena consume the exact weather frame already used by the
+    // cloud, lighting and atmosphere systems. No independent effect toggles.
+    const RuntimeAtmosphericOpticsFrame optical_frame =
+        evaluate_runtime_atmospheric_optics(weather_frame);
+    sky_constants.optical_phenomena[0] = optical_frame.liquid_precipitation;
+    sky_constants.optical_phenomena[1] = optical_frame.ice_crystal_coverage;
+    sky_constants.optical_phenomena[2] = optical_frame.aerosol_turbidity;
+    sky_constants.optical_phenomena[3] = optical_frame.solar_visibility;
+
+
+    sky_constants.night_environment[0] = atmosphere.artificial_skyglow_zenith_nits;
+    sky_constants.night_environment[1] = atmosphere.artificial_skyglow_color.x;
+    sky_constants.night_environment[2] = atmosphere.artificial_skyglow_color.y;
+    sky_constants.night_environment[3] = atmosphere.artificial_skyglow_color.z;
+    sky_constants.storm_flash[0] = atmosphere.lightning_flash_direction.x;
+    sky_constants.storm_flash[1] = atmosphere.lightning_flash_direction.y;
+    sky_constants.storm_flash[2] = atmosphere.lightning_flash_direction.z;
+    sky_constants.storm_flash[3] = atmosphere.lightning_flash_intensity;
+    sky_constants.polarization_parameters[0] = atmosphere.polarizer_angle_radians;
+    sky_constants.polarization_parameters[1] = atmosphere.polarizer_strength;
     sky_constants.celestial_moon_direction_illumination[0] = celestial.moon_direction.x;
     sky_constants.celestial_moon_direction_illumination[1] = celestial.moon_direction.y;
     sky_constants.celestial_moon_direction_illumination[2] = celestial.moon_direction.z;
@@ -6779,7 +7500,8 @@ bool RuntimeSceneRenderer::render_legacy(
     sky_constants.celestial_star_transform[1] = celestial.cos_latitude;
     sky_constants.celestial_star_transform[2] = celestial.sin_local_sidereal;
     sky_constants.celestial_star_transform[3] = celestial.cos_local_sidereal;
-    sky_constants.celestial_parameters[0] = celestial.moon_angular_radius_radians;
+    sky_constants.celestial_parameters[0] =
+        state_->far_field_moon_visible ? celestial.moon_angular_radius_radians : 0.0F;
     sky_constants.celestial_parameters[1] = celestial.star_visibility;
     sky_constants.celestial_parameters[2] = std::max(moonlight.ambient_intensity, 0.0F);
     sky_constants.cloud_layer_parameters[0] = cloud_shadow_frame.coverage;
@@ -6805,28 +7527,6 @@ bool RuntimeSceneRenderer::render_legacy(
     sky_constants.cloud_planet_parameters[0] = state_->weather_planet.spherical ? 1.0F : 0.0F;
     sky_constants.cloud_planet_parameters[1] = weather_frame.state.turbidity;
     sky_constants.cloud_planet_parameters[2] = atmosphere_gpu.lut_enabled ? 1.0F : 0.0F;
-    {
-        // Physical lunar disc basis and earthshine (ADR 0064).
-        const RuntimeMoonDiscFrame moon_disc = evaluate_runtime_moon_disc(celestial);
-        sky_constants.moon_selenographic_x[0] = moon_disc.selenographic_x.x;
-        sky_constants.moon_selenographic_x[1] = moon_disc.selenographic_x.y;
-        sky_constants.moon_selenographic_x[2] = moon_disc.selenographic_x.z;
-        sky_constants.moon_selenographic_x[3] = moon_disc.earthshine_factor;
-        sky_constants.moon_selenographic_y[0] = moon_disc.selenographic_y.x;
-        sky_constants.moon_selenographic_y[1] = moon_disc.selenographic_y.y;
-        sky_constants.moon_selenographic_y[2] = moon_disc.selenographic_y.z;
-        sky_constants.moon_selenographic_z[0] = moon_disc.selenographic_z.x;
-        sky_constants.moon_selenographic_z[1] = moon_disc.selenographic_z.y;
-        sky_constants.moon_selenographic_z[2] = moon_disc.selenographic_z.z;
-    }
-    // Physical body ranges/radii are uploaded in 1000 km to keep float
-    // intersection arithmetic well-conditioned while preserving real ratios.
-    sky_constants.celestial_body_geometry[0] =
-        static_cast<float>(celestial.moon_distance_km / 1'000.0);
-    sky_constants.celestial_body_geometry[1] = 1.7374F;
-    sky_constants.celestial_body_geometry[2] =
-        static_cast<float>(celestial.sun_distance_km / 1'000.0);
-    sky_constants.celestial_body_geometry[3] = 695.7F;
     if (!state_->sky_constants->write(0U, std::as_bytes(std::span{&sky_constants, 1}))) {
         set_diagnostics(diagnostics, "VICE Runtime could not update sky/atmosphere constants.");
         return false;
@@ -6886,7 +7586,7 @@ bool RuntimeSceneRenderer::render_legacy(
         const float limiting_mag = star_limiting_magnitude(
             celestial.star_visibility,
             moonlight.ambient_intensity,
-            1.0F,
+            state_->last_reality_matrix.night_environment.estimated_bortle_class,
             low_tier
         );
         const std::uint32_t visible_stars = static_cast<std::uint32_t>(
@@ -6904,6 +7604,9 @@ bool RuntimeSceneRenderer::render_legacy(
                 )
             );
             const float lunar_dim = 1.0F / (1.0F + std::max(moonlight.ambient_intensity, 0.0F) * 280.0F);
+            const float lightning_star_wash = storm_flash.flash_active
+                ? std::clamp(1.0F - 0.90F * storm_flash.flash_intensity, 0.05F, 1.0F)
+                : 1.0F;
             detail::StarFieldConstants star_constants{};
             star_constants.camera_forward_tan_half_fov[0] = runtime_camera.forward.x;
             star_constants.camera_forward_tan_half_fov[1] = runtime_camera.forward.y;
@@ -6928,7 +7631,7 @@ bool RuntimeSceneRenderer::render_legacy(
             star_constants.viewport_and_limits[3] = celestial.star_visibility;
             star_constants.scintillation_and_scale[0] = sim_seconds;
             star_constants.scintillation_and_scale[1] = low_tier ? 0.0F : 1.0F;
-            star_constants.scintillation_and_scale[2] = lunar_dim;
+            star_constants.scintillation_and_scale[2] = lunar_dim * lightning_star_wash;
             star_constants.scintillation_and_scale[3] = 0.045F;
             star_constants.cloud_layer_parameters[0] = sky_constants.cloud_layer_parameters[0];
             star_constants.cloud_layer_parameters[1] = sky_constants.cloud_layer_parameters[1];
@@ -7060,6 +7763,32 @@ bool RuntimeSceneRenderer::render_legacy(
         return false;
     }
 
+    // Compute compaction must run outside a graphics render pass. It assigns
+    // each plant to a real geometry LOD, removes plants beyond the low-detail
+    // range and writes the three indexed-indirect draw records consumed below.
+    if (state_->foliage_submission.has_value()) {
+        if (state_->foliage_renderer == nullptr) {
+            auto foliage_renderer = std::make_unique<RuntimeFoliageRenderer>();
+            if (!foliage_renderer->initialize(
+                    *state_->device, scene_color->format(), diagnostics
+                )) {
+                return false;
+            }
+            state_->foliage_renderer = std::move(foliage_renderer);
+        }
+        const auto foliage_prepare = state_->foliage_renderer->prepare_draw(
+            *commands, state_->last_reality_matrix, make_foliage_render_desc()
+        );
+        if (!foliage_prepare) {
+            set_diagnostics(
+                diagnostics,
+                "VICE Runtime could not prepare GPU-driven foliage visibility/LOD: " +
+                    foliage_prepare.diagnostics
+            );
+            return false;
+        }
+    }
+
     render::RenderPassDesc pass;
     pass.debug_name = "VICE Runtime forward lighting";
     pass.clear_color = clear_color;
@@ -7114,6 +7843,18 @@ bool RuntimeSceneRenderer::render_legacy(
             atmosphere.sun_color.z * weather_frame.sky_ambient_factor,
             atmosphere_tier_plan.analytic_only ? 1.0F : 0.0F,
         };
+        if (state_->last_reality_matrix.valid) {
+            const auto& surface = state_->last_reality_matrix.surface;
+            const auto unit_interval = [](const float value) {
+                return std::isfinite(value) ? std::clamp(value, 0.0F, 1.0F) : 0.0F;
+            };
+            terrain_weather.surface_state_parameters = {
+                unit_interval(surface.soil_moisture),
+                unit_interval(surface.canopy_wetness),
+                unit_interval(surface.snow_cover_potential),
+                unit_interval(surface.surface_ice_potential),
+            };
+        }
         terrain_weather.sun_shadow_metadata = {
             shadow_view.has_value() ? 1.0F : 0.0F,
             atmosphere.settings.sun_angular_radius,
@@ -7996,6 +8737,57 @@ bool RuntimeSceneRenderer::render_legacy(
         }
     }
 
+    // Indexed geometric foliage joins the same opaque HDR/depth path as scene meshes.
+    if (state_->foliage_submission.has_value()) {
+        if (state_->foliage_renderer == nullptr) {
+            auto foliage_renderer = std::make_unique<RuntimeFoliageRenderer>();
+            if (!foliage_renderer->initialize(
+                    *state_->device, scene_color->format(), diagnostics
+                )) {
+                return false;
+            }
+            state_->foliage_renderer = std::move(foliage_renderer);
+        }
+        const auto foliage_draw = state_->foliage_renderer->draw(
+            *commands, state_->last_reality_matrix, make_foliage_render_desc()
+        );
+        if (!foliage_draw) {
+            set_diagnostics(
+                diagnostics,
+                "VICE Runtime could not draw Reality Matrix foliage: " +
+                    foliage_draw.diagnostics
+            );
+            return false;
+        }
+    }
+
+    // Water is blended after opaque forward geometry while the authoritative
+    // HDR color/depth pass is still open. The water sampler consumes the exact
+    // Reality Matrix snapshot already evaluated for this rendered frame.
+    if (state_->water_surface_desc.has_value()) {
+        if (state_->water_surface_renderer == nullptr) {
+            auto water_renderer = std::make_unique<RuntimeWaterSurfaceRenderer>();
+            if (!water_renderer->initialize(
+                    *state_->device, scene_color->format(), diagnostics
+                )) {
+                return false;
+            }
+            state_->water_surface_renderer = std::move(water_renderer);
+        }
+        const RuntimeWaterSurfaceRenderResult water_draw =
+            state_->water_surface_renderer->draw(
+                *commands, state_->last_reality_matrix, *state_->water_surface_desc
+            );
+        if (!water_draw) {
+            set_diagnostics(
+                diagnostics,
+                "VICE Runtime could not draw the Reality Matrix water surface: " +
+                    water_draw.diagnostics
+            );
+            return false;
+        }
+    }
+
     if (!commands->end_render_pass() ||
         !detail::runtime_gpu_material_end_render_pass_hook(*commands)) {
         set_diagnostics(diagnostics, "VICE Runtime could not finish the HDR scene render pass.");
@@ -8006,6 +8798,9 @@ bool RuntimeSceneRenderer::render_legacy(
     // Frames without a camera depth prepass preserve the legacy post-HDR motion timing.
     if (!motion_vectors_encoded && !encode_motion_vectors()) {
         return false;
+    }
+    if (state_->water_surface_desc.has_value()) {
+        state_->previous_water_surface_desc = state_->water_surface_desc;
     }
 
     const RuntimePostProcessFrame post_process_frame{

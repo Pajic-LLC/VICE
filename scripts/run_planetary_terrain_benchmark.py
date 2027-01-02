@@ -45,6 +45,13 @@ def percentile(values: list[float], percent: float) -> float:
     return ordered[low] + (ordered[high] - ordered[low]) * (position - low)
 
 
+def capture_mode_options(capture_images: bool) -> tuple[list[str], dict[str, str]]:
+    """Select a safe default (telemetry-only) or explicit image readback mode."""
+    if capture_images:
+        return [], {"VICE_GAMEPLAY_LINEAR": "1"}
+    return ["--timing-only"], {}
+
+
 def run(command: list[str], *, env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
     print("+", subprocess.list2cmdline(command), flush=True)
     return subprocess.run(
@@ -142,6 +149,8 @@ def main() -> int:
     parser.add_argument("--height", type=int, default=1440)
     parser.add_argument("--render-scale", default="0.67")
     parser.add_argument("--smoke", action="store_true", help="Run one short Medium/baseline headless capture")
+    parser.add_argument("--capture-images", action="store_true",
+                        help="Also write raw/resolved HDR and display frames (intended for short review captures)")
     args = parser.parse_args()
 
     vice = args.vice.resolve()
@@ -194,6 +203,7 @@ def main() -> int:
         "VICE_REFERENCE_FIXED_CAMERA", "VICE_REFERENCE_CAMERA_LIST",
         "VICE_GAMEPLAY_RENDER_PROFILE", "VICE_GAMEPLAY_RESIDENCY",
         "VICE_EXPERIMENTAL_SOFTWARE_RAY_TRACING",
+        "VICE_GAMEPLAY_LINEAR",
     ):
         base_env.pop(key, None)
 
@@ -211,12 +221,15 @@ def main() -> int:
                 "VICE_RENDER_SCALE": args.render_scale,
                 "VICE_PLANETARY_TERRAIN_WEATHER": args.weather,
             })
+            capture_args, capture_env = capture_mode_options(args.capture_images)
+            env.update(capture_env)
             command = [
                 str(capture), str(runtime_manifest), str(runtime_content), str(destination),
                 str(args.width), str(args.height), str(warmup), str(frame_count),
                 "0", "1", "0", "--gameplay", str(tape),
-                str(args.ticks_per_frame), "--timing-only",
+                str(args.ticks_per_frame),
             ]
+            command.extend(capture_args)
             result = run(command, env=env)
             print(result.stdout, end="", flush=True)
             metrics = summarize_frames(destination / "frames.csv")

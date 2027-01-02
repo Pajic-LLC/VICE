@@ -17,6 +17,15 @@ import run_planetary_terrain_benchmark as matrix  # noqa: E402
 
 
 class PlanetaryTerrainBenchmarkTests(unittest.TestCase):
+    def test_capture_mode_defaults_to_telemetry_and_opt_in_writes_images(self) -> None:
+        timing_args, timing_env = matrix.capture_mode_options(False)
+        self.assertEqual(timing_args, ["--timing-only"])
+        self.assertEqual(timing_env, {})
+
+        image_args, image_env = matrix.capture_mode_options(True)
+        self.assertEqual(image_args, [])
+        self.assertEqual(image_env, {"VICE_GAMEPLAY_LINEAR": "1"})
+
     def test_generated_project_is_deterministic_and_has_expected_receiver_load(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             project = Path(temporary) / "planetary-terrain"

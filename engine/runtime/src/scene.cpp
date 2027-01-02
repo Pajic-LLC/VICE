@@ -275,6 +275,8 @@ void runtime_screen_space_reflections_begin_frame(RuntimeSceneRenderer& renderer
             ) \
         ) \
     )
+// Extends command wrappers with reflection and diffuse-GI scene hooks.
+#include "reflection_surface_guide_bridge.hpp"
 #include "scene_legacy.inc"
 #undef set_graphics_texture
 #undef set_graphics_constant_buffer

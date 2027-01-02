@@ -47,6 +47,15 @@ add_library(
     src/visual_quality.cpp
     src/weather.cpp
     src/weather_sim.cpp
+    src/weather_events.cpp
+    src/water_surface.cpp
+    src/water_surface_renderer.cpp
+    src/water_buoyancy.cpp
+    src/vegetation_response.cpp
+    src/foliage_renderer.cpp
+    src/celestial_lod.cpp
+    src/atmospheric_polarization.cpp
+    src/lunar_terrain.cpp
     src/volumetric_clouds.cpp
     src/ray_diffuse_gi.cpp
     src/ray_diffuse_gi_bridge.cpp
@@ -110,8 +119,9 @@ target_link_libraries(
 target_compile_features(vice_runtime PUBLIC cxx_std_23)
 vice_enable_warnings(vice_runtime)
 if(TARGET vice_rigid_body_world)
-  target_link_libraries(vice_runtime PRIVATE VICE::RigidBodyWorld)
-  target_compile_definitions(vice_runtime PRIVATE VICE_RUNTIME_AUTHORED_PHYSICS=1)
+  target_sources(vice_runtime PRIVATE src/water_buoyancy_physics.cpp)
+  target_link_libraries(vice_runtime PUBLIC VICE::RigidBodyWorld)
+  target_compile_definitions(vice_runtime PUBLIC VICE_RUNTIME_AUTHORED_PHYSICS=1)
 endif()
 
 add_library(

@@ -75,6 +75,30 @@ int main() {
     CHECK(runtime::detail::procedural_sky_ibl_fingerprint(large_solar_change) !=
           runtime::detail::procedural_sky_ibl_fingerprint(atmosphere));
 
+    auto night_base = atmosphere;
+    night_base.sun_intensity = 0.0F;
+    night_base.moon_ambient_intensity = 0.0F;
+    auto city_lit = night_base;
+    city_lit.artificial_skyglow_zenith_nits = 0.08F;
+    city_lit.artificial_skyglow_color = {1.0F, 0.72F, 0.48F};
+    city_lit.artificial_ground_illuminance_lux = 1.5F;
+    CHECK(runtime::detail::procedural_sky_ibl_fingerprint(city_lit) !=
+          runtime::detail::procedural_sky_ibl_fingerprint(night_base));
+    const auto baseline_horizon = runtime::evaluate_runtime_sky_lighting_radiance(
+        {1.0F, 0.0F, 0.0F}, night_base
+    );
+    const auto city_horizon = runtime::evaluate_runtime_sky_lighting_radiance(
+        {1.0F, 0.0F, 0.0F}, city_lit
+    );
+    CHECK(city_horizon.x > baseline_horizon.x);
+    const auto baseline_ground = runtime::evaluate_runtime_sky_lighting_radiance(
+        {0.0F, -1.0F, 0.0F}, night_base
+    );
+    const auto city_ground = runtime::evaluate_runtime_sky_lighting_radiance(
+        {0.0F, -1.0F, 0.0F}, city_lit
+    );
+    CHECK(city_ground.x > baseline_ground.x);
+
     const auto& atmosphere_settings = atmosphere.settings;
     CHECK(std::abs(runtime::runtime_atmosphere_density_scale(0.0F, atmosphere_settings) - 1.0F) < 1e-6F);
     CHECK(std::abs(runtime::runtime_atmosphere_density_scale(
