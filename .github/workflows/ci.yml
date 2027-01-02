@@ -9,6 +9,12 @@ on:
 permissions:
   contents: read
 
+# Keep only the newest full matrix for each pull-request head branch.
+# A newer push contains all earlier commits and should supersede their builds.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.head.ref || github.ref }}
+  cancel-in-progress: true
+
 jobs:
   render-reference-inputs:
     name: Rendering reference fixtures and metrics
