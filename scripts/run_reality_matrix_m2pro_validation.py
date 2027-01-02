@@ -161,11 +161,19 @@ def main() -> int:
             vice = BUILD / "tools" / "vice_cli" / "vice"
             render_reference = BUILD / "tools" / "render_reference" / "vice_render_reference"
             benchmark_output = output / "gameplay-gpu-matrix"
+            # The benchmark generator rewrites its project assets. Stage that
+            # project inside the evidence folder so the user's source checkout
+            # remains byte-for-byte untouched by a validation run.
+            source_project = ROOT / "examples" / "planetary-terrain-benchmark"
+            staged_project = output / "benchmark-project"
+            shutil.copytree(source_project, staged_project)
+            staged_manifest = staged_project / "planetary-terrain-benchmark.viceproj"
             command = [
                 sys.executable,
                 str(ROOT / "scripts" / "run_planetary_terrain_benchmark.py"),
                 "--vice", str(vice),
                 "--capture", str(render_reference),
+                "--project", str(staged_manifest),
                 "--output", str(benchmark_output),
                 "--tier", args.tier,
                 "--variant", args.variant,
