@@ -155,6 +155,25 @@ int main() {
     CHECK(std::abs(eulerian_sample.displacement_x_m - a.displacement_x_m) < 1.0e-3F);
     CHECK(std::abs(eulerian_sample.displacement_z_m - a.displacement_z_m) < 1.0e-3F);
 
+    RuntimeRealityMatrixFrame wave_frame = published_frame;
+    wave_frame.surface = sea;
+    const auto parametric_wave_point = evaluate_runtime_water_surface(
+        wave_frame, settings, 1'250.0, -820.0
+    );
+    RuntimeWaterBuoyancyBodySnapshot wave_hull_state;
+    wave_hull_state.world_position = {
+        1'250.0 + static_cast<double>(parametric_wave_point.displacement_x_m),
+        static_cast<double>(parametric_wave_point.height_m),
+        -820.0 + static_cast<double>(parametric_wave_point.displacement_z_m),
+    };
+    wave_hull_state.mass_kg = 450.0F;
+    const auto wave_buoyancy = evaluate_runtime_water_buoyancy(
+        wave_hull_state, hull, buoyancy_settings, wave_frame, 0.0, 1.0F / 60.0F
+    );
+    CHECK(wave_buoyancy.valid);
+    CHECK(std::abs(wave_buoyancy.surface_height_world_m - parametric_wave_point.height_m) < 1.0e-3F);
+    CHECK(std::abs(wave_buoyancy.submerged_fraction - 0.5F) < 1.0e-3F);
+
     published_frame.valid = false;
     const auto invalid_frame_sample = evaluate_runtime_water_surface(
         published_frame, settings, 1'250.0, -820.0
