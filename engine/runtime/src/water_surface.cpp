@@ -85,8 +85,15 @@ RuntimeWaterSurfaceSample evaluate_runtime_water_surface(
     const double steepness = static_cast<double>(settings.steepness);
 
     double height = 0.0;
-    double dh_dx = 0.0;
-    double dh_dz = 0.0;
+    double displacement_x = 0.0;
+    double displacement_z = 0.0;
+    // Parametric tangents dP/dx and dP/dz for the summed Gerstner surface.
+    double tangent_x_x = 1.0;
+    double tangent_x_y = 0.0;
+    double tangent_x_z = 0.0;
+    double tangent_z_x = 0.0;
+    double tangent_z_y = 0.0;
+    double tangent_z_z = 1.0;
     double velocity_x = 0.0;
     double velocity_y = 0.0;
     double velocity_z = 0.0;
@@ -121,8 +128,20 @@ RuntimeWaterSurfaceSample evaluate_runtime_water_surface(
         const double qa = q * amplitude;
 
         height += amplitude * sine;
-        dh_dx += amplitude * wave_number * dir_x * cosine;
-        dh_dz += amplitude * wave_number * dir_z * cosine;
+        displacement_x += qa * dir_x * cosine;
+        displacement_z += qa * dir_z * cosine;
+
+        // The horizontal Gerstner orbit changes the surface Jacobian. Build
+        // both parametric tangents so the returned normal follows the actual
+        // displaced surface, including cross-band interactions.
+        const double horizontal_jacobian = qa * wave_number * sine;
+        tangent_x_x -= horizontal_jacobian * dir_x * dir_x;
+        tangent_x_z -= horizontal_jacobian * dir_x * dir_z;
+        tangent_z_x -= horizontal_jacobian * dir_x * dir_z;
+        tangent_z_z -= horizontal_jacobian * dir_z * dir_z;
+        tangent_x_y += amplitude * wave_number * dir_x * cosine;
+        tangent_z_y += amplitude * wave_number * dir_z * cosine;
+
         velocity_x += qa * omega * dir_x * sine;
         velocity_z += qa * omega * dir_z * sine;
         velocity_y -= amplitude * omega * cosine;
@@ -131,13 +150,22 @@ RuntimeWaterSurfaceSample evaluate_runtime_water_surface(
 
     velocity_x += current_x;
     velocity_z += current_z;
+    // Cross(dP/dz, dP/dx) keeps the normal oriented toward +Y.
+    const double normal_x =
+        tangent_z_y * tangent_x_z - tangent_z_z * tangent_x_y;
+    const double normal_y =
+        tangent_z_z * tangent_x_x - tangent_z_x * tangent_x_z;
+    const double normal_z =
+        tangent_z_x * tangent_x_y - tangent_z_y * tangent_x_x;
     const double normal_length = std::sqrt(
-        dh_dx * dh_dx + 1.0 + dh_dz * dh_dz
+        normal_x * normal_x + normal_y * normal_y + normal_z * normal_z
     );
     sample.height_m = static_cast<float>(height + tide_height);
-    sample.normal_x = safe_normalize_component(-dh_dx, normal_length);
-    sample.normal_y = safe_normalize_component(1.0, normal_length);
-    sample.normal_z = safe_normalize_component(-dh_dz, normal_length);
+    sample.displacement_x_m = static_cast<float>(displacement_x);
+    sample.displacement_z_m = static_cast<float>(displacement_z);
+    sample.normal_x = safe_normalize_component(normal_x, normal_length);
+    sample.normal_y = safe_normalize_component(normal_y, normal_length);
+    sample.normal_z = safe_normalize_component(normal_z, normal_length);
     sample.velocity_x_m_s = static_cast<float>(velocity_x);
     sample.velocity_y_m_s = static_cast<float>(velocity_y);
     sample.velocity_z_m_s = static_cast<float>(velocity_z);

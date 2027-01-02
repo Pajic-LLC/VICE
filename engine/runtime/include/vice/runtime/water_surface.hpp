@@ -14,6 +14,9 @@ struct RuntimeWaterSurfaceSettings {
 
 struct RuntimeWaterSurfaceSample {
     float height_m = 0.0F;
+    // Horizontal orbital displacement of the Gerstner surface parameter point.
+    float displacement_x_m = 0.0F;
+    float displacement_z_m = 0.0F;
     float normal_x = 0.0F;
     float normal_y = 1.0F;
     float normal_z = 0.0F;
@@ -28,6 +31,8 @@ struct RuntimeWaterSurfaceSample {
 ) noexcept;
 
 // Four-band finite-depth Gerstner surface driven by the shared wind-wave frame.
+// The sample includes horizontal orbital displacement and the normal of the
+// displaced parametric surface, not merely a vertical height-field slope.
 // Coordinates are world metres (X east, Z south); wave direction follows the
 // weather driver's angle convention (degrees from +X toward +Z); time is
 // WorldClock seconds.

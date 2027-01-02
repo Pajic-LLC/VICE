@@ -650,11 +650,15 @@ RuntimeWaterSurfaceRenderResult RuntimeWaterSurfaceRenderer::draw(
             const auto surface = evaluate_runtime_water_surface(
                 reality, desc.waves, world_x, world_z
             );
+            const double displaced_world_x =
+                world_x + static_cast<double>(surface.displacement_x_m);
+            const double displaced_world_z =
+                world_z + static_cast<double>(surface.displacement_z_m);
             const double world_y = desc.patch_origin.y + static_cast<double>(surface.height_m);
             const math::Vec3 relative_world{
-                static_cast<float>(world_x - desc.camera_position.x),
+                static_cast<float>(displaced_world_x - desc.camera_position.x),
                 static_cast<float>(world_y - desc.camera_position.y),
-                static_cast<float>(world_z - desc.camera_position.z),
+                static_cast<float>(displaced_world_z - desc.camera_position.z),
             };
             const math::Vec3 camera_position = rotate_vector(
                 desc.world_to_camera_rotation, relative_world
@@ -778,20 +782,32 @@ RuntimeWaterSurfaceRenderResult RuntimeWaterSurfaceRenderer::draw_motion_vectors
                 prior_reality, prior_desc.waves, prior_world_x, prior_world_z
             );
             const math::Vec3 current_relative_world{
-                static_cast<float>(current_world_x - current_desc.camera_position.x),
+                static_cast<float>(
+                    current_world_x + static_cast<double>(current_surface.displacement_x_m) -
+                    current_desc.camera_position.x
+                ),
                 static_cast<float>(
                     current_desc.patch_origin.y + static_cast<double>(current_surface.height_m) -
                     current_desc.camera_position.y
                 ),
-                static_cast<float>(current_world_z - current_desc.camera_position.z),
+                static_cast<float>(
+                    current_world_z + static_cast<double>(current_surface.displacement_z_m) -
+                    current_desc.camera_position.z
+                ),
             };
             const math::Vec3 prior_relative_world{
-                static_cast<float>(prior_world_x - prior_desc.camera_position.x),
+                static_cast<float>(
+                    prior_world_x + static_cast<double>(prior_surface.displacement_x_m) -
+                    prior_desc.camera_position.x
+                ),
                 static_cast<float>(
                     prior_desc.patch_origin.y + static_cast<double>(prior_surface.height_m) -
                     prior_desc.camera_position.y
                 ),
-                static_cast<float>(prior_world_z - prior_desc.camera_position.z),
+                static_cast<float>(
+                    prior_world_z + static_cast<double>(prior_surface.displacement_z_m) -
+                    prior_desc.camera_position.z
+                ),
             };
             const math::Vec3 current_camera = rotate_vector(
                 current_desc.world_to_camera_rotation, current_relative_world

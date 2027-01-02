@@ -137,6 +137,8 @@ int main() {
         published_frame, settings, 1'250.0, -820.0
     );
     CHECK(published_sample.height_m == a.height_m);
+    CHECK(published_sample.displacement_x_m == a.displacement_x_m);
+    CHECK(published_sample.displacement_z_m == a.displacement_z_m);
     CHECK(published_sample.normal_x == a.normal_x);
     CHECK(published_sample.velocity_y_m_s == a.velocity_y_m_s);
     published_frame.valid = false;
@@ -146,9 +148,14 @@ int main() {
     CHECK(invalid_frame_sample.height_m == 0.0F);
     CHECK(invalid_frame_sample.normal_y == 1.0F);
     CHECK(a.height_m == repeat.height_m);
+    CHECK(a.displacement_x_m == repeat.displacement_x_m);
+    CHECK(a.displacement_z_m == repeat.displacement_z_m);
     CHECK(a.normal_x == repeat.normal_x);
     CHECK(a.velocity_y_m_s == repeat.velocity_y_m_s);
     CHECK(std::isfinite(a.height_m));
+    CHECK(std::isfinite(a.displacement_x_m));
+    CHECK(std::isfinite(a.displacement_z_m));
+    CHECK(std::abs(a.displacement_x_m) + std::abs(a.displacement_z_m) > 1.0e-4F);
     CHECK(std::isfinite(a.velocity_x_m_s));
     CHECK(std::isfinite(a.velocity_y_m_s));
     CHECK(std::isfinite(a.velocity_z_m_s));
@@ -162,6 +169,10 @@ int main() {
         sea, settings, 1'250.0, -820.0, 12'346.0
     );
     CHECK(std::abs(later.height_m - a.height_m) > 1.0e-5F);
+    CHECK(
+        std::abs(later.displacement_x_m - a.displacement_x_m) +
+        std::abs(later.displacement_z_m - a.displacement_z_m) > 1.0e-5F
+    );
 
     RuntimeWaterSurfaceSettings current_only = settings;
     current_only.phase_scale = 0.0F;
