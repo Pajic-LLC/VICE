@@ -86,6 +86,7 @@ jobs:
               "--smoke",
               "--frames", "4",
               "--warmup", "0",
+              "--capture-images",
               "--width", "320",
               "--height", "180",
               "--output", str(output),
