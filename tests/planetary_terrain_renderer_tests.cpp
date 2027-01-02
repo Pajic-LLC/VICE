@@ -622,7 +622,8 @@ int main() {
     assert(foliage_draw.vertices == 3U);
     assert(foliage_draw.triangles == 1U);
     assert(foliage_commands.pipeline_binds == 1U);
-    assert(foliage_commands.vertex_binds == 1U);
+    // HDR instancing binds both the shared mesh stream and compacted instance stream.
+    assert(foliage_commands.vertex_binds == 2U);
     assert(foliage_commands.index_binds == 1U);
     assert(foliage_commands.indexed_draws == 1U);
     assert(foliage_commands.last_index_count == 3U);
