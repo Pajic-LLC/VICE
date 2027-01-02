@@ -315,10 +315,20 @@ int main() {
             const auto ppm = std::filesystem::path("/tmp") / ("night_" + safe + ".ppm");
             std::ofstream out(ppm, std::ios::binary);
             out << "P6\n" << hw << ' ' << hh << "\n255\n";
+            // The rainbow witness is intended to validate the actual displayed
+            // result. Its previous raw-HDR export multiplied every channel by
+            // 40, clipping almost the entire daylight frame to white. Preserve
+            // the historical boosted-HDR export for night diagnostics, but use
+            // the renderer's final display-referred pixels for the rainbow.
             for (std::uint32_t y = 0; y < hh; ++y) {
                 for (std::uint32_t x = 0; x < hw; ++x) {
-                    const auto& px = hdr[static_cast<std::size_t>(y) * hw + x];
-                    const auto enc = [](float v) {
+                    const auto& px = rainbow_witness
+                        ? ldr[static_cast<std::size_t>(y) * width + x]
+                        : hdr[static_cast<std::size_t>(y) * hw + x];
+                    const auto enc = [rainbow_witness](float v) {
+                        if (rainbow_witness) {
+                            return static_cast<char>(std::clamp(v * 255.0F, 0.0F, 255.0F));
+                        }
                         v = std::max(v, 0.0F);
                         const float boosted = std::pow(std::min(v * 40.0F, 1.0F), 1.0F / 2.2F);
                         return static_cast<char>(std::clamp(boosted * 255.0F, 0.0F, 255.0F));
@@ -327,7 +337,8 @@ int main() {
                     out.write(rgb, 3);
                 }
             }
-            std::cerr << label << " ppm=" << ppm.string() << '\n';
+            std::cerr << label << " ppm=" << ppm.string()
+                << " source=" << (rainbow_witness ? "display-referred" : "boosted-HDR") << '\n';
         }
         std::cerr << label << " center5x5_hdr";
         for (int y = cy - 2; y <= cy + 2; ++y) {
