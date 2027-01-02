@@ -540,7 +540,7 @@ int main() {
         false, true, 15.0F, 0.0F, true
     );
     std::cerr << "rainbow witness center HDR luma=" << rainbow.center_hdr_luma
-              << " chroma=" << rainbow.center_hdr_chroma << '\\n';
+              << " chroma=" << rainbow.center_hdr_chroma << '\n';
 
     std::cerr << "moonlit summary full_cloudy_cloud_hdr=" << full_cloudy.cloud_hdr_mean
         << " new_cloudy_cloud_hdr=" << new_cloudy.cloud_hdr_mean
