@@ -174,7 +174,8 @@ int main() {
         float cloud_hdr_mean = 0; float near_moon_hdr = 0; float away_moon_hdr = 0; float halo_ldr = 0; float far_ldr = 0; float frame_ldr_mean = 0;
         float actual_exposure = 0; float bloom_halo = 0; float bloom_far = 0;
         float bloom_reference_error = 0; float bloom_reference_mean = 0; bool bloom_read = false;
-        float center_hdr_luma = 0.0F; float center_hdr_chroma = 0.0F; };
+        float center_hdr_luma = 0.0F; float center_hdr_chroma = 0.0F;
+        float rainbow_red_edge_contrast = 0.0F; };
     const auto run = [&](const char* label, const float phase, const runtime::RuntimeWeatherPreset weather,
                          const bool adapt, const bool daytime = false,
                          const float sun_elevation = 55.0F, const float sun_azimuth = 180.0F,
@@ -223,6 +224,33 @@ int main() {
         require(renderer.raw_scene_color() != nullptr, "raw HDR scene color");
         const auto hdr = read_texture(*device, *renderer.raw_scene_color(), "HDR");
         const auto ldr = read_texture(*device, *output, "LDR");
+        float rainbow_red_edge_contrast = 0.0F;
+        if (rainbow_witness) {
+            // The witness camera places the red outer edge of the primary bow
+            // slightly above frame centre. Compare a 7x7 patch there against
+            // symmetric off-bow sky patches to remove the vertical sky gradient.
+            const auto mean_red_patch = [&](const int center_y) {
+                double sum = 0.0;
+                std::size_t count = 0U;
+                for (int y = center_y - 3; y <= center_y + 3; ++y) {
+                    for (int x = static_cast<int>(width / 2U) - 3;
+                         x <= static_cast<int>(width / 2U) + 3; ++x) {
+                        if (x < 0 || y < 0 || x >= static_cast<int>(width) ||
+                            y >= static_cast<int>(height)) continue;
+                        sum += ldr[static_cast<std::size_t>(y) * width +
+                            static_cast<std::size_t>(x)].r;
+                        ++count;
+                    }
+                }
+                return count == 0U ? 0.0F : static_cast<float>(sum / static_cast<double>(count));
+            };
+            const float bow_red = mean_red_patch(static_cast<int>(height / 2U) - 15);
+            const float background_red = 0.5F * (
+                mean_red_patch(static_cast<int>(height / 2U) - 64) +
+                mean_red_patch(static_cast<int>(height / 2U) + 64)
+            );
+            rainbow_red_edge_contrast = bow_red - background_red;
+        }
         const std::uint32_t hw = renderer.raw_scene_color()->width();
         const std::uint32_t hh = renderer.raw_scene_color()->height();
         const auto moon = renderer.last_moonlight_frame();
@@ -384,6 +412,7 @@ int main() {
         result.moon_hdr = moon_hdr;
         result.center_hdr_luma = center_hdr_luma;
         result.center_hdr_chroma = center_hdr_chroma;
+        result.rainbow_red_edge_contrast = rainbow_red_edge_contrast;
         result.sky_ldr_mean = static_cast<float>(ldr_sum / static_cast<double>(ldr.size()));
         result.median_ldr = ldr_luma[ldr_luma.size() / 2U];
         result.star_ldr = star_ldr;
@@ -551,7 +580,8 @@ int main() {
         false, true, 15.0F, 0.0F, true
     );
     std::cerr << "rainbow witness center HDR luma=" << rainbow.center_hdr_luma
-              << " chroma=" << rainbow.center_hdr_chroma << '\n';
+              << " chroma=" << rainbow.center_hdr_chroma
+              << " display red-edge contrast=" << rainbow.rainbow_red_edge_contrast << '\n';
 
     std::cerr << "moonlit summary full_cloudy_cloud_hdr=" << full_cloudy.cloud_hdr_mean
         << " new_cloudy_cloud_hdr=" << new_cloudy.cloud_hdr_mean
@@ -623,6 +653,8 @@ int main() {
         require(ldr < 0.999F, "synthetic 0.5 HDR emissive patch does not clip to 1.0 at night exposure");
     }
     require(full_cloudy.sky_ldr_mean < day.sky_ldr_mean, "moonlit cloudy night stays darker than day");
+    require(rainbow.rainbow_red_edge_contrast > 0.015F,
+        "primary rainbow has a visible display-referred red spectral edge");
 
     require(full_cloudy.cloud_hdr_mean > new_cloudy.cloud_hdr_mean * 1.5F + 1.0e-6F,
         "moonlit cloud radiance is clearly above the moonless cloud baseline");
