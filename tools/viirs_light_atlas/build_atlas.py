@@ -4,6 +4,8 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
+import json
 import math
 from pathlib import Path
 
@@ -16,6 +18,10 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("input_tif", type=Path)
     parser.add_argument("output_inc", type=Path)
+    parser.add_argument("--manifest", type=Path, default=None,
+                        help="provenance JSON path (default: output_inc + .json)")
+    parser.add_argument("--year", type=int, default=None,
+                        help="source product year, recorded in the manifest")
     parser.add_argument("--band", type=int, default=1,
                         help="GeoTIFF band containing average-masked or median-masked radiance")
     parser.add_argument("--max-sources", type=int, default=4096)
@@ -26,15 +32,31 @@ def main() -> int:
 
     if args.max_sources < 1 or args.max_sources > 4096:
         parser.error("--max-sources must be between 1 and 4096")
-    if args.spacing_degrees < 0.05 or args.spacing_degrees > 1.0:
-        parser.error("--spacing-degrees must be between 0.05 and 1.0")
+    if not math.isfinite(args.spacing_degrees) or not 0.05 <= args.spacing_degrees <= 1.0:
+        parser.error("--spacing-degrees must be finite and between 0.05 and 1.0")
+    if not math.isfinite(args.threshold) or args.threshold < 0.0:
+        parser.error("--threshold must be finite and non-negative")
 
     with rasterio.open(args.input_tif) as src:
         if src.crs is None or src.crs.to_epsg() != 4326:
             parser.error("input must be a geographic EPSG:4326 GeoTIFF")
         if args.band < 1 or args.band > src.count:
             parser.error(f"--band must be between 1 and {src.count}")
+        if abs(src.transform.b) > 1.0e-12 or abs(src.transform.d) > 1.0e-12:
+            parser.error("rotated GeoTIFF grids are not supported; warp to north-up EPSG:4326 first")
         west, south, east, north = src.bounds
+        if not all(math.isfinite(value) for value in (west, south, east, north)):
+            parser.error("input GeoTIFF has non-finite geographic bounds")
+        if east <= west or north <= south:
+            parser.error("input GeoTIFF has an empty geographic extent")
+        if west < -180.0 or east > 180.0 or south < -90.0 or north > 90.0:
+            parser.error("input GeoTIFF bounds must be within longitude [-180, 180] and latitude [-90, 90]")
+        source_tags = dict(src.tags())
+        band_tags = dict(src.tags(args.band))
+        band_description = src.descriptions[args.band - 1]
+        input_width = int(src.width)
+        input_height = int(src.height)
+        input_nodata = src.nodata
         width = max(1, int(round((east - west) / args.spacing_degrees)))
         height = max(1, int(round((north - south) / args.spacing_degrees)))
         data = src.read(
@@ -56,7 +78,9 @@ def main() -> int:
         raise SystemExit("No lit cells exceed --threshold")
 
     values = grid[rows, cols]
-    order = np.argsort(values)[::-1]
+    # Stable spatial tie-breaks make the atlas byte-for-byte reproducible even
+    # when several urban cells have identical quantized radiance values.
+    order = np.lexsort((cols, rows, -values))
     occupied = np.zeros(grid.shape, dtype=np.bool_)
     selected: list[tuple[float, float, float, float, float]] = []
 
@@ -104,7 +128,54 @@ def main() -> int:
                 "1.0F, 0.82F, 0.62F},\n"
             )
 
+    include_digest = hashlib.sha256(args.output_inc.read_bytes()).hexdigest()
+    manifest_path = args.manifest or args.output_inc.with_suffix(
+        args.output_inc.suffix + ".json"
+    )
+    manifest_path.parent.mkdir(parents=True, exist_ok=True)
+    manifest = {
+        "format_version": 1,
+        "producer": "VICE VIIRS light-atlas builder",
+        "license": "CC BY 4.0",
+        "source": {
+            "provider": "Earth Observation Group, Payne Institute",
+            "product": "VIIRS Nighttime Lights VNL",
+            "product_year": args.year,
+            "url": "https://eogdata.mines.edu/products/vnl/",
+            "input_file": args.input_tif.name,
+            "crs": "EPSG:4326",
+            "input_width": input_width,
+            "input_height": input_height,
+            "bounds_degrees": {
+                "west": west, "south": south, "east": east, "north": north
+            },
+            "nodata": None if input_nodata is None else str(input_nodata),
+            "band": args.band,
+            "band_description": band_description,
+            "dataset_tags": source_tags,
+            "band_tags": band_tags,
+        },
+        "reduction": {
+            "resampling": "average",
+            "spacing_degrees": args.spacing_degrees,
+            "minimum_radiance_nw_cm2_sr": args.threshold,
+            "maximum_sources": args.max_sources,
+            "selection_order": "radiance_descending_then_row_column_ascending",
+            "photopic_assumption": "555 nm at 683 lm/W",
+            "spectrum_rgb": [1.0, 0.82, 0.62],
+        },
+        "output": {
+            "include_file": args.output_inc.name,
+            "include_sha256": include_digest,
+            "source_count": len(selected),
+        },
+    }
+    with manifest_path.open("w", encoding="utf-8", newline="\n") as output:
+        json.dump(manifest, output, indent=2, sort_keys=True)
+        output.write("\n")
+
     print(f"Wrote {len(selected)} light sources to {args.output_inc}")
+    print(f"Wrote provenance manifest to {manifest_path}")
     return 0
 
 
