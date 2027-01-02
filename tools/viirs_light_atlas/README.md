@@ -2,9 +2,9 @@
 
 This offline content tool converts an annual global VIIRS nighttime-radiance GeoTIFF into a compact set of geographically anchored artificial-light sources for VICE.
 
-## Data source
+## Data source and attribution
 
-Recommended input: Earth Observation Group (EOG), Payne Institute, Annual VIIRS Nighttime Lights VNL v2.2 global product. EOG publishes the data under CC BY 4.0 and specifies the radiance unit as nW/cm²/sr, geographic EPSG:4326 coverage and approximately 15-arc-second source resolution. See:
+Recommended input: Earth Observation Group (EOG), Payne Institute, Annual VIIRS Nighttime Lights VNL v2.2 global product. EOG specifies radiance in nW/cm²/sr, geographic EPSG:4326 coverage and approximately 15-arc-second source resolution. EOG requires a free account registration to access its data. The VNL product is available under CC BY 4.0, which permits commercial use provided the source is credited and modifications are indicated. See the [EOG access portal](https://eogdata.mines.edu/) and [EOG data-access and licensing terms](https://eogdata.mines.edu/files/EOG_products_CC_License.pdf).
 
 - https://eogdata.mines.edu/products/vnl/
 - https://eogdata.mines.edu/nighttime_light/annual/v20
@@ -13,7 +13,7 @@ Use the annual `average-masked` or `median-masked` layer where available to supp
 
 ## Build
 
-1. Download an annual global VNL v2.2 GeoTIFF from EOG.
+1. Register for a free EOG account and download the annual global VNL v2.2 GeoTIFF.
 2. If the download is a `.gz` or `.tgz`, decompress it.
 3. Run:
 
@@ -34,6 +34,6 @@ Compile the generated `.inc` into a game/content translation unit as a `std::arr
 ## Limitations
 
 - The current engine frame uses exponential geographic falloff from selected urban source centres. It does not yet perform full 3D radiative transfer or terrain-shadowed light propagation.
-- The 0.25-degree source reduction is intended for skyglow, not visible street lamps or individual buildings.
+- The 0.25-degree source reduction is intended for skyglow, not visible street lamps or individual buildings. The include header and JSON manifest retain the EOG attribution and identify the VICE-derived transformations; keep both with the shipped content.
 - VIIRS measures upward-emitted nighttime radiance; local ground illuminance and spectral colour are approximations.
 - Keep annual product year and processing version in the game's content manifest so a world can reproduce its night environment.

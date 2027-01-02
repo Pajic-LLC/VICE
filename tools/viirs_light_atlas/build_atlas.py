@@ -129,9 +129,10 @@ def main() -> int:
 
     args.output_inc.parent.mkdir(parents=True, exist_ok=True)
     with args.output_inc.open("w", encoding="utf-8", newline="\n") as output:
-        output.write("// Generated from EOG VIIRS VNL annual nighttime radiance.\n")
-        output.write("// Source: https://eogdata.mines.edu/products/vnl/ (CC BY 4.0).\n")
-        output.write("// Approximate photopic conversion; see tools/viirs_light_atlas/README.md.\n")
+        output.write("// This product was made utilizing VIIRS Nighttime Lights (VNL) data produced by the Earth Observation Group, Payne Institute for Public Policy, Colorado School of Mines.\n")
+        output.write("// Source: EOG, Colorado School of Mines. https://eogdata.mines.edu/products/vnl/ (CC BY 4.0).\n")
+        output.write("// VICE modifications: spatial reduction and approximate 555-nm photopic conversion.\n")
+        output.write("// See tools/viirs_light_atlas/README.md for methodology and limitations.\n")
         for latitude, longitude, skyglow, lux, radius in selected:
             output.write(
                 "    RuntimeArtificialLightSource{"
@@ -149,6 +150,17 @@ def main() -> int:
         "format_version": 1,
         "producer": "VICE VIIRS light-atlas builder",
         "license": "CC BY 4.0",
+        "attribution": (
+            "This product was made utilizing VIIRS Nighttime Lights (VNL) data produced by "
+            "the Earth Observation Group, Payne Institute for Public Policy, Colorado School "
+            "of Mines. Source: EOG, Colorado School of Mines."
+        ),
+        "modifications": [
+            "Spatial reduction to a configurable analysis grid",
+            "Spatial source selection and exponential influence radii",
+            "Approximate 555-nm photopic luminance/illuminance conversion",
+            "Warm-white source chromaticity assumption",
+        ],
         "source": {
             "provider": "Earth Observation Group, Payne Institute",
             "product": "VIIRS Nighttime Lights VNL",
