@@ -624,7 +624,9 @@ int main() {
     // HDR instancing binds both the shared mesh stream and compacted instance stream.
     assert(foliage_commands.vertex_binds == 2U);
     assert(foliage_commands.index_binds == 1U);
-    assert(foliage_commands.indexed_draws == 1U);
+    // GPU compaction supplies the instance count through indexed-indirect;
+    // no CPU-authored indexed draw should be emitted for this foliage pass.
+    assert(foliage_commands.indexed_draws == 0U);
     assert(foliage_commands.indirect_draws == 1U);
     assert(foliage_commands.last_indirect_offset == 0U);
     assert(foliage_commands.constant_binds == 1U);
