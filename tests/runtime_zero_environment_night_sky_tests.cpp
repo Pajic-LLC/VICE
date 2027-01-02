@@ -315,18 +315,18 @@ int main() {
             const auto ppm = std::filesystem::path("/tmp") / ("night_" + safe + ".ppm");
             std::ofstream out(ppm, std::ios::binary);
             out << "P6\n" << hw << ' ' << hh << "\n255\n";
-            // The rainbow witness is intended to validate the actual displayed
-            // result. Its previous raw-HDR export multiplied every channel by
-            // 40, clipping almost the entire daylight frame to white. Preserve
-            // the historical boosted-HDR export for night diagnostics, but use
-            // the renderer's final display-referred pixels for the rainbow.
+            // Adaptive captures and the rainbow witness should show the
+            // renderer's actual display-referred output. The historical x40
+            // HDR boost remains useful only for fixed-exposure diagnostics;
+            // applying it to adapted daylight witnesses clips the frame white.
+            const bool display_referred_witness = adapt || rainbow_witness;
             for (std::uint32_t y = 0; y < hh; ++y) {
                 for (std::uint32_t x = 0; x < hw; ++x) {
-                    const auto& px = rainbow_witness
+                    const auto& px = display_referred_witness
                         ? ldr[static_cast<std::size_t>(y) * width + x]
                         : hdr[static_cast<std::size_t>(y) * hw + x];
-                    const auto enc = [rainbow_witness](float v) {
-                        if (rainbow_witness) {
+                    const auto enc = [display_referred_witness](float v) {
+                        if (display_referred_witness) {
                             return static_cast<char>(std::clamp(v * 255.0F, 0.0F, 255.0F));
                         }
                         v = std::max(v, 0.0F);
@@ -338,7 +338,7 @@ int main() {
                 }
             }
             std::cerr << label << " ppm=" << ppm.string()
-                << " source=" << (rainbow_witness ? "display-referred" : "boosted-HDR") << '\n';
+                << " source=" << (display_referred_witness ? "display-referred" : "boosted-HDR") << '\n';
         }
         std::cerr << label << " center5x5_hdr";
         for (int y = cy - 2; y <= cy + 2; ++y) {
