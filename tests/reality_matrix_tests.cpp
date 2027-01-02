@@ -156,7 +156,7 @@ int main() {
 
     // The weather and aerosol state are coupled from the same meteorological sample.
     const float expected_turbidity = std::clamp(
-        input.atmosphere.turbidity * (0.75F + 1.5F * a.weather.haze),
+        input.atmosphere.turbidity * (1.0F + 1.25F * a.weather.haze),
         0.05F, 16.0F
     );
     CHECK(std::abs(a.atmosphere.turbidity - expected_turbidity) < 1.0e-6F);

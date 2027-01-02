@@ -2,6 +2,7 @@
 #include <vice/runtime/water_surface_renderer.hpp>
 #include <vice/runtime/foliage_renderer.hpp>
 #include <vice/render/constant_ring.hpp>
+#include <vice/render/compute.hpp>
 
 #include <algorithm>
 #include <array>
@@ -84,6 +85,8 @@ public:
         return vice::render::PrimitiveTopology::triangle_list;
     }
 };
+
+class TestComputePipeline final : public vice::render::ComputePipeline {};
 
 class TestCommandList final : public vice::render::CommandList {
 public:
@@ -212,6 +215,13 @@ public:
         ++created_pipelines;
         return std::make_unique<TestGraphicsPipeline>();
     }
+    std::unique_ptr<vice::render::ComputePipeline> create_compute_pipeline(
+        const vice::render::ComputePipelineDesc& desc
+    ) override {
+        if (!vice::render::is_valid(desc)) return nullptr;
+        ++created_compute_pipelines;
+        return std::make_unique<TestComputePipeline>();
+    }
     std::unique_ptr<vice::render::CommandList> create_command_list() override {
         return std::make_unique<TestCommandList>();
     }
@@ -229,6 +239,7 @@ public:
     std::uint32_t created_textures = 0U;
     std::uint32_t created_shaders = 0U;
     std::uint32_t created_pipelines = 0U;
+    std::uint32_t created_compute_pipelines = 0U;
 };
 
 } // namespace
