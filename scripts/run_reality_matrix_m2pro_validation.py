@@ -68,7 +68,7 @@ def machine_evidence() -> dict[str, object]:
         "git_worktree_clean": not bool(git_status),
         "git_status_short": git_status,
         "python": sys.version,
-        "cmake_version": capture(["cmake", --version]) if False else capture(["cmake", "--version"]).splitlines()[:1],
+        "cmake_version": capture(["cmake", "--version"]).splitlines()[:1],
         "ninja_version": capture(["ninja", "--version"]),
     }
 
