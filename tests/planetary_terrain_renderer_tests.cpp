@@ -145,11 +145,42 @@ public:
                                       vice::render::Texture&) override { return true; }
     bool set_graphics_sampler(const vice::render::ShaderBindingKey&,
                               vice::render::Sampler&) override { return true; }
+    bool set_compute_pipeline(vice::render::ComputePipeline&) override {
+        ++compute_pipeline_binds;
+        return true;
+    }
+    bool set_compute_constant_buffer(const vice::render::ShaderBindingKey&,
+                                     vice::render::Buffer&,
+                                     std::uint64_t,
+                                     std::uint64_t) override {
+        ++compute_constant_binds;
+        return true;
+    }
+    bool set_compute_storage_buffer(const vice::render::ShaderBindingKey&,
+                                    vice::render::Buffer&,
+                                    const vice::render::BufferViewDesc&) override {
+        ++compute_storage_binds;
+        return true;
+    }
+    bool dispatch(const vice::render::ComputeDispatchDesc&) override {
+        ++compute_dispatches;
+        return true;
+    }
     bool draw(std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t) override {
         return true;
     }
     bool draw_indexed(const std::uint32_t count, std::uint32_t, std::uint32_t,
                       std::int32_t, std::uint32_t) override {
+        ++indexed_draws;
+        last_index_count = count;
+        return true;
+    }
+    bool draw_indexed_indirect(vice::render::Buffer& arguments,
+                               const std::uint64_t offset) override {
+        std::uint32_t count = 0U;
+        if (!arguments.read(offset, std::as_writable_bytes(std::span{&count, 1U}))) {
+            return false;
+        }
         ++indexed_draws;
         last_index_count = count;
         return true;
@@ -163,6 +194,10 @@ public:
     std::uint32_t vertex_binds = 0U;
     std::uint32_t index_binds = 0U;
     std::uint32_t indexed_draws = 0U;
+    std::uint32_t compute_pipeline_binds = 0U;
+    std::uint32_t compute_constant_binds = 0U;
+    std::uint32_t compute_storage_binds = 0U;
+    std::uint32_t compute_dispatches = 0U;
     std::uint32_t last_index_count = 0U;
     std::uint64_t constant_offset = 0U;
     std::uint64_t constant_size = 0U;
@@ -568,6 +603,17 @@ int main() {
     foliage_desc.previous_clip_from_world = math::identity();
     foliage_desc.camera_position_world = {0.0F, 0.0F, 0.0F};
     TestCommandList foliage_commands;
+    const auto foliage_prepare = foliage_renderer.prepare_draw(
+        foliage_commands, water_reality, foliage_desc
+    );
+    assert(foliage_prepare);
+    assert(foliage_prepare.plants == 1U);
+    assert(foliage_prepare.vertices == 3U);
+    assert(foliage_prepare.triangles == 1U);
+    assert(foliage_commands.compute_pipeline_binds == 2U);
+    assert(foliage_commands.compute_constant_binds == 2U);
+    assert(foliage_commands.compute_storage_binds == 5U);
+    assert(foliage_commands.compute_dispatches == 2U);
     const auto foliage_draw = foliage_renderer.draw(
         foliage_commands, water_reality, foliage_desc
     );
