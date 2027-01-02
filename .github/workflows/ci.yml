@@ -91,6 +91,14 @@ jobs:
               "--output", str(output),
           ], check=True)
 
+      - name: Upload planetary-terrain headless reference captures
+        if: always() && runner.os == 'Windows'
+        uses: actions/upload-artifact@v4
+        with:
+          name: planetary-terrain-headless-reference
+          path: ${{ runner.temp }}/planetary-terrain-reference-smoke
+          if-no-files-found: warn
+
       # GitHub macOS runners lack DXC and Metal Shader Converter, so the
       # planetary project cannot be cooked and the headless smoke cannot run
       # there. This step instead compiles the planetary terrain Metal shaders
