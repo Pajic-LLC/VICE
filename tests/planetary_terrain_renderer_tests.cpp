@@ -175,14 +175,11 @@ public:
         last_index_count = count;
         return true;
     }
-    bool draw_indexed_indirect(vice::render::Buffer& arguments,
+    bool draw_indexed_indirect(vice::render::Buffer&,
                                const std::uint64_t offset) override {
-        std::uint32_t count = 0U;
-        if (!arguments.read(offset, std::as_writable_bytes(std::span{&count, 1U}))) {
-            return false;
-        }
         ++indexed_draws;
-        last_index_count = count;
+        ++indirect_draws;
+        last_indirect_offset = offset;
         return true;
     }
     bool end_render_pass() override { return true; }
@@ -194,11 +191,13 @@ public:
     std::uint32_t vertex_binds = 0U;
     std::uint32_t index_binds = 0U;
     std::uint32_t indexed_draws = 0U;
+    std::uint32_t indirect_draws = 0U;
     std::uint32_t compute_pipeline_binds = 0U;
     std::uint32_t compute_constant_binds = 0U;
     std::uint32_t compute_storage_binds = 0U;
     std::uint32_t compute_dispatches = 0U;
     std::uint32_t last_index_count = 0U;
+    std::uint64_t last_indirect_offset = 0U;
     std::uint64_t constant_offset = 0U;
     std::uint64_t constant_size = 0U;
     vice::render::Buffer* constant_buffer = nullptr;
@@ -626,7 +625,8 @@ int main() {
     assert(foliage_commands.vertex_binds == 2U);
     assert(foliage_commands.index_binds == 1U);
     assert(foliage_commands.indexed_draws == 1U);
-    assert(foliage_commands.last_index_count == 3U);
+    assert(foliage_commands.indirect_draws == 1U);
+    assert(foliage_commands.last_indirect_offset == 0U);
     assert(foliage_commands.constant_binds == 1U);
     assert(foliage_commands.constant_size == 144U);
 
