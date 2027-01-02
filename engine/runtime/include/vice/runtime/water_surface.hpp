@@ -30,12 +30,11 @@ struct RuntimeWaterSurfaceSample {
     const RuntimeWaterSurfaceSettings& settings
 ) noexcept;
 
-// Four-band finite-depth Gerstner surface driven by the shared wind-wave frame.
-// The sample includes horizontal orbital displacement and the normal of the
-// displaced parametric surface, not merely a vertical height-field slope.
-// Coordinates are world metres (X east, Z south); wave direction follows the
-// weather driver's angle convention (degrees from +X toward +Z); time is
-// WorldClock seconds.
+// Evaluates a Lagrangian/parametric point of the four-band finite-depth
+// Gerstner surface driven by the shared wind-wave frame. Input X/Z identify
+// the undisplaced parameter location; displacement_x_m/z_m locate the actual
+// water point in world space. Coordinates are metres (+X east, +Z south);
+// direction is degrees from +X toward +Z; time is WorldClock seconds.
 [[nodiscard]] RuntimeWaterSurfaceSample evaluate_runtime_water_surface(
     const RuntimeSurfaceEnvironmentFrame& environment,
     const RuntimeWaterSurfaceSettings& settings,
@@ -45,6 +44,8 @@ struct RuntimeWaterSurfaceSample {
 ) noexcept;
 
 // Uses the exact published Reality Matrix frame and WorldClock-derived time.
+// X/Z remain parametric coordinates; use the world-position helper for an
+// Eulerian query at a fixed hull/collision point.
 // Invalid frames return a neutral sample rather than stale or wall-clock data.
 [[nodiscard]] RuntimeWaterSurfaceSample evaluate_runtime_water_surface(
     const RuntimeRealityMatrixFrame& frame,
